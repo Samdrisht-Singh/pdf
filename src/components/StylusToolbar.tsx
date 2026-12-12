@@ -1,0 +1,367 @@
+import {
+  ChevronDown,
+  ChevronUp,
+  Eraser,
+  FilePlus2,
+  Hand,
+  Highlighter,
+  Lasso,
+  Pencil,
+  PenLine,
+  Redo2,
+  Scissors,
+  Shapes,
+  Undo2,
+  X,
+} from 'lucide-react';
+import React, {useState} from 'react';
+import {
+  STYLUS_HIGHLIGHTER_COLORS,
+  STYLUS_PEN_COLORS,
+} from '../engines/stylusInkEngine';
+import type {StylusSettings, StylusTool} from '../types/document';
+
+interface StylusToolbarProps {
+  settings: StylusSettings;
+  canUndo: boolean;
+  canRedo: boolean;
+  strokeCountOnPage: number;
+  onPatchSettings: (patch: Partial<StylusSettings>) => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  onInsertBlankPage?: () => void;
+  onClose: () => void;
+}
+
+const TOOL_ITEMS: Array<{
+  id: StylusTool;
+  label: string;
+  icon: typeof PenLine;
+  title: string;
+}> = [
+  {id: 'pen', label: 'Pen', icon: PenLine, title: 'Pressure-sensitive Pen'},
+  {id: 'pencil', label: 'Pencil', icon: Pencil, title: 'Graphite Pencil'},
+  {
+    id: 'highlighter',
+    label: 'Marker',
+    icon: Highlighter,
+    title: 'Translucent Highlighter (multiply)',
+  },
+  {
+    id: 'eraser-stroke',
+    label: 'Stroke',
+    icon: Eraser,
+    title: 'Stroke Eraser — removes whole strokes on contact',
+  },
+  {
+    id: 'eraser-area',
+    label: 'Area',
+    icon: Scissors,
+    title: 'Area Eraser — trims parts of strokes cleanly',
+  },
+  {
+    id: 'lasso',
+    label: 'Lasso',
+    icon: Lasso,
+    title: 'Lasso — circle strokes to move, recolor, or delete',
+  },
+];
+
+export const StylusToolbar: React.FC<StylusToolbarProps> = ({
+  settings,
+  canUndo,
+  canRedo,
+  strokeCountOnPage,
+  onPatchSettings,
+  onUndo,
+  onRedo,
+  onInsertBlankPage,
+  onClose,
+}) => {
+  const [collapsed, setCollapsed] = useState(false);
+
+  const isHighlighter = settings.tool === 'highlighter';
+  const isEraser =
+    settings.tool === 'eraser-stroke' || settings.tool === 'eraser-area';
+  const activeColor = isHighlighter
+    ? settings.highlighterColor
+    : settings.color;
+  const palette = isHighlighter ? STYLUS_HIGHLIGHTER_COLORS : STYLUS_PEN_COLORS;
+
+  const thicknessVal = isHighlighter
+    ? settings.highlighterWidth
+    : isEraser
+      ? settings.eraserRadius
+      : settings.width;
+  const thicknessMin = isHighlighter ? 10 : isEraser ? 8 : 1;
+  const thicknessMax = isHighlighter ? 34 : isEraser ? 36 : 16;
+  const thicknessStep = isHighlighter || isEraser ? 1 : 0.4;
+
+  const handleThicknessChange = (val: number) => {
+    if (isHighlighter) onPatchSettings({highlighterWidth: val});
+    else if (isEraser) onPatchSettings({eraserRadius: val});
+    else onPatchSettings({width: val});
+  };
+
+  if (collapsed) {
+    return (
+      <div
+        className="fixed md:absolute bottom-16 md:bottom-4 left-1/2 -translate-x-1/2 z-35 flex items-center gap-1.5 rounded-xl bg-white/92 dark:bg-[#161E2E]/92 backdrop-blur-md border border-[#DDE2EA] dark:border-[#2A364B] shadow-lg px-2.5 py-1.5 ff-popup-enter"
+        role="toolbar"
+        aria-label="Stylus Doodle (collapsed)"
+      >
+        <button
+          type="button"
+          onClick={() => setCollapsed(false)}
+          className="min-h-[36px] px-2 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+          title="Expand Stylus Doodle bar"
+        >
+          <PenLine className="w-3.5 h-3.5 text-[#D93025]" />
+          <span>Stylus</span>
+          <ChevronUp className="w-3.5 h-3.5 text-[#5A6578]" />
+        </button>
+        <button
+          type="button"
+          onClick={onUndo}
+          disabled={!canUndo}
+          className="w-9 h-9 rounded-lg inline-flex items-center justify-center text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer"
+          title="Undo ink"
+          aria-label="Undo ink"
+        >
+          <Undo2 className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          className="w-9 h-9 rounded-lg inline-flex items-center justify-center text-[#5A6578] hover:text-[#141B29] dark:hover:text-white cursor-pointer"
+          title="Exit Stylus Doodle"
+          aria-label="Exit Stylus Doodle"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      onPointerDown={(e) => e.stopPropagation()}
+      className="fixed md:absolute bottom-16 md:bottom-4 left-1/2 -translate-x-1/2 z-35 max-w-[calc(100vw-16px)] rounded-2xl bg-white/94 dark:bg-[#161E2E]/94 backdrop-blur-md border border-[#DDE2EA] dark:border-[#2A364B] shadow-[0_10px_30px_rgba(15,23,42,0.16)] px-2.5 py-2 flex flex-col gap-1.5 select-none ff-popup-enter"
+      role="toolbar"
+      aria-label="Stylus Doodle tools"
+    >
+      {/* Row 1: Brush / Eraser / Lasso tools + Undo/Redo + Close */}
+      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#E2E8F0] dark:border-[#283347]">
+          {TOOL_ITEMS.map(({id, label, icon: Icon, title}) => {
+            const isActive = settings.tool === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onPatchSettings({tool: id})}
+                className={`min-h-[40px] sm:min-h-[34px] px-2 sm:px-2.5 rounded-lg inline-flex items-center gap-1 text-[11.5px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  isActive
+                    ? 'bg-[#D93025] text-white'
+                    : 'text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+                title={title}
+                aria-pressed={isActive}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">{label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Undo / Redo */}
+        <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#E2E8F0] dark:border-[#283347]">
+          <button
+            type="button"
+            onClick={onUndo}
+            disabled={!canUndo}
+            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer shrink-0"
+            title="Undo ink stroke (Ctrl+Z)"
+            aria-label="Undo ink stroke"
+          >
+            <Undo2 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onRedo}
+            disabled={!canRedo}
+            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer shrink-0"
+            title="Redo ink stroke (Ctrl+Shift+Z)"
+            aria-label="Redo ink stroke"
+          >
+            <Redo2 className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Insert Blank Page for freehand sketching */}
+        {onInsertBlankPage && (
+          <button
+            type="button"
+            onClick={onInsertBlankPage}
+            className="min-h-[40px] sm:min-h-[34px] px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+            title="Insert a blank page after the current page to sketch freely"
+          >
+            <FilePlus2 className="w-3.5 h-3.5 text-[#D93025]" />
+            <span className="hidden md:inline">Blank Page</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setCollapsed(true)}
+          className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center text-[#5A6578] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+          title="Minimise Stylus bar"
+          aria-label="Minimise Stylus bar"
+        >
+          <ChevronDown className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onClose}
+          className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center text-[#5A6578] hover:text-[#D93025] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+          title="Done drawing (Esc)"
+          aria-label="Done drawing"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Row 2: Colours, Thickness, Shape Snap & Palm Rejection / Finger Draw */}
+      <div className="flex items-center justify-between gap-2.5 flex-wrap pt-1 border-t border-[#ECEFF4] dark:border-[#243044]">
+        {/* Swatches + Custom Color Picker */}
+        {!isEraser && settings.tool !== 'lasso' && (
+          <div className="flex items-center gap-1.5">
+            {palette.map((c) => {
+              const selected =
+                activeColor.toLowerCase() === c.hex.toLowerCase();
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() =>
+                    onPatchSettings(
+                      isHighlighter
+                        ? {highlighterColor: c.hex}
+                        : {color: c.hex}
+                    )
+                  }
+                  className="w-7 h-7 sm:w-6 sm:h-6 rounded-full inline-flex items-center justify-center cursor-pointer"
+                  title={c.label}
+                  aria-label={`${isHighlighter ? 'Marker' : 'Ink'} colour ${c.label}`}
+                >
+                  <span
+                    style={{backgroundColor: c.hex}}
+                    className={`w-4 h-4 rounded-full border border-black/20 ${
+                      selected ? 'ring-2 ring-offset-1 ring-[#D93025]' : ''
+                    }`}
+                  />
+                </button>
+              );
+            })}
+            <label
+              className="w-6 h-6 rounded-full border border-dashed border-slate-400 dark:border-slate-500 inline-flex items-center justify-center overflow-hidden cursor-pointer relative"
+              title="Custom ink colour"
+            >
+              <input
+                type="color"
+                value={activeColor}
+                onChange={(e) =>
+                  onPatchSettings(
+                    isHighlighter
+                      ? {highlighterColor: e.target.value}
+                      : {color: e.target.value}
+                  )
+                }
+                className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
+                aria-label="Custom ink colour"
+              />
+              <span
+                style={{backgroundColor: activeColor}}
+                className="w-3.5 h-3.5 rounded-full"
+              />
+            </label>
+          </div>
+        )}
+
+        {/* Thickness / Eraser Size Slider */}
+        {settings.tool !== 'lasso' && (
+          <div className="flex items-center gap-1.5 text-[11px] text-[#5A6578] dark:text-slate-400">
+            <span className="whitespace-nowrap">
+              {isEraser ? 'Radius' : 'Size'}
+            </span>
+            <input
+              type="range"
+              min={thicknessMin}
+              max={thicknessMax}
+              step={thicknessStep}
+              value={thicknessVal}
+              onChange={(e) => handleThicknessChange(Number(e.target.value))}
+              className="w-20 sm:w-24 accent-[#D93025] cursor-pointer"
+              aria-label={isEraser ? 'Eraser radius' : 'Stroke thickness'}
+            />
+            <span className="font-mono tabular-nums text-[10.5px] w-7 text-right">
+              {thicknessVal.toFixed(isHighlighter || isEraser ? 0 : 1)}
+            </span>
+          </div>
+        )}
+
+        {/* Shape Straightening + Palm Rejection / Finger-scroll toggles */}
+        <div className="flex items-center gap-1.5 ml-auto">
+          <button
+            type="button"
+            onClick={() =>
+              onPatchSettings({shapeStraighten: !settings.shapeStraighten})
+            }
+            className={`min-h-[32px] px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+              settings.shapeStraighten
+                ? 'border-[#D93025]/40 bg-[#D93025]/10 text-[#D93025]'
+                : 'border-[#E2E8F0] dark:border-[#2A364B] text-[#5A6578] dark:text-slate-300'
+            }`}
+            title="Auto-straighten hand-drawn lines, circles, rectangles & triangles (or hold pen still)"
+            aria-pressed={settings.shapeStraighten}
+          >
+            <Shapes className="w-3.5 h-3.5" />
+            <span>Snap shapes</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              onPatchSettings({
+                palmRejection: true,
+                fingerDraws: !settings.fingerDraws,
+              })
+            }
+            className={`min-h-[32px] px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+              !settings.fingerDraws
+                ? 'border-[#141B29]/25 dark:border-slate-500/40 bg-slate-100 dark:bg-slate-800 text-[#141B29] dark:text-slate-100'
+                : 'border-[#D93025]/40 bg-[#D93025]/10 text-[#D93025]'
+            }`}
+            title={
+              settings.fingerDraws
+                ? 'Touch & stylus both draw (tap to switch to Pen draws, fingers scroll & pinch-zoom)'
+                : 'Palm rejection on: Pen draws, fingers scroll & pinch-zoom (tap to let finger draw too)'
+            }
+            aria-pressed={!settings.fingerDraws}
+          >
+            <Hand className="w-3.5 h-3.5" />
+            <span>{settings.fingerDraws ? 'Touch draws' : 'Pen only'}</span>
+          </button>
+
+          {strokeCountOnPage > 0 && (
+            <span className="hidden lg:inline text-[10.5px] font-mono tabular-nums text-[#5A6578] dark:text-slate-400 pl-1">
+              {strokeCountOnPage} {strokeCountOnPage === 1 ? 'stroke' : 'strokes'}
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

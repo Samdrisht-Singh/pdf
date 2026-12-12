@@ -1,0 +1,1869 @@
+import {
+  AlertTriangle,
+  Bold,
+  Check,
+  MessageSquare,
+  Pencil,
+  RotateCcw,
+  RotateCw,
+  Trash2,
+  X,
+} from 'lucide-react';
+import React, {useEffect, useRef, useState} from 'react';
+import {
+  DEFAULT_TEXT_EDIT_FORMAT,
+  getCssFontFamily,
+  type GroupedPdfTextLine,
+} from '../engines/pdfTextEditEngine';
+import {
+  computeSelectionPopupPosition,
+  MARKER_PRESETS,
+  pdfQuadToViewport,
+  type ProjectedQuad,
+  type ViewportTransformLike,
+} from '../engines/textSelectionGeometry';
+import type {
+  AnnotationTool,
+  NormalizedPoint,
+  PdfAnnotation,
+  ReadingFilter,
+  StampKind,
+  TextEditFormatStyle,
+} from '../types/document';
+
+interface AnnotationLayerProps {
+  pageNumber: number;
+  width: number;
+  height: number;
+  viewport: ViewportTransformLike | null;
+  scale: number;
+  readingFilter: ReadingFilter;
+  annotations: PdfAnnotation[];
+  hideAnnotations: boolean;
+  activeTool: AnnotationTool;
+  activeColor: string;
+  strokeWidth: number;
+  fontSize: number;
+  activeStamp: StampKind;
+  pendingImageDataUrl: string | null;
+  pendingImageAspect: number; // width / height
+  selectedMarkupId: string | null;
+  onSelectMarkup: (id: string | null) => void;
+  onAddAnnotation: (ann: PdfAnnotation) => void;
+  onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>) => void;
+  onDeleteAnnotation: (id: string) => void;
+  onConsumePendingPlacement?: () => void;
+  groupedLines?: GroupedPdfTextLine[];
+  sampleBackgroundColor?: (boxCssPx: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  }) => string;
+  selectedTextAnnotationId?: string | null;
+  onSelectTextAnnotation?: (id: string | null) => void;
+  textEditFormat?: TextEditFormatStyle;
+  formatPainterStyle?: TextEditFormatStyle | null;
+  onApplyFormatPainter?: (id: string) => void;
+  onRecordTextEditHistory?: (entry: {
+    action:
+      | 'edit'
+      | 'add'
+      | 'reset-line'
+      | 'reset-page'
+      | 'find-replace'
+      | 'notebook-edit';
+    pageNumber: number;
+    annotationId?: string;
+    beforeText?: string;
+    afterText?: string;
+  }) => void;
+}
+
+interface DraftState {
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+  points: NormalizedPoint[];
+}
+
+export function getProjectedQuadsForAnnotation(
+  ann: PdfAnnotation,
+  viewport: ViewportTransformLike | null,
+  width: number,
+  height: number
+): ProjectedQuad[] {
+  if (ann.pdfQuads && ann.pdfQuads.length > 0 && viewport) {
+    return ann.pdfQuads
+      .filter((q) => q.length >= 8)
+      .map((q) => pdfQuadToViewport(q, viewport));
+  }
+  if (ann.rects && ann.rects.length > 0) {
+    return ann.rects.map((r) => {
+      const x = r.x * width;
+      const y = r.y * height;
+      const w = Math.max(2, r.w * width);
+      const h = Math.max(2, r.h * height);
+      const tl: [number, number] = [x, y];
+      const tr: [number, number] = [x + w, y];
+      const bl: [number, number] = [x, y + h];
+      const br: [number, number] = [x + w, y + h];
+      return {points: [tl, tr, br, bl], box: {x, y, w, h}, tl, tr, bl, br};
+    });
+  }
+  const x = ann.x * width;
+  const y = ann.y * height;
+  const w = Math.max(2, ann.w * width);
+  const h = Math.max(2, ann.h * height);
+  const tl: [number, number] = [x, y];
+  const tr: [number, number] = [x + w, y];
+  const bl: [number, number] = [x, y + h];
+  const br: [number, number] = [x + w, y + h];
+  return [{points: [tl, tr, br, bl], box: {x, y, w, h}, tl, tr, bl, br}];
+}
+
+export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
+  pageNumber,
+  width,
+  height,
+  viewport,
+  scale,
+  readingFilter,
+  annotations,
+  hideAnnotations,
+  activeTool,
+  activeColor,
+  strokeWidth,
+  fontSize,
+  activeStamp,
+  pendingImageDataUrl,
+  pendingImageAspect,
+  selectedMarkupId,
+  onSelectMarkup,
+  onAddAnnotation,
+  onUpdateAnnotation,
+  onDeleteAnnotation,
+  onConsumePendingPlacement,
+  groupedLines = [],
+  sampleBackgroundColor,
+  selectedTextAnnotationId = null,
+  onSelectTextAnnotation,
+  textEditFormat = DEFAULT_TEXT_EDIT_FORMAT,
+  formatPainterStyle = null,
+  onApplyFormatPainter,
+  onRecordTextEditHistory,
+}) => {
+  const layerRef = useRef<HTMLDivElement | null>(null);
+  const markupPopoverRef = useRef<HTMLDivElement | null>(null);
+  const [draft, setDraft] = useState<DraftState | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editingNote, setEditingNote] = useState<{
+    x: number;
+    y: number;
+    tool: 'text' | 'note';
+    value: string;
+  } | null>(null);
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [commentDraft, setCommentDraft] = useState('');
+  const [editingTextEditId, setEditingTextEditId] = useState<string | null>(null);
+  const [textEditDraft, setTextEditDraft] = useState<{
+    text: string;
+    isBold: boolean;
+    fontSize: number;
+    color: string;
+  } | null>(null);
+  const [inlineEditId, setInlineEditId] = useState<string | null>(null);
+  const [inlineEditDraft, setInlineEditDraft] = useState('');
+
+  const [moving, setMoving] = useState<{
+    id: string;
+    startClientX: number;
+    startClientY: number;
+    origX: number;
+    origY: number;
+    origX2?: number;
+    origY2?: number;
+  } | null>(null);
+  const [resizing, setResizing] = useState<{
+    id: string;
+    startClientX: number;
+    startClientY: number;
+    origW: number;
+    origH: number;
+  } | null>(null);
+  const [rotating, setRotating] = useState<{
+    id: string;
+    centerX: number;
+    centerY: number;
+  } | null>(null);
+
+  const pageAnns = annotations.filter((a) => a.pageNumber === pageNumber);
+  const effectiveSelectedId = selectedTextAnnotationId ?? selectedId;
+
+  const selectBox = (id: string | null, isTextBox = false) => {
+    setSelectedId(id);
+    onSelectTextAnnotation?.(isTextBox ? id : null);
+  };
+
+  const commitInlineTextBoxEdit = (ann: PdfAnnotation) => {
+    const prevText = ann.text ?? '';
+    const nextText = inlineEditDraft;
+    setInlineEditId(null);
+    if (nextText !== prevText) {
+      onUpdateAnnotation(ann.id, {text: nextText});
+      onRecordTextEditHistory?.({
+        action: 'edit',
+        pageNumber,
+        annotationId: ann.id,
+        beforeText: prevText,
+        afterText: nextText,
+      });
+    }
+  };
+
+  // Dismiss clicked-highlight popover on Escape, scroll, or outside click
+  useEffect(() => {
+    if (!selectedMarkupId) return;
+    const close = () => {
+      setEditingCommentId(null);
+      onSelectMarkup(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    const onScroll = (e: Event) => {
+      if (
+        markupPopoverRef.current &&
+        e.target instanceof Node &&
+        markupPopoverRef.current.contains(e.target)
+      ) {
+        return;
+      }
+      close();
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        markupPopoverRef.current &&
+        e.target instanceof Node &&
+        !markupPopoverRef.current.contains(e.target)
+      ) {
+        close();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('scroll', onScroll, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('scroll', onScroll, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [selectedMarkupId, onSelectMarkup]);
+
+  // Text-markup tools use native text selection on .ff-text-layer — NEVER drag-paint boxes!
+  const isTextMarkupTool =
+    activeTool === 'highlight' ||
+    activeTool === 'underline' ||
+    activeTool === 'strikethrough';
+  const isDrawingMode = activeTool !== 'select' && !isTextMarkupTool;
+
+  const toNormalized = (clientX: number, clientY: number): NormalizedPoint => {
+    const rect = layerRef.current?.getBoundingClientRect();
+    if (!rect || rect.width === 0 || rect.height === 0) return {x: 0, y: 0};
+    return {
+      x: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
+      y: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)),
+    };
+  };
+
+  const makeId = () =>
+    `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDrawingMode) {
+      selectBox(null, false);
+      setInlineEditId(null);
+      return;
+    }
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onSelectMarkup(null);
+    setInlineEditId(null);
+
+    const pt = toNormalized(e.clientX, e.clientY);
+
+    if (activeTool === 'text' || activeTool === 'note') {
+      setEditingNote({x: pt.x, y: pt.y, tool: activeTool, value: ''});
+      return;
+    }
+
+    if (activeTool === 'stamp') {
+      const w = Math.min(0.32, 130 / Math.max(width, 1));
+      const h = Math.min(0.1, 34 / Math.max(height, 1));
+      onAddAnnotation({
+        id: makeId(),
+        pageNumber,
+        tool: 'stamp',
+        x: Math.max(0, Math.min(1 - w, pt.x - w / 2)),
+        y: Math.max(0, Math.min(1 - h, pt.y - h / 2)),
+        w,
+        h,
+        color: activeColor,
+        strokeWidth: 2,
+        stampKind: activeStamp,
+        createdAt: Date.now(),
+      });
+      return;
+    }
+
+    if (activeTool === 'check' || activeTool === 'cross' || activeTool === 'dot') {
+      const w = 22 / Math.max(width, 1);
+      const h = 22 / Math.max(height, 1);
+      onAddAnnotation({
+        id: makeId(),
+        pageNumber,
+        tool: activeTool,
+        x: Math.max(0, Math.min(1 - w, pt.x - w / 2)),
+        y: Math.max(0, Math.min(1 - h, pt.y - h / 2)),
+        w,
+        h,
+        color: activeColor,
+        strokeWidth: 2,
+        createdAt: Date.now(),
+      });
+      return;
+    }
+
+    if (
+      (activeTool === 'image' || activeTool === 'signature') &&
+      pendingImageDataUrl
+    ) {
+      const defaultW = activeTool === 'signature' ? 0.28 : 0.34;
+      const safeAspect = Math.max(0.2, Math.min(8, pendingImageAspect || 2.5));
+      const pxW = defaultW * width;
+      const pxH = pxW / safeAspect;
+      const w = Math.min(0.7, pxW / Math.max(width, 1));
+      const h = Math.min(0.5, pxH / Math.max(height, 1));
+      onAddAnnotation({
+        id: makeId(),
+        pageNumber,
+        tool: activeTool,
+        x: Math.max(0, Math.min(1 - w, pt.x - w / 2)),
+        y: Math.max(0, Math.min(1 - h, pt.y - h / 2)),
+        w,
+        h,
+        color: activeColor,
+        strokeWidth: 1,
+        imageDataUrl: pendingImageDataUrl,
+        createdAt: Date.now(),
+      });
+      onConsumePendingPlacement?.();
+      return;
+    }
+
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDraft({
+      startX: pt.x,
+      startY: pt.y,
+      curX: pt.x,
+      curY: pt.y,
+      points: [pt],
+    });
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (rotating) {
+      const deg = Math.round(
+        (Math.atan2(e.clientY - rotating.centerY, e.clientX - rotating.centerX) *
+          180) /
+          Math.PI +
+          90
+      );
+      const snapped =
+        Math.abs(deg % 15) <= 2 ? Math.round(deg / 15) * 15 : deg;
+      onUpdateAnnotation(rotating.id, {rotation: snapped});
+      return;
+    }
+    if (resizing) {
+      const dw = (e.clientX - resizing.startClientX) / Math.max(width, 1);
+      const dh = (e.clientY - resizing.startClientY) / Math.max(height, 1);
+      onUpdateAnnotation(resizing.id, {
+        w: Math.max(0.06, Math.min(0.96, resizing.origW + dw)),
+        h: Math.max(0.025, Math.min(0.85, resizing.origH + dh)),
+      });
+      return;
+    }
+    if (moving) {
+      const dx = (e.clientX - moving.startClientX) / Math.max(width, 1);
+      const dy = (e.clientY - moving.startClientY) / Math.max(height, 1);
+      const patch: Partial<PdfAnnotation> = {
+        x: Math.max(0, Math.min(0.96, moving.origX + dx)),
+        y: Math.max(0, Math.min(0.96, moving.origY + dy)),
+      };
+      if (moving.origX2 !== undefined && moving.origY2 !== undefined) {
+        patch.x2 = Math.max(0, Math.min(1, moving.origX2 + dx));
+        patch.y2 = Math.max(0, Math.min(1, moving.origY2 + dy));
+      }
+      onUpdateAnnotation(moving.id, patch);
+      return;
+    }
+    if (!draft) return;
+    const pt = toNormalized(e.clientX, e.clientY);
+    if (activeTool === 'ink') {
+      const last = draft.points[draft.points.length - 1];
+      const dist = Math.hypot((pt.x - last.x) * width, (pt.y - last.y) * height);
+      if (dist >= 2.5) {
+        setDraft({...draft, curX: pt.x, curY: pt.y, points: [...draft.points, pt]});
+      }
+    } else {
+      setDraft({...draft, curX: pt.x, curY: pt.y});
+    }
+  };
+
+  const handlePointerUp = () => {
+    if (rotating) {
+      setRotating(null);
+      return;
+    }
+    if (resizing) {
+      setResizing(null);
+      return;
+    }
+    if (moving) {
+      setMoving(null);
+      return;
+    }
+    if (!draft || !isDrawingMode) return;
+
+    if (activeTool === 'ink') {
+      if (draft.points.length >= 2) {
+        const xs = draft.points.map((p) => p.x);
+        const ys = draft.points.map((p) => p.y);
+        const minX = Math.min(...xs);
+        const minY = Math.min(...ys);
+        onAddAnnotation({
+          id: makeId(),
+          pageNumber,
+          tool: 'ink',
+          x: minX,
+          y: minY,
+          w: Math.max(0.01, Math.max(...xs) - minX),
+          h: Math.max(0.01, Math.max(...ys) - minY),
+          points: draft.points,
+          color: activeColor,
+          strokeWidth,
+          createdAt: Date.now(),
+        });
+      }
+      setDraft(null);
+      return;
+    }
+
+    if (activeTool === 'line') {
+      const len = Math.hypot(
+        (draft.curX - draft.startX) * width,
+        (draft.curY - draft.startY) * height
+      );
+      if (len >= 5) {
+        onAddAnnotation({
+          id: makeId(),
+          pageNumber,
+          tool: 'line',
+          x: draft.startX,
+          y: draft.startY,
+          x2: draft.curX,
+          y2: draft.curY,
+          w: Math.abs(draft.curX - draft.startX),
+          h: Math.abs(draft.curY - draft.startY),
+          color: activeColor,
+          strokeWidth,
+          createdAt: Date.now(),
+        });
+      }
+      setDraft(null);
+      return;
+    }
+
+    const x = Math.min(draft.startX, draft.curX);
+    const y = Math.min(draft.startY, draft.curY);
+    const w = Math.abs(draft.curX - draft.startX);
+    const h = Math.abs(draft.curY - draft.startY);
+    if (w * width >= 6 && h * height >= 4) {
+      onAddAnnotation({
+        id: makeId(),
+        pageNumber,
+        tool: activeTool as Exclude<AnnotationTool, 'select'>,
+        x,
+        y,
+        w,
+        h,
+        color: activeColor,
+        strokeWidth,
+        createdAt: Date.now(),
+      });
+    }
+    setDraft(null);
+  };
+
+  const commitInlineText = () => {
+    if (!editingNote) return;
+    const text = editingNote.value.trim();
+    if (text) {
+      const newId = makeId();
+      if (editingNote.tool === 'text') {
+        const lineCount = Math.max(1, text.split('\n').length);
+        onAddAnnotation({
+          id: newId,
+          pageNumber,
+          tool: 'text',
+          x: editingNote.x,
+          y: editingNote.y,
+          w: 0.36,
+          h: Math.min(0.45, Math.max(0.045, lineCount * 0.032)),
+          color: textEditFormat.color || activeColor,
+          strokeWidth: 1,
+          fontSize: textEditFormat.fontSize || fontSize,
+          fontFamily: textEditFormat.fontFamily,
+          isBold: textEditFormat.isBold,
+          isItalic: textEditFormat.isItalic,
+          isUnderline: textEditFormat.isUnderline,
+          highlightBgColor:
+            textEditFormat.highlightBgColor === 'transparent'
+              ? undefined
+              : textEditFormat.highlightBgColor,
+          textAlign: textEditFormat.textAlign,
+          lineHeight: textEditFormat.lineHeight,
+          letterSpacing: textEditFormat.letterSpacing,
+          rotation: 0,
+          text,
+          createdAt: Date.now(),
+        });
+        selectBox(newId, true);
+        onRecordTextEditHistory?.({
+          action: 'add',
+          pageNumber,
+          annotationId: newId,
+          afterText: text,
+        });
+      } else {
+        onAddAnnotation({
+          id: newId,
+          pageNumber,
+          tool: 'note',
+          x: editingNote.x,
+          y: editingNote.y,
+          w: 0.05,
+          h: 0.05,
+          color: activeColor,
+          strokeWidth: 1,
+          fontSize,
+          text,
+          createdAt: Date.now(),
+        });
+      }
+    }
+    setEditingNote(null);
+  };
+
+  const handleClickGroupedLine = (
+    e: React.MouseEvent,
+    line: GroupedPdfTextLine
+  ) => {
+    e.stopPropagation();
+    const cssBox = {
+      x: line.normBox.x * width,
+      y: line.normBox.y * height,
+      w: line.normBox.w * width,
+      h: line.normBox.h * height,
+    };
+    const sampledBg = sampleBackgroundColor
+      ? sampleBackgroundColor(cssBox)
+      : '#FFFFFF';
+    const newId = makeId();
+    onAddAnnotation({
+      id: newId,
+      pageNumber,
+      tool: 'textEdit',
+      x: line.normBox.x,
+      y: line.normBox.y,
+      w: line.normBox.w,
+      h: line.normBox.h,
+      rects: [line.normBox],
+      pdfQuads: [line.pdfQuad],
+      selectedText: line.text,
+      originalLineId: line.id,
+      originalText: line.text,
+      text: line.text,
+      fontFamily: line.fontFamily,
+      fontSize: line.fontSize,
+      isBold: line.isBold,
+      isItalic: line.isItalic,
+      color: line.color,
+      textAlign: line.textAlign,
+      lineHeight: 1.2,
+      letterSpacing: 0,
+      rotation: line.rotation,
+      coverBgColor: sampledBg,
+      strokeWidth: 1,
+      createdAt: Date.now(),
+    });
+    selectBox(newId, true);
+    setInlineEditId(newId);
+    setInlineEditDraft(line.text);
+  };
+
+  const selectedMarkupAnn = selectedMarkupId
+    ? pageAnns.find(
+        (a) =>
+          a.id === selectedMarkupId &&
+          (a.tool === 'highlight' ||
+            a.tool === 'underline' ||
+            a.tool === 'strikethrough')
+      ) ?? null
+    : null;
+
+  const selectedMarkupAnchor = (() => {
+    if (!selectedMarkupAnn) return null;
+    const quads = getProjectedQuadsForAnnotation(
+      selectedMarkupAnn,
+      viewport,
+      width,
+      height
+    );
+    if (quads.length === 0) return null;
+    const first = quads[0].box;
+    const last = quads[quads.length - 1].box;
+    return {
+      cx: first.x + first.w / 2,
+      topY: first.y,
+      bottomY: last.y + last.h,
+    };
+  })();
+
+  return (
+    <div
+      ref={layerRef}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      className={`absolute inset-0 z-10 ${
+        isDrawingMode
+          ? 'pointer-events-auto cursor-crosshair touch-none'
+          : 'pointer-events-none'
+      }`}
+    >
+      {/* Vector SVG layer for underlines, strikethroughs, area boxes, shapes, ink, check/cross/dot */}
+      {/* Note: 'highlight' fills are rendered in the dedicated multiply-blend layer right above <canvas> */}
+      {!hideAnnotations && (
+        <svg
+          width={width}
+          height={height}
+          viewBox={`0 0 ${width} ${height}`}
+          className="absolute inset-0 overflow-visible pointer-events-none"
+        >
+          {pageAnns.map((ann) => {
+            const x = ann.x * width;
+            const y = ann.y * height;
+            const w = ann.w * width;
+            const h = ann.h * height;
+            const isSel = selectedId === ann.id;
+            const isMarkupSel = selectedMarkupId === ann.id;
+            const interactiveProps =
+              activeTool === 'select'
+                ? {
+                    className: 'pointer-events-auto cursor-move',
+                    onPointerDown: (e: React.PointerEvent<SVGElement>) => {
+                      e.stopPropagation();
+                      onSelectMarkup(null);
+                      setSelectedId(ann.id);
+                      if (ann.tool !== 'ink') {
+                        setMoving({
+                          id: ann.id,
+                          startClientX: e.clientX,
+                          startClientY: e.clientY,
+                          origX: ann.x,
+                          origY: ann.y,
+                          origX2: ann.x2,
+                          origY2: ann.y2,
+                        });
+                      }
+                    },
+                  }
+                : {};
+
+            switch (ann.tool) {
+              case 'highlight': {
+                // Only render subtle selection outline + comment badge here (multiply fill is below text layer)
+                const quads = getProjectedQuadsForAnnotation(
+                  ann,
+                  viewport,
+                  width,
+                  height
+                );
+                if (!isMarkupSel && !ann.comment) return null;
+                const lastQuad = quads[quads.length - 1];
+                return (
+                  <g key={ann.id} className="pointer-events-none">
+                    {isMarkupSel &&
+                      quads.map((q, idx) => (
+                        <polygon
+                          key={idx}
+                          points={q.points.map((p) => `${p[0]},${p[1]}`).join(' ')}
+                          fill="none"
+                          stroke="#D93025"
+                          strokeWidth={1.25}
+                          strokeDasharray="3 2"
+                        />
+                      ))}
+                    {ann.comment && lastQuad && (
+                      <circle
+                        cx={Math.min(width - 5, lastQuad.box.x + lastQuad.box.w + 3)}
+                        cy={Math.max(5, lastQuad.box.y + 3)}
+                        r={4}
+                        fill="#D93025"
+                        stroke="#FFFFFF"
+                        strokeWidth={1.2}
+                      />
+                    )}
+                  </g>
+                );
+              }
+
+              case 'underline': {
+                const quads = getProjectedQuadsForAnnotation(
+                  ann,
+                  viewport,
+                  width,
+                  height
+                );
+                return (
+                  <g key={ann.id} className="pointer-events-none">
+                    {quads.map((q, idx) => {
+                      // Draw crisp line along bottom edge (reading order BL -> BR)
+                      const sx = q.bl[0] + (q.tl[0] - q.bl[0]) * 0.08;
+                      const sy = q.bl[1] + (q.tl[1] - q.bl[1]) * 0.08;
+                      const ex = q.br[0] + (q.tr[0] - q.br[0]) * 0.08;
+                      const ey = q.br[1] + (q.tr[1] - q.br[1]) * 0.08;
+                      return (
+                        <g key={idx}>
+                          <line
+                            x1={sx}
+                            y1={sy}
+                            x2={ex}
+                            y2={ey}
+                            stroke={ann.color}
+                            strokeWidth={Math.max(1.8, ann.strokeWidth)}
+                            strokeLinecap="round"
+                          />
+                          {isMarkupSel && (
+                            <polygon
+                              points={q.points
+                                .map((p) => `${p[0]},${p[1]}`)
+                                .join(' ')}
+                              fill="none"
+                              stroke="#D93025"
+                              strokeWidth={1}
+                              strokeDasharray="3 2"
+                            />
+                          )}
+                        </g>
+                      );
+                    })}
+                  </g>
+                );
+              }
+
+              case 'strikethrough': {
+                const quads = getProjectedQuadsForAnnotation(
+                  ann,
+                  viewport,
+                  width,
+                  height
+                );
+                return (
+                  <g key={ann.id} className="pointer-events-none">
+                    {quads.map((q, idx) => {
+                      const sx = (q.tl[0] + q.bl[0]) / 2;
+                      const sy = (q.tl[1] + q.bl[1]) / 2;
+                      const ex = (q.tr[0] + q.br[0]) / 2;
+                      const ey = (q.tr[1] + q.br[1]) / 2;
+                      return (
+                        <g key={idx}>
+                          <line
+                            x1={sx}
+                            y1={sy}
+                            x2={ex}
+                            y2={ey}
+                            stroke={ann.color}
+                            strokeWidth={Math.max(1.8, ann.strokeWidth)}
+                            strokeLinecap="round"
+                          />
+                          {isMarkupSel && (
+                            <polygon
+                              points={q.points
+                                .map((p) => `${p[0]},${p[1]}`)
+                                .join(' ')}
+                              fill="none"
+                              stroke="#D93025"
+                              strokeWidth={1}
+                              strokeDasharray="3 2"
+                            />
+                          )}
+                        </g>
+                      );
+                    })}
+                  </g>
+                );
+              }
+
+              case 'area':
+                return (
+                  <rect
+                    key={ann.id}
+                    x={x}
+                    y={y}
+                    width={w}
+                    height={h}
+                    fill={ann.color}
+                    fillOpacity={0.22}
+                    stroke={isSel ? '#D93025' : ann.color}
+                    strokeWidth={isSel ? 1.5 : 1}
+                    strokeDasharray={isSel ? '4 2' : undefined}
+                    {...interactiveProps}
+                  />
+                );
+
+              case 'line':
+                return (
+                  <line
+                    key={ann.id}
+                    x1={x}
+                    y1={y}
+                    x2={(ann.x2 ?? ann.x + ann.w) * width}
+                    y2={(ann.y2 ?? ann.y + ann.h) * height}
+                    stroke={ann.color}
+                    strokeWidth={Math.max(2, ann.strokeWidth)}
+                    strokeLinecap="round"
+                    {...interactiveProps}
+                  />
+                );
+              case 'rect':
+                return (
+                  <rect
+                    key={ann.id}
+                    x={x}
+                    y={y}
+                    width={w}
+                    height={h}
+                    fill="transparent"
+                    stroke={ann.color}
+                    strokeWidth={Math.max(1.5, ann.strokeWidth)}
+                    {...interactiveProps}
+                  />
+                );
+              case 'oval':
+                return (
+                  <ellipse
+                    key={ann.id}
+                    cx={x + w / 2}
+                    cy={y + h / 2}
+                    rx={w / 2}
+                    ry={h / 2}
+                    fill="transparent"
+                    stroke={ann.color}
+                    strokeWidth={Math.max(1.5, ann.strokeWidth)}
+                    {...interactiveProps}
+                  />
+                );
+              case 'ink':
+                return (
+                  <polyline
+                    key={ann.id}
+                    fill="none"
+                    stroke={ann.color}
+                    strokeWidth={Math.max(1.5, ann.strokeWidth)}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    points={(ann.points ?? [])
+                      .map((p) => `${p.x * width},${p.y * height}`)
+                      .join(' ')}
+                    {...interactiveProps}
+                  />
+                );
+              case 'check':
+                return (
+                  <g key={ann.id} {...interactiveProps}>
+                    <rect x={x} y={y} width={w} height={h} fill="transparent" />
+                    <polyline
+                      fill="none"
+                      stroke={ann.color}
+                      strokeWidth={2.5}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      points={`${x + w * 0.15},${y + h * 0.55} ${x + w * 0.42},${y + h * 0.82} ${x + w * 0.88},${y + h * 0.18}`}
+                    />
+                  </g>
+                );
+              case 'cross':
+                return (
+                  <g key={ann.id} {...interactiveProps}>
+                    <rect x={x} y={y} width={w} height={h} fill="transparent" />
+                    <line
+                      x1={x + w * 0.2}
+                      y1={y + h * 0.2}
+                      x2={x + w * 0.8}
+                      y2={y + h * 0.8}
+                      stroke={ann.color}
+                      strokeWidth={2.5}
+                      strokeLinecap="round"
+                    />
+                    <line
+                      x1={x + w * 0.8}
+                      y1={y + h * 0.2}
+                      x2={x + w * 0.2}
+                      y2={y + h * 0.8}
+                      stroke={ann.color}
+                      strokeWidth={2.5}
+                      strokeLinecap="round"
+                    />
+                  </g>
+                );
+              case 'dot':
+                return (
+                  <circle
+                    key={ann.id}
+                    cx={x + w / 2}
+                    cy={y + h / 2}
+                    r={Math.max(4, Math.min(w, h) / 2.2)}
+                    fill={ann.color}
+                    {...interactiveProps}
+                  />
+                );
+              default:
+                return null;
+            }
+          })}
+
+          {/* Live Draft Preview While Dragging Shapes/Area/Ink */}
+          {draft && activeTool === 'ink' && (
+            <polyline
+              fill="none"
+              stroke={activeColor}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              points={draft.points
+                .map((p) => `${p.x * width},${p.y * height}`)
+                .join(' ')}
+            />
+          )}
+          {draft && activeTool === 'line' && (
+            <line
+              x1={draft.startX * width}
+              y1={draft.startY * height}
+              x2={draft.curX * width}
+              y2={draft.curY * height}
+              stroke={activeColor}
+              strokeWidth={strokeWidth}
+              strokeDasharray="4 2"
+            />
+          )}
+          {draft && ['area', 'rect', 'oval'].includes(activeTool) && (
+            <rect
+              x={Math.min(draft.startX, draft.curX) * width}
+              y={Math.min(draft.startY, draft.curY) * height}
+              width={Math.abs(draft.curX - draft.startX) * width}
+              height={Math.abs(draft.curY - draft.startY) * height}
+              fill={activeTool === 'area' ? activeColor : 'transparent'}
+              fillOpacity={0.24}
+              stroke={activeColor}
+              strokeWidth={1.5}
+              strokeDasharray="4 2"
+            />
+          )}
+        </svg>
+      )}
+
+      {/* Clickable Baseline-Grouped PDF Lines when Text Edit tool is active */}
+      {!hideAnnotations &&
+        activeTool === 'text' &&
+        groupedLines.length > 0 &&
+        (() => {
+          const coveredIds = new Set(
+            pageAnns
+              .map((a) => a.originalLineId)
+              .filter((id): id is string => Boolean(id))
+          );
+          return groupedLines.map((line) => {
+            if (coveredIds.has(line.id)) return null;
+            return (
+              <button
+                key={line.id}
+                type="button"
+                data-grouped-line-id={line.id}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => handleClickGroupedLine(e, line)}
+                style={{
+                  left: line.normBox.x * width,
+                  top: line.normBox.y * height,
+                  width: Math.max(12, line.normBox.w * width),
+                  height: Math.max(10, line.normBox.h * height),
+                  transform:
+                    line.rotation && Math.abs(line.rotation) > 0.5
+                      ? `rotate(${line.rotation}deg)`
+                      : undefined,
+                }}
+                title="Click to edit this line in place"
+                className="absolute pointer-events-auto rounded-[2px] border border-transparent hover:border-[#D93025]/70 hover:bg-[#D93025]/[0.06] transition-colors cursor-text"
+              />
+            );
+          });
+        })()}
+
+      {/* HTML overlay elements for Cover & Retype (textEdit), Text Boxes, Notes, Stamps, Images & Signatures */}
+      {!hideAnnotations &&
+        pageAnns.map((ann) => {
+          const left = ann.x * width;
+          const top = ann.y * height;
+          const w = ann.w * width;
+          const h = ann.h * height;
+          const isSel = effectiveSelectedId === ann.id;
+          const canInteractText =
+            activeTool === 'select' || activeTool === 'text';
+
+          const startDrag = (e: React.PointerEvent) => {
+            const isTextItem = ann.tool === 'text' || ann.tool === 'textEdit';
+            if (isTextItem ? !canInteractText : activeTool !== 'select') return;
+            e.stopPropagation();
+            onSelectMarkup(null);
+            if (isTextItem && formatPainterStyle && onApplyFormatPainter) {
+              onApplyFormatPainter(ann.id);
+              selectBox(ann.id, true);
+              return;
+            }
+            selectBox(ann.id, isTextItem);
+            if (inlineEditId === ann.id) return;
+            setMoving({
+              id: ann.id,
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              origX: ann.x,
+              origY: ann.y,
+            });
+          };
+
+          if (ann.tool === 'textEdit') {
+            const quads = getProjectedQuadsForAnnotation(
+              ann,
+              viewport,
+              width,
+              height
+            );
+            const first = quads[0];
+            if (!first) return null;
+            const computedPxSize = Math.max(
+              8,
+              (ann.fontSize ?? 12) * Math.max(0.4, scale)
+            );
+            const coverBg = ann.coverBgColor ?? '#FFFFFF';
+            const isInline = inlineEditId === ann.id;
+            const boxW = Math.max(first.box.w, w, 40);
+            const boxH = Math.max(first.box.h, h, computedPxSize * 1.25);
+            const textStyle: React.CSSProperties = {
+              fontFamily: getCssFontFamily(ann.fontFamily),
+              color: ann.color,
+              fontSize: computedPxSize,
+              fontWeight: ann.isBold ? 700 : 400,
+              fontStyle: ann.isItalic ? 'italic' : 'normal',
+              textDecorationLine: ann.isUnderline ? 'underline' : 'none',
+              backgroundColor:
+                ann.highlightBgColor && ann.highlightBgColor !== 'transparent'
+                  ? ann.highlightBgColor
+                  : 'transparent',
+              textAlign: ann.textAlign ?? 'left',
+              lineHeight: ann.lineHeight ?? 1.2,
+              letterSpacing:
+                ann.letterSpacing ? `${ann.letterSpacing}px` : undefined,
+            };
+
+            return (
+              <React.Fragment key={ann.id}>
+                {/* Tight background-matched cover patches (never overlap adjacent images) */}
+                {quads.map((q, idx) => (
+                  <div
+                    key={`${ann.id}-cover-${idx}`}
+                    onPointerDown={(e) => {
+                      if (!canInteractText) return;
+                      e.stopPropagation();
+                      onSelectMarkup(null);
+                      if (formatPainterStyle && onApplyFormatPainter) {
+                        onApplyFormatPainter(ann.id);
+                      }
+                      selectBox(ann.id, true);
+                    }}
+                    style={{
+                      left: q.box.x - 0.5,
+                      top: q.box.y - 0.5,
+                      width: q.box.w + 1,
+                      height: q.box.h + 1,
+                      backgroundColor: coverBg,
+                    }}
+                    className={`absolute rounded-[1px] ${
+                      canInteractText
+                        ? 'pointer-events-auto cursor-pointer'
+                        : 'pointer-events-none'
+                    }`}
+                  />
+                ))}
+
+                {/* Editable & Movable/Resizable/Rotatable Replacement Text */}
+                <div
+                  data-text-annotation-id={ann.id}
+                  onPointerDown={startDrag}
+                  onDoubleClick={(e) => {
+                    if (!canInteractText) return;
+                    e.stopPropagation();
+                    selectBox(ann.id, true);
+                    setInlineEditId(ann.id);
+                    setInlineEditDraft(ann.text ?? '');
+                  }}
+                  style={{
+                    left: ann.x !== undefined ? left : first.box.x,
+                    top: ann.y !== undefined ? top : first.box.y,
+                    width: isSel || isInline ? Math.max(80, boxW) : undefined,
+                    minWidth: Math.max(40, boxW),
+                    maxWidth: Math.max(80, width - left - 6),
+                    minHeight: boxH,
+                    transform:
+                      ann.rotation && Math.abs(ann.rotation) > 0.2
+                        ? `rotate(${ann.rotation}deg)`
+                        : undefined,
+                    transformOrigin: 'center center',
+                    ...textStyle,
+                  }}
+                  className={`absolute whitespace-pre-wrap rounded-[2px] ${
+                    canInteractText
+                      ? formatPainterStyle
+                        ? 'pointer-events-auto cursor-crosshair'
+                        : 'pointer-events-auto cursor-move'
+                      : 'pointer-events-none'
+                  } ${isSel ? 'outline outline-1 outline-[#D93025]' : ''}`}
+                >
+                  {isInline ? (
+                    <textarea
+                      autoFocus
+                      rows={Math.max(1, (inlineEditDraft || '').split('\n').length)}
+                      value={inlineEditDraft}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onChange={(e) => setInlineEditDraft(e.target.value)}
+                      onBlur={() => commitInlineTextBoxEdit(ann)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.stopPropagation();
+                          setInlineEditId(null);
+                        } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                          e.preventDefault();
+                          commitInlineTextBoxEdit(ann);
+                        }
+                      }}
+                      style={{
+                        ...textStyle,
+                        width: '100%',
+                        minHeight: boxH,
+                      }}
+                      className="block w-full bg-white/95 dark:bg-[#141B29]/95 focus:outline-none resize-both px-0.5"
+                    />
+                  ) : (
+                    <span>{ann.text}</span>
+                  )}
+
+                  {isSel && !isInline && (
+                    <>
+                      {/* Floating mini action bar (Edit, Reset Line, Delete) */}
+                      <div
+                        onPointerDown={(e) => e.stopPropagation()}
+                        className="absolute -top-8 left-0 flex items-center gap-1 bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] rounded-md shadow px-1 py-0.5 text-[10px] font-sans font-normal not-italic no-underline text-[#141B29] dark:text-slate-100 whitespace-nowrap"
+                      >
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setInlineEditId(ann.id);
+                            setInlineEditDraft(ann.text ?? '');
+                          }}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          title="Edit text (or double-click)"
+                        >
+                          <Pencil className="w-2.5 h-2.5" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRecordTextEditHistory?.({
+                              action: 'reset-line',
+                              pageNumber,
+                              annotationId: ann.id,
+                              beforeText: ann.text,
+                              afterText: ann.originalText ?? ann.selectedText,
+                            });
+                            onDeleteAnnotation(ann.id);
+                            selectBox(null, false);
+                          }}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          title="Reset line back to original PDF text"
+                        >
+                          <RotateCcw className="w-2.5 h-2.5" />
+                          <span>Reset</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteAnnotation(ann.id);
+                            selectBox(null, false);
+                          }}
+                          className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#D93025] text-white cursor-pointer"
+                          aria-label="Delete edited text"
+                        >
+                          <Trash2 className="w-2.5 h-2.5" />
+                        </button>
+                      </div>
+
+                      {/* Rotate handle */}
+                      <button
+                        type="button"
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          const parent = e.currentTarget.parentElement;
+                          if (!parent) return;
+                          const r = parent.getBoundingClientRect();
+                          setRotating({
+                            id: ann.id,
+                            centerX: r.left + r.width / 2,
+                            centerY: r.top + r.height / 2,
+                          });
+                        }}
+                        title="Drag to rotate"
+                        aria-label="Rotate text"
+                        className="absolute -top-3.5 right-0 w-4 h-4 rounded-full bg-white dark:bg-[#18202F] border border-[#D93025] text-[#D93025] flex items-center justify-center shadow-xs cursor-grab"
+                      >
+                        <RotateCw className="w-2.5 h-2.5" />
+                      </button>
+
+                      {/* Bottom-right resize handle */}
+                      <div
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          setResizing({
+                            id: ann.id,
+                            startClientX: e.clientX,
+                            startClientY: e.clientY,
+                            origW: Math.max(0.08, ann.w),
+                            origH: Math.max(0.03, ann.h),
+                          });
+                        }}
+                        title="Drag to resize box"
+                        className="absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-xs bg-[#D93025] border border-white cursor-nwse-resize"
+                      />
+                    </>
+                  )}
+                </div>
+              </React.Fragment>
+            );
+          }
+
+          if (ann.tool === 'text') {
+            const isInline = inlineEditId === ann.id;
+            const computedPxSize = Math.max(
+              9,
+              (ann.fontSize ?? 13) * Math.max(0.45, scale)
+            );
+            const textStyle: React.CSSProperties = {
+              fontFamily: getCssFontFamily(ann.fontFamily),
+              color: ann.color,
+              fontSize: computedPxSize,
+              fontWeight: ann.isBold ? 700 : 400,
+              fontStyle: ann.isItalic ? 'italic' : 'normal',
+              textDecorationLine: ann.isUnderline ? 'underline' : 'none',
+              backgroundColor:
+                ann.highlightBgColor && ann.highlightBgColor !== 'transparent'
+                  ? ann.highlightBgColor
+                  : isSel
+                    ? 'rgba(255,255,255,0.78)'
+                    : 'transparent',
+              textAlign: ann.textAlign ?? 'left',
+              lineHeight: ann.lineHeight ?? 1.28,
+              letterSpacing:
+                ann.letterSpacing ? `${ann.letterSpacing}px` : undefined,
+            };
+
+            return (
+              <div
+                key={ann.id}
+                data-text-annotation-id={ann.id}
+                onPointerDown={startDrag}
+                onDoubleClick={(e) => {
+                  if (!canInteractText) return;
+                  e.stopPropagation();
+                  selectBox(ann.id, true);
+                  setInlineEditId(ann.id);
+                  setInlineEditDraft(ann.text ?? '');
+                }}
+                style={{
+                  left,
+                  top,
+                  width: Math.max(96, w),
+                  minHeight: Math.max(24, h),
+                  transform:
+                    ann.rotation && Math.abs(ann.rotation) > 0.2
+                      ? `rotate(${ann.rotation}deg)`
+                      : undefined,
+                  transformOrigin: 'center center',
+                  ...textStyle,
+                }}
+                className={`absolute whitespace-pre-wrap px-1.5 py-0.5 rounded-xs ${
+                  canInteractText
+                    ? formatPainterStyle
+                      ? 'pointer-events-auto cursor-crosshair'
+                      : 'pointer-events-auto cursor-move'
+                    : 'pointer-events-none'
+                } ${isSel ? 'outline outline-1 outline-[#D93025]' : ''}`}
+              >
+                {isInline ? (
+                  <textarea
+                    autoFocus
+                    rows={Math.max(2, (inlineEditDraft || '').split('\n').length)}
+                    value={inlineEditDraft}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onChange={(e) => setInlineEditDraft(e.target.value)}
+                    onBlur={() => commitInlineTextBoxEdit(ann)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.stopPropagation();
+                        setInlineEditId(null);
+                      } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                        e.preventDefault();
+                        commitInlineTextBoxEdit(ann);
+                      }
+                    }}
+                    style={{...textStyle, width: '100%'}}
+                    className="block w-full bg-white/95 dark:bg-[#141B29]/95 focus:outline-none resize-none"
+                  />
+                ) : (
+                  <span>{ann.text}</span>
+                )}
+
+                {isSel && !isInline && (
+                  <>
+                    <div
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="absolute -top-7 left-0 flex items-center gap-1 bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] rounded-md shadow px-1 py-0.5 text-[10px] font-sans font-normal not-italic no-underline text-[#141B29] dark:text-slate-100 whitespace-nowrap"
+                    >
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setInlineEditId(ann.id);
+                          setInlineEditDraft(ann.text ?? '');
+                        }}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Pencil className="w-2.5 h-2.5" />
+                        <span>Edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteAnnotation(ann.id);
+                          selectBox(null, false);
+                        }}
+                        className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#D93025] text-white cursor-pointer"
+                        aria-label="Delete text"
+                      >
+                        <Trash2 className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        const parent = e.currentTarget.parentElement;
+                        if (!parent) return;
+                        const r = parent.getBoundingClientRect();
+                        setRotating({
+                          id: ann.id,
+                          centerX: r.left + r.width / 2,
+                          centerY: r.top + r.height / 2,
+                        });
+                      }}
+                      title="Drag to rotate"
+                      aria-label="Rotate text box"
+                      className="absolute -top-3.5 right-0 w-4 h-4 rounded-full bg-white dark:bg-[#18202F] border border-[#D93025] text-[#D93025] flex items-center justify-center shadow-xs cursor-grab"
+                    >
+                      <RotateCw className="w-2.5 h-2.5" />
+                    </button>
+                    <div
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setResizing({
+                          id: ann.id,
+                          startClientX: e.clientX,
+                          startClientY: e.clientY,
+                          origW: Math.max(0.1, ann.w),
+                          origH: Math.max(0.035, ann.h),
+                        });
+                      }}
+                      title="Drag to resize text box"
+                      className="absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-xs bg-[#D93025] border border-white cursor-nwse-resize"
+                    />
+                  </>
+                )}
+              </div>
+            );
+          }
+
+          if (ann.tool === 'note') {
+            return (
+              <div
+                key={ann.id}
+                onPointerDown={startDrag}
+                style={{left, top}}
+                className={`absolute group ${
+                  activeTool === 'select'
+                    ? 'pointer-events-auto cursor-move'
+                    : 'pointer-events-none'
+                }`}
+              >
+                <div className="w-6 h-6 rounded bg-amber-300 border border-amber-600 text-amber-950 flex items-center justify-center shadow-xs">
+                  <MessageSquare className="w-3.5 h-3.5" />
+                </div>
+                <div className="mt-1 min-w-[140px] max-w-[210px] rounded border border-amber-500 bg-amber-50 px-2 py-1.5 text-[11px] text-slate-800 shadow-sm">
+                  <div className="flex items-center justify-between gap-2 mb-0.5">
+                    <span className="font-semibold text-[10px] text-amber-800">
+                      Note
+                    </span>
+                    {activeTool === 'select' && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteAnnotation(ann.id);
+                        }}
+                        className="text-amber-800 hover:text-[#DC2626] cursor-pointer"
+                        aria-label="Delete note"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="whitespace-pre-wrap">{ann.text}</div>
+                </div>
+              </div>
+            );
+          }
+
+          if (ann.tool === 'stamp') {
+            return (
+              <div
+                key={ann.id}
+                onPointerDown={startDrag}
+                style={{
+                  left,
+                  top,
+                  width: Math.max(96, w),
+                  height: Math.max(28, h),
+                  borderColor: ann.color,
+                  color: ann.color,
+                }}
+                className={`absolute border-2 rounded-xs flex items-center justify-center font-bold tracking-wider text-xs bg-white/40 ${
+                  activeTool === 'select'
+                    ? 'pointer-events-auto cursor-move'
+                    : 'pointer-events-none'
+                } ${isSel ? 'ring-2 ring-[#D93025]/50' : ''}`}
+              >
+                {ann.stampKind ?? 'APPROVED'}
+                {isSel && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteAnnotation(ann.id);
+                      setSelectedId(null);
+                    }}
+                    className="absolute -top-5 -right-1 bg-[#D93025] text-white rounded p-0.5 cursor-pointer"
+                    aria-label="Delete stamp"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            );
+          }
+
+          if ((ann.tool === 'image' || ann.tool === 'signature') && ann.imageDataUrl) {
+            return (
+              <div
+                key={ann.id}
+                onPointerDown={startDrag}
+                style={{left, top, width: w, height: h}}
+                className={`absolute ${
+                  activeTool === 'select'
+                    ? 'pointer-events-auto cursor-move'
+                    : 'pointer-events-none'
+                } ${isSel ? 'outline outline-1 outline-[#D93025]' : ''}`}
+              >
+                <img
+                  src={ann.imageDataUrl}
+                  alt={ann.tool}
+                  className="w-full h-full object-contain pointer-events-none select-none"
+                />
+                {isSel && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteAnnotation(ann.id);
+                      setSelectedId(null);
+                    }}
+                    className="absolute -top-5 -right-1 bg-[#D93025] text-white rounded p-0.5 cursor-pointer"
+                    aria-label={`Delete ${ann.tool}`}
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            );
+          }
+
+          // Delete button floating over selected SVG shapes
+          if (isSel) {
+            return (
+              <button
+                key={`del-${ann.id}`}
+                type="button"
+                style={{left: Math.max(0, left), top: Math.max(0, top - 22)}}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDeleteAnnotation(ann.id);
+                  setSelectedId(null);
+                }}
+                className="absolute pointer-events-auto bg-[#D93025] text-white rounded px-1.5 py-0.5 text-[10px] flex items-center gap-1 shadow cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Delete</span>
+              </button>
+            );
+          }
+
+          return null;
+        })}
+
+      {/* Floating Recolor / Comment / Remove Popover for Clicked Highlight, Underline, or Strikethrough */}
+      {!hideAnnotations &&
+        selectedMarkupAnn &&
+        selectedMarkupAnchor &&
+        (() => {
+          const isEditingComment = editingCommentId === selectedMarkupAnn.id;
+          const popW = isEditingComment ? 256 : 196;
+          const popH = isEditingComment ? 140 : 38;
+          const pos = computeSelectionPopupPosition({
+            anchorCenterX: selectedMarkupAnchor.cx,
+            selectionTopY: selectedMarkupAnchor.topY,
+            selectionBottomY: selectedMarkupAnchor.bottomY,
+            popupWidth: popW,
+            popupHeight: popH,
+            pageWidth: width,
+            pageHeight: height,
+            gap: 10,
+            margin: 8,
+          });
+          const darkGlass = readingFilter === 'dark';
+          return (
+            <div
+              ref={markupPopoverRef}
+              style={{left: pos.left, top: pos.top}}
+              onPointerDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+              onMouseUp={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              className={`absolute z-30 pointer-events-auto rounded-xl border backdrop-blur-md transition-colors duration-150 select-none ff-popup-enter ${
+                darkGlass
+                  ? 'bg-[#161E2E]/[0.85] hover:bg-[#161E2E] text-slate-100 border-slate-600/80 shadow-[0_8px_24px_rgba(0,0,0,0.42)]'
+                  : 'bg-white/[0.84] hover:bg-white dark:bg-[#161E2E]/[0.85] dark:hover:bg-[#161E2E] text-[#141B29] dark:text-slate-100 border-slate-300/80 dark:border-slate-600/80 shadow-[0_8px_24px_rgba(15,23,42,0.14)]'
+              }`}
+            >
+              <div className="h-11 sm:h-9 px-1.5 flex items-center gap-1">
+                {/* Recolor swatches (Yellow, Green, Pink, Blue) */}
+                <div className="flex items-center gap-1 pr-1.5 border-r border-slate-300/70 dark:border-slate-600/70">
+                  {MARKER_PRESETS.map((preset) => {
+                    const active =
+                      selectedMarkupAnn.color.toLowerCase() ===
+                      preset.hex.toLowerCase();
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          onUpdateAnnotation(selectedMarkupAnn.id, {
+                            color: preset.hex,
+                          })
+                        }
+                        className="w-7 h-7 sm:w-5 sm:h-5 rounded-full inline-flex items-center justify-center hover:scale-110 transition-transform cursor-pointer"
+                        title={`Recolor ${preset.label}`}
+                        aria-label={`Recolor ${preset.label}`}
+                      >
+                        <span
+                          style={{backgroundColor: preset.hex}}
+                          className={`w-4 h-4 rounded-full border border-black/20 flex items-center justify-center ${
+                            active ? 'ring-2 ring-offset-1 ring-[#D93025]' : ''
+                          }`}
+                        >
+                          {active && (
+                            <Check className="w-2.5 h-2.5 text-slate-900" />
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isEditingComment) {
+                      setEditingCommentId(null);
+                    } else {
+                      setEditingCommentId(selectedMarkupAnn.id);
+                      setCommentDraft(selectedMarkupAnn.comment ?? '');
+                    }
+                  }}
+                  className={`w-9 h-9 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center cursor-pointer transition-colors ${
+                    selectedMarkupAnn.comment
+                      ? 'bg-[#D93025]/12 text-[#D93025]'
+                      : 'hover:bg-slate-900/[0.07] dark:hover:bg-white/12'
+                  }`}
+                  title={selectedMarkupAnn.comment ? 'Edit comment' : 'Add comment'}
+                  aria-label={selectedMarkupAnn.comment ? 'Edit comment' : 'Add comment'}
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteAnnotation(selectedMarkupAnn.id);
+                    setEditingCommentId(null);
+                    onSelectMarkup(null);
+                  }}
+                  className="w-9 h-9 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center text-slate-500 hover:text-[#DC2626] hover:bg-red-500/10 cursor-pointer transition-colors"
+                  title="Remove markup"
+                  aria-label="Remove markup"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {selectedMarkupAnn.comment && !isEditingComment && (
+                <div className="px-2.5 pb-2 pt-1 border-t border-slate-200/80 dark:border-slate-700/70 max-w-[230px]">
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 whitespace-pre-wrap">
+                    {selectedMarkupAnn.comment}
+                  </p>
+                </div>
+              )}
+
+              {isEditingComment && (
+                <div className="p-2 border-t border-slate-200/80 dark:border-slate-700/70 w-[256px] space-y-1.5">
+                  <textarea
+                    autoFocus
+                    rows={2}
+                    value={commentDraft}
+                    onChange={(e) => setCommentDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        onUpdateAnnotation(selectedMarkupAnn.id, {
+                          comment: commentDraft.trim() || undefined,
+                        });
+                        setEditingCommentId(null);
+                      }
+                    }}
+                    placeholder="Write a comment..."
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F141E] p-1.5 text-xs text-[#141B29] dark:text-slate-100 focus:outline-none focus:border-[#D93025]"
+                  />
+                  <div className="flex justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setEditingCommentId(null)}
+                      className="px-2 py-1 text-[11px] text-slate-500 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateAnnotation(selectedMarkupAnn.id, {
+                          comment: commentDraft.trim() || undefined,
+                        });
+                        setEditingCommentId(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[#D93025] text-white text-[11px] font-medium cursor-pointer"
+                    >
+                      Save
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+      {/* Re-edit Modal for Existing Cover & Retype (textEdit) */}
+      {editingTextEditId && textEditDraft && (
+        <div
+          style={{
+            left: Math.max(8, Math.min(width - 310, width * 0.15)),
+            top: Math.max(8, Math.min(height - 210, height * 0.2)),
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="absolute z-40 pointer-events-auto w-[304px] rounded-lg bg-white dark:bg-[#18202F] border border-[#D93025] shadow-xl p-2.5 space-y-2 text-[#141B29] dark:text-slate-100"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold">Edit Replacement Text</span>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingTextEditId(null);
+                setTextEditDraft(null);
+              }}
+              className="p-0.5 text-[#5A6578] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="rounded border border-amber-400/70 bg-amber-50 dark:bg-amber-950/40 px-2 py-1 flex items-start gap-1.5 text-[10px] text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+            <span>Cover &amp; Retype is visual only — NOT redaction.</span>
+          </div>
+          <textarea
+            autoFocus
+            rows={2}
+            value={textEditDraft.text}
+            onChange={(e) =>
+              setTextEditDraft({...textEditDraft, text: e.target.value})
+            }
+            className={`w-full rounded border border-[#DDE2EA] dark:border-[#283347] bg-[#F7F8FA] dark:bg-[#0F141E] p-1.5 text-xs focus:outline-none ${
+              textEditDraft.isBold ? 'font-bold' : ''
+            }`}
+          />
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  setTextEditDraft({...textEditDraft, isBold: !textEditDraft.isBold})
+                }
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer ${
+                  textEditDraft.isBold
+                    ? 'bg-[#D93025] border-[#D93025] text-white'
+                    : 'border-[#DDE2EA] dark:border-[#283347]'
+                }`}
+              >
+                <Bold className="w-3 h-3" />
+                <span>Bold</span>
+              </button>
+              <select
+                value={textEditDraft.fontSize}
+                onChange={(e) =>
+                  setTextEditDraft({
+                    ...textEditDraft,
+                    fontSize: Number(e.target.value),
+                  })
+                }
+                className="h-6 rounded border border-[#DDE2EA] dark:border-[#283347] bg-[#F7F8FA] dark:bg-[#0F141E] px-1 text-[11px] font-mono"
+              >
+                {[8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32].map((sz) => (
+                  <option key={sz} value={sz}>
+                    {sz}pt
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onUpdateAnnotation(editingTextEditId, {
+                  text: textEditDraft.text,
+                  isBold: textEditDraft.isBold,
+                  fontSize: textEditDraft.fontSize,
+                  color: textEditDraft.color,
+                });
+                setEditingTextEditId(null);
+                setTextEditDraft(null);
+              }}
+              className="px-2.5 py-1 rounded bg-[#D93025] text-white text-[11px] font-medium cursor-pointer"
+            >
+              Update
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Text Box / Sticky Note Input Popover */}
+      {editingNote && (
+        <div
+          style={{
+            left: Math.min(width - 220, Math.max(8, editingNote.x * width)),
+            top: Math.min(height - 96, Math.max(8, editingNote.y * height)),
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute z-30 pointer-events-auto w-52 rounded-md bg-white dark:bg-[#18202F] border border-[#D93025] shadow-lg p-2 space-y-1.5"
+        >
+          <textarea
+            autoFocus
+            rows={2}
+            value={editingNote.value}
+            onChange={(e) =>
+              setEditingNote({...editingNote, value: e.target.value})
+            }
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                commitInlineText();
+              } else if (e.key === 'Escape') {
+                setEditingNote(null);
+              }
+            }}
+            placeholder={
+              editingNote.tool === 'note'
+                ? 'Type sticky note...'
+                : 'Type text overlay...'
+            }
+            className="w-full rounded border border-[#DDE2EA] dark:border-[#283347] bg-[#F7F8FA] dark:bg-[#0F141E] p-1.5 text-xs text-[#141B29] dark:text-slate-100 focus:outline-none"
+          />
+          <div className="flex justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setEditingNote(null)}
+              className="px-2 py-0.5 text-[11px] text-[#5A6578] hover:text-[#141B29] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={commitInlineText}
+              className="px-2.5 py-0.5 rounded bg-[#D93025] text-white text-[11px] font-medium cursor-pointer"
+            >
+              Place
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,516 @@
+import {
+  AlertTriangle,
+  Bold,
+  BookPlus,
+  Copy,
+  HelpCircle,
+  Highlighter,
+  MessageSquarePlus,
+  MoreHorizontal,
+  Pencil,
+  Strikethrough,
+  Underline,
+  X,
+} from 'lucide-react';
+import React, {useEffect, useRef, useState} from 'react';
+import {
+  computeSelectionPopupPosition,
+  DEFAULT_MARKER_HEX,
+  MARKER_PRESETS,
+} from '../engines/textSelectionGeometry';
+import type {ReadingFilter} from '../types/document';
+
+export interface TextSelectionPopupAnchor {
+  /** Center X of first line rect in page CSS pixels */
+  x: number;
+  /** Top Y of first line rect in page CSS pixels */
+  topY: number;
+  /** Bottom Y of last line rect in page CSS pixels */
+  bottomY: number;
+  pageWidth: number;
+  pageHeight: number;
+  /** Visible portion of this page inside the scroll viewport (page-local CSS px) */
+  visibleBounds?: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  };
+}
+
+interface TextSelectionPopupProps {
+  anchor: TextSelectionPopupAnchor;
+  readingFilter: ReadingFilter;
+  selectedText: string;
+  estimatedFontSizePt: number;
+  defaultHighlightColor: string;
+  onHighlight: (colorHex: string) => void;
+  onUnderline: () => void;
+  onStrikethrough: () => void;
+  onComment: (commentText: string, colorHex: string) => void;
+  onCopy: () => void;
+  onEditText: (opts: {
+    text: string;
+    isBold: boolean;
+    fontSize: number;
+    color: string;
+  }) => void;
+  onAddToNotes?: () => void;
+  onMakeQuestion?: () => void;
+  onClose: () => void;
+}
+
+export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
+  anchor,
+  readingFilter,
+  selectedText,
+  estimatedFontSizePt,
+  defaultHighlightColor,
+  onHighlight,
+  onUnderline,
+  onStrikethrough,
+  onComment,
+  onCopy,
+  onEditText,
+  onAddToNotes,
+  onMakeQuestion,
+  onClose,
+}) => {
+  const popupRef = useRef<HTMLDivElement | null>(null);
+  const [panel, setPanel] = useState<
+    'bar' | 'colors' | 'more' | 'comment' | 'editText'
+  >('bar');
+  const [commentValue, setCommentValue] = useState('');
+  const [commentColor, setCommentColor] = useState(
+    MARKER_PRESETS.some(
+      (p) => p.hex.toLowerCase() === defaultHighlightColor.toLowerCase()
+    )
+      ? defaultHighlightColor
+      : DEFAULT_MARKER_HEX
+  );
+  const [editTextValue, setEditTextValue] = useState(selectedText);
+  const [editBold, setEditBold] = useState(false);
+  const [editFontSize, setEditFontSize] = useState(
+    Math.max(8, Math.min(36, Math.round(estimatedFontSizePt || 12)))
+  );
+  const [editInkColor, setEditInkColor] = useState('#141B29');
+
+  // Dismiss on Escape, viewport scroll, or outside click
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    const onScroll = (e: Event) => {
+      // Allow scrolling inside the textarea of comment/editText without closing
+      if (popupRef.current && e.target instanceof Node && popupRef.current.contains(e.target)) {
+        return;
+      }
+      onClose();
+    };
+    const onPointerDownOutside = (e: PointerEvent) => {
+      if (
+        popupRef.current &&
+        e.target instanceof Node &&
+        !popupRef.current.contains(e.target)
+      ) {
+        onClose();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('scroll', onScroll, true);
+    document.addEventListener('pointerdown', onPointerDownOutside, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('scroll', onScroll, true);
+      document.removeEventListener('pointerdown', onPointerDownOutside, true);
+    };
+  }, [onClose]);
+
+  const isCompactPhone =
+    typeof window !== 'undefined' && window.innerWidth < 640;
+
+  const dims = (() => {
+    if (panel === 'bar') {
+      return isCompactPhone ? {w: 224, h: 44} : {w: 176, h: 36};
+    }
+    if (panel === 'colors') {
+      return isCompactPhone ? {w: 224, h: 44} : {w: 184, h: 36};
+    }
+    if (panel === 'more') {
+      return {w: 196, h: 198};
+    }
+    if (panel === 'comment') {
+      return {w: 268, h: 152};
+    }
+    return {w: 312, h: 248};
+  })();
+
+  const pos = computeSelectionPopupPosition({
+    anchorCenterX: anchor.x,
+    selectionTopY: anchor.topY,
+    selectionBottomY: anchor.bottomY,
+    popupWidth: dims.w,
+    popupHeight: dims.h,
+    pageWidth: anchor.pageWidth,
+    pageHeight: anchor.pageHeight,
+    visibleBounds: anchor.visibleBounds,
+    gap: 10,
+    margin: 8,
+  });
+
+  // High-contrast frosted glass surface adapted for light, sepia/notebook, and dark modes
+  const darkSurface = readingFilter === 'dark';
+  const glassSurfaceClass = darkSurface
+    ? 'bg-[#161E2E]/[0.85] hover:bg-[#161E2E] text-slate-100 border-slate-600/80 shadow-[0_8px_24px_rgba(0,0,0,0.42)]'
+    : 'bg-white/[0.84] hover:bg-white dark:bg-[#161E2E]/[0.85] dark:hover:bg-[#161E2E] text-[#141B29] dark:text-slate-100 border-slate-300/80 dark:border-slate-600/80 shadow-[0_8px_24px_rgba(15,23,42,0.14)] dark:shadow-[0_8px_24px_rgba(0,0,0,0.42)]';
+
+  const iconBtnClass = darkSurface
+    ? 'w-10 h-10 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center text-slate-100 hover:bg-white/12 active:scale-95 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93025]'
+    : 'w-10 h-10 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center text-[#141B29] dark:text-slate-100 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 active:scale-95 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93025]';
+
+  return (
+    <div
+      ref={popupRef}
+      style={{left: pos.left, top: pos.top}}
+      onPointerDown={(e) => e.stopPropagation()}
+      onMouseDown={(e) => e.stopPropagation()}
+      onMouseUp={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      className={`absolute z-40 pointer-events-auto rounded-xl border backdrop-blur-md transition-colors duration-150 select-none ff-popup-enter ${glassSurfaceClass}`}
+      role="dialog"
+      aria-label="Text selection actions"
+    >
+      {/* Compact ~36px icon-only bar */}
+      {panel === 'bar' && (
+        <div className="h-11 sm:h-9 px-1 flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => setPanel('colors')}
+            className={iconBtnClass}
+            title="Highlight"
+            aria-label="Highlight"
+          >
+            <Highlighter className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onUnderline}
+            className={iconBtnClass}
+            title="Underline"
+            aria-label="Underline"
+          >
+            <Underline className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPanel('comment')}
+            className={iconBtnClass}
+            title="Comment"
+            aria-label="Comment"
+          >
+            <MessageSquarePlus className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onCopy}
+            className={iconBtnClass}
+            title="Copy"
+            aria-label="Copy"
+          >
+            <Copy className="w-4 h-4" />
+          </button>
+
+          <div
+            className={`h-4 w-px mx-0.5 ${
+              darkSurface
+                ? 'bg-slate-600/70'
+                : 'bg-slate-300/80 dark:bg-slate-600/70'
+            }`}
+          />
+
+          <button
+            type="button"
+            onClick={() => setPanel('more')}
+            className={iconBtnClass}
+            title="More actions"
+            aria-label="More actions"
+          >
+            <MoreHorizontal className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Highlight color dots — revealed only after tapping Highlight */}
+      {panel === 'colors' && (
+        <div className="h-11 sm:h-9 px-1.5 flex items-center gap-1.5">
+          {MARKER_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => onHighlight(preset.hex)}
+              className="w-8 h-8 sm:w-6 sm:h-6 rounded-full inline-flex items-center justify-center hover:scale-110 active:scale-95 transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93025]"
+              title={`Highlight ${preset.label}`}
+              aria-label={`Highlight ${preset.label}`}
+            >
+              <span
+                className="w-5 h-5 sm:w-4 sm:h-4 rounded-full border border-black/20 shadow-xs"
+                style={{backgroundColor: preset.hex}}
+              />
+            </button>
+          ))}
+          <div
+            className={`h-4 w-px ${
+              darkSurface
+                ? 'bg-slate-600/70'
+                : 'bg-slate-300/80 dark:bg-slate-600/70'
+            }`}
+          />
+          <button
+            type="button"
+            onClick={() => setPanel('bar')}
+            className={iconBtnClass}
+            title="Back"
+            aria-label="Back to actions"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Extra actions menu under "⋯" */}
+      {panel === 'more' && (
+        <div className="w-[196px] p-1.5 space-y-0.5">
+          {onAddToNotes && (
+            <button
+              type="button"
+              onClick={onAddToNotes}
+              className="w-full h-9 sm:h-8 px-2.5 rounded-lg flex items-center gap-2 text-xs font-medium hover:bg-slate-900/[0.06] dark:hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <BookPlus className="w-3.5 h-3.5 shrink-0 text-[#D93025]" />
+              <span>Add to notes</span>
+            </button>
+          )}
+          {onMakeQuestion && (
+            <button
+              type="button"
+              onClick={onMakeQuestion}
+              className="w-full h-9 sm:h-8 px-2.5 rounded-lg flex items-center gap-2 text-xs font-medium hover:bg-slate-900/[0.06] dark:hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <HelpCircle className="w-3.5 h-3.5 shrink-0 text-[#D93025]" />
+              <span>Make question</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onStrikethrough}
+            className="w-full h-9 sm:h-8 px-2.5 rounded-lg flex items-center gap-2 text-xs font-medium hover:bg-slate-900/[0.06] dark:hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <Strikethrough className="w-3.5 h-3.5 shrink-0" />
+            <span>Strikethrough</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPanel('editText')}
+            className="w-full h-9 sm:h-8 px-2.5 rounded-lg flex items-center gap-2 text-xs font-medium text-[#D93025] hover:bg-[#D93025]/10 transition-colors cursor-pointer"
+          >
+            <Pencil className="w-3.5 h-3.5 shrink-0" />
+            <span>Edit text</span>
+          </button>
+          <div className="h-px bg-slate-200/80 dark:bg-slate-700/70 my-1" />
+          <button
+            type="button"
+            onClick={() => setPanel('bar')}
+            className="w-full h-8 sm:h-7 px-2.5 rounded-lg flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 hover:bg-slate-900/[0.05] dark:hover:bg-white/10 cursor-pointer"
+          >
+            <span>Back</span>
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+
+      {/* Comment editor */}
+      {panel === 'comment' && (
+        <div className="w-[268px] p-2.5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold">Add Comment</span>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              aria-label="Close comment editor"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <p className="text-[10.5px] text-slate-500 dark:text-slate-400 bg-slate-100/80 dark:bg-slate-800/70 rounded-md px-2 py-1 line-clamp-2 italic">
+            “{selectedText}”
+          </p>
+          <textarea
+            autoFocus
+            rows={2}
+            value={commentValue}
+            onChange={(e) => setCommentValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                if (commentValue.trim()) {
+                  onComment(commentValue.trim(), commentColor);
+                }
+              }
+            }}
+            placeholder="Write a note..."
+            className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F141E] p-1.5 text-xs text-[#141B29] dark:text-slate-100 focus:outline-none focus:border-[#D93025]"
+          />
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5">
+              {MARKER_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => setCommentColor(preset.hex)}
+                  style={{backgroundColor: preset.hex}}
+                  className={`w-4 h-4 rounded-full border border-black/20 cursor-pointer ${
+                    commentColor === preset.hex
+                      ? 'ring-2 ring-offset-1 ring-[#D93025]'
+                      : ''
+                  }`}
+                  title={preset.label}
+                  aria-label={preset.label}
+                />
+              ))}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPanel('bar')}
+                className="px-2 py-1 text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                disabled={!commentValue.trim()}
+                onClick={() => onComment(commentValue.trim(), commentColor)}
+                className="px-2.5 py-1 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white text-[11px] font-medium disabled:opacity-40 cursor-pointer"
+              >
+                Save
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit text (Cover & Retype with Bold & explicit non-redaction warning) */}
+      {panel === 'editText' && (
+        <div className="w-[312px] p-2.5 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold">
+              Edit Text (Cover &amp; Retype)
+            </span>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              aria-label="Close edit text"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="rounded-lg border border-amber-400/70 bg-amber-50 dark:bg-amber-950/50 px-2 py-1.5 flex items-start gap-1.5 text-[10.5px] leading-snug text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <span>
+              <strong>Not redaction:</strong> Visual cover &amp; retype keeps the
+              original text in the PDF. Use{' '}
+              <strong>Protect → Permanent Redact</strong> to erase sensitive data.
+            </span>
+          </div>
+
+          <textarea
+            autoFocus
+            rows={2}
+            value={editTextValue}
+            onChange={(e) => setEditTextValue(e.target.value)}
+            placeholder="Replacement text..."
+            className={`w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F141E] p-1.5 text-xs text-[#141B29] dark:text-slate-100 focus:outline-none focus:border-[#D93025] ${
+              editBold ? 'font-bold' : 'font-normal'
+            }`}
+          />
+
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setEditBold((b) => !b)}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                  editBold
+                    ? 'bg-[#D93025] border-[#D93025] text-white'
+                    : 'border-slate-200 dark:border-slate-700'
+                }`}
+                title="Toggle Bold"
+                aria-pressed={editBold}
+              >
+                <Bold className="w-3 h-3" />
+                <span>Bold</span>
+              </button>
+
+              <select
+                value={editFontSize}
+                onChange={(e) => setEditFontSize(Number(e.target.value))}
+                className="h-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F141E] text-[#141B29] dark:text-slate-100 px-1.5 text-[11px] font-mono"
+                aria-label="Replacement font size"
+              >
+                {[8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32].map((sz) => (
+                  <option key={sz} value={sz}>
+                    {sz}pt
+                  </option>
+                ))}
+              </select>
+
+              <input
+                type="color"
+                value={editInkColor}
+                onChange={(e) => setEditInkColor(e.target.value)}
+                className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer"
+                title="Text color"
+                aria-label="Replacement text color"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setPanel('more')}
+                className="px-2 py-1 text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onEditText({
+                    text: editTextValue,
+                    isBold: editBold,
+                    fontSize: editFontSize,
+                    color: editInkColor,
+                  })
+                }
+                className="px-2.5 py-1 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white text-[11px] font-medium cursor-pointer"
+              >
+                Replace
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

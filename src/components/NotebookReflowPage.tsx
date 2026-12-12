@@ -1,0 +1,2586 @@
+import {
+  AlertCircle,
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  BookOpen,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  GripHorizontal,
+  MessageSquare,
+  MessageSquarePlus,
+  Pencil,
+  RotateCcw,
+  ScanText,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {PDFDocumentProxy, PageViewport} from 'pdfjs-dist';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {
+  computeNotebookPageMetrics,
+  computeNotebookTypography,
+  computeScaledFigureBox,
+  extractPdfPageReflow,
+  mapSelectionTextToPdfQuads,
+  resolveHeadingDisplayColor,
+  segmentTextWithAnnotations,
+  type ReflowBlock,
+  type ReflowInlineRun,
+  type ReflowPageData,
+} from '../engines/pdfReflowEngine';
+import {
+  DEFAULT_MARKER_HEX,
+  MARKER_PRESETS,
+} from '../engines/textSelectionGeometry';
+import type {
+  AnnotationTool,
+  NotebookCustomTheme,
+  NotebookDocState,
+  NotebookImageAlign,
+  NotebookImageLayout,
+  NotebookImageSize,
+  NotebookInkStroke,
+  NotebookPaperStyle,
+  NotebookStickyNote,
+  PdfAnnotation,
+  ReadingFilter,
+  StampKind,
+  StylusSettings,
+  StylusStroke,
+} from '../types/document';
+import type {BlockRect} from '../engines/stylusInkEngine';
+import {
+  DEFAULT_NOTEBOOK_THEME,
+  EMPTY_NOTEBOOK_DOC_STATE,
+  STICKY_NOTE_COLORS,
+  hexToRgba,
+  isHexDark,
+  notebookFontFamilyCss,
+} from '../utils/notebookTheme';
+import {PdfPageCanvas} from './PdfPageCanvas';
+import {StylusInkLayer} from './StylusInkLayer';
+import {
+  TextSelectionPopup,
+  type TextSelectionPopupAnchor,
+} from './TextSelectionPopup';
+
+export type NotebookDrawMode = 'none' | 'pen' | 'eraser';
+
+interface NotebookReflowPageProps {
+  pdfDoc: PDFDocumentProxy;
+  pageNumber: number;
+  /** User's shared baseline grid unit (20..32px, default 24) */
+  notebookLineHeight: number;
+  notebookPaper: NotebookPaperStyle;
+  /** Full custom notebook theme (paper, colours, layout, spine, font) */
+  notebookTheme?: NotebookCustomTheme;
+  /** Per-document notebook note-making & layout state */
+  docState?: NotebookDocState;
+  /** Repeated running header/footer signatures detected across the document */
+  repeatedChromeSignatures?: Set<string>;
+  /** Freehand notebook pen / eraser overlay mode */
+  notebookDrawMode?: NotebookDrawMode;
+  notebookPenColor?: string;
+  notebookPenWidth?: number;
+  onPatchDocState?: (updater: (prev: NotebookDocState) => NotebookDocState) => void;
+  onReflowDataReady?: (pageNumber: number, data: ReflowPageData) => void;
+  /** Pre-cached reflow data to avoid loading flash when scrolling back to visited pages */
+  cachedReflowData?: ReflowPageData;
+  /** Reserved placeholder height while loading first time */
+  expectedHeight?: number;
+  /** Reports measured sheet height for accurate continuous virtualisation */
+  onMeasuredHeight?: (pageNumber: number, heightPx: number) => void;
+  /** Zoom multiplier derived from reader effectiveScale (1.0 = Fit Width) */
+  zoomFactor: number;
+  /** Original scale passed to PdfPageCanvas when showing fallback original page */
+  pdfScale: number;
+  containerWidth: number;
+  readingFilter: ReadingFilter;
+  searchQuery?: string;
+  activeMatchOnPage?: number | null;
+  onDimensions?: (pageNumber: number, width: number, height: number) => void;
+  annotations: PdfAnnotation[];
+  hideAnnotations: boolean;
+  activeTool: AnnotationTool;
+  activeColor: string;
+  strokeWidth: number;
+  fontSize: number;
+  activeStamp: StampKind;
+  pendingImageDataUrl: string | null;
+  pendingImageAspect: number;
+  onAddAnnotation: (ann: PdfAnnotation) => void;
+  onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>) => void;
+  onDeleteAnnotation: (id: string) => void;
+  onConsumePendingPlacement?: () => void;
+  onGoToOcr?: () => void;
+  onSelectTool?: (tool: AnnotationTool) => void;
+  onAddSelectionToNotes: (selectedText: string, pageNumber: number) => void;
+  onMakeSelectionQuestion: (selectedText: string, pageNumber: number) => void;
+  stylusActive?: boolean;
+  stylusSettings?: StylusSettings;
+  stylusStrokes?: StylusStroke[];
+  pdfStylusStrokes?: StylusStroke[];
+  onCommitStylusStrokes?: (
+    surface: 'pdf' | 'notebook',
+    pageNumber: number,
+    nextPageStrokes: StylusStroke[]
+  ) => void;
+  onPreviewStylusStrokes?: (
+    surface: 'pdf' | 'notebook',
+    pageNumber: number,
+    nextPageStrokes: StylusStroke[]
+  ) => void;
+  onAutoActivateStylus?: () => void;
+  readOnlyOriginal?: boolean;
+  onRecordTextEditHistory?: (entry: {
+    action:
+      | 'edit'
+      | 'add'
+      | 'reset-line'
+      | 'reset-page'
+      | 'find-replace'
+      | 'notebook-edit';
+    pageNumber: number;
+    annotationId?: string;
+    beforeText?: string;
+    afterText?: string;
+  }) => void;
+  onNotify?: (
+    kind: 'success' | 'error' | 'info',
+    title: string,
+    detail?: string
+  ) => void;
+}
+
+interface PendingReflowSelection {
+  text: string;
+  anchor: TextSelectionPopupAnchor;
+}
+
+interface StyledTextChunk {
+  text: string;
+  bold: boolean;
+  italic: boolean;
+  annotation: PdfAnnotation | null;
+}
+
+/**
+ * Merges PDF inline bold/italic runs with synced highlight/underline/strikethrough
+ * ranges so inline bold words remain bold inside highlighted passages.
+ */
+function mergeRunsWithAnnotations(
+  text: string,
+  runs: ReflowInlineRun[] | undefined,
+  markups: PdfAnnotation[]
+): StyledTextChunk[] {
+  const segs = segmentTextWithAnnotations(text, markups);
+  if (!runs || runs.length === 0) {
+    return segs.map((s) => ({
+      text: s.text,
+      bold: false,
+      italic: false,
+      annotation: s.annotation ?? null,
+    }));
+  }
+
+  // Build character-level style map from runs
+  const runSpans: {start: number; end: number; bold: boolean; italic: boolean}[] =
+    [];
+  let cursor = 0;
+  for (const r of runs) {
+    const len = r.text.length;
+    if (len > 0) {
+      runSpans.push({
+        start: cursor,
+        end: cursor + len,
+        bold: Boolean(r.bold),
+        italic: Boolean(r.italic),
+      });
+      cursor += len;
+    }
+  }
+  // If runs length does not match text cleanly (e.g. whitespace normalized), fall back safely
+  if (cursor !== text.length) {
+    if (markups.length === 0) {
+      return runs.map((r) => ({
+        text: r.text,
+        bold: Boolean(r.bold),
+        italic: Boolean(r.italic),
+        annotation: null,
+      }));
+    }
+    return segs.map((s) => ({
+      text: s.text,
+      bold: false,
+      italic: false,
+      annotation: s.annotation ?? null,
+    }));
+  }
+
+  const out: StyledTextChunk[] = [];
+  let pos = 0;
+  for (const seg of segs) {
+    const segStart = pos;
+    const segEnd = pos + seg.text.length;
+    const ann = seg.annotation ?? null;
+    pos = segEnd;
+
+    let sub = segStart;
+    for (const rs of runSpans) {
+      if (rs.end <= sub) continue;
+      if (rs.start >= segEnd) break;
+      const a = Math.max(sub, rs.start);
+      const b = Math.min(segEnd, rs.end);
+      if (a > sub) {
+        out.push({
+          text: text.slice(sub, a),
+          bold: false,
+          italic: false,
+          annotation: ann,
+        });
+      }
+      if (b > a) {
+        out.push({
+          text: text.slice(a, b),
+          bold: rs.bold,
+          italic: rs.italic,
+          annotation: ann,
+        });
+      }
+      sub = b;
+    }
+    if (sub < segEnd) {
+      out.push({
+        text: text.slice(sub, segEnd),
+        bold: false,
+        italic: false,
+        annotation: ann,
+      });
+    }
+  }
+  return out;
+}
+
+const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
+  pdfDoc,
+  pageNumber,
+  notebookLineHeight,
+  notebookPaper,
+  notebookTheme,
+  docState = EMPTY_NOTEBOOK_DOC_STATE,
+  repeatedChromeSignatures,
+  notebookDrawMode = 'none',
+  notebookPenColor = '#1d4ed8',
+  notebookPenWidth = 2.2,
+  onPatchDocState,
+  onReflowDataReady,
+  cachedReflowData,
+  expectedHeight,
+  onMeasuredHeight,
+  zoomFactor,
+  pdfScale,
+  containerWidth,
+  readingFilter,
+  searchQuery = '',
+  activeMatchOnPage = null,
+  onDimensions,
+  annotations,
+  hideAnnotations,
+  activeTool,
+  activeColor,
+  strokeWidth,
+  fontSize,
+  activeStamp,
+  pendingImageDataUrl,
+  pendingImageAspect,
+  onAddAnnotation,
+  onUpdateAnnotation,
+  onDeleteAnnotation,
+  onConsumePendingPlacement,
+  onGoToOcr,
+  onSelectTool,
+  onAddSelectionToNotes,
+  onMakeSelectionQuestion,
+  stylusActive = false,
+  stylusSettings,
+  stylusStrokes = [],
+  pdfStylusStrokes = [],
+  onCommitStylusStrokes,
+  onPreviewStylusStrokes,
+  onAutoActivateStylus,
+  readOnlyOriginal = false,
+  onRecordTextEditHistory,
+  onNotify,
+}) => {
+  // === ALL HOOKS STRICTLY AT TOP (ABOVE ANY CONDITIONAL RETURN) ===
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const onDimensionsRef = useRef(onDimensions);
+  onDimensionsRef.current = onDimensions;
+  const onReflowDataReadyRef = useRef(onReflowDataReady);
+  onReflowDataReadyRef.current = onReflowDataReady;
+  const onMeasuredHeightRef = useRef(onMeasuredHeight);
+  onMeasuredHeightRef.current = onMeasuredHeight;
+
+  const [reflowData, setReflowData] = useState<ReflowPageData | null>(
+    () => cachedReflowData ?? null
+  );
+  const [viewportScale1, setViewportScale1] = useState<PageViewport | null>(null);
+  const [loading, setLoading] = useState(!cachedReflowData);
+  const [forceReflow, setForceReflow] = useState(false);
+  const [pendingSelection, setPendingSelection] =
+    useState<PendingReflowSelection | null>(null);
+  const [activeMarkup, setActiveMarkup] = useState<{
+    ann: PdfAnnotation;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [editingMarginBlockId, setEditingMarginBlockId] = useState<string | null>(
+    null
+  );
+  const [marginDraft, setMarginDraft] = useState('');
+  const [liveStroke, setLiveStroke] = useState<{x: number; y: number}[] | null>(
+    null
+  );
+  const drawingRef = useRef(false);
+  const erasingRef = useRef(false);
+  const draggingStickyRef = useRef<{
+    id: string;
+    startClientX: number;
+    startClientY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
+  const [docIsDark, setDocIsDark] = useState<boolean>(() =>
+    typeof document !== 'undefined'
+      ? document.documentElement.classList.contains('dark')
+      : false
+  );
+
+  // Track last extracted (pdfDoc, pageNumber) so chrome-signature updates never flash loading skeleton
+  const extractedKeyRef = useRef<string | null>(
+    cachedReflowData ? `cached-${pageNumber}` : null
+  );
+
+  // Merge legacy props + full custom theme seamlessly
+  const effectiveTheme: NotebookCustomTheme = useMemo(() => {
+    if (notebookTheme) return notebookTheme;
+    return {
+      ...DEFAULT_NOTEBOOK_THEME,
+      paperStyle: notebookPaper,
+      lineHeight: notebookLineHeight,
+    };
+  }, [notebookTheme, notebookPaper, notebookLineHeight]);
+
+  useEffect(() => {
+    if (
+      typeof document === 'undefined' ||
+      typeof MutationObserver === 'undefined'
+    ) {
+      return;
+    }
+    const root = document.documentElement;
+    const sync = () => setDocIsDark(root.classList.contains('dark'));
+    sync();
+    const obs = new MutationObserver(sync);
+    obs.observe(root, {attributes: true, attributeFilter: ['class']});
+    return () => obs.disconnect();
+  }, []);
+
+  // Report rendered sheet height to PdfReader for exact continuous virtualisation
+  useEffect(() => {
+    const el = sheetRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let lastReported = 0;
+    const obs = new ResizeObserver((entries) => {
+      const h = Math.ceil(entries[0]?.contentRect.height ?? 0);
+      if (h > 40 && Math.abs(h - lastReported) >= 2) {
+        lastReported = h;
+        onMeasuredHeightRef.current?.(pageNumber, h);
+      }
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [pageNumber, loading]);
+
+  const isTextMarkupTool =
+    activeTool === 'highlight' ||
+    activeTool === 'underline' ||
+    activeTool === 'strikethrough';
+
+  const cachedReflowDataRef = useRef(cachedReflowData);
+  cachedReflowDataRef.current = cachedReflowData;
+  const extractedDocRef = useRef<PDFDocumentProxy | null>(null);
+  const extractedChromeRef = useRef<Set<string> | undefined>(undefined);
+
+  // Extract PDF text + images + hidden chrome for this page offline.
+  // Isolated from callback identities (onDimensions / onReflowDataReady) and cachedReflowData
+  // so caching results in parent never triggers a re-extraction loop.
+  useEffect(() => {
+    if (
+      extractedDocRef.current === pdfDoc &&
+      extractedKeyRef.current === `${pdfDoc.numPages}-${pageNumber}` &&
+      extractedChromeRef.current === repeatedChromeSignatures
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const pageIdentity = `${pdfDoc.numPages}-${pageNumber}`;
+    const existingCached = cachedReflowDataRef.current;
+    const isNewPage = extractedKeyRef.current !== pageIdentity;
+    if (isNewPage && !existingCached) {
+      setLoading(true);
+      setForceReflow(false);
+    }
+    setPendingSelection((prev) => (prev === null ? prev : null));
+    setActiveMarkup((prev) => (prev === null ? prev : null));
+
+    async function loadReflow() {
+      try {
+        const page = await pdfDoc.getPage(pageNumber);
+        if (cancelled) return;
+        const vp1 = page.getViewport({scale: 1});
+        onDimensionsRef.current?.(pageNumber, vp1.width, vp1.height);
+        setViewportScale1(vp1);
+
+        // Reuse already-cached reflow data on remount if chrome signatures haven't changed
+        if (
+          existingCached &&
+          existingCached.pageNumber === pageNumber &&
+          (!repeatedChromeSignatures || repeatedChromeSignatures.size === 0)
+        ) {
+          extractedDocRef.current = pdfDoc;
+          extractedChromeRef.current = repeatedChromeSignatures;
+          extractedKeyRef.current = pageIdentity;
+          setReflowData(existingCached);
+          setLoading(false);
+          return;
+        }
+
+        const data = await extractPdfPageReflow(page, pageNumber, {
+          renderImages: true,
+          repeatedChromeSignatures,
+        });
+        if (cancelled) return;
+        extractedDocRef.current = pdfDoc;
+        extractedChromeRef.current = repeatedChromeSignatures;
+        extractedKeyRef.current = pageIdentity;
+        setReflowData(data);
+        onReflowDataReadyRef.current?.(pageNumber, data);
+      } catch {
+        if (!cancelled) {
+          const fallback: ReflowPageData = {
+            pageNumber,
+            pageWidth: 595,
+            pageHeight: 842,
+            reflowable: false,
+            reasonCode: 'scanned',
+            reason:
+              'Could not extract reflowable text on this page — showing original PDF page.',
+            blocks: [],
+            hiddenChrome: [],
+            spans: [],
+            flattenedText: '',
+            imageCount: 0,
+            charCount: 0,
+          };
+          extractedDocRef.current = pdfDoc;
+          extractedChromeRef.current = repeatedChromeSignatures;
+          extractedKeyRef.current = pageIdentity;
+          setReflowData(fallback);
+          onReflowDataReadyRef.current?.(pageNumber, fallback);
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
+    void loadReflow();
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfDoc, pageNumber, repeatedChromeSignatures]);
+
+  // Clear open popovers when line height, zoom, or tool changes
+  useEffect(() => {
+    setPendingSelection(null);
+    setActiveMarkup(null);
+  }, [effectiveTheme.lineHeight, zoomFactor, activeTool]);
+
+  const metrics = useMemo(
+    () =>
+      computeNotebookPageMetrics(
+        effectiveTheme.lineHeight,
+        zoomFactor,
+        containerWidth,
+        {
+          pageWidthPx: effectiveTheme.pageWidth,
+          sideMarginUnits: effectiveTheme.sideMarginUnits,
+          marginLineUnits: effectiveTheme.marginLineUnits,
+          showMarginLine: effectiveTheme.showMarginLine,
+          fontSizeRatio: effectiveTheme.fontSizeRatio,
+        }
+      ),
+    [
+      effectiveTheme.lineHeight,
+      effectiveTheme.pageWidth,
+      effectiveTheme.sideMarginUnits,
+      effectiveTheme.marginLineUnits,
+      effectiveTheme.showMarginLine,
+      effectiveTheme.fontSizeRatio,
+      zoomFactor,
+      containerWidth,
+    ]
+  );
+
+  const typo = useMemo(
+    () =>
+      computeNotebookTypography(
+        metrics.unitPx,
+        effectiveTheme.fontSizeRatio,
+        effectiveTheme.fontFamily
+      ),
+    [metrics.unitPx, effectiveTheme.fontSizeRatio, effectiveTheme.fontFamily]
+  );
+
+  const pageMarkups = useMemo(
+    () =>
+      hideAnnotations
+        ? []
+        : annotations.filter(
+            (a) =>
+              a.pageNumber === pageNumber &&
+              (a.tool === 'highlight' ||
+                a.tool === 'underline' ||
+                a.tool === 'strikethrough')
+          ),
+    [annotations, hideAnnotations, pageNumber]
+  );
+
+  const pageStickies = useMemo(
+    () => docState.stickyNotes.filter((s) => s.pageNumber === pageNumber),
+    [docState.stickyNotes, pageNumber]
+  );
+
+  const pageStrokes = useMemo(
+    () => docState.inkStrokes.filter((s) => s.pageNumber === pageNumber),
+    [docState.inkStrokes, pageNumber]
+  );
+
+  const collapsedSet = useMemo(
+    () => new Set(docState.collapsedHeadings),
+    [docState.collapsedHeadings]
+  );
+
+  // Compute visible blocks respecting collapsed headings (H1/H2/H3)
+  const visibleBlocksWithMeta = useMemo(() => {
+    const blocks = reflowData?.blocks ?? [];
+    const result: {
+      block: ReflowBlock;
+      origIdx: number;
+      collapsedCount: number;
+    }[] = [];
+
+    let i = 0;
+    while (i < blocks.length) {
+      const b = blocks[i];
+      if (b.kind === 'heading' && collapsedSet.has(b.id)) {
+        // Count and skip subsequent blocks until next heading with level <= b.level
+        let skipped = 0;
+        let j = i + 1;
+        while (j < blocks.length) {
+          const next = blocks[j];
+          if (next.kind === 'heading' && next.level <= b.level) break;
+          skipped++;
+          j++;
+        }
+        result.push({block: b, origIdx: i, collapsedCount: skipped});
+        i = j;
+      } else {
+        result.push({block: b, origIdx: i, collapsedCount: 0});
+        i++;
+      }
+    }
+    return result;
+  }, [reflowData?.blocks, collapsedSet]);
+
+  const createSyncedMarkup = useCallback(
+    (
+      selectedText: string,
+      tool: 'highlight' | 'underline' | 'strikethrough',
+      colorHex: string,
+      comment?: string
+    ) => {
+      const mapped =
+        reflowData && viewportScale1
+          ? mapSelectionTextToPdfQuads(reflowData, selectedText, viewportScale1)
+          : {
+              pdfQuads: [],
+              rects: [],
+              bounds: {x: 0.1, y: 0.1, w: 0.3, h: 0.03},
+            };
+
+      onAddAnnotation({
+        id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        pageNumber,
+        tool,
+        x: mapped.bounds.x,
+        y: mapped.bounds.y,
+        w: mapped.bounds.w,
+        h: mapped.bounds.h,
+        rects: mapped.rects.length > 0 ? mapped.rects : undefined,
+        pdfQuads: mapped.pdfQuads.length > 0 ? mapped.pdfQuads : undefined,
+        selectedText,
+        comment: comment?.trim() || undefined,
+        color: colorHex,
+        strokeWidth: tool === 'highlight' ? 1 : Math.max(1.8, strokeWidth),
+        createdAt: Date.now(),
+      });
+    },
+    [onAddAnnotation, pageNumber, reflowData, strokeWidth, viewportScale1]
+  );
+
+  const [sheetSize, setSheetSize] = useState<{w: number; h: number}>({
+    w: 820,
+    h: 1000,
+  });
+
+  const handleFallbackCommitPdfStylus = useCallback(
+    (pNum: number, next: StylusStroke[]) => {
+      onCommitStylusStrokes?.('pdf', pNum, next);
+    },
+    [onCommitStylusStrokes]
+  );
+
+  const handleFallbackPreviewPdfStylus = useCallback(
+    (pNum: number, next: StylusStroke[]) => {
+      onPreviewStylusStrokes?.('pdf', pNum, next);
+    },
+    [onPreviewStylusStrokes]
+  );
+
+  useEffect(() => {
+    const el = sheetRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      const w = Math.round(rect.width);
+      const h = Math.round(rect.height);
+      if (w > 20 && h > 20) {
+        setSheetSize((prev) =>
+          Math.abs(prev.w - w) < 2 && Math.abs(prev.h - h) < 2 ? prev : {w, h}
+        );
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const obs = new ResizeObserver(measure);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [loading, forceReflow, reflowData, effectiveTheme, docState.collapsedHeadings.length, zoomFactor]);
+
+  const getReflowBlockRects = useCallback((): BlockRect[] => {
+    const sheet = sheetRef.current;
+    if (!sheet) return [];
+    const sRect = sheet.getBoundingClientRect();
+    if (sRect.width < 10 || sRect.height < 10) return [];
+    const nodes = sheet.querySelectorAll<HTMLElement>('[data-reflow-block-id]');
+    const out: BlockRect[] = [];
+    nodes.forEach((node) => {
+      const id = node.dataset.reflowBlockId;
+      if (!id) return;
+      const r = node.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) return;
+      out.push({
+        id,
+        x: r.left - sRect.left,
+        y: r.top - sRect.top,
+        w: r.width,
+        h: r.height,
+        textSnippet: (node.textContent ?? '').trim().slice(0, 48) || undefined,
+      });
+    });
+    return out;
+  }, []);
+
+  const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
+  const [editingBlockDraft, setEditingBlockDraft] = useState('');
+
+  // === END OF HOOKS ===
+
+  const notebookEditKey = (blockId: string) => `${pageNumber}::${blockId}`;
+
+  const getNotebookDisplayText = (blockId: string, original: string): string =>
+    docState.notebookTextEdits?.[notebookEditKey(blockId)] ?? original;
+
+  const isBlockEdited = (blockId: string): boolean =>
+    Boolean(
+      docState.notebookTextEdits &&
+        Object.prototype.hasOwnProperty.call(
+          docState.notebookTextEdits,
+          notebookEditKey(blockId)
+        )
+    );
+
+  const handleSaveNotebookTextEdit = (
+    blockId: string,
+    originalText: string,
+    nextText: string
+  ) => {
+    setEditingBlockId(null);
+    if (!onPatchDocState || readOnlyOriginal) return;
+    const key = notebookEditKey(blockId);
+    const prevDisplay = docState.notebookTextEdits?.[key] ?? originalText;
+    if (nextText === prevDisplay) return;
+    onPatchDocState((prev) => {
+      const nextMap = {...(prev.notebookTextEdits ?? {})};
+      if (nextText.trim() === originalText.trim()) {
+        delete nextMap[key];
+      } else {
+        nextMap[key] = nextText;
+      }
+      return {...prev, notebookTextEdits: nextMap};
+    });
+    onRecordTextEditHistory?.({
+      action: 'notebook-edit',
+      pageNumber,
+      annotationId: key,
+      beforeText: prevDisplay,
+      afterText: nextText,
+    });
+  };
+
+  const handleResetNotebookTextEdit = (blockId: string, originalText: string) => {
+    if (!onPatchDocState || readOnlyOriginal) return;
+    const key = notebookEditKey(blockId);
+    const prevDisplay = docState.notebookTextEdits?.[key];
+    if (prevDisplay === undefined) return;
+    onPatchDocState((prev) => {
+      const nextMap = {...(prev.notebookTextEdits ?? {})};
+      delete nextMap[key];
+      return {...prev, notebookTextEdits: nextMap};
+    });
+    onRecordTextEditHistory?.({
+      action: 'reset-line',
+      pageNumber,
+      annotationId: key,
+      beforeText: prevDisplay,
+      afterText: originalText,
+    });
+  };
+
+  const clearBrowserSelection = () => {
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleToggleCollapse = (headingId: string) => {
+    if (!onPatchDocState) return;
+    onPatchDocState((prev) => {
+      const exists = prev.collapsedHeadings.includes(headingId);
+      return {
+        ...prev,
+        collapsedHeadings: exists
+          ? prev.collapsedHeadings.filter((id) => id !== headingId)
+          : [...prev.collapsedHeadings, headingId],
+      };
+    });
+  };
+
+  const handleSaveMarginNote = (blockId: string, text: string) => {
+    if (!onPatchDocState) return;
+    const trimmed = text.trim();
+    onPatchDocState((prev) => {
+      const nextNotes = {...prev.marginNotes};
+      if (trimmed) nextNotes[blockId] = trimmed;
+      else delete nextNotes[blockId];
+      return {...prev, marginNotes: nextNotes};
+    });
+    setEditingMarginBlockId(null);
+    setMarginDraft('');
+  };
+
+  const handlePatchImageLayout = (
+    blockId: string,
+    patch: Partial<NotebookImageLayout>
+  ) => {
+    if (!onPatchDocState) return;
+    onPatchDocState((prev) => {
+      const current = prev.imageLayouts[blockId] ?? {
+        size: 'medium' as NotebookImageSize,
+        align: 'center' as NotebookImageAlign,
+      };
+      return {
+        ...prev,
+        imageLayouts: {
+          ...prev.imageLayouts,
+          [blockId]: {...current, ...patch},
+        },
+      };
+    });
+  };
+
+  const handleUpdateSticky = (
+    stickyId: string,
+    patch: Partial<NotebookStickyNote>
+  ) => {
+    if (!onPatchDocState) return;
+    onPatchDocState((prev) => ({
+      ...prev,
+      stickyNotes: prev.stickyNotes.map((s) =>
+        s.id === stickyId ? {...s, ...patch} : s
+      ),
+    }));
+  };
+
+  const handleDeleteSticky = (stickyId: string) => {
+    if (!onPatchDocState) return;
+    onPatchDocState((prev) => ({
+      ...prev,
+      stickyNotes: prev.stickyNotes.filter((s) => s.id !== stickyId),
+    }));
+  };
+
+  // Freehand Pen & Eraser handlers in normalized sheet coords (0..1)
+  const getNormalizedPoint = (e: React.PointerEvent<SVGSVGElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+    const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+    return {x, y};
+  };
+
+  const eraseAtPoint = (pt: {x: number; y: number}) => {
+    if (!onPatchDocState) return;
+    const hitRadius = 0.028;
+    const hitIds = new Set<string>();
+    for (const s of pageStrokes) {
+      for (const p of s.points) {
+        if (Math.hypot(p.x - pt.x, p.y - pt.y) <= hitRadius) {
+          hitIds.add(s.id);
+          break;
+        }
+      }
+    }
+    if (hitIds.size > 0) {
+      onPatchDocState((prev) => ({
+        ...prev,
+        inkStrokes: prev.inkStrokes.filter((s) => !hitIds.has(s.id)),
+      }));
+    }
+  };
+
+  const handleInkPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (notebookDrawMode === 'none') return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const pt = getNormalizedPoint(e);
+    if (notebookDrawMode === 'pen') {
+      drawingRef.current = true;
+      setLiveStroke([pt]);
+    } else if (notebookDrawMode === 'eraser') {
+      erasingRef.current = true;
+      eraseAtPoint(pt);
+    }
+  };
+
+  const handleInkPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (notebookDrawMode === 'pen' && drawingRef.current) {
+      const pt = getNormalizedPoint(e);
+      setLiveStroke((prev) => {
+        if (!prev) return [pt];
+        const last = prev[prev.length - 1];
+        if (last && Math.hypot(last.x - pt.x, last.y - pt.y) < 0.002) {
+          return prev;
+        }
+        return [...prev, pt];
+      });
+    } else if (notebookDrawMode === 'eraser' && erasingRef.current) {
+      eraseAtPoint(getNormalizedPoint(e));
+    }
+  };
+
+  const handleInkPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (drawingRef.current) {
+      drawingRef.current = false;
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      if (liveStroke && liveStroke.length >= 2 && onPatchDocState) {
+        const stroke: NotebookInkStroke = {
+          id: `ink-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          pageNumber,
+          color: notebookPenColor,
+          width: notebookPenWidth,
+          points: liveStroke,
+        };
+        onPatchDocState((prev) => ({
+          ...prev,
+          inkStrokes: [...prev.inkStrokes, stroke],
+        }));
+      }
+      setLiveStroke(null);
+    }
+    if (erasingRef.current) {
+      erasingRef.current = false;
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  const handleSelectionEnd = () => {
+    if (notebookDrawMode !== 'none') return;
+    const sheet = sheetRef.current;
+    const content = contentRef.current;
+    if (!sheet || !content) return;
+
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setPendingSelection(null);
+      return;
+    }
+
+    const text = sel.toString().replace(/\s+/g, ' ').trim();
+    if (!text) {
+      setPendingSelection(null);
+      return;
+    }
+
+    const range = sel.getRangeAt(0);
+    if (!content.contains(range.commonAncestorContainer)) {
+      return;
+    }
+
+    const sheetRect = sheet.getBoundingClientRect();
+    const rects = range.getClientRects();
+    if (rects.length === 0) return;
+
+    const first = rects[0];
+    const last = rects[rects.length - 1];
+
+    if (isTextMarkupTool) {
+      const color =
+        activeTool === 'highlight'
+          ? activeColor || DEFAULT_MARKER_HEX
+          : activeColor;
+      createSyncedMarkup(text, activeTool, color);
+      clearBrowserSelection();
+      setPendingSelection(null);
+      return;
+    }
+
+    const scrollParent = sheet.closest('[data-pdf-viewport]') as HTMLElement | null;
+    const vpRect = scrollParent
+      ? scrollParent.getBoundingClientRect()
+      : {
+          left: 0,
+          top: 0,
+          right: window.innerWidth,
+          bottom: window.innerHeight,
+        };
+
+    const visibleBounds = {
+      left: Math.max(0, vpRect.left - sheetRect.left),
+      top: Math.max(0, vpRect.top - sheetRect.top),
+      right: Math.min(sheetRect.width, vpRect.right - sheetRect.left),
+      bottom: Math.min(sheetRect.height, vpRect.bottom - sheetRect.top),
+    };
+
+    setActiveMarkup(null);
+    setPendingSelection({
+      text,
+      anchor: {
+        x: first.left - sheetRect.left + first.width / 2,
+        topY: first.top - sheetRect.top,
+        bottomY: last.bottom - sheetRect.top,
+        pageWidth: sheetRect.width,
+        pageHeight: sheetRect.height,
+        visibleBounds,
+      },
+    });
+  };
+
+  // Render text with inline bold/italic runs + synced highlights + search match marks
+  const renderRichText = (text: string, runs?: ReflowInlineRun[]) => {
+    const chunks = mergeRunsWithAnnotations(text, runs, pageMarkups);
+    const qLower = searchQuery.trim().toLowerCase();
+
+    return chunks.map((chunk, idx) => {
+      const renderSearchSplit = (raw: string) => {
+        if (!qLower) return raw;
+        const lower = raw.toLowerCase();
+        const parts: React.ReactNode[] = [];
+        let cursor = 0;
+        let hit = lower.indexOf(qLower, cursor);
+        if (hit === -1) return raw;
+        while (hit !== -1) {
+          if (hit > cursor) parts.push(raw.slice(cursor, hit));
+          parts.push(
+            <mark
+              key={`${idx}-${hit}`}
+              className="bg-amber-300/70 dark:bg-amber-400/45 text-inherit rounded-xs px-0.5"
+            >
+              {raw.slice(hit, hit + qLower.length)}
+            </mark>
+          );
+          cursor = hit + qLower.length;
+          hit = lower.indexOf(qLower, cursor);
+        }
+        if (cursor < raw.length) parts.push(raw.slice(cursor));
+        return parts;
+      };
+
+      const wrapInlineWeight = (node: React.ReactNode) => {
+        if (chunk.bold && chunk.italic) {
+          return (
+            <strong className="font-bold italic">{node}</strong>
+          );
+        }
+        if (chunk.bold) {
+          return <strong className="font-bold">{node}</strong>;
+        }
+        if (chunk.italic) {
+          return <em className="italic">{node}</em>;
+        }
+        return node;
+      };
+
+      if (!chunk.annotation) {
+        return (
+          <React.Fragment key={idx}>
+            {wrapInlineWeight(renderSearchSplit(chunk.text))}
+          </React.Fragment>
+        );
+      }
+
+      const ann = chunk.annotation;
+      const onClickMark = (e: React.MouseEvent<HTMLSpanElement>) => {
+        e.stopPropagation();
+        const sheet = sheetRef.current;
+        if (!sheet) return;
+        const sRect = sheet.getBoundingClientRect();
+        const mRect = e.currentTarget.getBoundingClientRect();
+        setPendingSelection(null);
+        setActiveMarkup({
+          ann,
+          x: Math.max(
+            12,
+            Math.min(
+              sRect.width - 210,
+              mRect.left - sRect.left + mRect.width / 2 - 96
+            )
+          ),
+          y: Math.max(12, mRect.top - sRect.top - 48),
+        });
+      };
+
+      if (ann.tool === 'highlight') {
+        return (
+          <mark
+            key={idx}
+            onClick={onClickMark}
+            style={{
+              backgroundColor: ann.color,
+              color: '#141B29',
+              boxDecorationBreak: 'clone',
+              WebkitBoxDecorationBreak: 'clone',
+            }}
+            className="rounded-[2px] px-0.5 cursor-pointer transition-opacity hover:opacity-90"
+            title={
+              ann.comment
+                ? `Comment: ${ann.comment}`
+                : 'Click to recolor or remove highlight'
+            }
+          >
+            {wrapInlineWeight(renderSearchSplit(chunk.text))}
+          </mark>
+        );
+      }
+
+      if (ann.tool === 'underline') {
+        return (
+          <span
+            key={idx}
+            onClick={onClickMark}
+            style={{
+              textDecorationLine: 'underline',
+              textDecorationColor: ann.color,
+              textDecorationThickness: '2px',
+              textUnderlineOffset: '2px',
+            }}
+            className="cursor-pointer"
+            title="Click to recolor or remove underline"
+          >
+            {wrapInlineWeight(renderSearchSplit(chunk.text))}
+          </span>
+        );
+      }
+
+      return (
+        <span
+          key={idx}
+          onClick={onClickMark}
+          style={{
+            textDecorationLine: 'line-through',
+            textDecorationColor: ann.color,
+            textDecorationThickness: '2px',
+          }}
+          className="cursor-pointer"
+          title="Click to recolor or remove strikethrough"
+        >
+          {wrapInlineWeight(renderSearchSplit(chunk.text))}
+        </span>
+      );
+    });
+  };
+
+  // Resolve active paper/ink colours (respect custom theme; auto-adapt default cream in dark mode)
+  const isDefaultCream =
+    effectiveTheme.paperColor.toLowerCase() ===
+      DEFAULT_NOTEBOOK_THEME.paperColor.toLowerCase() &&
+    effectiveTheme.inkColor.toLowerCase() ===
+      DEFAULT_NOTEBOOK_THEME.inkColor.toLowerCase();
+  const autoDark = isDefaultCream && (readingFilter === 'dark' || docIsDark);
+
+  const resolvedPaperColor = autoDark ? '#1e1d1a' : effectiveTheme.paperColor;
+  const resolvedInkColor = autoDark ? '#EFEAE0' : effectiveTheme.inkColor;
+  const isDarkPaper = isHexDark(resolvedPaperColor);
+  const resolvedLineRgba = hexToRgba(
+    effectiveTheme.lineColor,
+    isDarkPaper ? 0.24 : 0.28
+  );
+  const resolvedGridVRgba = hexToRgba(
+    effectiveTheme.lineColor,
+    isDarkPaper ? 0.16 : 0.18
+  );
+  const resolvedMarginRgba = hexToRgba(
+    effectiveTheme.marginColor,
+    isDarkPaper ? 0.55 : 0.45
+  );
+  const mutedTextColor = isDarkPaper ? '#9ca3af' : '#7A6B55';
+  const bodyFontCss = notebookFontFamilyCss(effectiveTheme.fontFamily);
+
+  // Loading placeholder sized to exact reserved height so scroll position never collapses
+  if (loading) {
+    return (
+      <div
+        data-page-number={pageNumber}
+        style={{
+          width: metrics.pageWidthPx,
+          minHeight: expectedHeight && expectedHeight > 0 ? expectedHeight : Math.max(metrics.unitPx * 32, 768),
+          backgroundColor: resolvedPaperColor,
+          color: mutedTextColor,
+          ['--nb-unit' as string]: `${metrics.unitPx}px`,
+          ['--nb-line-color' as string]: resolvedLineRgba,
+        }}
+        className="relative rounded-[2px] ff-nb-ruled-surface shadow-[0_10px_28px_rgba(68,52,34,0.18)] ring-1 ring-amber-900/15 dark:ring-amber-200/10 flex items-center justify-center text-xs shrink-0"
+      >
+        Laying out Page {pageNumber} onto notebook lines…
+      </div>
+    );
+  }
+
+  // Honest Fallback: show original PDF page with clear explanation (never drop content!)
+  if (reflowData && !reflowData.reflowable && !forceReflow) {
+    return (
+      <div
+        ref={sheetRef}
+        data-page-number={pageNumber}
+        data-notebook-fallback={reflowData.reasonCode ?? 'original'}
+        className="flex flex-col items-center gap-2.5 shrink-0 max-w-full"
+      >
+        <div
+          style={{maxWidth: Math.max(metrics.pageWidthPx, 320)}}
+          className="w-full rounded-xl border border-amber-400/75 bg-[#FFFBEB] dark:bg-[#1E1C16] px-3.5 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-100"
+        >
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <AlertCircle className="w-4 h-4 text-[#D93025] shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <span className="font-semibold">
+                Page {pageNumber} · Original PDF View
+              </span>
+              <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 leading-snug mt-0.5">
+                {reflowData.reason}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {reflowData.reasonCode === 'scanned' && onGoToOcr && (
+              <button
+                type="button"
+                onClick={onGoToOcr}
+                className="inline-flex items-center gap-1 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white px-2.5 py-1 text-[11px] font-medium cursor-pointer whitespace-nowrap"
+              >
+                <ScanText className="w-3.5 h-3.5" />
+                <span>Run Offline OCR</span>
+              </button>
+            )}
+            {reflowData.blocks.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setForceReflow(true)}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-400/80 bg-white dark:bg-[#141B29] px-2.5 py-1 text-[11px] font-medium text-[#141B29] dark:text-slate-100 hover:border-[#D93025] cursor-pointer whitespace-nowrap"
+              >
+                <BookOpen className="w-3 h-3" />
+                <span>Reflow anyway</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <PdfPageCanvas
+          pdfDoc={pdfDoc}
+          pageNumber={pageNumber}
+          scale={pdfScale}
+          readingFilter={readingFilter}
+          searchQuery={searchQuery}
+          activeMatchOnPage={activeMatchOnPage}
+          onDimensions={onDimensions}
+          annotations={annotations}
+          hideAnnotations={hideAnnotations}
+          activeTool={activeTool}
+          activeColor={activeColor}
+          strokeWidth={strokeWidth}
+          fontSize={fontSize}
+          activeStamp={activeStamp}
+          pendingImageDataUrl={pendingImageDataUrl}
+          pendingImageAspect={pendingImageAspect}
+          onAddAnnotation={onAddAnnotation}
+          onUpdateAnnotation={onUpdateAnnotation}
+          onDeleteAnnotation={onDeleteAnnotation}
+          onConsumePendingPlacement={onConsumePendingPlacement}
+          onGoToOcr={onGoToOcr}
+          onSelectTool={onSelectTool}
+          notebookMode={false}
+          notebookPaper={effectiveTheme.paperStyle}
+          onAddSelectionToNotes={onAddSelectionToNotes}
+          onMakeSelectionQuestion={onMakeSelectionQuestion}
+          stylusActive={stylusActive}
+          stylusSettings={stylusSettings}
+          stylusStrokes={pdfStylusStrokes}
+          onCommitStylusStrokes={
+            onCommitStylusStrokes ? handleFallbackCommitPdfStylus : undefined
+          }
+          onPreviewStylusStrokes={
+            onPreviewStylusStrokes ? handleFallbackPreviewPdfStylus : undefined
+          }
+          onAutoActivateStylus={onAutoActivateStylus}
+          onNotify={onNotify}
+        />
+      </div>
+    );
+  }
+
+  const unit = metrics.unitPx;
+  const paperStyle = effectiveTheme.paperStyle;
+  const isCornell = paperStyle === 'cornell';
+  const isTwoCol = paperStyle === 'twocolumn' && metrics.pageWidthPx >= 640;
+
+  const surfaceClass =
+    paperStyle === 'ruled' || paperStyle === 'cornell' || paperStyle === 'twocolumn'
+      ? 'ff-nb-ruled-surface'
+      : paperStyle === 'grid'
+        ? 'ff-nb-grid-surface'
+        : paperStyle === 'dotted'
+          ? 'ff-nb-dotted-surface'
+          : '';
+
+  const alignClass =
+    effectiveTheme.textAlign === 'justify' ? 'ff-nb-justified' : 'text-left';
+
+  const canPlaceLeftMarginNote =
+    !isCornell && !isTwoCol && metrics.marginLeftPx >= 112;
+
+  const hiddenChrome = reflowData?.hiddenChrome ?? [];
+  const showChrome = Boolean(docState.showHiddenChrome);
+
+  const renderBlock = (
+    block: ReflowBlock,
+    idx: number,
+    collapsedCount: number
+  ) => {
+    const prevBlock =
+      idx > 0 ? visibleBlocksWithMeta[idx - 1].block : null;
+    const nextBlock =
+      idx < visibleBlocksWithMeta.length - 1
+        ? visibleBlocksWithMeta[idx + 1].block
+        : null;
+
+    if (block.kind === 'heading') {
+      const spec =
+        block.level === 1
+          ? typo.h1
+          : block.level === 2
+            ? typo.h2
+            : typo.h3;
+      const displayColor = resolveHeadingDisplayColor(
+        block.colorHex,
+        isDarkPaper
+      );
+      const marginTopPx =
+        idx === 0 || prevBlock?.kind === 'heading' ? 0 : unit;
+      const marginBottomPx =
+        block.level === 1 && nextBlock?.kind !== 'heading' ? unit : 0;
+      const HeadingTag =
+        block.level === 1 ? 'h1' : block.level === 2 ? 'h2' : 'h3';
+      const isCollapsed = collapsedSet.has(block.id);
+      const headingDisplay = getNotebookDisplayText(block.id, block.text);
+      const headingEdited = isBlockEdited(block.id);
+      const isEditingHeading = editingBlockId === block.id;
+
+      return (
+        <div
+          key={block.id}
+          id={`nb-heading-${block.id}`}
+          data-heading-id={block.id}
+          data-reflow-block-id={block.id}
+          className="relative group/heading"
+          style={{
+            marginTop: `${marginTopPx}px`,
+            marginBottom: `${marginBottomPx}px`,
+            breakAfter: 'avoid',
+          }}
+        >
+          {/* Collapse / Expand section toggle in left gutter */}
+          {onPatchDocState && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleToggleCollapse(block.id);
+              }}
+              style={{
+                left: '-22px',
+                top: `${Math.max(0, Math.round((spec.lineHeightPx - 18) / 2))}px`,
+                color: mutedTextColor,
+              }}
+              className="absolute w-5 h-5 rounded flex items-center justify-center opacity-55 group-hover/heading:opacity-100 hover:bg-black/5 dark:hover:bg-white/10 transition-opacity cursor-pointer select-none"
+              title={isCollapsed ? 'Expand section' : 'Collapse section'}
+              aria-label={isCollapsed ? 'Expand section' : 'Collapse section'}
+              aria-expanded={!isCollapsed}
+            >
+              {isCollapsed ? (
+                <ChevronRight className="w-3.5 h-3.5 text-[#D93025]" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
+
+          {/* Direct Notebook-only Edit / Reset controls on hover */}
+          {onPatchDocState && !readOnlyOriginal && !isEditingHeading && (
+            <div
+              style={{
+                right: '-20px',
+                top: `${Math.max(0, Math.round((spec.lineHeightPx - 18) / 2))}px`,
+              }}
+              className="absolute flex items-center gap-0.5 opacity-0 group-hover/heading:opacity-100 transition-opacity select-none"
+            >
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setEditingBlockId(block.id);
+                  setEditingBlockDraft(headingDisplay);
+                }}
+                style={{color: mutedTextColor}}
+                className="w-5 h-5 rounded flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                title="Edit heading directly in Notebook (original PDF untouched)"
+                aria-label="Edit heading"
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
+              {headingEdited && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleResetNotebookTextEdit(block.id, block.text);
+                  }}
+                  className="w-5 h-5 rounded flex items-center justify-center text-[#D93025] hover:bg-red-500/10 cursor-pointer"
+                  title="Reset heading to original PDF text"
+                  aria-label="Reset heading"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {isEditingHeading ? (
+            <textarea
+              autoFocus
+              rows={Math.max(1, editingBlockDraft.split('\n').length)}
+              value={editingBlockDraft}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => setEditingBlockDraft(e.target.value)}
+              onBlur={() =>
+                handleSaveNotebookTextEdit(
+                  block.id,
+                  block.text,
+                  editingBlockDraft
+                )
+              }
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.stopPropagation();
+                  setEditingBlockId(null);
+                } else if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSaveNotebookTextEdit(
+                    block.id,
+                    block.text,
+                    editingBlockDraft
+                  );
+                }
+              }}
+              style={{
+                position: 'relative',
+                top: `${spec.baselineShiftPx}px`,
+                fontSize: `${spec.fontSizePx}px`,
+                lineHeight: `${spec.lineHeightPx}px`,
+                fontFamily:
+                  effectiveTheme.fontFamily === 'handwriting'
+                    ? bodyFontCss
+                    : 'var(--font-display)',
+                fontWeight: block.isBold ? 700 : 500,
+                color: displayColor ?? resolvedInkColor,
+              }}
+              className="w-full bg-transparent outline outline-1 outline-[#D93025]/70 rounded-xs px-0.5 resize-none focus:outline-[#D93025]"
+            />
+          ) : (
+            <HeadingTag
+              lang={block.lang}
+              data-heading-level={block.level}
+              data-baseline-shift={spec.baselineShiftPx}
+              onDoubleClick={() => {
+                if (readOnlyOriginal || !onPatchDocState) return;
+                setEditingBlockId(block.id);
+                setEditingBlockDraft(headingDisplay);
+              }}
+              style={{
+                position: 'relative',
+                top: `${spec.baselineShiftPx}px`,
+                fontSize: `${spec.fontSizePx}px`,
+                lineHeight: `${spec.lineHeightPx}px`,
+                marginTop: 0,
+                marginBottom: 0,
+                fontFamily:
+                  effectiveTheme.fontFamily === 'handwriting'
+                    ? bodyFontCss
+                    : 'var(--font-display)',
+                fontWeight: block.isBold ? 700 : 500,
+                color: displayColor ?? resolvedInkColor,
+              }}
+              className={block.level === 1 ? 'tracking-tight' : ''}
+            >
+              {renderRichText(headingDisplay)}
+              {isCollapsed && collapsedCount > 0 && (
+                <span
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleToggleCollapse(block.id);
+                  }}
+                  style={{
+                    fontSize: `${Math.max(10, Math.round(typo.caption.fontSizePx))}px`,
+                    color: '#D93025',
+                  }}
+                  className="ml-2 font-sans font-medium cursor-pointer select-none underline decoration-dotted"
+                >
+                  ({collapsedCount} hidden — tap to expand)
+                </span>
+              )}
+            </HeadingTag>
+          )}
+        </div>
+      );
+    }
+
+    if (block.kind === 'list') {
+      const ListTag = block.ordered ? 'ol' : 'ul';
+      return (
+        <ListTag
+          key={block.id}
+          data-reflow-block-id={block.id}
+          style={{
+            marginTop: 0,
+            marginBottom: `${unit}px`,
+            paddingLeft: 0,
+          }}
+          className="list-none"
+        >
+          {block.items.map((item) => (
+            <li
+              key={item.id}
+              lang={item.lang}
+              style={{
+                fontSize: `${typo.body.fontSizePx}px`,
+                lineHeight: `${unit}px`,
+                paddingLeft: `${Math.round(unit * 1.15)}px`,
+                textIndent: `-${Math.round(unit * 1.15)}px`,
+              }}
+              className={alignClass}
+            >
+              <span
+                style={{
+                  display: 'inline-block',
+                  width: `${Math.round(unit * 1.15)}px`,
+                  textIndent: 0,
+                  color: effectiveTheme.marginColor,
+                }}
+                className="font-semibold select-none"
+              >
+                {item.marker}
+              </span>
+              {renderRichText(item.text, item.runs)}
+            </li>
+          ))}
+        </ListTag>
+      );
+    }
+
+    if (block.kind === 'figure') {
+      const imgLayout: NotebookImageLayout = docState.imageLayouts[block.id] ?? {
+        size: 'medium',
+        align: 'center',
+      };
+      const widthRatio =
+        imgLayout.size === 'small'
+          ? 0.42
+          : imgLayout.size === 'full'
+            ? 1.0
+            : 0.72;
+      const availableW = isTwoCol
+        ? Math.max(180, Math.floor((metrics.contentWidthPx - unit * 1.5) / 2))
+        : isCornell
+          ? Math.max(200, Math.floor(metrics.contentWidthPx * 0.68))
+          : metrics.contentWidthPx;
+      const targetMaxW = Math.max(110, Math.round(availableW * widthRatio));
+      const snapped = computeScaledFigureBox(
+        block.naturalWidth,
+        block.naturalHeight,
+        targetMaxW,
+        Math.round(unit * 14),
+        unit
+      );
+      const justifyAlignClass =
+        imgLayout.align === 'left'
+          ? 'items-start'
+          : imgLayout.align === 'right'
+            ? 'items-end'
+            : 'items-center';
+      const slotJustifyClass =
+        imgLayout.align === 'left'
+          ? 'justify-start'
+          : imgLayout.align === 'right'
+            ? 'justify-end'
+            : 'justify-center';
+
+      return (
+        <figure
+          key={block.id}
+          data-reflow-block-id={block.id}
+          data-snapped-lines={snapped.lineSpan}
+          data-image-size={imgLayout.size}
+          data-image-align={imgLayout.align}
+          style={{
+            marginTop: 0,
+            marginBottom: `${unit}px`,
+            breakInside: 'avoid',
+          }}
+          className={`relative group/fig w-full flex flex-col ${justifyAlignClass} select-none`}
+        >
+          {/* Per-Image Size (S/M/F) & Align (L/C/R) Controls */}
+          {onPatchDocState && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="absolute top-1 right-1 z-20 opacity-0 group-hover/fig:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 rounded-lg border border-slate-300/80 dark:border-slate-600/80 bg-white/92 dark:bg-[#161E2E]/92 backdrop-blur-xs shadow-sm px-1 py-0.5 text-[10px]"
+            >
+              {(
+                [
+                  {id: 'small', label: 'S', title: 'Small image'},
+                  {id: 'medium', label: 'M', title: 'Medium image'},
+                  {id: 'full', label: 'F', title: 'Full width image'},
+                ] as {id: NotebookImageSize; label: string; title: string}[]
+              ).map((sz) => (
+                <button
+                  key={sz.id}
+                  type="button"
+                  onClick={() => handlePatchImageLayout(block.id, {size: sz.id})}
+                  className={`w-5 h-5 rounded font-semibold cursor-pointer ${
+                    imgLayout.size === sz.id
+                      ? 'bg-[#D93025] text-white'
+                      : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                  title={sz.title}
+                >
+                  {sz.label}
+                </button>
+              ))}
+              <span className="w-px h-3 bg-slate-300 dark:bg-slate-600 mx-0.5" />
+              {(
+                [
+                  {id: 'left', icon: AlignLeft, title: 'Align left'},
+                  {id: 'center', icon: AlignCenter, title: 'Align centre'},
+                  {id: 'right', icon: AlignRight, title: 'Align right'},
+                ] as {
+                  id: NotebookImageAlign;
+                  icon: typeof AlignLeft;
+                  title: string;
+                }[]
+              ).map(({id, icon: Icon, title}) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => handlePatchImageLayout(block.id, {align: id})}
+                  className={`w-5 h-5 rounded flex items-center justify-center cursor-pointer ${
+                    imgLayout.align === id
+                      ? 'bg-[#D93025] text-white'
+                      : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                  title={title}
+                >
+                  <Icon className="w-3 h-3" />
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Exact whole-line-snapped figure slot so subsequent lines stay dead-on the ruled grid */}
+          <div
+            style={{
+              height: `${snapped.slotHeightPx}px`,
+            }}
+            className={`w-full flex items-center ${slotJustifyClass}`}
+          >
+            {block.dataUrl ? (
+              <div className="rounded-md bg-white dark:bg-[#141923] p-1 border border-amber-900/15 dark:border-slate-700 shadow-xs flex items-center justify-center">
+                <img
+                  src={block.dataUrl}
+                  alt={block.caption || `Page ${pageNumber} figure`}
+                  style={{
+                    width: `${snapped.drawW}px`,
+                    height: `${snapped.drawH}px`,
+                  }}
+                  className="block object-contain rounded-[3px]"
+                />
+              </div>
+            ) : (
+              <div
+                style={{
+                  width: `${snapped.drawW}px`,
+                  height: `${snapped.drawH}px`,
+                }}
+                className="rounded-md border border-dashed border-amber-900/30 bg-white/60 flex items-center justify-center text-xs text-[#6B5B45]"
+              >
+                Figure ({block.naturalWidth}×{block.naturalHeight})
+              </div>
+            )}
+          </div>
+          {block.caption && (
+            <figcaption
+              style={{
+                position: 'relative',
+                top: `${typo.caption.baselineShiftPx}px`,
+                fontSize: `${typo.caption.fontSizePx}px`,
+                lineHeight: `${unit}px`,
+                marginTop: 0,
+                color: mutedTextColor,
+              }}
+              className="text-center italic max-w-[92%] select-text"
+            >
+              {renderRichText(block.caption)}
+            </figcaption>
+          )}
+        </figure>
+      );
+    }
+
+    // Standard body paragraph locked strictly to --nb-unit, with optional margin note & direct inline edit
+    const existingNote = docState.marginNotes[block.id] ?? '';
+    const isEditingThisNote = editingMarginBlockId === block.id;
+    const paraDisplay = getNotebookDisplayText(block.id, block.text);
+    const paraEdited = isBlockEdited(block.id);
+    const isEditingPara = editingBlockId === block.id;
+
+    return (
+      <div
+        key={block.id}
+        data-reflow-block-id={block.id}
+        className="relative group/para"
+        style={{
+          marginTop: 0,
+          marginBottom: `${unit}px`,
+        }}
+      >
+        {/* Left-margin note display (when wide enough on desktop) */}
+        {existingNote && !isEditingThisNote && canPlaceLeftMarginNote && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditingMarginBlockId(block.id);
+              setMarginDraft(existingNote);
+            }}
+            style={{
+              left: `-${metrics.marginLeftPx - 16}px`,
+              width: `${Math.max(76, metrics.marginLeftPx - 28)}px`,
+              top: 0,
+              fontSize: `${Math.max(11, Math.round(typo.caption.fontSizePx))}px`,
+              lineHeight: `${unit}px`,
+              color: effectiveTheme.marginColor,
+              fontFamily: 'var(--font-handwriting)',
+            }}
+            className="absolute text-left break-words opacity-90 hover:opacity-100 cursor-pointer select-none"
+            title="Click to edit margin note"
+          >
+            {existingNote}
+          </button>
+        )}
+
+        {/* Subtle Right-Gutter Actions: Margin Note, Inline Edit, Reset Edited Paragraph */}
+        {onPatchDocState && !isEditingThisNote && !isEditingPara && (
+          <div
+            style={{
+              right: '-22px',
+              top: `${Math.max(0, Math.round((unit - 18) / 2))}px`,
+            }}
+            className="absolute flex flex-col items-center gap-0.5 select-none"
+          >
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setEditingMarginBlockId(block.id);
+                setMarginDraft(existingNote);
+              }}
+              style={{
+                color: existingNote ? effectiveTheme.marginColor : mutedTextColor,
+              }}
+              className={`w-5 h-5 rounded flex items-center justify-center transition-opacity cursor-pointer ${
+                existingNote
+                  ? 'opacity-80 hover:opacity-100'
+                  : 'opacity-0 group-hover/para:opacity-75 hover:!opacity-100'
+              }`}
+              title={existingNote ? 'Edit margin note' : 'Add margin note'}
+              aria-label={existingNote ? 'Edit margin note' : 'Add margin note'}
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5" />
+            </button>
+            {!readOnlyOriginal && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setEditingBlockId(block.id);
+                  setEditingBlockDraft(paraDisplay);
+                }}
+                style={{color: mutedTextColor}}
+                className="w-5 h-5 rounded flex items-center justify-center opacity-0 group-hover/para:opacity-75 hover:!opacity-100 cursor-pointer"
+                title="Edit paragraph directly in Notebook (original PDF untouched)"
+                aria-label="Edit paragraph"
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
+            )}
+            {paraEdited && !readOnlyOriginal && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleResetNotebookTextEdit(block.id, block.text);
+                }}
+                className="w-5 h-5 rounded flex items-center justify-center text-[#D93025] opacity-75 hover:opacity-100 cursor-pointer"
+                title="Reset paragraph to original PDF text"
+                aria-label="Reset paragraph"
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {isEditingPara ? (
+          <textarea
+            autoFocus
+            rows={Math.max(
+              2,
+              Math.ceil(editingBlockDraft.length / 64),
+              editingBlockDraft.split('\n').length
+            )}
+            value={editingBlockDraft}
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => setEditingBlockDraft(e.target.value)}
+            onBlur={() =>
+              handleSaveNotebookTextEdit(
+                block.id,
+                block.text,
+                editingBlockDraft
+              )
+            }
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                setEditingBlockId(null);
+              } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                handleSaveNotebookTextEdit(
+                  block.id,
+                  block.text,
+                  editingBlockDraft
+                );
+              }
+            }}
+            style={{
+              fontSize: `${typo.body.fontSizePx}px`,
+              lineHeight: `${unit}px`,
+              color: resolvedInkColor,
+              fontFamily: bodyFontCss,
+              paddingTop: 0,
+              paddingBottom: 0,
+            }}
+            className="w-full bg-transparent outline outline-1 outline-[#D93025]/70 rounded-xs px-0.5 resize-y focus:outline-[#D93025]"
+          />
+        ) : (
+          <p
+            lang={block.lang}
+            onDoubleClick={() => {
+              if (readOnlyOriginal || !onPatchDocState) return;
+              setEditingBlockId(block.id);
+              setEditingBlockDraft(paraDisplay);
+            }}
+            style={{
+              fontSize: `${typo.body.fontSizePx}px`,
+              lineHeight: `${unit}px`,
+              marginTop: 0,
+              marginBottom: 0,
+            }}
+            className={alignClass}
+          >
+            {renderRichText(paraDisplay, paraEdited ? undefined : block.runs)}
+          </p>
+        )}
+
+        {/* Inline handwritten margin note fallback for phones / narrow margins / Cornell / Two-col */}
+        {existingNote && !isEditingThisNote && !canPlaceLeftMarginNote && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setEditingMarginBlockId(block.id);
+              setMarginDraft(existingNote);
+            }}
+            style={{
+              fontSize: `${Math.max(12, Math.round(typo.caption.fontSizePx * 1.05))}px`,
+              lineHeight: `${unit}px`,
+              borderLeft: `2px solid ${effectiveTheme.marginColor}`,
+              color: effectiveTheme.marginColor,
+              fontFamily: 'var(--font-handwriting)',
+            }}
+            className="block w-full text-left pl-2.5 mt-0 opacity-90 hover:opacity-100 cursor-pointer"
+            title="Tap to edit margin note"
+          >
+            Note: {existingNote}
+          </button>
+        )}
+
+        {/* Inline Margin Note Editor */}
+        {isEditingThisNote && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="mt-1 rounded-lg border border-amber-400/70 bg-white/95 dark:bg-[#161E2E]/95 p-2 shadow-sm space-y-1.5 select-none"
+          >
+            <textarea
+              value={marginDraft}
+              onChange={(e) => setMarginDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setEditingMarginBlockId(null);
+                  setMarginDraft('');
+                } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  handleSaveMarginNote(block.id, marginDraft);
+                }
+              }}
+              rows={2}
+              autoFocus
+              placeholder="Write a margin note beside this paragraph..."
+              style={{fontFamily: 'var(--font-handwriting)'}}
+              className="w-full bg-transparent text-xs text-[#141B29] dark:text-slate-100 focus:outline-none resize-none"
+            />
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <button
+                type="button"
+                onClick={() => handleSaveMarginNote(block.id, '')}
+                className="text-slate-500 hover:text-[#DC2626] cursor-pointer"
+              >
+                Remove
+              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingMarginBlockId(null);
+                    setMarginDraft('');
+                  }}
+                  className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSaveMarginNote(block.id, marginDraft)}
+                  className="px-2.5 py-0.5 rounded bg-[#D93025] text-white font-medium cursor-pointer"
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const marginLineLeftPx = Math.max(
+    18,
+    metrics.marginLeftPx - Math.round(unit * 0.55)
+  );
+
+  return (
+    <div
+      ref={sheetRef}
+      data-page-number={pageNumber}
+      data-notebook-reflow="true"
+      data-notebook-unit={unit}
+      data-notebook-paper={paperStyle}
+      onMouseUp={(e) => {
+        if (e.button === 0) handleSelectionEnd();
+      }}
+      onTouchEnd={() => {
+        setTimeout(() => handleSelectionEnd(), 40);
+      }}
+      onClick={() => setActiveMarkup(null)}
+      style={{
+        width: metrics.pageWidthPx,
+        minHeight: unit * 22,
+        backgroundColor: resolvedPaperColor,
+        color: resolvedInkColor,
+        fontFamily: bodyFontCss,
+        ['--nb-unit' as string]: `${unit}px`,
+        ['--nb-line-color' as string]: resolvedLineRgba,
+        ['--nb-line-color-v' as string]: resolvedGridVRgba,
+      }}
+      className="relative rounded-[2px] shrink-0 overflow-visible shadow-[0_10px_28px_rgba(68,52,34,0.2),0_2px_6px_rgba(68,52,34,0.12)] dark:shadow-[0_14px_38px_rgba(0,0,0,0.62)] ring-1 ring-black/10 dark:ring-white/10"
+    >
+      {/* Inner sheet frame: unruled header band on top, ruled/grid/dotted writing body below */}
+      <div className="relative w-full h-full rounded-[2px] overflow-hidden flex flex-col">
+        {/* Spine Binding Style (Stitched / Spiral / None) */}
+        {effectiveTheme.spineStyle === 'stitched' && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none select-none absolute inset-y-0 left-0 w-6 ff-notebook-spine z-10"
+          />
+        )}
+        {effectiveTheme.spineStyle === 'spiral' && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none select-none absolute inset-y-0 left-0 w-6 ff-nb-spiral-spine z-10"
+          />
+        )}
+
+        {/* Classic Double Vertical Margin Line (customizable colour, position & toggle) */}
+        {effectiveTheme.showMarginLine && !isCornell && !isTwoCol && (
+          <div
+            aria-hidden="true"
+            style={{
+              left: `${marginLineLeftPx}px`,
+              width: '4px',
+              borderLeft: `1px solid ${resolvedMarginRgba}`,
+              borderRight: `1px solid ${resolvedMarginRgba}`,
+            }}
+            className="pointer-events-none select-none absolute inset-y-0 z-10"
+          />
+        )}
+
+        {/* Clean Unruled Register Header Band — ZERO ruled lines behind header text */}
+        <header
+          data-notebook-header="unruled"
+          style={{
+            height: `${metrics.paddingTopPx}px`,
+            paddingLeft: `${metrics.marginLeftPx}px`,
+            paddingRight: `${metrics.marginRightPx}px`,
+            color: mutedTextColor,
+          }}
+          className="relative shrink-0 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums select-none"
+        >
+          <span className="truncate">Page {pageNumber} · Notebook Reflow</span>
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Hidden headers / footers / watermarks toggle */}
+            {hiddenChrome.length > 0 && onPatchDocState && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPatchDocState((prev) => ({
+                    ...prev,
+                    showHiddenChrome: !prev.showHiddenChrome,
+                  }));
+                }}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-sans font-medium hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer whitespace-nowrap"
+                style={{color: showChrome ? '#D93025' : mutedTextColor}}
+                title="Show or hide detected headers, footers, page numbers and watermarks"
+              >
+                {showChrome ? (
+                  <EyeOff className="w-3 h-3" />
+                ) : (
+                  <Eye className="w-3 h-3" />
+                )}
+                <span>
+                  {hiddenChrome.length} hidden · {showChrome ? 'Hide' : 'Show'}
+                </span>
+              </button>
+            )}
+            {forceReflow && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setForceReflow(false);
+                }}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-sans font-medium text-[#D93025] hover:bg-[#D93025]/10 cursor-pointer"
+                title="Switch back to original PDF page"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Original</span>
+              </button>
+            )}
+            <span>{unit}px</span>
+          </div>
+
+          {/* Top double header rule along bottom edge of unruled header */}
+          <div
+            aria-hidden="true"
+            style={{
+              height: '4px',
+              borderTop: `1px solid ${resolvedMarginRgba}`,
+              borderBottom: `1px solid ${resolvedMarginRgba}`,
+            }}
+            className="pointer-events-none select-none absolute bottom-0 inset-x-0"
+          />
+        </header>
+
+        {/* Ruled / Grid / Dotted / Plain Writing Area — begins cleanly BELOW the header rule at y=0 */}
+        <div
+          data-notebook-writing-area="true"
+          className={`relative flex-1 w-full ${surfaceClass}`}
+          style={{
+            minHeight: `${unit * 20}px`,
+            paddingTop: 0,
+            paddingBottom: `${metrics.paddingBottomPx}px`,
+            paddingLeft: isCornell
+              ? `${Math.max(24, Math.round(metrics.marginRightPx))}px`
+              : `${metrics.marginLeftPx}px`,
+            paddingRight: `${metrics.marginRightPx}px`,
+          }}
+        >
+          {/* Optional Revealed Headers / Footers / Watermarks Strip */}
+          {showChrome && hiddenChrome.length > 0 && (
+            <div
+              data-notebook-revealed-chrome="true"
+              style={{
+                marginBottom: `${unit}px`,
+                lineHeight: `${unit}px`,
+                fontSize: `${typo.caption.fontSizePx}px`,
+                borderColor: resolvedLineRgba,
+                color: mutedTextColor,
+              }}
+              className="border-b border-dashed pb-0 text-xs"
+            >
+              {hiddenChrome.map((item) => (
+                <div
+                  key={item.id}
+                  style={{lineHeight: `${unit}px`}}
+                  className="flex items-baseline gap-2 truncate"
+                >
+                  <span className="uppercase text-[9px] font-mono tracking-wider opacity-75 shrink-0">
+                    [{item.kind.replace('_', ' ')}]
+                  </span>
+                  <span className="truncate italic">{item.text}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* CORNELL PAPER LAYOUT: Left Cue Column + Right Notes Reflow + Bottom Summary */}
+          {isCornell ? (
+            <div className="flex flex-col">
+              <div className="flex flex-col sm:flex-row">
+                {/* Left Cue Column locked to --nb-unit */}
+                <div
+                  style={{
+                    borderColor: resolvedMarginRgba,
+                  }}
+                  className="sm:w-[30%] sm:pr-4 sm:border-r-2 pb-0 shrink-0"
+                >
+                  <div
+                    style={{
+                      lineHeight: `${unit}px`,
+                      fontSize: `${Math.max(10, Math.round(typo.caption.fontSizePx))}px`,
+                      color: effectiveTheme.marginColor,
+                    }}
+                    className="uppercase tracking-wider font-semibold select-none"
+                  >
+                    Cues &amp; Questions
+                  </div>
+                  <textarea
+                    value={docState.cornellCues[pageNumber] ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      onPatchDocState?.((prev) => ({
+                        ...prev,
+                        cornellCues: {...prev.cornellCues, [pageNumber]: val},
+                      }));
+                    }}
+                    placeholder="Key terms, questions..."
+                    rows={10}
+                    style={{
+                      lineHeight: `${unit}px`,
+                      fontSize: `${typo.body.fontSizePx}px`,
+                      fontFamily: 'var(--font-handwriting)',
+                      color: resolvedInkColor,
+                      paddingTop: 0,
+                      paddingBottom: 0,
+                    }}
+                    className="w-full bg-transparent resize-y focus:outline-none placeholder:opacity-45"
+                  />
+                </div>
+
+                {/* Right Notes Reflow Column */}
+                <article
+                  ref={contentRef}
+                  className="relative flex-1 min-w-0 sm:pl-5 select-text"
+                  style={{['--nb-unit' as string]: `${unit}px`}}
+                >
+                  {visibleBlocksWithMeta.length > 0 ? (
+                    visibleBlocksWithMeta.map(
+                      ({block, collapsedCount}, vIdx) =>
+                        renderBlock(block, vIdx, collapsedCount)
+                    )
+                  ) : (
+                    <p
+                      style={{
+                        fontSize: `${typo.body.fontSizePx}px`,
+                        lineHeight: `${unit}px`,
+                        color: mutedTextColor,
+                      }}
+                      className="italic"
+                    >
+                      No text or images found on Page {pageNumber}.
+                    </p>
+                  )}
+                </article>
+              </div>
+
+              {/* Bottom Cornell Summary Band locked to --nb-unit */}
+              <div
+                style={{
+                  borderTop: `2px solid ${resolvedMarginRgba}`,
+                  marginTop: `${unit}px`,
+                }}
+              >
+                <div
+                  style={{
+                    lineHeight: `${unit}px`,
+                    fontSize: `${Math.max(10, Math.round(typo.caption.fontSizePx))}px`,
+                    color: effectiveTheme.marginColor,
+                  }}
+                  className="uppercase tracking-wider font-semibold select-none"
+                >
+                  Page {pageNumber} Summary
+                </div>
+                <textarea
+                  value={docState.cornellSummaries[pageNumber] ?? ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    onPatchDocState?.((prev) => ({
+                      ...prev,
+                      cornellSummaries: {
+                        ...prev.cornellSummaries,
+                        [pageNumber]: val,
+                      },
+                    }));
+                  }}
+                  placeholder="Summarise this page in 2–3 lines..."
+                  rows={3}
+                  style={{
+                    lineHeight: `${unit}px`,
+                    fontSize: `${typo.body.fontSizePx}px`,
+                    fontFamily: 'var(--font-handwriting)',
+                    color: resolvedInkColor,
+                    paddingTop: 0,
+                    paddingBottom: 0,
+                  }}
+                  className="w-full bg-transparent resize-y focus:outline-none placeholder:opacity-45"
+                />
+              </div>
+            </div>
+          ) : (
+            /* STANDARD / TWO-COLUMN REFLOW ARTICLE — EVERY child snaps strictly to --nb-unit */
+            <article
+              ref={contentRef}
+              className="relative select-text"
+              style={{
+                ['--nb-unit' as string]: `${unit}px`,
+                ...(isTwoCol
+                  ? {
+                      columnCount: 2,
+                      columnGap: `${Math.round(unit * 1.5)}px`,
+                      columnRule: `1px solid ${resolvedLineRgba}`,
+                    }
+                  : {}),
+              }}
+            >
+              {visibleBlocksWithMeta.length > 0 ? (
+                visibleBlocksWithMeta.map(({block, collapsedCount}, vIdx) =>
+                  renderBlock(block, vIdx, collapsedCount)
+                )
+              ) : (
+                <p
+                  style={{
+                    fontSize: `${typo.body.fontSizePx}px`,
+                    lineHeight: `${unit}px`,
+                    color: mutedTextColor,
+                  }}
+                  className="italic"
+                >
+                  No text or images found on Page {pageNumber}.
+                </p>
+              )}
+            </article>
+          )}
+        </div>
+
+        {/* Stylus Doodle Ink Layer (Pointer Events, pressure, palm rejection, text-block anchored!) */}
+        {stylusSettings && onCommitStylusStrokes ? (
+          <StylusInkLayer
+            pageNumber={pageNumber}
+            surface="notebook"
+            width={sheetSize.w}
+            height={sheetSize.h}
+            active={stylusActive}
+            hidden={hideAnnotations}
+            isDarkSurface={isDarkPaper}
+            settings={stylusSettings}
+            strokes={stylusStrokes}
+            getBlockRects={getReflowBlockRects}
+            layoutRevision={`${sheetSize.w}x${sheetSize.h}-${unit}-${effectiveTheme.paperStyle}-${effectiveTheme.pageWidth}-${effectiveTheme.fontFamily}-${docState.collapsedHeadings.join(',')}-${zoomFactor}`}
+            onCommitPageStrokes={(next) =>
+              onCommitStylusStrokes('notebook', pageNumber, next)
+            }
+            onPreviewPageStrokes={
+              onPreviewStylusStrokes
+                ? (next) => onPreviewStylusStrokes('notebook', pageNumber, next)
+                : undefined
+            }
+            onAutoActivateStylus={onAutoActivateStylus}
+            onHint={(msg) => onNotify?.('info', msg)}
+          />
+        ) : (
+          (pageStrokes.length > 0 ||
+            liveStroke ||
+            notebookDrawMode !== 'none') && (
+            <svg
+              viewBox="0 0 1000 1000"
+              preserveAspectRatio="none"
+              onPointerDown={handleInkPointerDown}
+              onPointerMove={handleInkPointerMove}
+              onPointerUp={handleInkPointerUp}
+              onPointerCancel={handleInkPointerUp}
+              className={`absolute inset-0 w-full h-full z-20 ${
+                notebookDrawMode === 'pen'
+                  ? 'cursor-crosshair touch-none'
+                  : notebookDrawMode === 'eraser'
+                    ? 'cursor-cell touch-none'
+                    : 'pointer-events-none'
+              }`}
+            >
+              {pageStrokes.map((stroke) => (
+                <polyline
+                  key={stroke.id}
+                  fill="none"
+                  stroke={stroke.color}
+                  strokeWidth={stroke.width}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  vectorEffect="non-scaling-stroke"
+                  points={stroke.points
+                    .map(
+                      (p) =>
+                        `${(p.x * 1000).toFixed(1)},${(p.y * 1000).toFixed(1)}`
+                    )
+                    .join(' ')}
+                />
+              ))}
+              {liveStroke && liveStroke.length > 1 && (
+                <polyline
+                  fill="none"
+                  stroke={notebookPenColor}
+                  strokeWidth={notebookPenWidth}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  vectorEffect="non-scaling-stroke"
+                  points={liveStroke
+                    .map(
+                      (p) =>
+                        `${(p.x * 1000).toFixed(1)},${(p.y * 1000).toFixed(1)}`
+                    )
+                    .join(' ')}
+                />
+              )}
+            </svg>
+          )
+        )}
+
+        {/* Movable Sticky Notes Layer */}
+        {pageStickies.map((sticky) => (
+          <div
+            key={sticky.id}
+            data-notebook-sticky={sticky.id}
+            onClick={(e) => e.stopPropagation()}
+            onMouseUp={(e) => e.stopPropagation()}
+            style={{
+              left: `${(sticky.x * 100).toFixed(2)}%`,
+              top: `${(sticky.y * 100).toFixed(2)}%`,
+              backgroundColor: sticky.color,
+              width: '176px',
+            }}
+            className="absolute z-30 rounded-lg border border-black/15 shadow-md text-[#1B2230] flex flex-col overflow-hidden"
+          >
+            <div
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                draggingStickyRef.current = {
+                  id: sticky.id,
+                  startClientX: e.clientX,
+                  startClientY: e.clientY,
+                  origX: sticky.x,
+                  origY: sticky.y,
+                };
+              }}
+              onPointerMove={(e) => {
+                const drag = draggingStickyRef.current;
+                const sheet = sheetRef.current;
+                if (!drag || drag.id !== sticky.id || !sheet) return;
+                const rect = sheet.getBoundingClientRect();
+                const dx = (e.clientX - drag.startClientX) / Math.max(1, rect.width);
+                const dy = (e.clientY - drag.startClientY) / Math.max(1, rect.height);
+                handleUpdateSticky(sticky.id, {
+                  x: Math.max(0.02, Math.min(0.76, drag.origX + dx)),
+                  y: Math.max(0.04, Math.min(0.86, drag.origY + dy)),
+                });
+              }}
+              onPointerUp={(e) => {
+                if (draggingStickyRef.current?.id === sticky.id) {
+                  draggingStickyRef.current = null;
+                  try {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  } catch {
+                    // ignore
+                  }
+                }
+              }}
+              className="h-6 px-1.5 flex items-center justify-between gap-1 bg-black/5 cursor-grab active:cursor-grabbing touch-none select-none"
+              title="Drag to move sticky note"
+            >
+              <div className="flex items-center gap-1">
+                <GripHorizontal className="w-3 h-3 opacity-60" />
+                {STICKY_NOTE_COLORS.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => handleUpdateSticky(sticky.id, {color: c.bg})}
+                    style={{backgroundColor: c.bg}}
+                    className={`w-3 h-3 rounded-full border border-black/25 cursor-pointer ${
+                      sticky.color.toLowerCase() === c.bg.toLowerCase()
+                        ? 'ring-1 ring-[#D93025]'
+                        : ''
+                    }`}
+                    title={c.label}
+                    aria-label={`Sticky colour ${c.label}`}
+                  />
+                ))}
+              </div>
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => handleDeleteSticky(sticky.id)}
+                className="p-0.5 rounded hover:bg-black/10 text-black/60 hover:text-[#DC2626] cursor-pointer"
+                title="Delete sticky note"
+                aria-label="Delete sticky note"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+            <textarea
+              value={sticky.text}
+              onChange={(e) =>
+                handleUpdateSticky(sticky.id, {text: e.target.value})
+              }
+              rows={3}
+              placeholder="Sticky note..."
+              style={{fontFamily: 'var(--font-handwriting)'}}
+              className="w-full bg-transparent px-2 py-1.5 text-xs leading-snug text-[#1B2230] placeholder:text-black/40 focus:outline-none resize-y"
+            />
+          </div>
+        ))}
+      </div>
+
+      {/* Floating Highlight Recolor / Delete Popover (synced with Original PDF annotations) */}
+      {activeMarkup && (
+        <div
+          style={{left: activeMarkup.x, top: activeMarkup.y}}
+          onClick={(e) => e.stopPropagation()}
+          onMouseUp={(e) => e.stopPropagation()}
+          className="absolute z-40 rounded-xl border border-slate-300/80 dark:border-slate-600/80 bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md shadow-lg px-2 py-1.5 flex items-center gap-1.5 ff-popup-enter"
+        >
+          {MARKER_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => {
+                onUpdateAnnotation(activeMarkup.ann.id, {color: preset.hex});
+                setActiveMarkup((prev) =>
+                  prev ? {...prev, ann: {...prev.ann, color: preset.hex}} : null
+                );
+              }}
+              style={{backgroundColor: preset.hex}}
+              className={`w-5 h-5 rounded-full border border-black/20 cursor-pointer ${
+                activeMarkup.ann.color.toLowerCase() === preset.hex.toLowerCase()
+                  ? 'ring-2 ring-offset-1 ring-[#D93025]'
+                  : ''
+              }`}
+              title={`Recolor ${preset.label}`}
+              aria-label={`Recolor ${preset.label}`}
+            />
+          ))}
+          {activeMarkup.ann.comment && (
+            <span
+              className="max-w-[140px] truncate text-[11px] text-slate-600 dark:text-slate-300 px-1 inline-flex items-center gap-1"
+              title={activeMarkup.ann.comment}
+            >
+              <MessageSquare className="w-3 h-3 text-[#D93025] shrink-0" />
+              <span className="truncate">{activeMarkup.ann.comment}</span>
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              onDeleteAnnotation(activeMarkup.ann.id);
+              setActiveMarkup(null);
+            }}
+            className="p-1 rounded-md text-slate-500 hover:text-[#DC2626] cursor-pointer"
+            title="Remove highlight"
+            aria-label="Remove highlight"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveMarkup(null)}
+            className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+            aria-label="Close"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+
+      {/* Compact Glassmorphic Text Selection Pop-up (same actions as Original PDF view) */}
+      {pendingSelection && activeTool === 'select' && (
+        <TextSelectionPopup
+          anchor={pendingSelection.anchor}
+          readingFilter={readingFilter}
+          selectedText={pendingSelection.text}
+          estimatedFontSizePt={Math.round(metrics.bodyFontSizePx)}
+          defaultHighlightColor={activeColor}
+          onHighlight={(colorHex) => {
+            createSyncedMarkup(pendingSelection.text, 'highlight', colorHex);
+            clearBrowserSelection();
+            setPendingSelection(null);
+          }}
+          onUnderline={() => {
+            createSyncedMarkup(pendingSelection.text, 'underline', '#16A34A');
+            clearBrowserSelection();
+            setPendingSelection(null);
+          }}
+          onStrikethrough={() => {
+            createSyncedMarkup(pendingSelection.text, 'strikethrough', '#D93025');
+            clearBrowserSelection();
+            setPendingSelection(null);
+          }}
+          onComment={(commentText, colorHex) => {
+            createSyncedMarkup(
+              pendingSelection.text,
+              'highlight',
+              colorHex,
+              commentText
+            );
+            clearBrowserSelection();
+            setPendingSelection(null);
+          }}
+          onCopy={() => {
+            if (navigator.clipboard?.writeText) {
+              void navigator.clipboard.writeText(pendingSelection.text).then(
+                () => onNotify?.('success', 'Copied selected text'),
+                () => onNotify?.('info', 'Could not access clipboard')
+              );
+            }
+            clearBrowserSelection();
+            setPendingSelection(null);
+          }}
+          onEditText={() => {
+            clearBrowserSelection();
+            setPendingSelection(null);
+            onNotify?.(
+              'info',
+              'Switch to Original PDF to cover & retype PDF text',
+              'Notebook view is view-only reflow and never alters the PDF file.'
+            );
+          }}
+          onAddToNotes={() => {
+            onAddSelectionToNotes(pendingSelection.text, pageNumber);
+            clearBrowserSelection();
+            setPendingSelection(null);
+          }}
+          onMakeQuestion={() => {
+            onMakeSelectionQuestion(pendingSelection.text, pageNumber);
+            clearBrowserSelection();
+            setPendingSelection(null);
+          }}
+          onClose={() => {
+            clearBrowserSelection();
+            setPendingSelection(null);
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
+export const NotebookReflowPage = React.memo(NotebookReflowPageInner);
+

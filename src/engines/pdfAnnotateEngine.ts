@@ -1,0 +1,1396 @@
+import {
+  PDFArray,
+  PDFCheckBox,
+  PDFDocument,
+  PDFDropdown,
+  PDFHexString,
+  PDFName,
+  PDFRadioGroup,
+  PDFString,
+  PDFTextField,
+  PageSizes,
+  StandardFonts,
+  degrees,
+  rgb,
+  type PDFFont,
+  type PDFPage,
+} from '@cantoo/pdf-lib';
+import * as fontkit from 'fontkit';
+import type {
+  FormFieldDescriptor,
+  PdfAnnotation,
+  StylusStroke,
+} from '../types/document';
+import {validatePdfBytes} from './pdfEngine';
+import {
+  buildVariableWidthOutline,
+  scaleStrokeWidthForSurface,
+  smoothCanvasPoints,
+} from './stylusInkEngine';
+import {buildPdfQuadPointsAndRect} from './textSelectionGeometry';
+
+const DEVANAGARI_RE = /[\u0900-\u097F]/;
+
+function hexToRgbTuple(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '').trim();
+  let r = 217;
+  let g = 48;
+  let b = 37;
+  if (clean.length === 3) {
+    r = parseInt(clean[0] + clean[0], 16) || 0;
+    g = parseInt(clean[1] + clean[1], 16) || 0;
+    b = parseInt(clean[2] + clean[2], 16) || 0;
+  } else if (clean.length === 6) {
+    r = parseInt(clean.slice(0, 2), 16) || 0;
+    g = parseInt(clean.slice(2, 4), 16) || 0;
+    b = parseInt(clean.slice(4, 6), 16) || 0;
+  }
+  return [
+    Math.round((r / 255) * 1000) / 1000,
+    Math.round((g / 255) * 1000) / 1000,
+    Math.round((b / 255) * 1000) / 1000,
+  ];
+}
+
+function hexToRgb(hex: string) {
+  const [r, g, b] = hexToRgbTuple(hex);
+  return rgb(r, g, b);
+}
+
+function pdfTextObject(str: string): PDFString | PDFHexString {
+  // Use UTF-16BE PDFHexString when non-ASCII characters (e.g. Hindi) are present
+  if (/[^\x20-\x7E\r\n\t]/.test(str)) {
+    return PDFHexString.fromText(str);
+  }
+  return PDFString.of(str);
+}
+
+/**
+ * Generates PDF path operators for a soft rounded quadrilateral from
+ * corners [TL, TR, BR, BL] so notebook highlighter marks have gentle rounded ends.
+ */
+function buildPdfRoundedQuadOps(quad: number[], radiusPt = 2.2): string {
+  const pts: [number, number][] = [
+    [quad[0], quad[1]], // TL
+    [quad[2], quad[3]], // TR
+    [quad[6], quad[7]], // BR
+    [quad[4], quad[5]], // BL
+  ];
+  const n = 4;
+  const ops: string[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const prev = pts[(i + n - 1) % n];
+    const curr = pts[i];
+    const next = pts[(i + 1) % n];
+
+    const v1x = prev[0] - curr[0];
+    const v1y = prev[1] - curr[1];
+    const len1 = Math.hypot(v1x, v1y) || 1;
+
+    const v2x = next[0] - curr[0];
+    const v2y = next[1] - curr[1];
+    const len2 = Math.hypot(v2x, v2y) || 1;
+
+    const r = Math.min(radiusPt, len1 * 0.3, len2 * 0.3);
+    const sx = curr[0] + (v1x / len1) * r;
+    const sy = curr[1] + (v1y / len1) * r;
+    const ex = curr[0] + (v2x / len2) * r;
+    const ey = curr[1] + (v2y / len2) * r;
+
+    // Cubic Bezier control points approximating a smooth rounded corner
+    const k = 0.55;
+    const c1x = sx + (curr[0] - sx) * k;
+    const c1y = sy + (curr[1] - sy) * k;
+    const c2x = ex + (curr[0] - ex) * k;
+    const c2y = ey + (curr[1] - ey) * k;
+
+    if (i === 0) {
+      ops.push(`${sx.toFixed(3)} ${sy.toFixed(3)} m`);
+    } else {
+      ops.push(`${sx.toFixed(3)} ${sy.toFixed(3)} l`);
+    }
+    ops.push(
+      `${c1x.toFixed(3)} ${c1y.toFixed(3)} ${c2x.toFixed(3)} ${c2y.toFixed(3)} ${ex.toFixed(3)} ${ey.toFixed(3)} c`
+    );
+  }
+  ops.push('h f');
+  return ops.join('\n');
+}
+
+/**
+ * Writes an ISO 32000-1 standard Text Markup annotation (/Highlight, /Underline,
+ * or /StrikeOut) with /QuadPoints and an /AP /N Form XObject appearance stream.
+ */
+function addStandardTextMarkupAnnotation(
+  doc: PDFDocument,
+  page: PDFPage,
+  ann: PdfAnnotation,
+  quads: number[][]
+): void {
+  const {quadPoints, rect} = buildPdfQuadPointsAndRect(quads, 1);
+  if (quadPoints.length === 0) return;
+
+  const [r, g, b] = hexToRgbTuple(ann.color);
+  const subtype =
+    ann.tool === 'highlight'
+      ? 'Highlight'
+      : ann.tool === 'underline'
+        ? 'Underline'
+        : 'StrikeOut';
+
+  const opacity = ann.tool === 'highlight' ? 0.55 : 0.95;
+
+  // Build standard /AP /N appearance stream in PDF page user space (BBox === Rect)
+  const streamLines: string[] = ['q', '/GS1 gs'];
+  if (ann.tool === 'highlight') {
+    streamLines.push(`${r} ${g} ${b} rg`);
+    for (const q of quads) {
+      if (q.length < 8) continue;
+      streamLines.push(buildPdfRoundedQuadOps(q, 2.2));
+    }
+  } else {
+    const lineWidth = Math.max(1.2, Math.min(4, ann.strokeWidth || 1.6));
+    streamLines.push(`${r} ${g} ${b} RG`, `${lineWidth.toFixed(2)} w`, '1 J');
+    for (const q of quads) {
+      if (q.length < 8) continue;
+      const [tlX, tlY, trX, trY, blX, blY, brX, brY] = q;
+      if (ann.tool === 'underline') {
+        // Draw slightly above bottom edge (12% up along reading vertical axis)
+        const sx = blX + (tlX - blX) * 0.1;
+        const sy = blY + (tlY - blY) * 0.1;
+        const ex = brX + (trX - brX) * 0.1;
+        const ey = brY + (trY - brY) * 0.1;
+        streamLines.push(
+          `${sx.toFixed(3)} ${sy.toFixed(3)} m ${ex.toFixed(3)} ${ey.toFixed(3)} l S`
+        );
+      } else {
+        // StrikeOut across vertical midpoint of each line quad
+        const sx = (tlX + blX) / 2;
+        const sy = (tlY + blY) / 2;
+        const ex = (trX + brX) / 2;
+        const ey = (trY + brY) / 2;
+        streamLines.push(
+          `${sx.toFixed(3)} ${sy.toFixed(3)} m ${ex.toFixed(3)} ${ey.toFixed(3)} l S`
+        );
+      }
+    }
+  }
+  streamLines.push('Q');
+
+  const gsDict = doc.context.obj({
+    Type: 'ExtGState',
+    ...(ann.tool === 'highlight' ? {BM: 'Multiply'} : {}),
+    ca: opacity,
+    CA: opacity,
+  });
+  const gsRef = doc.context.register(gsDict);
+
+  const apStream = doc.context.stream(streamLines.join('\n'), {
+    Type: 'XObject',
+    Subtype: 'Form',
+    FormType: 1,
+    BBox: rect,
+    Matrix: [1, 0, 0, 1, 0, 0],
+    Resources: {
+      ExtGState: {
+        GS1: gsRef,
+      },
+    },
+  });
+  const apStreamRef = doc.context.register(apStream);
+
+  const contentsStr = (ann.comment ?? ann.text ?? '').trim();
+  const annotDict = doc.context.obj({
+    Type: 'Annot',
+    Subtype: subtype,
+    Rect: rect,
+    QuadPoints: quadPoints,
+    C: [r, g, b],
+    CA: opacity,
+    F: 4, // Print flag
+    Subj: PDFString.of(subtype),
+    T: PDFString.of('FolioForge'),
+    AP: {
+      N: apStreamRef,
+    },
+    ...(contentsStr ? {Contents: pdfTextObject(contentsStr)} : {}),
+  });
+  const annotRef = doc.context.register(annotDict);
+
+  let annots = page.node.lookupMaybe(PDFName.of('Annots'), PDFArray);
+  if (!annots) {
+    annots = doc.context.obj([]);
+    page.node.set(PDFName.of('Annots'), annots);
+  }
+  annots.push(annotRef);
+}
+
+/**
+ * Writes a StylusStroke (Pen, Pencil, or Multiply Highlighter) onto a PDFPage as a
+ * standard ISO 32000-1 /Ink annotation with a crisp vector /AP /N Form XObject stream
+ * (filled variable-width pressure ribbon for Pen, translucent graphite for Pencil,
+ * and /BM /Multiply for Highlighter so underlying text stays razor-sharp).
+ */
+export function addStylusStrokeToPdfPage(
+  doc: PDFDocument,
+  page: PDFPage,
+  stroke: StylusStroke
+): void {
+  if (!stroke.points || stroke.points.length === 0) return;
+  const {width: pageW, height: pageH} = page.getSize();
+  const [r, g, b] = hexToRgbTuple(stroke.color);
+
+  // Project normalized 0..1 points into PDF bottom-left user space
+  const pdfPts = stroke.points.map((pt) => ({
+    x: Math.max(0, Math.min(pageW, pt.x * pageW)),
+    y: Math.max(0, Math.min(pageH, pageH - pt.y * pageH)),
+    p: pt.p,
+  }));
+
+  const smoothed = smoothCanvasPoints(pdfPts);
+  const baseWidthPt = scaleStrokeWidthForSurface(stroke.width, pageW);
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const pt of smoothed) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  const pad = Math.max(4, baseWidthPt * 1.2);
+  const rect: [number, number, number, number] = [
+    Math.max(0, minX - pad),
+    Math.max(0, minY - pad),
+    Math.min(pageW, maxX + pad),
+    Math.min(pageH, maxY + pad),
+  ];
+
+  const opacity =
+    stroke.tool === 'highlighter'
+      ? Math.min(0.6, stroke.opacity || 0.46)
+      : stroke.tool === 'pencil'
+        ? Math.min(0.75, stroke.opacity || 0.65)
+        : Math.min(1, stroke.opacity || 0.96);
+
+  const streamLines: string[] = ['q', '/GS1 gs'];
+
+  if (stroke.tool === 'pen') {
+    const outline = buildVariableWidthOutline(smoothed, baseWidthPt);
+    if (outline.length >= 3) {
+      streamLines.push(`${r} ${g} ${b} rg`);
+      streamLines.push(`${outline[0].x.toFixed(2)} ${outline[0].y.toFixed(2)} m`);
+      for (let i = 1; i < outline.length; i++) {
+        streamLines.push(`${outline[i].x.toFixed(2)} ${outline[i].y.toFixed(2)} l`);
+      }
+      streamLines.push('h f');
+    }
+  } else {
+    // Highlighter (multiply blend, thick round cap) or Pencil (soft graphite stroke)
+    const strokeW =
+      stroke.tool === 'highlighter'
+        ? Math.max(6, baseWidthPt)
+        : Math.max(0.9, baseWidthPt * 0.92);
+    streamLines.push(
+      `${r} ${g} ${b} RG`,
+      `${strokeW.toFixed(2)} w`,
+      '1 J',
+      '1 j'
+    );
+    if (smoothed.length === 1) {
+      const pt = smoothed[0];
+      streamLines.push(
+        `${pt.x.toFixed(2)} ${pt.y.toFixed(2)} m ${(pt.x + 0.1).toFixed(2)} ${pt.y.toFixed(2)} l S`
+      );
+    } else {
+      streamLines.push(`${smoothed[0].x.toFixed(2)} ${smoothed[0].y.toFixed(2)} m`);
+      for (let i = 1; i < smoothed.length; i++) {
+        streamLines.push(`${smoothed[i].x.toFixed(2)} ${smoothed[i].y.toFixed(2)} l`);
+      }
+      streamLines.push('S');
+    }
+  }
+  streamLines.push('Q');
+
+  const gsDict = doc.context.obj({
+    Type: 'ExtGState',
+    ...(stroke.tool === 'highlighter' ? {BM: 'Multiply'} : {}),
+    ca: opacity,
+    CA: opacity,
+  });
+  const gsRef = doc.context.register(gsDict);
+
+  const apStream = doc.context.stream(streamLines.join('\n'), {
+    Type: 'XObject',
+    Subtype: 'Form',
+    FormType: 1,
+    BBox: rect,
+    Matrix: [1, 0, 0, 1, 0, 0],
+    Resources: {
+      ExtGState: {
+        GS1: gsRef,
+      },
+    },
+  });
+  const apStreamRef = doc.context.register(apStream);
+
+  // Flat InkList array per ISO 32000-1 §12.5.6.13
+  const inkCoords: number[] = [];
+  for (const pt of smoothed) {
+    inkCoords.push(Number(pt.x.toFixed(2)), Number(pt.y.toFixed(2)));
+  }
+
+  const annotDict = doc.context.obj({
+    Type: 'Annot',
+    Subtype: 'Ink',
+    Rect: rect,
+    InkList: [inkCoords],
+    C: [r, g, b],
+    CA: opacity,
+    F: 4, // Print flag
+    Subj: PDFString.of(`Stylus ${stroke.tool}`),
+    T: PDFString.of('FolioForge'),
+    BS: {
+      W: Math.max(0.8, Number(baseWidthPt.toFixed(2))),
+      S: 'S',
+    },
+    AP: {
+      N: apStreamRef,
+    },
+  });
+  const annotRef = doc.context.register(annotDict);
+
+  let annots = page.node.lookupMaybe(PDFName.of('Annots'), PDFArray);
+  if (!annots) {
+    annots = doc.context.obj([]);
+    page.node.set(PDFName.of('Annots'), annots);
+  }
+  annots.push(annotRef);
+}
+
+async function tryEmbedDevanagariFont(
+  doc: PDFDocument,
+  devanagariFontBytes?: Uint8Array
+): Promise<PDFFont | null> {
+  try {
+    let fontBytes = devanagariFontBytes;
+    if (!fontBytes && typeof window !== 'undefined' && typeof fetch === 'function') {
+      const base = window.location?.href ? new URL('./', window.location.href).href : './';
+      const resp = await fetch(`${base}fonts/noto-sans-devanagari-regular.woff`);
+      if (resp.ok) {
+        fontBytes = new Uint8Array(await resp.arrayBuffer());
+      }
+    }
+    if (!fontBytes || fontBytes.byteLength === 0) return null;
+    doc.registerFontkit(fontkit as unknown as Parameters<PDFDocument['registerFontkit']>[0]);
+    return await doc.embedFont(fontBytes, {subset: true});
+  } catch {
+    return null;
+  }
+}
+
+function decodeDataUrl(dataUrl: string): {bytes: Uint8Array; isPng: boolean} {
+  const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!match) {
+    throw new Error('Invalid image data URL.');
+  }
+  const mime = match[1].toLowerCase();
+  const b64 = match[2];
+  let binary: string;
+  if (typeof atob === 'function') {
+    binary = atob(b64);
+  } else {
+    binary = Buffer.from(b64, 'base64').toString('binary');
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return {bytes, isPng: mime.includes('png')};
+}
+
+function wrapLines(text: string, maxChars: number): string[] {
+  const paragraphs = text.split('\n');
+  const out: string[] = [];
+  for (const para of paragraphs) {
+    const words = para.split(/\s+/).filter(Boolean);
+    if (words.length === 0) {
+      out.push('');
+      continue;
+    }
+    let line = '';
+    for (const w of words) {
+      if (!line) line = w;
+      else if (line.length + 1 + w.length <= maxChars) line += ' ' + w;
+      else {
+        out.push(line);
+        line = w;
+      }
+    }
+    if (line) out.push(line);
+  }
+  return out;
+}
+
+/**
+ * Saves interactive annotations into the PDF:
+ * - Highlight, Underline, Strikethrough -> ISO 32000-1 standard PDF /Annot dictionaries
+ *   with /QuadPoints and /AP /N appearance streams (multiply blend for highlights).
+ * - Cover & Retype (textEdit) -> opaque cover patch + replacement text (supports Bold & Devanagari).
+ * - Shapes, ink, text boxes, notes, stamps, checkmarks, images & signatures -> vector/image streams.
+ */
+export async function bakeAnnotationsToPdf(
+  bytes: Uint8Array,
+  annotations: PdfAnnotation[],
+  options?: {devanagariFontBytes?: Uint8Array; stylusStrokes?: StylusStroke[]}
+): Promise<Uint8Array> {
+  const check = validatePdfBytes(bytes);
+  if (!check.valid) throw new Error(check.error);
+  const pdfStylusStrokes = (options?.stylusStrokes ?? []).filter(
+    (s) => s.surface === 'pdf' && s.points.length > 0
+  );
+  if (annotations.length === 0 && pdfStylusStrokes.length === 0) return bytes;
+
+  const doc = await PDFDocument.load(bytes);
+  const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
+  const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const fontOblique = await doc.embedFont(StandardFonts.HelveticaOblique);
+  const fontBoldOblique = await doc.embedFont(StandardFonts.HelveticaBoldOblique);
+
+  const hasSerif = annotations.some((a) => a.fontFamily === 'serif');
+  const hasMono = annotations.some((a) => a.fontFamily === 'mono');
+  const fontSerif = hasSerif ? await doc.embedFont(StandardFonts.TimesRoman) : fontRegular;
+  const fontSerifBold = hasSerif ? await doc.embedFont(StandardFonts.TimesRomanBold) : fontBold;
+  const fontSerifItalic = hasSerif ? await doc.embedFont(StandardFonts.TimesRomanItalic) : fontOblique;
+  const fontMono = hasMono ? await doc.embedFont(StandardFonts.Courier) : fontRegular;
+  const fontMonoBold = hasMono ? await doc.embedFont(StandardFonts.CourierBold) : fontBold;
+
+  const needsDevanagari = annotations.some(
+    (a) =>
+      (a.tool === 'textEdit' || a.tool === 'text' || a.tool === 'note') &&
+      (DEVANAGARI_RE.test(a.text ?? '') || a.fontFamily === 'devanagari')
+  );
+  const devanagariFont = needsDevanagari
+    ? await tryEmbedDevanagariFont(doc, options?.devanagariFontBytes)
+    : null;
+
+  const pickPdfFont = (ann: PdfAnnotation, textStr: string) => {
+    if ((DEVANAGARI_RE.test(textStr) || ann.fontFamily === 'devanagari') && devanagariFont) {
+      return devanagariFont;
+    }
+    if (ann.fontFamily === 'serif') {
+      if (ann.isBold) return fontSerifBold;
+      if (ann.isItalic) return fontSerifItalic;
+      return fontSerif;
+    }
+    if (ann.fontFamily === 'mono') {
+      return ann.isBold ? fontMonoBold : fontMono;
+    }
+    if (ann.isBold && ann.isItalic) return fontBoldOblique;
+    if (ann.isBold) return fontBold;
+    if (ann.isItalic) return fontOblique;
+    return fontRegular;
+  };
+
+  const totalPages = doc.getPageCount();
+
+  for (const ann of annotations) {
+    if (ann.pageNumber < 1 || ann.pageNumber > totalPages) continue;
+    const page = doc.getPage(ann.pageNumber - 1);
+    const {width: pageW, height: pageH} = page.getSize();
+    const color = hexToRgb(ann.color);
+
+    const rectX = ann.x * pageW;
+    const rectW = Math.max(2, ann.w * pageW);
+    const rectH = Math.max(2, ann.h * pageH);
+    // PDF origin is bottom-left; annotation y is normalized top-left
+    const rectY = pageH - (ann.y + ann.h) * pageH;
+
+    // Resolve line-by-line PDF user-space quads for text-markup / textEdit tools
+    const resolvePdfQuads = (): number[][] => {
+      if (ann.pdfQuads && ann.pdfQuads.length > 0) {
+        return ann.pdfQuads.filter((q) => q.length >= 8);
+      }
+      if (ann.rects && ann.rects.length > 0) {
+        return ann.rects.map((r) => {
+          const rx = r.x * pageW;
+          const rw = Math.max(2, r.w * pageW);
+          const rh = Math.max(2, r.h * pageH);
+          const ry = pageH - (r.y + r.h) * pageH;
+          return [rx, ry + rh, rx + rw, ry + rh, rx, ry, rx + rw, ry];
+        });
+      }
+      return [
+        [
+          rectX,
+          rectY + rectH,
+          rectX + rectW,
+          rectY + rectH,
+          rectX,
+          rectY,
+          rectX + rectW,
+          rectY,
+        ],
+      ];
+    };
+
+    switch (ann.tool) {
+      case 'highlight':
+      case 'underline':
+      case 'strikethrough': {
+        const quads = resolvePdfQuads();
+        addStandardTextMarkupAnnotation(doc, page, ann, quads);
+        break;
+      }
+
+      case 'textEdit': {
+        const quads = resolvePdfQuads();
+        const coverColor = hexToRgb(ann.coverBgColor ?? '#FFFFFF');
+        // 1. Cover original text visually with tight background-matched patches per line quad
+        //    (tight 0.6pt margin prevents overlapping adjacent images/figures)
+        for (const q of quads) {
+          const xs = [q[0], q[2], q[4], q[6]];
+          const ys = [q[1], q[3], q[5], q[7]];
+          const minX = Math.min(...xs) - 0.6;
+          const maxX = Math.max(...xs) + 0.6;
+          const minY = Math.min(...ys) - 0.6;
+          const maxY = Math.max(...ys) + 0.6;
+          page.drawRectangle({
+            x: minX,
+            y: minY,
+            width: Math.max(4, maxX - minX),
+            height: Math.max(4, maxY - minY),
+            color: coverColor,
+          });
+        }
+
+        // 2. Draw replacement text on top (visual cover & retype — NOT redaction)
+        const replacement = (ann.text ?? '').trim();
+        if (replacement && quads.length > 0) {
+          const first = quads[0];
+          const [tlX, tlY, trX, trY, blX, blY] = first;
+          const edgeDx = trX - tlX;
+          const edgeDy = trY - tlY;
+          const quadWidth = Math.max(24, Math.hypot(edgeDx, edgeDy));
+          const quadHeight = Math.max(8, Math.hypot(tlX - blX, tlY - blY));
+          const baseAngleDeg = (Math.atan2(edgeDy, edgeDx) * 180) / Math.PI;
+          const angleDeg =
+            typeof ann.rotation === 'number' && Math.abs(ann.rotation) > 0.2
+              ? ann.rotation
+              : baseAngleDeg;
+
+          const size = Math.max(
+            6,
+            Math.min(48, ann.fontSize ?? Math.round(quadHeight * 0.82))
+          );
+          const hasDev = DEVANAGARI_RE.test(replacement);
+          const chosenFont = pickPdfFont(ann, replacement);
+          const safeText =
+            hasDev && !devanagariFont
+              ? replacement.replace(/[^\x20-\x7E\n]/g, '?')
+              : replacement;
+
+          const lhMult = Math.max(1.0, Math.min(2.2, ann.lineHeight ?? 1.24));
+          const lines = wrapLines(
+            safeText,
+            Math.max(8, Math.floor(quadWidth / (size * 0.52)))
+          );
+          const downLen = Math.hypot(blX - tlX, blY - tlY) || 1;
+          const downUx = (blX - tlX) / downLen;
+          const downUy = (blY - tlY) / downLen;
+          const rightLen = Math.hypot(edgeDx, edgeDy) || 1;
+          const rightUx = edgeDx / rightLen;
+          const rightUy = edgeDy / rightLen;
+
+          const hasHl =
+            ann.highlightBgColor && ann.highlightBgColor !== 'transparent';
+          const hlRgb = hasHl ? hexToRgb(ann.highlightBgColor!) : null;
+
+          lines.forEach((line, idx) => {
+            const offsetDown = size * 0.86 + idx * size * lhMult;
+            let textW = line.length * size * 0.5;
+            try {
+              textW = chosenFont.widthOfTextAtSize(line, size);
+            } catch {
+              // fallback estimate
+            }
+            let alignShift = 0;
+            if (ann.textAlign === 'center') {
+              alignShift = Math.max(0, (quadWidth - textW) / 2);
+            } else if (ann.textAlign === 'right') {
+              alignShift = Math.max(0, quadWidth - textW);
+            }
+
+            const drawX = tlX + downUx * offsetDown + rightUx * alignShift;
+            const drawY = tlY + downUy * offsetDown + rightUy * alignShift;
+
+            if (hlRgb) {
+              page.drawRectangle({
+                x: drawX - 1,
+                y: drawY - size * 0.2,
+                width: Math.max(4, textW + 2),
+                height: size * 1.12,
+                color: hlRgb,
+                opacity: 0.55,
+              });
+            }
+
+            page.drawText(line, {
+              x: drawX,
+              y: drawY,
+              size,
+              font: chosenFont,
+              color,
+              rotate: Math.abs(angleDeg) > 0.5 ? degrees(angleDeg) : undefined,
+            });
+
+            if (ann.isUnderline) {
+              page.drawLine({
+                start: {x: drawX, y: drawY - Math.max(1.2, size * 0.12)},
+                end: {
+                  x: drawX + rightUx * textW,
+                  y: drawY + rightUy * textW - Math.max(1.2, size * 0.12),
+                },
+                thickness: Math.max(0.7, size * 0.07),
+                color,
+              });
+            }
+          });
+        }
+        break;
+      }
+
+      case 'area': {
+        page.drawRectangle({
+          x: rectX,
+          y: rectY,
+          width: rectW,
+          height: rectH,
+          color,
+          opacity: 0.22,
+          borderColor: color,
+          borderWidth: 1,
+        });
+        break;
+      }
+
+      case 'line': {
+        const x1 = ann.x * pageW;
+        const y1 = pageH - ann.y * pageH;
+        const x2 = (ann.x2 ?? ann.x + ann.w) * pageW;
+        const y2 = pageH - (ann.y2 ?? ann.y + ann.h) * pageH;
+        page.drawLine({
+          start: {x: x1, y: y1},
+          end: {x: x2, y: y2},
+          thickness: Math.max(1, ann.strokeWidth),
+          color,
+        });
+        break;
+      }
+
+      case 'rect': {
+        page.drawRectangle({
+          x: rectX,
+          y: rectY,
+          width: rectW,
+          height: rectH,
+          borderColor: color,
+          borderWidth: Math.max(1, ann.strokeWidth),
+        });
+        break;
+      }
+
+      case 'oval': {
+        page.drawEllipse({
+          x: rectX + rectW / 2,
+          y: rectY + rectH / 2,
+          xScale: rectW / 2,
+          yScale: rectH / 2,
+          borderColor: color,
+          borderWidth: Math.max(1, ann.strokeWidth),
+        });
+        break;
+      }
+
+      case 'ink': {
+        const pts = ann.points ?? [];
+        for (let i = 1; i < pts.length; i++) {
+          page.drawLine({
+            start: {
+              x: pts[i - 1].x * pageW,
+              y: pageH - pts[i - 1].y * pageH,
+            },
+            end: {
+              x: pts[i].x * pageW,
+              y: pageH - pts[i].y * pageH,
+            },
+            thickness: Math.max(1, ann.strokeWidth),
+            color,
+          });
+        }
+        break;
+      }
+
+      case 'text': {
+        const text = (ann.text ?? '').trim();
+        if (!text) break;
+        const size = Math.max(6, Math.min(64, ann.fontSize ?? 13));
+        const hasDev = DEVANAGARI_RE.test(text);
+        const chosenFont = pickPdfFont(ann, text);
+        const safeText =
+          hasDev && !devanagariFont
+            ? text.replace(/[^\x20-\x7E\n]/g, '?')
+            : text;
+        const lhMult = Math.max(1.0, Math.min(2.2, ann.lineHeight ?? 1.28));
+        const boxWidth = Math.max(40, rectW || 180);
+        const lines = wrapLines(
+          safeText,
+          Math.max(10, Math.floor(boxWidth / (size * 0.54)))
+        );
+        const rotDeg = typeof ann.rotation === 'number' ? -ann.rotation : 0;
+        const hasHl =
+          ann.highlightBgColor && ann.highlightBgColor !== 'transparent';
+        const hlRgb = hasHl ? hexToRgb(ann.highlightBgColor!) : null;
+
+        let curY = pageH - ann.y * pageH - size;
+        for (const line of lines) {
+          let lineW = line.length * size * 0.5;
+          try {
+            lineW = chosenFont.widthOfTextAtSize(line, size);
+          } catch {
+            // fallback
+          }
+          let alignShift = 0;
+          if (ann.textAlign === 'center') {
+            alignShift = Math.max(0, (boxWidth - lineW) / 2);
+          } else if (ann.textAlign === 'right') {
+            alignShift = Math.max(0, boxWidth - lineW);
+          }
+          const drawX = rectX + alignShift;
+
+          if (hlRgb) {
+            page.drawRectangle({
+              x: drawX - 1,
+              y: curY - size * 0.2,
+              width: Math.max(4, lineW + 2),
+              height: size * 1.12,
+              color: hlRgb,
+              opacity: 0.55,
+            });
+          }
+
+          page.drawText(line, {
+            x: drawX,
+            y: curY,
+            size,
+            font: chosenFont,
+            color,
+            rotate: Math.abs(rotDeg) > 0.5 ? degrees(rotDeg) : undefined,
+          });
+
+          if (ann.isUnderline) {
+            page.drawLine({
+              start: {x: drawX, y: curY - Math.max(1.2, size * 0.12)},
+              end: {x: drawX + lineW, y: curY - Math.max(1.2, size * 0.12)},
+              thickness: Math.max(0.7, size * 0.07),
+              color,
+            });
+          }
+
+          curY -= size * lhMult;
+        }
+        break;
+      }
+
+      case 'note': {
+        const noteText = (ann.text ?? 'Note').trim() || 'Note';
+        const boxW = Math.max(130, Math.min(220, pageW - rectX - 16));
+        const lines = wrapLines(noteText, 28).slice(0, 6);
+        const boxH = 22 + lines.length * 13;
+        const topY = pageH - ann.y * pageH;
+        const bottomY = Math.max(12, topY - boxH);
+
+        page.drawRectangle({
+          x: rectX,
+          y: bottomY,
+          width: boxW,
+          height: boxH,
+          color: rgb(1, 0.97, 0.8),
+          borderColor: rgb(0.85, 0.65, 0.1),
+          borderWidth: 1,
+        });
+        page.drawText('NOTE', {
+          x: rectX + 7,
+          y: bottomY + boxH - 13,
+          size: 8,
+          font: fontBold,
+          color: rgb(0.6, 0.42, 0.04),
+        });
+        lines.forEach((line, idx) => {
+          page.drawText(line, {
+            x: rectX + 7,
+            y: bottomY + boxH - 26 - idx * 12.5,
+            size: 9.5,
+            font: fontRegular,
+            color: rgb(0.15, 0.15, 0.15),
+          });
+        });
+        break;
+      }
+
+      case 'stamp': {
+        const label = ann.stampKind ?? 'APPROVED';
+        const stampW = Math.max(108, rectW);
+        const stampH = Math.max(30, rectH);
+        const yBottom = pageH - ann.y * pageH - stampH;
+        page.drawRectangle({
+          x: rectX,
+          y: yBottom,
+          width: stampW,
+          height: stampH,
+          borderColor: color,
+          borderWidth: 2,
+          color,
+          opacity: 0.08,
+        });
+        const textW = fontBold.widthOfTextAtSize(label, 12);
+        page.drawText(label, {
+          x: rectX + (stampW - textW) / 2,
+          y: yBottom + (stampH - 12) / 2 + 2,
+          size: 12,
+          font: fontBold,
+          color,
+        });
+        break;
+      }
+
+      case 'check': {
+        const s = Math.max(14, Math.min(rectW, rectH, 24));
+        const cx = rectX;
+        const cy = pageH - ann.y * pageH - s;
+        page.drawLine({
+          start: {x: cx + s * 0.15, y: cy + s * 0.45},
+          end: {x: cx + s * 0.42, y: cy + s * 0.18},
+          thickness: 2.2,
+          color,
+        });
+        page.drawLine({
+          start: {x: cx + s * 0.42, y: cy + s * 0.18},
+          end: {x: cx + s * 0.88, y: cy + s * 0.82},
+          thickness: 2.2,
+          color,
+        });
+        break;
+      }
+
+      case 'cross': {
+        const s = Math.max(14, Math.min(rectW, rectH, 24));
+        const cx = rectX;
+        const cy = pageH - ann.y * pageH - s;
+        page.drawLine({
+          start: {x: cx + s * 0.2, y: cy + s * 0.2},
+          end: {x: cx + s * 0.8, y: cy + s * 0.8},
+          thickness: 2.2,
+          color,
+        });
+        page.drawLine({
+          start: {x: cx + s * 0.8, y: cy + s * 0.2},
+          end: {x: cx + s * 0.2, y: cy + s * 0.8},
+          thickness: 2.2,
+          color,
+        });
+        break;
+      }
+
+      case 'dot': {
+        const r = Math.max(4, Math.min(rectW, rectH, 14) / 2);
+        const cx = rectX + r;
+        const cy = pageH - ann.y * pageH - r;
+        page.drawCircle({
+          x: cx,
+          y: cy,
+          size: r,
+          color,
+        });
+        break;
+      }
+
+      case 'image':
+      case 'signature': {
+        if (!ann.imageDataUrl) break;
+        const decoded = decodeDataUrl(ann.imageDataUrl);
+        const img = decoded.isPng
+          ? await doc.embedPng(decoded.bytes)
+          : await doc.embedJpg(decoded.bytes);
+        page.drawImage(img, {
+          x: rectX,
+          y: rectY,
+          width: rectW,
+          height: rectH,
+        });
+        break;
+      }
+    }
+  }
+
+  // Export Stylus Doodle ink strokes (pressure-sensitive pen, pencil & multiply highlighter)
+  for (const stroke of pdfStylusStrokes) {
+    if (stroke.pageNumber < 1 || stroke.pageNumber > totalPages) continue;
+    const page = doc.getPage(stroke.pageNumber - 1);
+    addStylusStrokeToPdfPage(doc, page, stroke);
+  }
+
+  return new Uint8Array(await doc.save());
+}
+
+export interface WatermarkOptions {
+  text: string;
+  fontSize: number;
+  opacity: number; // 0.05..0.9
+  angleDegrees: number;
+  colorHex: string;
+  pages1Based?: number[];
+}
+
+export async function addWatermarkToPdf(
+  bytes: Uint8Array,
+  options: WatermarkOptions
+): Promise<Uint8Array> {
+  const check = validatePdfBytes(bytes);
+  if (!check.valid) throw new Error(check.error);
+  const label = options.text.trim();
+  if (!label) throw new Error('Watermark text cannot be empty.');
+
+  const doc = await PDFDocument.load(bytes);
+  const font = await doc.embedFont(StandardFonts.HelveticaBold);
+  const color = hexToRgb(options.colorHex);
+  const total = doc.getPageCount();
+  const targetPages =
+    options.pages1Based && options.pages1Based.length > 0
+      ? options.pages1Based
+      : Array.from({length: total}, (_, i) => i + 1);
+
+  for (const pNum of targetPages) {
+    if (pNum < 1 || pNum > total) continue;
+    const page = doc.getPage(pNum - 1);
+    const {width, height} = page.getSize();
+    const textW = font.widthOfTextAtSize(label, options.fontSize);
+    const rad = (options.angleDegrees * Math.PI) / 180;
+    const cx = width / 2;
+    const cy = height / 2;
+    page.drawText(label, {
+      x: cx - (textW / 2) * Math.cos(rad),
+      y: cy - (textW / 2) * Math.sin(rad),
+      size: options.fontSize,
+      font,
+      color,
+      opacity: Math.max(0.05, Math.min(0.95, options.opacity)),
+      rotate: degrees(options.angleDegrees),
+    });
+  }
+
+  return new Uint8Array(await doc.save());
+}
+
+export interface PageNumbersOptions {
+  position: 'bottom-center' | 'bottom-right' | 'bottom-left' | 'top-right';
+  format: 'number' | 'page-n' | 'n-of-total';
+  startNumber: number;
+  fontSize: number;
+  colorHex: string;
+}
+
+export async function addPageNumbersToPdf(
+  bytes: Uint8Array,
+  options: PageNumbersOptions
+): Promise<Uint8Array> {
+  const check = validatePdfBytes(bytes);
+  if (!check.valid) throw new Error(check.error);
+
+  const doc = await PDFDocument.load(bytes);
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const color = hexToRgb(options.colorHex);
+  const total = doc.getPageCount();
+
+  for (let i = 0; i < total; i++) {
+    const page = doc.getPage(i);
+    const {width, height} = page.getSize();
+    const num = options.startNumber + i;
+    const totalNum = options.startNumber + total - 1;
+    const label =
+      options.format === 'page-n'
+        ? `Page ${num}`
+        : options.format === 'n-of-total'
+          ? `${num} / ${totalNum}`
+          : String(num);
+    const textW = font.widthOfTextAtSize(label, options.fontSize);
+
+    let x = (width - textW) / 2;
+    let y = 24;
+    if (options.position === 'bottom-right') {
+      x = width - textW - 36;
+      y = 24;
+    } else if (options.position === 'bottom-left') {
+      x = 36;
+      y = 24;
+    } else if (options.position === 'top-right') {
+      x = width - textW - 36;
+      y = height - 30;
+    }
+
+    page.drawText(label, {
+      x,
+      y,
+      size: options.fontSize,
+      font,
+      color,
+    });
+  }
+
+  return new Uint8Array(await doc.save());
+}
+
+export interface HeaderFooterOptions {
+  headerLeft: string;
+  headerCenter: string;
+  headerRight: string;
+  footerLeft: string;
+  footerCenter: string;
+  footerRight: string;
+  fontSize: number;
+  marginPt: number;
+  colorHex: string;
+}
+
+export async function addHeaderFooterToPdf(
+  bytes: Uint8Array,
+  options: HeaderFooterOptions
+): Promise<Uint8Array> {
+  const check = validatePdfBytes(bytes);
+  if (!check.valid) throw new Error(check.error);
+
+  const hasAny = [
+    options.headerLeft,
+    options.headerCenter,
+    options.headerRight,
+    options.footerLeft,
+    options.footerCenter,
+    options.footerRight,
+  ].some((s) => s.trim().length > 0);
+  if (!hasAny) throw new Error('Enter at least one header or footer field.');
+
+  const doc = await PDFDocument.load(bytes);
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const color = hexToRgb(options.colorHex);
+  const total = doc.getPageCount();
+  const margin = Math.max(16, Math.min(72, options.marginPt));
+
+  for (let i = 0; i < total; i++) {
+    const page = doc.getPage(i);
+    const {width, height} = page.getSize();
+    const replaceTokens = (txt: string) =>
+      txt
+        .replace(/\{page\}/gi, String(i + 1))
+        .replace(/\{total\}/gi, String(total));
+
+    const drawAligned = (text: string, y: number, align: 'left' | 'center' | 'right') => {
+      const clean = replaceTokens(text).trim();
+      if (!clean) return;
+      const w = font.widthOfTextAtSize(clean, options.fontSize);
+      const x =
+        align === 'left'
+          ? margin
+          : align === 'right'
+            ? width - margin - w
+            : (width - w) / 2;
+      page.drawText(clean, {x, y, size: options.fontSize, font, color});
+    };
+
+    const topY = height - margin;
+    const bottomY = margin - options.fontSize * 0.25;
+    drawAligned(options.headerLeft, topY, 'left');
+    drawAligned(options.headerCenter, topY, 'center');
+    drawAligned(options.headerRight, topY, 'right');
+    drawAligned(options.footerLeft, bottomY, 'left');
+    drawAligned(options.footerCenter, bottomY, 'center');
+    drawAligned(options.footerRight, bottomY, 'right');
+  }
+
+  return new Uint8Array(await doc.save());
+}
+
+/**
+ * Inspects real AcroForm fields inside a PDF document.
+ */
+export async function inspectPdfFormFields(
+  bytes: Uint8Array
+): Promise<FormFieldDescriptor[]> {
+  const check = validatePdfBytes(bytes);
+  if (!check.valid) throw new Error(check.error);
+  const doc = await PDFDocument.load(bytes);
+  const form = doc.getForm();
+  const fields = form.getFields();
+  const out: FormFieldDescriptor[] = [];
+
+  for (const field of fields) {
+    const name = field.getName();
+    const readOnly = field.isReadOnly();
+    if (field instanceof PDFTextField) {
+      out.push({
+        name,
+        type: 'text',
+        value: field.getText() ?? '',
+        readOnly,
+      });
+    } else if (field instanceof PDFCheckBox) {
+      out.push({
+        name,
+        type: 'checkbox',
+        value: field.isChecked(),
+        readOnly,
+      });
+    } else if (field instanceof PDFDropdown) {
+      out.push({
+        name,
+        type: 'dropdown',
+        value: field.getSelected()[0] ?? '',
+        options: field.getOptions(),
+        readOnly,
+      });
+    } else if (field instanceof PDFRadioGroup) {
+      out.push({
+        name,
+        type: 'radio',
+        value: field.getSelected() ?? '',
+        options: field.getOptions(),
+        readOnly,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Writes AcroForm values into the PDF and optionally flattens the form permanently.
+ */
+export async function fillPdfFormFields(
+  bytes: Uint8Array,
+  values: Record<string, string | boolean>,
+  flatten = false
+): Promise<Uint8Array> {
+  const check = validatePdfBytes(bytes);
+  if (!check.valid) throw new Error(check.error);
+
+  const doc = await PDFDocument.load(bytes);
+  const form = doc.getForm();
+  const fields = form.getFields();
+
+  for (const field of fields) {
+    const name = field.getName();
+    if (!(name in values) || field.isReadOnly()) continue;
+    const val = values[name];
+
+    if (field instanceof PDFTextField) {
+      field.setText(String(val ?? ''));
+    } else if (field instanceof PDFCheckBox) {
+      if (val) field.check();
+      else field.uncheck();
+    } else if (field instanceof PDFDropdown) {
+      const str = String(val ?? '');
+      if (str && field.getOptions().includes(str)) {
+        field.select(str);
+      }
+    } else if (field instanceof PDFRadioGroup) {
+      const str = String(val ?? '');
+      if (str && field.getOptions().includes(str)) {
+        field.select(str);
+      }
+    }
+  }
+
+  if (flatten) {
+    form.flatten();
+  }
+
+  return new Uint8Array(await doc.save());
+}
+
+/**
+ * Generates a real fillable AcroForm PDF locally so users can test form filling & flattening.
+ */
+export async function createSampleFormPdf(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const page = doc.addPage(PageSizes.A4);
+  const {width, height} = page.getSize();
+  const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
+  const form = doc.getForm();
+
+  page.drawRectangle({
+    x: 52,
+    y: height - 66,
+    width: 40,
+    height: 4,
+    color: rgb(0.85, 0.19, 0.15),
+  });
+  page.drawText('FOLIOFORGE SAMPLE ACROFORM', {
+    x: 52,
+    y: height - 54,
+    size: 9,
+    font: fontBold,
+    color: rgb(0.35, 0.4, 0.48),
+  });
+  page.drawText('Document Release & Sign-Off Form', {
+    x: 52,
+    y: height - 96,
+    size: 20,
+    font: fontBold,
+    color: rgb(0.08, 0.11, 0.16),
+  });
+  page.drawText(
+    'Open Fill & Sign > Fill Form Fields to populate and optionally flatten this PDF.',
+    {
+      x: 52,
+      y: height - 118,
+      size: 10.5,
+      font: fontRegular,
+      color: rgb(0.35, 0.4, 0.48),
+    }
+  );
+
+  // Full Name field
+  page.drawText('Full Name', {
+    x: 52,
+    y: height - 160,
+    size: 11,
+    font: fontBold,
+    color: rgb(0.12, 0.16, 0.22),
+  });
+  const nameField = form.createTextField('Full Name');
+  nameField.setText('');
+  nameField.addToPage(page, {
+    x: 52,
+    y: height - 196,
+    width: width - 104,
+    height: 28,
+  });
+
+  // Department dropdown
+  page.drawText('Department', {
+    x: 52,
+    y: height - 228,
+    size: 11,
+    font: fontBold,
+    color: rgb(0.12, 0.16, 0.22),
+  });
+  const deptField = form.createDropdown('Department');
+  deptField.addOptions(['Engineering', 'Operations', 'Legal', 'Finance', 'Research']);
+  deptField.select('Engineering');
+  deptField.addToPage(page, {
+    x: 52,
+    y: height - 264,
+    width: 240,
+    height: 28,
+  });
+
+  // Reference ID
+  page.drawText('Document Reference ID', {
+    x: 312,
+    y: height - 228,
+    size: 11,
+    font: fontBold,
+    color: rgb(0.12, 0.16, 0.22),
+  });
+  const refField = form.createTextField('Document Reference ID');
+  refField.setText('FF-2026-001');
+  refField.addToPage(page, {
+    x: 312,
+    y: height - 264,
+    width: width - 364,
+    height: 28,
+  });
+
+  // Priority radio group
+  page.drawText('Review Priority', {
+    x: 52,
+    y: height - 306,
+    size: 11,
+    font: fontBold,
+    color: rgb(0.12, 0.16, 0.22),
+  });
+  const priorityGroup = form.createRadioGroup('Review Priority');
+  ['Standard', 'Expedited', 'Confidential'].forEach((opt, idx) => {
+    const rx = 52 + idx * 145;
+    priorityGroup.addOptionToPage(opt, page, {
+      x: rx,
+      y: height - 332,
+      width: 16,
+      height: 16,
+    });
+    page.drawText(opt, {
+      x: rx + 24,
+      y: height - 328,
+      size: 10.5,
+      font: fontRegular,
+      color: rgb(0.15, 0.18, 0.24),
+    });
+  });
+  priorityGroup.select('Standard');
+
+  // Notes multiline field
+  page.drawText('Reviewer Notes', {
+    x: 52,
+    y: height - 372,
+    size: 11,
+    font: fontBold,
+    color: rgb(0.12, 0.16, 0.22),
+  });
+  const notesField = form.createTextField('Reviewer Notes');
+  notesField.enableMultiline();
+  notesField.addToPage(page, {
+    x: 52,
+    y: height - 470,
+    width: width - 104,
+    height: 88,
+  });
+
+  // Approval checkbox
+  const approveBox = form.createCheckBox('Confirm Local Approval');
+  approveBox.addToPage(page, {
+    x: 52,
+    y: height - 512,
+    width: 18,
+    height: 18,
+  });
+  page.drawText('I confirm this document has been reviewed for release.', {
+    x: 78,
+    y: height - 507,
+    size: 11,
+    font: fontRegular,
+    color: rgb(0.12, 0.16, 0.22),
+  });
+
+  // Signature box guide
+  page.drawRectangle({
+    x: 52,
+    y: height - 620,
+    width: 240,
+    height: 76,
+    borderColor: rgb(0.75, 0.78, 0.84),
+    borderWidth: 1,
+  });
+  page.drawText('Authorized Signature (place via Fill & Sign)', {
+    x: 52,
+    y: height - 636,
+    size: 9.5,
+    font: fontRegular,
+    color: rgb(0.42, 0.47, 0.55),
+  });
+
+  doc.setTitle('Document Release & Sign-Off Form');
+  doc.setCreator('FolioForge');
+  return new Uint8Array(await doc.save());
+}

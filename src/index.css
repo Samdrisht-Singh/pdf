@@ -1,0 +1,439 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@import "@fontsource/plus-jakarta-sans/500.css";
+@import "@fontsource/plus-jakarta-sans/600.css";
+@import "@fontsource/plus-jakarta-sans/700.css";
+@import "@fontsource/public-sans/400.css";
+@import "@fontsource/public-sans/500.css";
+@import "@fontsource/public-sans/600.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+@import "@fontsource/noto-sans-devanagari/400.css";
+@import "@fontsource/noto-sans-devanagari/600.css";
+@import "@fontsource/kalam/400.css";
+@import "@fontsource/kalam/700.css";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
+  --font-sans: "Public Sans", "Noto Sans Devanagari", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-handwriting: "Kalam", "Noto Sans Devanagari", cursive, sans-serif;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+  }
+
+  .dark body {
+    letter-spacing: 0.008em;
+  }
+}
+
+/* PDF.js selectable text layer overlay */
+.ff-text-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  text-size-adjust: none;
+  user-select: text;
+  pointer-events: auto;
+}
+
+.ff-text-layer span {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.ff-text-layer ::selection {
+  background: rgba(59, 130, 246, 0.24);
+  color: transparent;
+}
+
+.ff-text-layer[data-markup-tool="highlight"] ::selection {
+  background: rgba(253, 224, 71, 0.42);
+  color: transparent;
+}
+
+.ff-text-layer[data-markup-tool="underline"] ::selection {
+  background: rgba(22, 163, 74, 0.22);
+  color: transparent;
+}
+
+.ff-text-layer[data-markup-tool="strikethrough"] ::selection {
+  background: rgba(217, 48, 37, 0.22);
+  color: transparent;
+}
+
+.ff-text-match {
+  background: rgba(250, 204, 21, 0.45);
+  border-radius: 2px;
+}
+
+.ff-text-match-active {
+  background: rgba(217, 48, 37, 0.45);
+  outline: 1px solid #d93025;
+  border-radius: 2px;
+}
+
+/* Subtle custom scrollbars for studio panels */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.32);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.52);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Fast compositor-only fade-in for floating selection & markup popovers */
+@keyframes ff-popup-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ff-popup-enter {
+  animation: ff-popup-enter 130ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ff-popup-enter {
+    animation: none;
+  }
+}
+
+/* ============================================================================
+   INDIAN SCHOOL COPY / REGISTER NOTEBOOK THEME (View-only; zero external URLs)
+   Cream paper, blue ruled/grid lines, double crimson margin, stitched spine,
+   subtle organic paper texture, and high-contrast dark mode support.
+   ============================================================================ */
+
+.ff-notebook-desk {
+  background-color: #e6dfd0;
+  background-image:
+    radial-gradient(rgba(120, 96, 62, 0.055) 1px, transparent 0),
+    linear-gradient(180deg, rgba(255, 250, 238, 0.28), rgba(140, 118, 86, 0.09));
+  background-size: 18px 18px, 100% 100%;
+}
+
+.dark .ff-notebook-desk {
+  background-color: #131418;
+  background-image:
+    radial-gradient(rgba(255, 240, 210, 0.03) 1px, transparent 0),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.015), rgba(0, 0, 0, 0.25));
+  background-size: 18px 18px, 100% 100%;
+}
+
+/* Base cream register sheet with subtle offline grain */
+.ff-notebook-paper {
+  background-color: #fcf6e6;
+  background-image:
+    radial-gradient(rgba(138, 114, 76, 0.045) 0.75px, transparent 0.75px),
+    radial-gradient(rgba(138, 114, 76, 0.03) 0.75px, transparent 0.75px);
+  background-size: 20px 20px, 13px 13px;
+  background-position: 0 0, 7px 5px;
+}
+
+.dark .ff-notebook-paper {
+  background-color: #1e1d1a;
+  background-image:
+    radial-gradient(rgba(245, 233, 204, 0.032) 0.75px, transparent 0.75px),
+    radial-gradient(rgba(245, 233, 204, 0.02) 0.75px, transparent 0.75px);
+  background-size: 20px 20px, 13px 13px;
+  background-position: 0 0, 7px 5px;
+}
+
+/* Blue horizontal ruled lines (classic Indian copy spacing ~28px) */
+.ff-notebook-ruled {
+  background-image:
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 27px,
+      rgba(59, 130, 246, 0.22) 27px,
+      rgba(59, 130, 246, 0.22) 28px
+    ),
+    radial-gradient(rgba(138, 114, 76, 0.04) 0.75px, transparent 0.75px);
+  background-size: 100% 28px, 18px 18px;
+}
+
+.dark .ff-notebook-ruled {
+  background-image:
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 27px,
+      rgba(96, 165, 250, 0.14) 27px,
+      rgba(96, 165, 250, 0.14) 28px
+    ),
+    radial-gradient(rgba(245, 233, 204, 0.025) 0.75px, transparent 0.75px);
+  background-size: 100% 28px, 18px 18px;
+}
+
+/* Soft blue square graph grid (24px) */
+.ff-notebook-grid {
+  background-image:
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 23px,
+      rgba(59, 130, 246, 0.17) 23px,
+      rgba(59, 130, 246, 0.17) 24px
+    ),
+    repeating-linear-gradient(
+      to right,
+      transparent 0px,
+      transparent 23px,
+      rgba(59, 130, 246, 0.15) 23px,
+      rgba(59, 130, 246, 0.15) 24px
+    );
+  background-size: 24px 24px, 24px 24px;
+}
+
+.dark .ff-notebook-grid {
+  background-image:
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent 23px,
+      rgba(96, 165, 250, 0.12) 23px,
+      rgba(96, 165, 250, 0.12) 24px
+    ),
+    repeating-linear-gradient(
+      to right,
+      transparent 0px,
+      transparent 23px,
+      rgba(96, 165, 250, 0.1) 23px,
+      rgba(96, 165, 250, 0.1) 24px
+    );
+  background-size: 24px 24px, 24px 24px;
+}
+
+/* Left stitched register spine shadow + binding crease */
+.ff-notebook-spine {
+  background: linear-gradient(
+    to right,
+    rgba(68, 52, 34, 0.24) 0px,
+    rgba(68, 52, 34, 0.11) 6px,
+    rgba(255, 255, 255, 0.22) 10px,
+    rgba(68, 52, 34, 0.05) 16px,
+    transparent 26px
+  );
+}
+
+.dark .ff-notebook-spine {
+  background: linear-gradient(
+    to right,
+    rgba(0, 0, 0, 0.55) 0px,
+    rgba(0, 0, 0, 0.25) 7px,
+    rgba(255, 245, 220, 0.05) 11px,
+    transparent 24px
+  );
+}
+
+/* Classic Indian school copy double crimson vertical margin line */
+.ff-notebook-margin-line {
+  border-left: 1px solid rgba(217, 48, 37, 0.44);
+  border-right: 1px solid rgba(217, 48, 37, 0.28);
+  width: 4px;
+}
+
+.dark .ff-notebook-margin-line {
+  border-left: 1px solid rgba(248, 113, 113, 0.34);
+  border-right: 1px solid rgba(248, 113, 113, 0.22);
+  width: 4px;
+}
+
+/* Top double crimson header rule on school copy */
+.ff-notebook-header-rule {
+  border-top: 1px solid rgba(217, 48, 37, 0.38);
+  border-bottom: 1px solid rgba(217, 48, 37, 0.24);
+  height: 4px;
+}
+
+.dark .ff-notebook-header-rule {
+  border-top: 1px solid rgba(248, 113, 113, 0.28);
+  border-bottom: 1px solid rgba(248, 113, 113, 0.18);
+  height: 4px;
+}
+
+.font-handwriting {
+  font-family: var(--font-handwriting);
+}
+
+/* Sharp PDF text compositing on top of Indian school copy / register paper (view-only fallback) */
+.ff-notebook-canvas {
+  mix-blend-mode: multiply;
+}
+
+.dark .ff-notebook-canvas,
+.ff-notebook-canvas-dark {
+  filter: invert(0.88) hue-rotate(180deg) contrast(1.06);
+  mix-blend-mode: lighten;
+}
+
+/* ============================================================================
+   SHARED BASELINE-LOCKED LINE GRID (--nb-unit: 20px–32px, default 24px)
+   Every text line in Notebook Reflow View AND Cornell Notes (Cue, Notes,
+   Summary — while typing, scrolling, or viewing) sits directly on a blue rule.
+   ============================================================================ */
+
+.ff-nb-ruled-surface {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent calc(var(--nb-unit, 24px) * 0.75),
+    var(--nb-line-color, rgba(59, 130, 246, 0.28)) calc(var(--nb-unit, 24px) * 0.75),
+    var(--nb-line-color, rgba(59, 130, 246, 0.28)) calc(var(--nb-unit, 24px) * 0.75 + 1px),
+    transparent calc(var(--nb-unit, 24px) * 0.75 + 1px),
+    transparent var(--nb-unit, 24px)
+  );
+  background-size: 100% var(--nb-unit, 24px);
+  background-position: 0 0;
+  background-attachment: local;
+}
+
+.dark .ff-nb-ruled-surface {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent calc(var(--nb-unit, 24px) * 0.75),
+    var(--nb-line-color, rgba(96, 165, 250, 0.19)) calc(var(--nb-unit, 24px) * 0.75),
+    var(--nb-line-color, rgba(96, 165, 250, 0.19)) calc(var(--nb-unit, 24px) * 0.75 + 1px),
+    transparent calc(var(--nb-unit, 24px) * 0.75 + 1px),
+    transparent var(--nb-unit, 24px)
+  );
+  background-size: 100% var(--nb-unit, 24px);
+  background-position: 0 0;
+  background-attachment: local;
+}
+
+.ff-nb-grid-surface {
+  background-image:
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent calc(var(--nb-unit, 24px) * 0.75),
+      var(--nb-line-color, rgba(59, 130, 246, 0.23)) calc(var(--nb-unit, 24px) * 0.75),
+      var(--nb-line-color, rgba(59, 130, 246, 0.23)) calc(var(--nb-unit, 24px) * 0.75 + 1px),
+      transparent calc(var(--nb-unit, 24px) * 0.75 + 1px),
+      transparent var(--nb-unit, 24px)
+    ),
+    repeating-linear-gradient(
+      to right,
+      transparent 0px,
+      transparent calc(var(--nb-unit, 24px) - 1px),
+      var(--nb-line-color-v, rgba(59, 130, 246, 0.14)) calc(var(--nb-unit, 24px) - 1px),
+      var(--nb-line-color-v, rgba(59, 130, 246, 0.14)) var(--nb-unit, 24px)
+    );
+  background-size: var(--nb-unit, 24px) var(--nb-unit, 24px);
+  background-position: 0 0;
+  background-attachment: local;
+}
+
+.dark .ff-nb-grid-surface {
+  background-image:
+    repeating-linear-gradient(
+      to bottom,
+      transparent 0px,
+      transparent calc(var(--nb-unit, 24px) * 0.75),
+      var(--nb-line-color, rgba(96, 165, 250, 0.17)) calc(var(--nb-unit, 24px) * 0.75),
+      var(--nb-line-color, rgba(96, 165, 250, 0.17)) calc(var(--nb-unit, 24px) * 0.75 + 1px),
+      transparent calc(var(--nb-unit, 24px) * 0.75 + 1px),
+      transparent var(--nb-unit, 24px)
+    ),
+    repeating-linear-gradient(
+      to right,
+      transparent 0px,
+      transparent calc(var(--nb-unit, 24px) - 1px),
+      var(--nb-line-color-v, rgba(96, 165, 250, 0.11)) calc(var(--nb-unit, 24px) - 1px),
+      var(--nb-line-color-v, rgba(96, 165, 250, 0.11)) var(--nb-unit, 24px)
+    );
+  background-size: var(--nb-unit, 24px) var(--nb-unit, 24px);
+  background-position: 0 0;
+  background-attachment: local;
+}
+
+/* Bullet-journal dot grid locked to the exact same --nb-unit baseline */
+.ff-nb-dotted-surface {
+  background-image: radial-gradient(
+    circle at 50% 75%,
+    var(--nb-line-color, rgba(59, 130, 246, 0.36)) 1.15px,
+    transparent 1.35px
+  );
+  background-size: var(--nb-unit, 24px) var(--nb-unit, 24px);
+  background-position: 0 0;
+  background-attachment: local;
+}
+
+/* Spiral wire coil spine rings along left notebook edge */
+.ff-nb-spiral-spine {
+  background-image:
+    radial-gradient(circle at 13px 50%, rgba(15, 23, 42, 0.38) 3.5px, transparent 4px),
+    linear-gradient(
+      90deg,
+      rgba(100, 116, 139, 0.85) 0px,
+      rgba(226, 232, 240, 0.95) 5px,
+      rgba(71, 85, 105, 0.8) 10px,
+      transparent 13px
+    );
+  background-size: 20px 28px, 14px 4px;
+  background-repeat: repeat-y, repeat-y;
+  background-position: 0 10px, 0 22px;
+}
+
+/* Justified body text with hyphenation; never stretches short last lines */
+.ff-nb-justified {
+  text-align: justify;
+  text-align-last: left;
+  text-justify: inter-word;
+  hyphens: auto;
+  -webkit-hyphens: auto;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+/* Baseline-locked notebook textarea — zero top/bottom padding drift while typing & scrolling */
+.ff-nb-textarea {
+  line-height: var(--nb-unit, 24px);
+  font-size: calc(var(--nb-unit, 24px) * 0.62);
+  padding-top: 0;
+  padding-bottom: 0;
+  background-attachment: local;
+}
+
+

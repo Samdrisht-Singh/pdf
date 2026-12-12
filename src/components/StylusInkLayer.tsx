@@ -1,0 +1,914 @@
+import {Move, Trash2, X} from 'lucide-react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {
+  applyAreaEraseToStrokes,
+  computeStrokesBounds,
+  drawStylusStrokeOnCanvas,
+  encodeCanvasPointsToStroke,
+  hitTestStrokeErase,
+  isPenBarrelEraser,
+  normalizePressure,
+  projectStrokeToCanvas,
+  recognizeAndStraightenShape,
+  scaleStrokeWidthForSurface,
+  selectStrokesInLasso,
+  shouldRejectPalmPointer,
+  STYLUS_PEN_COLORS,
+  translateSelectedStrokes,
+  type BlockRect,
+  type CanvasPoint,
+  type PalmRejectionTracker,
+} from '../engines/stylusInkEngine';
+import type {
+  StraightenedShapeKind,
+  StylusBrushTool,
+  StylusSettings,
+  StylusStroke,
+  StylusSurface,
+} from '../types/document';
+
+export interface StylusInkLayerProps {
+  pageNumber: number;
+  surface: StylusSurface;
+  width: number;
+  height: number;
+  /** Whether the Stylus Doodle mode is currently open/active */
+  active: boolean;
+  /** Hide ink when user toggles "Hide Annotations" */
+  hidden?: boolean;
+  /** Dark paper/filter flag so highlighter switches to screen blend */
+  isDarkSurface?: boolean;
+  settings: StylusSettings;
+  /** All strokes for this page & surface */
+  strokes: StylusStroke[];
+  /** Optional provider for live text/reflow block bounding boxes (relative to this layer) */
+  getBlockRects?: () => BlockRect[];
+  /** Incrementing key whenever reflow layout/zoom/collapse changes so anchored ink reprojects */
+  layoutRevision?: string | number;
+  /** Commit a full replacement of this page+surface's strokes (pushes onto undo history) */
+  onCommitPageStrokes: (nextPageStrokes: StylusStroke[]) => void;
+  /** Live update during drag without spamming undo stack (undo snapshot pushed on start) */
+  onPreviewPageStrokes?: (nextPageStrokes: StylusStroke[]) => void;
+  /** Called if a hardware stylus ('pen') touches the page while doodle mode is closed */
+  onAutoActivateStylus?: () => void;
+  /** Optional subtle feedback callback (e.g. shape snapped) */
+  onHint?: (message: string) => void;
+}
+
+function hashStrokeSeed(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h % 997) + 1;
+}
+
+export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
+  pageNumber,
+  surface,
+  width,
+  height,
+  active,
+  hidden = false,
+  isDarkSurface = false,
+  settings,
+  strokes,
+  getBlockRects,
+  layoutRevision,
+  onCommitPageStrokes,
+  onPreviewPageStrokes,
+  onAutoActivateStylus,
+  onHint,
+}) => {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  // Palm rejection + multi-touch tracking
+  const palmTrackerRef = useRef<PalmRejectionTracker>({
+    activePenId: null,
+    lastPenUpTime: 0,
+  });
+  const activeTouchIdsRef = useRef<Set<number>>(new Set());
+
+  // Live drawing state kept strictly in refs for zero-lag 120Hz+ rAF painting
+  const drawingRef = useRef<{
+    pointerId: number;
+    pointerType: string;
+    mode:
+      | StylusBrushTool
+      | 'eraser-stroke'
+      | 'eraser-area'
+      | 'lasso'
+      | 'lasso-drag';
+    points: CanvasPoint[];
+    lastTime: number;
+    lastX: number;
+    lastY: number;
+    lastPressure: number;
+    snappedShape: {kind: StraightenedShapeKind; points: CanvasPoint[]} | null;
+    holdTimer: ReturnType<typeof setTimeout> | null;
+    erasedIds: Set<string>;
+    areaWorkingStrokes: StylusStroke[] | null;
+    areaChanged: boolean;
+    lassoDragStart: {x: number; y: number} | null;
+    lassoDragBaseStrokes: StylusStroke[] | null;
+    lassoDragDx: number;
+    lassoDragDy: number;
+  } | null>(null);
+
+  const rafPendingRef = useRef(false);
+  const eraserCursorRef = useRef<{x: number; y: number; visible: boolean}>({
+    x: 0,
+    y: 0,
+    visible: false,
+  });
+
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [snappedBadge, setSnappedBadge] = useState<string | null>(null);
+
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  // Keep latest strokes in a ref for smooth event handlers
+  const strokesRef = useRef(strokes);
+  strokesRef.current = strokes;
+
+  // Clear lasso selection when switching away from lasso or closing doodle mode
+  useEffect(() => {
+    if (!active || settings.tool !== 'lasso') {
+      setSelectedIds((prev) => (prev.length === 0 ? prev : []));
+    }
+  }, [active, settings.tool]);
+
+  // Prune any selected IDs that no longer exist (e.g. after undo)
+  useEffect(() => {
+    if (selectedIds.length === 0) return;
+    const valid = new Set(strokes.map((s) => s.id));
+    const filtered = selectedIds.filter((id) => valid.has(id));
+    if (filtered.length !== selectedIds.length) {
+      setSelectedIds(filtered);
+    }
+  }, [strokes, selectedIds]);
+
+  const readBlockRects = useCallback((): {
+    list: BlockRect[];
+    map: Map<string, BlockRect>;
+  } => {
+    const list = getBlockRects ? getBlockRects() : [];
+    const map = new Map<string, BlockRect>();
+    for (const b of list) map.set(b.id, b);
+    return {list, map};
+  }, [getBlockRects]);
+
+  // Compute current selection bounds for lasso action popover
+  const selectionBounds = useMemo(() => {
+    if (selectedIds.length === 0 || width < 4 || height < 4) return null;
+    const {map} = readBlockRects();
+    return computeStrokesBounds(strokes, selectedIdSet, width, height, map);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedIds, selectedIdSet, strokes, width, height, layoutRevision, readBlockRects]);
+
+  // Repaint the committed strokes canvas (only runs when strokes / layout / selection change)
+  const paintCommittedCanvas = useCallback(() => {
+    const canvas = committedCanvasRef.current;
+    if (!canvas || width < 2 || height < 2) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const targetW = Math.max(1, Math.floor(width * dpr));
+    const targetH = Math.max(1, Math.floor(height * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    if (hidden) return;
+
+    const {map} = readBlockRects();
+    const draggingLasso = drawingRef.current?.mode === 'lasso-drag';
+    const dragDx = draggingLasso ? drawingRef.current!.lassoDragDx : 0;
+    const dragDy = draggingLasso ? drawingRef.current!.lassoDragDy : 0;
+
+    for (const stroke of strokes) {
+      const projected = projectStrokeToCanvas(stroke, width, height, map);
+      if (!projected || projected.length === 0) continue;
+
+      const isSelected = selectedIdSet.has(stroke.id);
+      const pts =
+        isSelected && (dragDx !== 0 || dragDy !== 0)
+          ? projected.map((p) => ({x: p.x + dragDx, y: p.y + dragDy, p: p.p}))
+          : projected;
+
+      drawStylusStrokeOnCanvas(ctx, pts, {
+        tool: stroke.tool,
+        color: stroke.color,
+        baseWidthPx: scaleStrokeWidthForSurface(stroke.width, width),
+        opacity: stroke.opacity,
+        isDarkSurface,
+        seed: hashStrokeSeed(stroke.id),
+      });
+    }
+
+    // Draw dashed bounding box around lasso-selected strokes
+    if (selectedIdSet.size > 0) {
+      const bounds = computeStrokesBounds(
+        strokes,
+        selectedIdSet,
+        width,
+        height,
+        map
+      );
+      if (bounds) {
+        ctx.save();
+        ctx.strokeStyle = '#d93025';
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([5, 4]);
+        ctx.fillStyle = 'rgba(217, 48, 37, 0.05)';
+        const bx = bounds.x + dragDx;
+        const by = bounds.y + dragDy;
+        ctx.fillRect(bx, by, bounds.w, bounds.h);
+        ctx.strokeRect(bx, by, bounds.w, bounds.h);
+        ctx.restore();
+      }
+    }
+  }, [width, height, hidden, strokes, selectedIdSet, isDarkSurface, readBlockRects]);
+
+  useEffect(() => {
+    paintCommittedCanvas();
+  }, [paintCommittedCanvas, layoutRevision]);
+
+  // Size the live canvas whenever surface dimensions change
+  useEffect(() => {
+    const canvas = liveCanvasRef.current;
+    if (!canvas || width < 2 || height < 2) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const targetW = Math.max(1, Math.floor(width * dpr));
+    const targetH = Math.max(1, Math.floor(height * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+  }, [width, height]);
+
+  // Repaint ONLY the lightweight live stroke canvas on rAF (60–120fps, zero React re-renders)
+  const paintLiveCanvas = useCallback(() => {
+    rafPendingRef.current = false;
+    const canvas = liveCanvasRef.current;
+    if (!canvas || width < 2 || height < 2) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    const draw = drawingRef.current;
+
+    // Draw live stroke / lasso / eraser cursor
+    if (draw) {
+      if (
+        draw.mode === 'pen' ||
+        draw.mode === 'pencil' ||
+        draw.mode === 'highlighter'
+      ) {
+        const pts = draw.snappedShape ? draw.snappedShape.points : draw.points;
+        const color =
+          draw.mode === 'highlighter'
+            ? settings.highlighterColor
+            : settings.color;
+        const baseW = scaleStrokeWidthForSurface(
+          draw.mode === 'highlighter'
+            ? settings.highlighterWidth
+            : settings.width,
+          width
+        );
+        drawStylusStrokeOnCanvas(ctx, pts, {
+          tool: draw.mode,
+          color,
+          baseWidthPx: baseW,
+          isDarkSurface,
+          seed: 42,
+        });
+      } else if (draw.mode === 'lasso' && draw.points.length >= 2) {
+        ctx.save();
+        ctx.strokeStyle = '#d93025';
+        ctx.fillStyle = 'rgba(217, 48, 37, 0.08)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(draw.points[0].x, draw.points[0].y);
+        for (let i = 1; i < draw.points.length; i++) {
+          ctx.lineTo(draw.points[i].x, draw.points[i].y);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Eraser cursor ring
+    const cursor = eraserCursorRef.current;
+    if (
+      cursor.visible &&
+      (draw?.mode === 'eraser-stroke' ||
+        draw?.mode === 'eraser-area' ||
+        (active &&
+          (settings.tool === 'eraser-stroke' ||
+            settings.tool === 'eraser-area')))
+    ) {
+      const r = scaleStrokeWidthForSurface(settings.eraserRadius, width);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cursor.x, cursor.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(217, 48, 37, 0.10)';
+      ctx.fill();
+      ctx.strokeStyle = '#d93025';
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash(
+        draw?.mode === 'eraser-stroke' || settings.tool === 'eraser-stroke'
+          ? [3, 3]
+          : []
+      );
+      ctx.stroke();
+      ctx.restore();
+    }
+  }, [active, width, height, settings, isDarkSurface]);
+
+  const scheduleLivePaint = useCallback(() => {
+    if (rafPendingRef.current) return;
+    rafPendingRef.current = true;
+    requestAnimationFrame(paintLiveCanvas);
+  }, [paintLiveCanvas]);
+
+  const clearHoldTimer = () => {
+    if (drawingRef.current?.holdTimer) {
+      clearTimeout(drawingRef.current.holdTimer);
+      drawingRef.current.holdTimer = null;
+    }
+  };
+
+  // Auto-activate when a hardware stylus touches the page even if doodle toolbar is closed!
+  useEffect(() => {
+    const host = hostRef.current?.parentElement;
+    if (!host || active) return;
+    const onPenContact = (e: PointerEvent) => {
+      if (e.pointerType === 'pen' && e.isPrimary) {
+        onAutoActivateStylus?.();
+      }
+    };
+    host.addEventListener('pointerdown', onPenContact, {capture: true, passive: true});
+    return () => {
+      host.removeEventListener('pointerdown', onPenContact, {capture: true});
+    };
+  }, [active, onAutoActivateStylus]);
+
+  const toLocalPoint = (clientX: number, clientY: number): {x: number; y: number} => {
+    const rect = hostRef.current?.getBoundingClientRect();
+    if (!rect || rect.width === 0 || rect.height === 0) return {x: 0, y: 0};
+    return {
+      x: Math.max(0, Math.min(width, clientX - rect.left)),
+      y: Math.max(0, Math.min(height, clientY - rect.top)),
+    };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!active) return;
+
+    // Track multi-touch so 2-finger pinch-zoom NEVER leaves stray marks
+    if (e.pointerType === 'touch') {
+      activeTouchIdsRef.current.add(e.pointerId);
+      if (activeTouchIdsRef.current.size >= 2) {
+        // Cancel any in-progress touch stroke immediately to allow smooth pinch-zoom
+        if (drawingRef.current?.pointerType === 'touch') {
+          clearHoldTimer();
+          drawingRef.current = null;
+          scheduleLivePaint();
+        }
+        return;
+      }
+    }
+
+    // Palm rejection & finger-scroll discipline
+    if (shouldRejectPalmPointer(e, palmTrackerRef.current, settings)) {
+      return;
+    }
+
+    // Mouse only draws on left button (or hardware pen barrel eraser button === 5)
+    const barrelEraser = isPenBarrelEraser(e);
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.pointerType === 'pen') {
+      palmTrackerRef.current.activePenId = e.pointerId;
+    }
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture unavailable
+    }
+
+    const pt = toLocalPoint(e.clientX, e.clientY);
+    const now = e.timeStamp || performance.now();
+    const initialPressure = normalizePressure(e.pressure, e.pointerType, 0, 0.55);
+
+    // Determine effective tool (hardware pen-button eraser overrides brush temporarily)
+    let mode:
+      | StylusBrushTool
+      | 'eraser-stroke'
+      | 'eraser-area'
+      | 'lasso'
+      | 'lasso-drag' = barrelEraser
+      ? settings.tool === 'eraser-area'
+        ? 'eraser-area'
+        : 'eraser-stroke'
+      : settings.tool;
+
+    // If Lasso is active and user presses inside the current selection bounding box -> drag-move!
+    if (
+      mode === 'lasso' &&
+      selectedIdSet.size > 0 &&
+      selectionBounds &&
+      pt.x >= selectionBounds.x &&
+      pt.x <= selectionBounds.x + selectionBounds.w &&
+      pt.y >= selectionBounds.y &&
+      pt.y <= selectionBounds.y + selectionBounds.h
+    ) {
+      mode = 'lasso-drag';
+    } else if (mode === 'lasso') {
+      setSelectedIds([]);
+    }
+
+    drawingRef.current = {
+      pointerId: e.pointerId,
+      pointerType: e.pointerType,
+      mode,
+      points: [{x: pt.x, y: pt.y, p: initialPressure}],
+      lastTime: now,
+      lastX: pt.x,
+      lastY: pt.y,
+      lastPressure: initialPressure,
+      snappedShape: null,
+      holdTimer: null,
+      erasedIds: new Set<string>(),
+      areaWorkingStrokes: mode === 'eraser-area' ? strokesRef.current.slice() : null,
+      areaChanged: false,
+      lassoDragStart: mode === 'lasso-drag' ? {x: pt.x, y: pt.y} : null,
+      lassoDragBaseStrokes: mode === 'lasso-drag' ? strokesRef.current.slice() : null,
+      lassoDragDx: 0,
+      lassoDragDy: 0,
+    };
+
+    if (mode === 'eraser-stroke' || mode === 'eraser-area') {
+      eraserCursorRef.current = {x: pt.x, y: pt.y, visible: true};
+      runEraserAtPoint(pt.x, pt.y);
+    }
+
+    scheduleLivePaint();
+  };
+
+  const runEraserAtPoint = (x: number, y: number) => {
+    const draw = drawingRef.current;
+    if (!draw) return;
+    const radiusPx = scaleStrokeWidthForSurface(settings.eraserRadius, width);
+    const {map} = readBlockRects();
+
+    if (draw.mode === 'eraser-stroke') {
+      const hits = hitTestStrokeErase(
+        strokesRef.current,
+        x,
+        y,
+        radiusPx,
+        width,
+        height,
+        map
+      );
+      let added = false;
+      for (const id of hits) {
+        if (!draw.erasedIds.has(id)) {
+          draw.erasedIds.add(id);
+          added = true;
+        }
+      }
+      if (added) {
+        const filtered = strokesRef.current.filter(
+          (s) => !draw.erasedIds.has(s.id)
+        );
+        onPreviewPageStrokes?.(filtered);
+      }
+    } else if (draw.mode === 'eraser-area' && draw.areaWorkingStrokes) {
+      const res = applyAreaEraseToStrokes(
+        draw.areaWorkingStrokes,
+        x,
+        y,
+        radiusPx,
+        width,
+        height,
+        map
+      );
+      if (res.changed) {
+        draw.areaWorkingStrokes = res.nextStrokes;
+        draw.areaChanged = true;
+        onPreviewPageStrokes?.(res.nextStrokes);
+      }
+    }
+  };
+
+  const scheduleShapeHoldSnap = () => {
+    clearHoldTimer();
+    const draw = drawingRef.current;
+    if (!draw) return;
+    if (
+      draw.mode !== 'pen' &&
+      draw.mode !== 'pencil' &&
+      draw.mode !== 'highlighter'
+    ) {
+      return;
+    }
+    if (!settings.shapeStraighten) return;
+
+    draw.holdTimer = setTimeout(() => {
+      const current = drawingRef.current;
+      if (!current || current.points.length < 5) return;
+      const recognized = recognizeAndStraightenShape(current.points);
+      if (recognized) {
+        current.snappedShape = recognized;
+        setSnappedBadge(
+          recognized.kind === 'line'
+            ? 'Line'
+            : recognized.kind === 'rect'
+              ? 'Rectangle'
+              : recognized.kind === 'ellipse'
+                ? 'Circle'
+                : recognized.kind === 'triangle'
+                  ? 'Triangle'
+                  : 'Shape'
+        );
+        scheduleLivePaint();
+      }
+    }, 420);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const ptNow = toLocalPoint(e.clientX, e.clientY);
+
+    // Show soft eraser hover ring even before pressing
+    if (
+      active &&
+      (settings.tool === 'eraser-stroke' || settings.tool === 'eraser-area') &&
+      !drawingRef.current
+    ) {
+      eraserCursorRef.current = {x: ptNow.x, y: ptNow.y, visible: true};
+      scheduleLivePaint();
+      return;
+    }
+
+    const draw = drawingRef.current;
+    if (!draw || draw.pointerId !== e.pointerId) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    // Dragging lasso-selected strokes
+    if (draw.mode === 'lasso-drag' && draw.lassoDragStart) {
+      draw.lassoDragDx = ptNow.x - draw.lassoDragStart.x;
+      draw.lassoDragDy = ptNow.y - draw.lassoDragStart.y;
+      paintCommittedCanvas();
+      return;
+    }
+
+    // Use high-frequency coalesced events (120–240Hz on Apple Pencil / S-Pen)
+    const nativeEv = e.nativeEvent as PointerEvent & {
+      getCoalescedEvents?: () => PointerEvent[];
+    };
+    const samples: Array<{
+      clientX: number;
+      clientY: number;
+      pressure: number;
+      timeStamp: number;
+    }> =
+      typeof nativeEv.getCoalescedEvents === 'function'
+        ? nativeEv.getCoalescedEvents()
+        : [];
+    const list =
+      samples.length > 0
+        ? samples
+        : [
+            {
+              clientX: e.clientX,
+              clientY: e.clientY,
+              pressure: e.pressure,
+              timeStamp: e.timeStamp || performance.now(),
+            },
+          ];
+
+    let movedSignificantly = false;
+    for (const s of list) {
+      const local = toLocalPoint(s.clientX, s.clientY);
+      const dist = Math.hypot(local.x - draw.lastX, local.y - draw.lastY);
+      if (dist < 1.35) continue;
+
+      const dt = Math.max(1, (s.timeStamp || performance.now()) - draw.lastTime);
+      const speed = dist / dt;
+      const p = normalizePressure(
+        s.pressure,
+        draw.pointerType,
+        speed,
+        draw.lastPressure
+      );
+
+      draw.points.push({x: local.x, y: local.y, p});
+      draw.lastX = local.x;
+      draw.lastY = local.y;
+      draw.lastTime = s.timeStamp || performance.now();
+      draw.lastPressure = p;
+      movedSignificantly = true;
+
+      if (draw.mode === 'eraser-stroke' || draw.mode === 'eraser-area') {
+        eraserCursorRef.current = {x: local.x, y: local.y, visible: true};
+        runEraserAtPoint(local.x, local.y);
+      }
+    }
+
+    if (movedSignificantly) {
+      if (draw.snappedShape) {
+        draw.snappedShape = null;
+        setSnappedBadge(null);
+      }
+      scheduleShapeHoldSnap();
+      scheduleLivePaint();
+    }
+  };
+
+  const finishPointer = (e: React.PointerEvent<HTMLCanvasElement>, cancelled = false) => {
+    if (e.pointerType === 'touch') {
+      activeTouchIdsRef.current.delete(e.pointerId);
+    }
+    if (
+      e.pointerType === 'pen' &&
+      palmTrackerRef.current.activePenId === e.pointerId
+    ) {
+      palmTrackerRef.current.activePenId = null;
+      palmTrackerRef.current.lastPenUpTime = e.timeStamp || Date.now();
+    }
+
+    const draw = drawingRef.current;
+    if (!draw || draw.pointerId !== e.pointerId) return;
+
+    clearHoldTimer();
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+
+    drawingRef.current = null;
+    setSnappedBadge(null);
+
+    if (cancelled) {
+      scheduleLivePaint();
+      paintCommittedCanvas();
+      return;
+    }
+
+    if (draw.mode === 'eraser-stroke') {
+      if (draw.erasedIds.size > 0) {
+        const next = strokesRef.current.filter(
+          (s) => !draw.erasedIds.has(s.id)
+        );
+        onCommitPageStrokes(next);
+      }
+      scheduleLivePaint();
+      return;
+    }
+
+    if (draw.mode === 'eraser-area') {
+      if (draw.areaChanged && draw.areaWorkingStrokes) {
+        onCommitPageStrokes(draw.areaWorkingStrokes);
+      }
+      scheduleLivePaint();
+      return;
+    }
+
+    if (draw.mode === 'lasso') {
+      if (draw.points.length >= 4) {
+        const {map} = readBlockRects();
+        const found = selectStrokesInLasso(
+          strokesRef.current,
+          draw.points,
+          width,
+          height,
+          map
+        );
+        setSelectedIds(found);
+      }
+      scheduleLivePaint();
+      return;
+    }
+
+    if (draw.mode === 'lasso-drag') {
+      if (
+        draw.lassoDragBaseStrokes &&
+        (Math.abs(draw.lassoDragDx) > 1.5 || Math.abs(draw.lassoDragDy) > 1.5)
+      ) {
+        const {list} = readBlockRects();
+        const moved = translateSelectedStrokes(
+          draw.lassoDragBaseStrokes,
+          selectedIdSet,
+          draw.lassoDragDx,
+          draw.lassoDragDy,
+          width,
+          height,
+          list
+        );
+        onCommitPageStrokes(moved);
+      }
+      scheduleLivePaint();
+      paintCommittedCanvas();
+      return;
+    }
+
+    // Commit pen / pencil / highlighter stroke
+    let finalCanvasPoints = draw.snappedShape
+      ? draw.snappedShape.points
+      : draw.points;
+    let shapeKind = draw.snappedShape?.kind;
+
+    // Also allow crisp auto-straightening on release if Shape Snap is ON and user drew a clear shape
+    if (!shapeKind && settings.shapeStraighten && finalCanvasPoints.length >= 5) {
+      const snapped = recognizeAndStraightenShape(finalCanvasPoints);
+      if (snapped) {
+        finalCanvasPoints = snapped.points;
+        shapeKind = snapped.kind;
+        onHint?.(
+          `Straightened ${
+            snapped.kind === 'rect'
+              ? 'rectangle'
+              : snapped.kind === 'ellipse'
+                ? 'circle'
+                : snapped.kind
+          }`
+        );
+      }
+    }
+
+    if (finalCanvasPoints.length >= 1) {
+      const {list} = readBlockRects();
+      const encoded = encodeCanvasPointsToStroke(
+        finalCanvasPoints,
+        width,
+        height,
+        list
+      );
+      const isHl = draw.mode === 'highlighter';
+      const newStroke: StylusStroke = {
+        id: `ink-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        pageNumber,
+        surface,
+        tool: draw.mode,
+        color: isHl ? settings.highlighterColor : settings.color,
+        width: isHl ? settings.highlighterWidth : settings.width,
+        opacity: isHl ? 0.46 : draw.mode === 'pencil' ? 0.68 : 0.96,
+        points: encoded.points,
+        anchor: encoded.anchor,
+        shapeKind,
+        createdAt: Date.now(),
+      };
+      onCommitPageStrokes([...strokesRef.current, newStroke]);
+    }
+
+    scheduleLivePaint();
+  };
+
+  // Dynamic touch-action:
+  // - When Palm Rejection is ON and fingerDraws is OFF: allow fingers to scroll & pinch-zoom freely!
+  //   (Stylus pen events still fire and get e.preventDefault() + pointer capture.)
+  // - When fingerDraws is ON: touch-action: none so single finger draws without scrolling.
+  const touchActionClass =
+    !active
+      ? 'pointer-events-none'
+      : settings.palmRejection && !settings.fingerDraws
+        ? 'pointer-events-auto touch-pan-x touch-pan-y touch-pinch-zoom'
+        : 'pointer-events-auto touch-none';
+
+  const cursorClass = !active
+    ? ''
+    : settings.tool === 'lasso'
+      ? 'cursor-crosshair'
+      : settings.tool === 'eraser-stroke' || settings.tool === 'eraser-area'
+        ? 'cursor-none'
+        : 'cursor-crosshair';
+
+  return (
+    <div
+      ref={hostRef}
+      data-stylus-layer={`${surface}-${pageNumber}`}
+      className="absolute inset-0 z-25 pointer-events-none select-none"
+    >
+      {/* 1. Committed Vector Ink Canvas */}
+      <canvas
+        ref={committedCanvasRef}
+        style={{width, height}}
+        className="absolute inset-0 pointer-events-none"
+      />
+
+      {/* 2. Low-Lag Live Stroke & Pointer Events Capture Canvas */}
+      <canvas
+        ref={liveCanvasRef}
+        style={{width, height}}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={(e) => finishPointer(e, false)}
+        onPointerCancel={(e) => finishPointer(e, true)}
+        onPointerLeave={() => {
+          if (eraserCursorRef.current.visible) {
+            eraserCursorRef.current.visible = false;
+            scheduleLivePaint();
+          }
+        }}
+        className={`absolute inset-0 ${touchActionClass} ${cursorClass}`}
+      />
+
+      {/* Quiet snapped-shape indicator during hold-still */}
+      {snappedBadge && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 pointer-events-none rounded-lg bg-[#141B29]/85 text-white px-2.5 py-1 text-[11px] font-medium shadow-sm">
+          Snapped · {snappedBadge}
+        </div>
+      )}
+
+      {/* Lasso Selection Action Bar (drag inside box to move, recolor, or delete) */}
+      {active &&
+        settings.tool === 'lasso' &&
+        selectedIds.length > 0 &&
+        selectionBounds && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{
+              left: Math.max(8, Math.min(width - 248, selectionBounds.x)),
+              top: Math.max(
+                8,
+                selectionBounds.y > 46
+                  ? selectionBounds.y - 42
+                  : Math.min(height - 44, selectionBounds.y + selectionBounds.h + 8)
+              ),
+            }}
+            className="absolute z-40 pointer-events-auto h-9 px-2 rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#2A364B] shadow-md flex items-center gap-1.5 ff-popup-enter"
+          >
+            <span className="inline-flex items-center gap-1 text-[11px] text-[#5A6578] dark:text-slate-300 pr-1.5 border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
+              <Move className="w-3 h-3 text-[#D93025]" />
+              <span>Drag to move ({selectedIds.length})</span>
+            </span>
+
+            {STYLUS_PEN_COLORS.slice(0, 4).map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => {
+                  const next = strokesRef.current.map((s) =>
+                    selectedIdSet.has(s.id) ? {...s, color: c.hex} : s
+                  );
+                  onCommitPageStrokes(next);
+                }}
+                style={{backgroundColor: c.hex}}
+                className="w-4 h-4 rounded-full border border-black/20 hover:scale-110 transition-transform cursor-pointer"
+                title={`Recolor selection ${c.label}`}
+                aria-label={`Recolor selection ${c.label}`}
+              />
+            ))}
+
+            <button
+              type="button"
+              onClick={() => {
+                const next = strokesRef.current.filter(
+                  (s) => !selectedIdSet.has(s.id)
+                );
+                onCommitPageStrokes(next);
+                setSelectedIds([]);
+              }}
+              className="p-1.5 rounded-lg text-slate-500 hover:text-[#DC2626] hover:bg-red-500/10 cursor-pointer"
+              title="Delete selected strokes"
+              aria-label="Delete selected strokes"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              title="Clear selection"
+              aria-label="Clear selection"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+    </div>
+  );
+};

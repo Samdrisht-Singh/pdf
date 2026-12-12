@@ -1,0 +1,760 @@
+import {
+  AlertTriangle,
+  AlignJustify,
+  AlignLeft,
+  BookMarked,
+  BookmarkPlus,
+  Check,
+  ListTree,
+  RotateCcw,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from 'lucide-react';
+import React, {useState} from 'react';
+import type {
+  NotebookCustomTheme,
+  NotebookFontFamily,
+  NotebookPaperStyle,
+  NotebookPreset,
+  NotebookSpineStyle,
+  NotebookTocEntry,
+} from '../types/document';
+import {
+  PAPER_COLOR_SWATCHES,
+  assessReadabilityContrast,
+} from '../utils/notebookTheme';
+
+interface NotebookCustomisePanelProps {
+  theme: NotebookCustomTheme;
+  applyScope: 'file' | 'all';
+  hasFileOverride: boolean;
+  presets: NotebookPreset[];
+  onChangeScope: (scope: 'file' | 'all') => void;
+  onPatchTheme: (patch: Partial<NotebookCustomTheme>) => void;
+  onSavePreset: (name: string) => void;
+  onApplyPreset: (preset: NotebookPreset) => void;
+  onDeletePreset: (id: string) => void;
+  onResetDefault: () => void;
+  onClose: () => void;
+}
+
+const PAPER_STYLES: {id: NotebookPaperStyle; label: string}[] = [
+  {id: 'ruled', label: 'Ruled'},
+  {id: 'grid', label: 'Grid'},
+  {id: 'dotted', label: 'Dotted'},
+  {id: 'plain', label: 'Plain'},
+  {id: 'cornell', label: 'Cornell'},
+  {id: 'twocolumn', label: 'Two-column'},
+];
+
+const FONT_OPTIONS: {id: NotebookFontFamily; label: string; sampleClass: string}[] = [
+  {id: 'sans', label: 'Clean Sans', sampleClass: 'font-sans'},
+  {id: 'display', label: 'Modern', sampleClass: 'font-semibold'},
+  {id: 'handwriting', label: 'Handwriting', sampleClass: 'font-handwriting'},
+  {id: 'serif', label: 'Book Serif', sampleClass: 'font-serif'},
+  {id: 'mono', label: 'Mono', sampleClass: 'font-mono'},
+];
+
+const SPINE_OPTIONS: {id: NotebookSpineStyle; label: string}[] = [
+  {id: 'stitched', label: 'Stitched'},
+  {id: 'spiral', label: 'Spiral'},
+  {id: 'none', label: 'None'},
+];
+
+export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
+  theme,
+  applyScope,
+  hasFileOverride,
+  presets,
+  onChangeScope,
+  onPatchTheme,
+  onSavePreset,
+  onApplyPreset,
+  onDeletePreset,
+  onResetDefault,
+  onClose,
+}) => {
+  const [section, setSection] = useState<'paper' | 'layout' | 'presets'>('paper');
+  const [presetName, setPresetName] = useState('');
+
+  const contrast = assessReadabilityContrast(theme.inkColor, theme.paperColor);
+
+  return (
+    <div
+      data-notebook-customise-panel="true"
+      className="fixed sm:absolute inset-x-2 bottom-2 sm:inset-x-auto sm:bottom-auto sm:top-12 sm:right-3 z-40 sm:w-[348px] max-h-[78vh] flex flex-col rounded-2xl bg-white/95 dark:bg-[#141B29]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#283347] shadow-2xl text-xs text-[#141B29] dark:text-slate-100 ff-popup-enter overflow-hidden"
+    >
+      {/* Header */}
+      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-[#E2E8F0] dark:border-[#243044] shrink-0">
+        <div className="flex items-center gap-2">
+          <SlidersHorizontal className="w-3.5 h-3.5 text-[#D93025]" />
+          <span
+            className="text-[13px] font-bold tracking-tight"
+            style={{fontFamily: 'var(--font-display)'}}
+          >
+            Customise Notebook
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-[#5A6578] hover:text-[#141B29] dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          aria-label="Close Customise Panel"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Scope Bar + Segmented Tabs */}
+      <div className="px-3.5 pt-2.5 pb-2 space-y-2 border-b border-[#E2E8F0] dark:border-[#243044] shrink-0">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-medium text-[#5A6578] dark:text-slate-400">
+            Apply changes to
+          </span>
+          <div className="inline-flex items-center rounded-lg bg-[#F1F5F9] dark:bg-[#0F141E] p-0.5 border border-[#E2E8F0] dark:border-[#243044]">
+            <button
+              type="button"
+              onClick={() => onChangeScope('file')}
+              className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                applyScope === 'file'
+                  ? 'bg-white dark:bg-[#1E293B] text-[#D93025] shadow-2xs'
+                  : 'text-[#5A6578] dark:text-slate-400'
+              }`}
+            >
+              This file{hasFileOverride ? ' •' : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeScope('all')}
+              className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                applyScope === 'all'
+                  ? 'bg-white dark:bg-[#1E293B] text-[#D93025] shadow-2xs'
+                  : 'text-[#5A6578] dark:text-slate-400'
+              }`}
+            >
+              All files
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[#F1F5F9] dark:bg-[#0F141E]">
+          {(
+            [
+              {id: 'paper', label: 'Paper & Ink'},
+              {id: 'layout', label: 'Layout'},
+              {id: 'presets', label: `Presets${presets.length ? ` (${presets.length})` : ''}`},
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSection(tab.id)}
+              className={`h-8 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                section === tab.id
+                  ? 'bg-white dark:bg-[#1E293B] text-[#D93025] shadow-2xs'
+                  : 'text-[#5A6578] dark:text-slate-400 hover:text-[#141B29] dark:hover:text-white'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Live Contrast Readability Warning (always visible regardless of tab!) */}
+      {contrast.level !== 'ok' && (
+        <div
+          data-contrast-warning="true"
+          className={`mx-3.5 mt-2.5 rounded-xl px-3 py-2 flex items-start justify-between gap-2 border ${
+            contrast.level === 'poor'
+              ? 'bg-red-50/90 dark:bg-red-950/50 border-red-300 dark:border-red-800 text-red-900 dark:text-red-200'
+              : 'bg-amber-50/90 dark:bg-amber-950/50 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+          }`}
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <p className="text-[11px] leading-snug">{contrast.warning}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onPatchTheme({inkColor: contrast.suggestedInkHex})}
+            className="shrink-0 px-2 py-1 rounded-md bg-white/90 dark:bg-[#141B29] border border-current/25 text-[10.5px] font-semibold cursor-pointer whitespace-nowrap hover:opacity-90"
+          >
+            Fix ink
+          </button>
+        </div>
+      )}
+
+      {/* Scrollable Body */}
+      <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-4">
+        {section === 'paper' && (
+          <>
+            {/* Paper Style */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
+                Paper style
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {PAPER_STYLES.map((st) => {
+                  const active = theme.paperStyle === st.id;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => onPatchTheme({paperStyle: st.id})}
+                      className={`h-9 px-2 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'border-[#D93025] bg-[#D93025]/8 text-[#D93025] font-semibold'
+                          : 'border-[#E2E8F0] dark:border-[#283347] text-[#334155] dark:text-slate-300 hover:border-[#94A3B8]'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Paper Colour Swatches + Custom Picker */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
+                  Paper colour
+                </span>
+                <span className="text-[10.5px] font-mono tabular-nums text-[#64748B] dark:text-slate-400">
+                  {theme.paperColor}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {PAPER_COLOR_SWATCHES.map((sw) => {
+                  const active =
+                    theme.paperColor.toLowerCase() === sw.paperColor.toLowerCase();
+                  return (
+                    <button
+                      key={sw.id}
+                      type="button"
+                      onClick={() =>
+                        onPatchTheme({
+                          paperColor: sw.paperColor,
+                          deskColor: sw.deskColor,
+                          lineColor: sw.lineColor,
+                          marginColor: sw.marginColor,
+                          inkColor: sw.inkColor,
+                        })
+                      }
+                      style={{backgroundColor: sw.paperColor}}
+                      className={`h-8 w-8 rounded-lg border transition-transform cursor-pointer flex items-center justify-center ${
+                        active
+                          ? 'ring-2 ring-offset-2 ring-[#D93025] dark:ring-offset-[#141B29] border-black/30 scale-105'
+                          : 'border-black/20 hover:scale-105'
+                      }`}
+                      title={sw.label}
+                      aria-label={`${sw.label} paper`}
+                    >
+                      {active && (
+                        <Check
+                          className="w-3.5 h-3.5"
+                          style={{color: sw.inkColor}}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+                <label
+                  className="h-8 px-2 rounded-lg border border-dashed border-[#94A3B8] dark:border-slate-600 inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer hover:border-[#D93025]"
+                  title="Pick any custom paper colour"
+                >
+                  <input
+                    type="color"
+                    value={theme.paperColor}
+                    onChange={(e) => onPatchTheme({paperColor: e.target.value})}
+                    className="w-4 h-4 rounded border-0 bg-transparent cursor-pointer p-0"
+                    aria-label="Custom paper colour"
+                  />
+                  <span>Custom</span>
+                </label>
+              </div>
+            </div>
+
+            {/* Individual Colour Pickers (Desk, Line, Margin, Ink) */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
+                Fine-tune colours
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    {key: 'deskColor', label: 'Outer desk'},
+                    {key: 'lineColor', label: 'Line colour'},
+                    {key: 'marginColor', label: 'Margin colour'},
+                    {key: 'inkColor', label: 'Ink colour'},
+                  ] as const
+                ).map(({key, label}) => (
+                  <label
+                    key={key}
+                    className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-[#E2E8F0] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] cursor-pointer hover:border-[#94A3B8]"
+                  >
+                    <span className="text-[11px] font-medium truncate">
+                      {label}
+                    </span>
+                    <input
+                      type="color"
+                      value={theme[key]}
+                      onChange={(e) => onPatchTheme({[key]: e.target.value})}
+                      className="w-5 h-5 rounded border border-black/15 cursor-pointer bg-transparent p-0 shrink-0"
+                      aria-label={label}
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+
+        {section === 'layout' && (
+          <>
+            {/* Line Spacing */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="nb-line-spacing"
+                  className="text-[11px] font-semibold text-[#475569] dark:text-slate-300"
+                >
+                  Line spacing
+                </label>
+                <span className="text-[11px] font-mono tabular-nums text-[#64748B] dark:text-slate-400">
+                  {theme.lineHeight} px
+                </span>
+              </div>
+              <input
+                id="nb-line-spacing"
+                type="range"
+                min={20}
+                max={32}
+                step={2}
+                value={theme.lineHeight}
+                onChange={(e) =>
+                  onPatchTheme({lineHeight: Number(e.target.value)})
+                }
+                className="w-full accent-[#D93025] cursor-pointer"
+              />
+            </div>
+
+            {/* Font Family & Size */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
+                Font family
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {FONT_OPTIONS.map((f) => {
+                  const active = theme.fontFamily === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => onPatchTheme({fontFamily: f.id})}
+                      className={`h-8 px-2 rounded-lg border text-[11px] transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'border-[#D93025] bg-[#D93025]/8 text-[#D93025] font-semibold'
+                          : 'border-[#E2E8F0] dark:border-[#283347] text-[#334155] dark:text-slate-300 hover:border-[#94A3B8]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="nb-font-size"
+                  className="text-[11px] font-semibold text-[#475569] dark:text-slate-300"
+                >
+                  Text size
+                </label>
+                <span className="text-[11px] font-mono tabular-nums text-[#64748B] dark:text-slate-400">
+                  {Math.round(theme.lineHeight * theme.fontSizeRatio)} px
+                </span>
+              </div>
+              <input
+                id="nb-font-size"
+                type="range"
+                min={0.54}
+                max={0.72}
+                step={0.02}
+                value={theme.fontSizeRatio}
+                onChange={(e) =>
+                  onPatchTheme({fontSizeRatio: Number(e.target.value)})
+                }
+                className="w-full accent-[#D93025] cursor-pointer"
+              />
+            </div>
+
+            {/* Page Width & Side Margins */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="nb-page-width"
+                  className="text-[11px] font-semibold text-[#475569] dark:text-slate-300"
+                >
+                  Page width
+                </label>
+                <span className="text-[11px] font-mono tabular-nums text-[#64748B] dark:text-slate-400">
+                  {theme.pageWidth} px
+                </span>
+              </div>
+              <input
+                id="nb-page-width"
+                type="range"
+                min={600}
+                max={1100}
+                step={20}
+                value={theme.pageWidth}
+                onChange={(e) =>
+                  onPatchTheme({pageWidth: Number(e.target.value)})
+                }
+                className="w-full accent-[#D93025] cursor-pointer"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="nb-side-margins"
+                  className="text-[11px] font-semibold text-[#475569] dark:text-slate-300"
+                >
+                  Side margins
+                </label>
+                <span className="text-[11px] font-mono tabular-nums text-[#64748B] dark:text-slate-400">
+                  {theme.sideMarginUnits.toFixed(1)} lines
+                </span>
+              </div>
+              <input
+                id="nb-side-margins"
+                type="range"
+                min={0.8}
+                max={3.4}
+                step={0.2}
+                value={theme.sideMarginUnits}
+                onChange={(e) =>
+                  onPatchTheme({sideMarginUnits: Number(e.target.value)})
+                }
+                className="w-full accent-[#D93025] cursor-pointer"
+              />
+            </div>
+
+            {/* Text Alignment */}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
+                Text alignment
+              </span>
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#F1F5F9] dark:bg-[#0F141E]">
+                <button
+                  type="button"
+                  onClick={() => onPatchTheme({textAlign: 'justify'})}
+                  className={`h-8 px-2.5 rounded-md inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer ${
+                    theme.textAlign === 'justify'
+                      ? 'bg-white dark:bg-[#1E293B] text-[#D93025] shadow-2xs'
+                      : 'text-[#5A6578] dark:text-slate-400'
+                  }`}
+                >
+                  <AlignJustify className="w-3.5 h-3.5" />
+                  <span>Justify</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPatchTheme({textAlign: 'left'})}
+                  className={`h-8 px-2.5 rounded-md inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer ${
+                    theme.textAlign === 'left'
+                      ? 'bg-white dark:bg-[#1E293B] text-[#D93025] shadow-2xs'
+                      : 'text-[#5A6578] dark:text-slate-400'
+                  }`}
+                >
+                  <AlignLeft className="w-3.5 h-3.5" />
+                  <span>Left</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Margin Line On/Off + Position */}
+            <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0] dark:border-[#243044]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
+                  Margin line
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={theme.showMarginLine}
+                  onClick={() =>
+                    onPatchTheme({showMarginLine: !theme.showMarginLine})
+                  }
+                  className={`h-7 px-3 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                    theme.showMarginLine
+                      ? 'bg-[#D93025] text-white'
+                      : 'bg-[#F1F5F9] dark:bg-[#0F141E] text-[#5A6578] dark:text-slate-400 border border-[#E2E8F0] dark:border-[#283347]'
+                  }`}
+                >
+                  {theme.showMarginLine ? 'On' : 'Off'}
+                </button>
+              </div>
+
+              {theme.showMarginLine && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="nb-margin-pos"
+                      className="text-[11px] text-[#64748B] dark:text-slate-400"
+                    >
+                      Margin position
+                    </label>
+                    <span className="text-[11px] font-mono tabular-nums text-[#64748B] dark:text-slate-400">
+                      {theme.marginLineUnits.toFixed(1)} lines
+                    </span>
+                  </div>
+                  <input
+                    id="nb-margin-pos"
+                    type="range"
+                    min={1.4}
+                    max={4.8}
+                    step={0.2}
+                    value={theme.marginLineUnits}
+                    onChange={(e) =>
+                      onPatchTheme({marginLineUnits: Number(e.target.value)})
+                    }
+                    className="w-full accent-[#D93025] cursor-pointer"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Spine Style */}
+            <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0] dark:border-[#243044]">
+              <div className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
+                Spine style
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {SPINE_OPTIONS.map((sp) => {
+                  const active = theme.spineStyle === sp.id;
+                  return (
+                    <button
+                      key={sp.id}
+                      type="button"
+                      onClick={() => onPatchTheme({spineStyle: sp.id})}
+                      className={`h-8 px-2 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'border-[#D93025] bg-[#D93025]/8 text-[#D93025] font-semibold'
+                          : 'border-[#E2E8F0] dark:border-[#283347] text-[#334155] dark:text-slate-300 hover:border-[#94A3B8]'
+                      }`}
+                    >
+                      {sp.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </>
+        )}
+
+        {section === 'presets' && (
+          <>
+            {/* Save Current Style as Custom Preset */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!presetName.trim()) return;
+                onSavePreset(presetName.trim());
+                setPresetName('');
+              }}
+              className="space-y-1.5"
+            >
+              <label
+                htmlFor="nb-preset-name"
+                className="text-[11px] font-semibold text-[#475569] dark:text-slate-300 block"
+              >
+                Save current style as preset
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="nb-preset-name"
+                  type="text"
+                  value={presetName}
+                  onChange={(e) => setPresetName(e.target.value)}
+                  placeholder="e.g. Night Revision, UPSC Copy"
+                  className="flex-1 min-w-0 h-9 rounded-lg border border-[#E2E8F0] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] px-2.5 text-xs text-[#141B29] dark:text-slate-100 focus:outline-none focus:border-[#D93025]"
+                />
+                <button
+                  type="submit"
+                  disabled={!presetName.trim()}
+                  className="h-9 px-3 rounded-lg bg-[#D93025] hover:bg-[#B9261C] disabled:opacity-40 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                  <span>Save</span>
+                </button>
+              </div>
+            </form>
+
+            {/* Saved Presets List */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
+                My saved presets
+              </div>
+              {presets.length === 0 ? (
+                <p className="text-[11px] text-[#64748B] dark:text-slate-400 py-3 text-center">
+                  No custom presets yet. Adjust paper &amp; layout, then save a preset above.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {presets.map((p) => (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] px-2.5 py-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onApplyPreset(p)}
+                        className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer group"
+                      >
+                        <span
+                          className="w-5 h-5 rounded border border-black/20 shrink-0"
+                          style={{backgroundColor: p.theme.paperColor}}
+                        />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[11.5px] truncate group-hover:text-[#D93025]">
+                            {p.name}
+                          </div>
+                          <div className="text-[10px] text-[#64748B] dark:text-slate-400">
+                            {p.theme.paperStyle} · {p.theme.lineHeight}px ·{' '}
+                            {p.theme.spineStyle}
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeletePreset(p.id)}
+                        className="h-7 w-7 rounded-md inline-flex items-center justify-center text-[#64748B] hover:text-[#DC2626] hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer shrink-0"
+                        aria-label={`Delete preset ${p.name}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Footer: Reset to Default */}
+      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-t border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E]/80 shrink-0">
+        <button
+          type="button"
+          onClick={onResetDefault}
+          className="h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-medium text-[#5A6578] dark:text-slate-300 hover:text-[#D93025] hover:bg-white dark:hover:bg-[#1E293B] transition-colors cursor-pointer"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          <span>Reset to default</span>
+        </button>
+        <span className="text-[10.5px] text-[#64748B] dark:text-slate-400 tabular-nums">
+          Contrast {contrast.ratio.toFixed(1)}:1
+        </span>
+      </div>
+    </div>
+  );
+};
+
+interface NotebookContentsPopoverProps {
+  entries: NotebookTocEntry[];
+  loading: boolean;
+  currentPage: number;
+  onJumpToEntry: (entry: NotebookTocEntry) => void;
+  onClose: () => void;
+}
+
+export const NotebookContentsPopover: React.FC<NotebookContentsPopoverProps> = ({
+  entries,
+  loading,
+  currentPage,
+  onJumpToEntry,
+  onClose,
+}) => (
+  <div
+    data-notebook-toc-panel="true"
+    className="fixed sm:absolute inset-x-2 bottom-2 sm:inset-x-auto sm:bottom-auto sm:top-12 sm:left-3 z-40 sm:w-72 max-h-[70vh] flex flex-col rounded-2xl bg-white/95 dark:bg-[#141B29]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#283347] shadow-2xl text-xs text-[#141B29] dark:text-slate-100 ff-popup-enter overflow-hidden"
+  >
+    <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-[#E2E8F0] dark:border-[#243044] shrink-0">
+      <div className="flex items-center gap-2">
+        <ListTree className="w-3.5 h-3.5 text-[#D93025]" />
+        <span
+          className="text-[13px] font-bold tracking-tight"
+          style={{fontFamily: 'var(--font-display)'}}
+        >
+          Contents
+        </span>
+        {entries.length > 0 && (
+          <span className="text-[11px] text-[#64748B] dark:text-slate-400 tabular-nums">
+            · {entries.length}
+          </span>
+        )}
+      </div>
+      <button
+        type="button"
+        onClick={onClose}
+        className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-[#5A6578] hover:text-[#141B29] dark:text-slate-400 dark:hover:text-white cursor-pointer"
+        aria-label="Close Contents"
+      >
+        <X className="w-4 h-4" />
+      </button>
+    </div>
+
+    <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
+      {loading ? (
+        <div className="py-8 text-center text-[11px] text-[#64748B] dark:text-slate-400">
+          Building contents list...
+        </div>
+      ) : entries.length === 0 ? (
+        <div className="py-8 px-3 text-center text-[11px] text-[#64748B] dark:text-slate-400 space-y-1">
+          <BookMarked className="w-5 h-5 mx-auto opacity-50" />
+          <p>No headings detected yet in this document.</p>
+        </div>
+      ) : (
+        entries.map((entry) => {
+          const isCurrent = entry.pageNumber === currentPage;
+          const indentClass =
+            entry.level === 1 ? 'pl-2' : entry.level === 2 ? 'pl-5' : 'pl-8';
+          return (
+            <button
+              key={`${entry.pageNumber}-${entry.id}`}
+              type="button"
+              onClick={() => onJumpToEntry(entry)}
+              className={`w-full ${indentClass} pr-2.5 py-2 rounded-lg flex items-baseline justify-between gap-2 text-left transition-colors cursor-pointer ${
+                isCurrent
+                  ? 'bg-[#D93025]/10 text-[#D93025]'
+                  : 'hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
+              }`}
+            >
+              <span
+                className={`truncate ${
+                  entry.level === 1
+                    ? 'font-semibold text-[12px]'
+                    : entry.level === 2
+                      ? 'font-medium text-[11.5px]'
+                      : 'text-[11px] opacity-85'
+                }`}
+              >
+                {entry.text}
+              </span>
+              <span className="text-[10.5px] font-mono tabular-nums text-[#64748B] dark:text-slate-400 shrink-0">
+                p.{entry.pageNumber}
+              </span>
+            </button>
+          );
+        })
+      )}
+    </div>
+  </div>
+);

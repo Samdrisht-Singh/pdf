@@ -1,0 +1,6 @@
+{
+  "name": "FolioForge",
+  "description": "Zero-cost, offline-first PDF reader, page organizer, and image-to-PDF studio built as an installable PWA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
