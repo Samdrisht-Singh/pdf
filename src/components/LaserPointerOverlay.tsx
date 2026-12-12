@@ -2,6 +2,7 @@ import React, {useEffect, useRef} from 'react';
 import {
   pruneLaserTrail,
   renderLaserFrame,
+  resolveLaserPointerPosition,
   type LaserTrailPoint,
 } from '../engines/laserPointerEngine';
 import type {LaserPointerSettings} from '../types/document';
@@ -11,23 +12,29 @@ interface LaserPointerOverlayProps {
   settings: LaserPointerSettings;
   /** The reader viewport container element to track hover & pointer input over */
   containerRef: React.RefObject<HTMLElement | null>;
+  performanceMode?: boolean;
 }
 
 /**
  * Ephemeral full-viewport Laser Pointer overlay supporting mouse, finger, and stylus.
- * - Dot & Reading-line modes respond smoothly to hover (mouse/stylus) AND drag (mouse/finger/stylus).
+ * - Dot & Reading-line modes respond smoothly to hover (mouse/stylus) AND press+drag (mouse/finger/stylus).
  * - Fading trail mode draws luminous vanishing ribbons on press+drag (mouse/finger/stylus)
  *   and shows a gentle guide dot on hover.
+ * - On touchscreens (phones/tablets), 1-finger press+drag stays pressed without triggering page scroll,
+ *   and the beam floats slightly above the fingertip so the finger never obscures it; 2 fingers still pinch/scroll.
  * - Never saves anything to the PDF or document state.
  */
-export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
+const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
   active,
   settings,
   containerRef,
+  performanceMode = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const settingsRef = useRef<LaserPointerSettings>(settings);
   settingsRef.current = settings;
+  const perfRef = useRef<boolean>(performanceMode);
+  perfRef.current = performanceMode;
 
   const cursorRef = useRef<{x: number; y: number; active: boolean} | null>(null);
   const trailRef = useRef<LaserTrailPoint[]>([]);
@@ -36,6 +43,8 @@ export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
   const strokeIdRef = useRef<number>(0);
   const rafRef = useRef<number | null>(null);
   const sizeRef = useRef<{w: number; h: number}>({w: 0, h: 0});
+  // Cached bounding rect updated ONLY on ResizeObserver / resize (0 layout reads during pointermove!)
+  const rectRef = useRef<{left: number; top: number}>({left: 0, top: 0});
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -50,34 +59,52 @@ export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
         rafRef.current = null;
       }
       if (canvas) {
-        const ctx = canvas.getContext('2d');
-        ctx?.clearRect(0, 0, canvas.width, canvas.height);
+        canvas.width = 0;
+        canvas.height = 0;
       }
       return;
     }
+
+    // Protect 1-finger laser drag from browser scroll hijack & native text selection on phones/tablets
+    const prevTouchAction = container.style.touchAction;
+    const prevUserSelect = container.style.userSelect;
+    const prevWebkitUserSelect = (
+      container.style as CSSStyleDeclaration & {webkitUserSelect?: string}
+    ).webkitUserSelect;
+    const prevWebkitTouchCallout = (
+      container.style as CSSStyleDeclaration & {webkitTouchCallout?: string}
+    ).webkitTouchCallout;
+
+    container.dataset.laserActive = 'true';
+    container.style.touchAction = 'pinch-zoom';
+    container.style.userSelect = 'none';
+    (
+      container.style as CSSStyleDeclaration & {webkitUserSelect?: string}
+    ).webkitUserSelect = 'none';
+    (
+      container.style as CSSStyleDeclaration & {webkitTouchCallout?: string}
+    ).webkitTouchCallout = 'none';
 
     const syncCanvasSize = () => {
       const rect = container.getBoundingClientRect();
       const w = Math.max(1, Math.round(rect.width));
       const h = Math.max(1, Math.round(rect.height));
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      rectRef.current = {left: rect.left, top: rect.top};
+      const dpr = perfRef.current
+        ? 1.0
+        : Math.min(window.devicePixelRatio || 1, 1.5);
       sizeRef.current = {w, h};
-      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-        canvas.width = Math.round(w * dpr);
-        canvas.height = Math.round(h * dpr);
+      const targetW = Math.round(w * dpr);
+      const targetH = Math.round(h * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
       }
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
     };
-
-    syncCanvasSize();
-    const ro = new ResizeObserver(() => {
-      syncCanvasSize();
-      scheduleRender();
-    });
-    ro.observe(container);
 
     const drawLoop = () => {
       rafRef.current = null;
@@ -92,7 +119,7 @@ export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
 
       const {w, h} = sizeRef.current;
       renderLaserFrame(ctx, w, h, {
-        settings: s,
+        settings: perfRef.current ? {...s, glow: Math.min(s.glow, 8)} : s,
         cursor: cursorRef.current,
         trail: trailRef.current,
         nowMs,
@@ -110,12 +137,28 @@ export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
       }
     };
 
-    const toLocalCoords = (clientX: number, clientY: number) => {
-      const rect = container.getBoundingClientRect();
-      return {
-        x: clientX - rect.left,
-        y: clientY - rect.top,
-      };
+    syncCanvasSize();
+    const ro = new ResizeObserver(() => {
+      syncCanvasSize();
+      scheduleRender();
+    });
+    ro.observe(container);
+    const onWindowResize = () => syncCanvasSize();
+    window.addEventListener('resize', onWindowResize, {passive: true});
+
+    const toLocalCoords = (
+      clientX: number,
+      clientY: number,
+      pointerType: string
+    ) => {
+      const rawX = clientX - rectRef.current.left;
+      const rawY = clientY - rectRef.current.top;
+      return resolveLaserPointerPosition(
+        rawX,
+        rawY,
+        pointerType,
+        sizeRef.current.h
+      );
     };
 
     const isInsideInteractiveToolbar = (target: EventTarget | null): boolean => {
@@ -131,14 +174,19 @@ export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
         typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : [];
       const samples = coalesced.length > 0 ? coalesced : [ev];
       const nowMs = performance.now();
+      const minStep = perfRef.current ? 3.5 : 2.0;
 
       for (const sample of samples) {
-        const pt = toLocalCoords(sample.clientX, sample.clientY);
+        const pt = toLocalCoords(
+          sample.clientX,
+          sample.clientY,
+          ev.pointerType
+        );
         const last = trailRef.current[trailRef.current.length - 1];
         if (
           last &&
           last.strokeId === strokeId &&
-          Math.hypot(pt.x - last.x, pt.y - last.y) < 1.5
+          Math.hypot(pt.x - last.x, pt.y - last.y) < minStep
         ) {
           continue;
         }
@@ -149,9 +197,10 @@ export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
           strokeId,
         });
       }
-      // Keep trail buffer bounded for ultra-fast drawing
-      if (trailRef.current.length > 900) {
-        trailRef.current = trailRef.current.slice(-700);
+      // Keep trail buffer tightly bounded for ultra-fast drawing
+      const maxLen = perfRef.current ? 140 : 320;
+      if (trailRef.current.length > maxLen) {
+        trailRef.current = trailRef.current.slice(-Math.round(maxLen * 0.75));
       }
     };
 
@@ -160,7 +209,7 @@ export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
 
       if (ev.pointerType === 'touch') {
         activeTouchIdsRef.current.add(ev.pointerId);
-        // If 2+ fingers are down (pinch-zoom / multi-finger scroll), cancel laser drag cleanly
+        // If 2+ fingers are down (pinch-zoom / 2-finger scroll), pause laser cleanly
         if (activeTouchIdsRef.current.size >= 2) {
           activePointerIdRef.current = null;
           cursorRef.current = null;
@@ -171,7 +220,11 @@ export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
 
       if (ev.pointerType === 'mouse' && ev.button !== 0) return;
 
-      const pt = toLocalCoords(ev.clientX, ev.clientY);
+      // Refresh cached rect once on gesture start in case parent panels shifted
+      const rect = container.getBoundingClientRect();
+      rectRef.current = {left: rect.left, top: rect.top};
+
+      const pt = toLocalCoords(ev.clientX, ev.clientY, ev.pointerType);
       activePointerIdRef.current = ev.pointerId;
       strokeIdRef.current += 1;
       cursorRef.current = {x: pt.x, y: pt.y, active: true};
@@ -189,7 +242,9 @@ export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
     };
 
     const onPointerMove = (ev: PointerEvent) => {
-      if (isInsideInteractiveToolbar(ev.target) && activePointerIdRef.current === null) {
+      const isActiveDrag = activePointerIdRef.current === ev.pointerId;
+
+      if (isInsideInteractiveToolbar(ev.target) && !isActiveDrag) {
         if (cursorRef.current) {
           cursorRef.current = null;
           scheduleRender();
@@ -197,17 +252,20 @@ export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
         return;
       }
 
-      // Skip during 2-finger pinch zoom
+      // Skip during 2-finger pinch zoom / 2-finger scroll
       if (ev.pointerType === 'touch' && activeTouchIdsRef.current.size >= 2) {
         return;
       }
 
-      const isActiveDrag = activePointerIdRef.current === ev.pointerId;
       const isHoverDevice = ev.pointerType === 'mouse' || ev.pointerType === 'pen';
-
       if (!isActiveDrag && !isHoverDevice) return;
 
-      const pt = toLocalCoords(ev.clientX, ev.clientY);
+      // For hover (non-drag), only track while pointer is inside the reader container
+      if (!isActiveDrag && ev.target instanceof Node && !container.contains(ev.target)) {
+        return;
+      }
+
+      const pt = toLocalCoords(ev.clientX, ev.clientY, ev.pointerType);
       cursorRef.current = {
         x: pt.x,
         y: pt.y,
@@ -221,6 +279,24 @@ export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
       scheduleRender();
     };
 
+    const onTouchMove = (ev: TouchEvent) => {
+      // Single-finger laser drag: prevent browser scroll hijack so laser stays pressed and glides smoothly.
+      // Two or more fingers pass through untouched for pinch-zoom / 2-finger scroll.
+      if (
+        ev.touches.length === 1 &&
+        activePointerIdRef.current !== null &&
+        !isInsideInteractiveToolbar(ev.target)
+      ) {
+        ev.preventDefault();
+      }
+    };
+
+    const onContextMenu = (ev: MouseEvent) => {
+      if (!isInsideInteractiveToolbar(ev.target)) {
+        ev.preventDefault();
+      }
+    };
+
     const onPointerUpOrCancel = (ev: PointerEvent) => {
       if (ev.pointerType === 'touch') {
         activeTouchIdsRef.current.delete(ev.pointerId);
@@ -228,7 +304,6 @@ export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
       if (activePointerIdRef.current === ev.pointerId) {
         activePointerIdRef.current = null;
         if (ev.pointerType === 'touch') {
-          // For touch, lift finger smoothly hides dot/bar (trail continues fading!)
           if (settingsRef.current.mode !== 'reading-line') {
             cursorRef.current = null;
           } else if (cursorRef.current) {
@@ -243,22 +318,38 @@ export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
 
     const onPointerLeave = (ev: PointerEvent) => {
       if (ev.pointerType === 'mouse' || ev.pointerType === 'pen') {
-        activePointerIdRef.current = null;
-        cursorRef.current = null;
-        scheduleRender();
+        if (activePointerIdRef.current === null) {
+          cursorRef.current = null;
+          scheduleRender();
+        }
       }
     };
 
     container.addEventListener('pointerdown', onPointerDown, {passive: true});
-    container.addEventListener('pointermove', onPointerMove, {passive: true});
+    window.addEventListener('pointermove', onPointerMove, {passive: true});
+    container.addEventListener('touchmove', onTouchMove, {passive: false});
+    container.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('pointerup', onPointerUpOrCancel, {passive: true});
     window.addEventListener('pointercancel', onPointerUpOrCancel, {passive: true});
     container.addEventListener('pointerleave', onPointerLeave, {passive: true});
 
     return () => {
+      delete container.dataset.laserActive;
+      container.style.touchAction = prevTouchAction;
+      container.style.userSelect = prevUserSelect;
+      (
+        container.style as CSSStyleDeclaration & {webkitUserSelect?: string}
+      ).webkitUserSelect = prevWebkitUserSelect ?? '';
+      (
+        container.style as CSSStyleDeclaration & {webkitTouchCallout?: string}
+      ).webkitTouchCallout = prevWebkitTouchCallout ?? '';
+
       ro.disconnect();
+      window.removeEventListener('resize', onWindowResize);
       container.removeEventListener('pointerdown', onPointerDown);
-      container.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointermove', onPointerMove);
+      container.removeEventListener('touchmove', onTouchMove);
+      container.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('pointerup', onPointerUpOrCancel);
       window.removeEventListener('pointercancel', onPointerUpOrCancel);
       container.removeEventListener('pointerleave', onPointerLeave);
@@ -266,8 +357,10 @@ export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
       }
+      canvas.width = 0;
+      canvas.height = 0;
     };
-  }, [active, containerRef]);
+  }, [active, containerRef, performanceMode]);
 
   // Re-render immediately if user tweaks colour/radius/glow/opacity while laser is visible
   useEffect(() => {
@@ -279,12 +372,14 @@ export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
     const {w, h} = sizeRef.current;
     if (w <= 0 || h <= 0) return;
     renderLaserFrame(ctx, w, h, {
-      settings,
+      settings: performanceMode
+        ? {...settings, glow: Math.min(settings.glow, 8)}
+        : settings,
       cursor: cursorRef.current,
       trail: trailRef.current,
       nowMs: performance.now(),
     });
-  }, [active, settings]);
+  }, [active, settings, performanceMode]);
 
   if (!active) return null;
 
@@ -297,3 +392,5 @@ export const LaserPointerOverlay: React.FC<LaserPointerOverlayProps> = ({
     />
   );
 };
+
+export const LaserPointerOverlay = React.memo(LaserPointerOverlayInner);

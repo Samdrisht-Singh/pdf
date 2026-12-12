@@ -18,7 +18,15 @@ import {
   DEFAULT_MARKER_HEX,
   MARKER_PRESETS,
 } from '../engines/textSelectionGeometry';
-import type {ReadingFilter} from '../types/document';
+import {
+  classifySelectionInput,
+  detectPlatform,
+  isCoarsePointerDevice,
+  resolveSelectionUiPolicy,
+  type DetectedPlatform,
+  type SelectionInputKind,
+} from '../engines/touchSelectionEngine';
+import type {ReadingFilter, SelectionMode} from '../types/document';
 
 export interface TextSelectionPopupAnchor {
   /** Center X of first line rect in page CSS pixels */
@@ -44,6 +52,11 @@ interface TextSelectionPopupProps {
   selectedText: string;
   estimatedFontSizePt: number;
   defaultHighlightColor: string;
+  selectionMode?: SelectionMode;
+  inputKind?: SelectionInputKind;
+  platform?: DetectedPlatform;
+  /** Called on passive scroll / resize so the popup stays anchored cleanly without overlap */
+  onRequestReposition?: () => void;
   onHighlight: (colorHex: string) => void;
   onUnderline: () => void;
   onStrikethrough: () => void;
@@ -66,6 +79,10 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
   selectedText,
   estimatedFontSizePt,
   defaultHighlightColor,
+  selectionMode = 'auto',
+  inputKind,
+  platform,
+  onRequestReposition,
   onHighlight,
   onUnderline,
   onStrikethrough,
@@ -95,8 +112,28 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
   );
   const [editInkColor, setEditInkColor] = useState('#141B29');
 
-  // Dismiss on Escape, viewport scroll, or outside click
+  // Keep editText draft synced if user drags selection handles to expand/shrink selection
   useEffect(() => {
+    setEditTextValue(selectedText);
+  }, [selectedText]);
+
+  const isCoarse = isCoarsePointerDevice();
+  const resolvedPlatform = platform ?? detectPlatform();
+  const resolvedInputKind =
+    inputKind ?? classifySelectionInput(null, isCoarse);
+
+  const policy = resolveSelectionUiPolicy({
+    selectionMode,
+    inputKind: resolvedInputKind,
+    platform: resolvedPlatform,
+    isCoarse,
+  });
+
+  // Dismiss on Escape or outside click; smoothly reposition on scroll & viewport resize
+  useEffect(() => {
+    if (!policy.showAppPopup) return;
+    let scrollRaf = 0;
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -104,14 +141,33 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
         onClose();
       }
     };
-    const onScroll = (e: Event) => {
-      // Allow scrolling inside the textarea of comment/editText without closing
-      if (popupRef.current && e.target instanceof Node && popupRef.current.contains(e.target)) {
+    const onScrollOrResize = (e: Event) => {
+      // Allow scrolling inside the textarea of comment/editText without moving or closing
+      if (
+        popupRef.current &&
+        e.target instanceof Node &&
+        popupRef.current.contains(e.target)
+      ) {
         return;
       }
-      onClose();
+      if (onRequestReposition) {
+        if (!scrollRaf) {
+          scrollRaf = window.requestAnimationFrame(() => {
+            scrollRaf = 0;
+            onRequestReposition();
+          });
+        }
+      } else {
+        onClose();
+      }
     };
     const onPointerDownOutside = (e: PointerEvent) => {
+      if (
+        e.target instanceof Element &&
+        e.target.closest('[data-ff-sel-handle]')
+      ) {
+        return;
+      }
       if (
         popupRef.current &&
         e.target instanceof Node &&
@@ -122,24 +178,34 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
     };
 
     window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('scroll', onScrollOrResize, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener('resize', onScrollOrResize, {passive: true});
     document.addEventListener('pointerdown', onPointerDownOutside, true);
     return () => {
+      if (scrollRaf) window.cancelAnimationFrame(scrollRaf);
       window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('resize', onScrollOrResize);
       document.removeEventListener('pointerdown', onPointerDownOutside, true);
     };
-  }, [onClose]);
+  }, [onClose, onRequestReposition, policy.showAppPopup]);
 
-  const isCompactPhone =
-    typeof window !== 'undefined' && window.innerWidth < 640;
+  if (!policy.showAppPopup) {
+    return null;
+  }
+
+  // Strictly driven by input kind: stylus ('pen') NEVER receives the finger-touch layout.
+  const useTouchLayout = policy.useTouchLayout;
 
   const dims = (() => {
     if (panel === 'bar') {
-      return isCompactPhone ? {w: 224, h: 44} : {w: 176, h: 36};
+      return useTouchLayout ? {w: 224, h: 44} : {w: 176, h: 36};
     }
     if (panel === 'colors') {
-      return isCompactPhone ? {w: 224, h: 44} : {w: 184, h: 36};
+      return useTouchLayout ? {w: 224, h: 44} : {w: 184, h: 36};
     }
     if (panel === 'more') {
       return {w: 196, h: 198};
@@ -159,8 +225,10 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
     pageWidth: anchor.pageWidth,
     pageHeight: anchor.pageHeight,
     visibleBounds: anchor.visibleBounds,
-    gap: 10,
+    gap: policy.safeGapPx,
     margin: 8,
+    preferredPlacement: policy.preferredPlacement,
+    nativeTopReservePx: policy.nativeTopReservePx,
   });
 
   // High-contrast frosted glass surface adapted for light, sepia/notebook, and dark modes
@@ -169,25 +237,33 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
     ? 'bg-[#161E2E]/[0.85] hover:bg-[#161E2E] text-slate-100 border-slate-600/80 shadow-[0_8px_24px_rgba(0,0,0,0.42)]'
     : 'bg-white/[0.84] hover:bg-white dark:bg-[#161E2E]/[0.85] dark:hover:bg-[#161E2E] text-[#141B29] dark:text-slate-100 border-slate-300/80 dark:border-slate-600/80 shadow-[0_8px_24px_rgba(15,23,42,0.14)] dark:shadow-[0_8px_24px_rgba(0,0,0,0.42)]';
 
+  const btnSizeClass = useTouchLayout ? 'w-10 h-10' : 'w-7 h-7';
+  const barHeightClass = useTouchLayout ? 'h-11' : 'h-9 sm:h-9';
+
   const iconBtnClass = darkSurface
-    ? 'w-10 h-10 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center text-slate-100 hover:bg-white/12 active:scale-95 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93025]'
-    : 'w-10 h-10 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center text-[#141B29] dark:text-slate-100 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 active:scale-95 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93025]';
+    ? `${btnSizeClass} rounded-lg inline-flex items-center justify-center text-slate-100 hover:bg-white/12 active:scale-95 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93025]`
+    : `${btnSizeClass} rounded-lg inline-flex items-center justify-center text-[#141B29] dark:text-slate-100 hover:bg-slate-900/[0.07] dark:hover:bg-white/12 active:scale-95 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93025]`;
 
   return (
     <div
       ref={popupRef}
       style={{left: pos.left, top: pos.top}}
+      data-selection-placement={pos.placement}
+      data-selection-input={resolvedInputKind}
+      data-touch-layout={useTouchLayout ? 'true' : 'false'}
+      data-native-dedupe={policy.dedupeNativeActions ? 'true' : 'false'}
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onMouseUp={(e) => e.stopPropagation()}
+      onContextMenu={(e) => e.preventDefault()}
       onClick={(e) => e.stopPropagation()}
       className={`absolute z-40 pointer-events-auto rounded-xl border backdrop-blur-md transition-colors duration-150 select-none ff-popup-enter ${glassSurfaceClass}`}
       role="dialog"
       aria-label="Text selection actions"
     >
-      {/* Compact ~36px icon-only bar */}
+      {/* Compact bar: when native menu is likely, Copy stays a single compact icon and native-duplicate actions are omitted */}
       {panel === 'bar' && (
-        <div className="h-11 sm:h-9 px-1 flex items-center gap-0.5">
+        <div className={`${barHeightClass} px-1 flex items-center gap-0.5`}>
           <button
             type="button"
             onClick={() => setPanel('colors')}
@@ -250,18 +326,22 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
 
       {/* Highlight color dots — revealed only after tapping Highlight */}
       {panel === 'colors' && (
-        <div className="h-11 sm:h-9 px-1.5 flex items-center gap-1.5">
+        <div className={`${barHeightClass} px-1.5 flex items-center gap-1.5`}>
           {MARKER_PRESETS.map((preset) => (
             <button
               key={preset.id}
               type="button"
               onClick={() => onHighlight(preset.hex)}
-              className="w-8 h-8 sm:w-6 sm:h-6 rounded-full inline-flex items-center justify-center hover:scale-110 active:scale-95 transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93025]"
+              className={`${
+                useTouchLayout ? 'w-8 h-8' : 'w-6 h-6'
+              } rounded-full inline-flex items-center justify-center hover:scale-110 active:scale-95 transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93025]`}
               title={`Highlight ${preset.label}`}
               aria-label={`Highlight ${preset.label}`}
             >
               <span
-                className="w-5 h-5 sm:w-4 sm:h-4 rounded-full border border-black/20 shadow-xs"
+                className={`${
+                  useTouchLayout ? 'w-5 h-5' : 'w-4 h-4'
+                } rounded-full border border-black/20 shadow-xs`}
                 style={{backgroundColor: preset.hex}}
               />
             </button>

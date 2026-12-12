@@ -35,6 +35,23 @@ import {
   DEFAULT_MARKER_HEX,
   MARKER_PRESETS,
 } from '../engines/textSelectionGeometry';
+import {
+  HOLD_CANCEL_MOVE_PX,
+  HOLD_TO_HIGHLIGHT_MS,
+  buildCustomSelectionFromIndices,
+  classifySelectionInput,
+  computeCustomTextSelection,
+  detectPlatform,
+  extractWordBoxesFromContainer,
+  findHitBoxIndex,
+  findNearestBoxIndex,
+  isCoarsePointerDevice,
+  shouldUseTouchHoldHighlight,
+  updateCustomSelectionHandle,
+  type CustomSelectableBox,
+  type CustomSelectionResult,
+  type SelectionInputKind,
+} from '../engines/touchSelectionEngine';
 import type {
   AnnotationTool,
   NotebookCustomTheme,
@@ -47,6 +64,7 @@ import type {
   NotebookStickyNote,
   PdfAnnotation,
   ReadingFilter,
+  SelectionMode,
   StampKind,
   StylusSettings,
   StylusStroke,
@@ -60,6 +78,7 @@ import {
   isHexDark,
   notebookFontFamilyCss,
 } from '../utils/notebookTheme';
+import {CustomSelectionOverlay} from './CustomSelectionOverlay';
 import {PdfPageCanvas} from './PdfPageCanvas';
 import {StylusInkLayer} from './StylusInkLayer';
 import {
@@ -135,6 +154,8 @@ interface NotebookReflowPageProps {
   ) => void;
   onAutoActivateStylus?: () => void;
   readOnlyOriginal?: boolean;
+  performanceMode?: boolean;
+  selectionMode?: SelectionMode;
   onRecordTextEditHistory?: (entry: {
     action:
       | 'edit'
@@ -158,6 +179,7 @@ interface NotebookReflowPageProps {
 interface PendingReflowSelection {
   text: string;
   anchor: TextSelectionPopupAnchor;
+  inputKind: SelectionInputKind;
 }
 
 interface StyledTextChunk {
@@ -312,12 +334,39 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   onPreviewStylusStrokes,
   onAutoActivateStylus,
   readOnlyOriginal = false,
+  performanceMode = false,
+  selectionMode = 'auto',
   onRecordTextEditHistory,
   onNotify,
 }) => {
   // === ALL HOOKS STRICTLY AT TOP (ABOVE ANY CONDITIONAL RETURN) ===
   const sheetRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const lastPointerTypeRef = useRef<string | null>(null);
+  const customBoxesRef = useRef<CustomSelectableBox[]>([]);
+  const customDragRef = useRef<{
+    startX: number;
+    startY: number;
+    pointerId: number;
+    pointerType: string;
+    selecting: boolean;
+    longPressTimer: number | null;
+  } | null>(null);
+  const [customSelection, setCustomSelection] =
+    useState<CustomSelectionResult | null>(null);
+  const holdDragRef = useRef<{
+    startX: number;
+    startY: number;
+    pointerId: number;
+    lockedStartIdx: number;
+    activated: boolean;
+    hasDraggedAfterLock: boolean;
+    timer: number | null;
+  } | null>(null);
+  const [holdHighlightPreview, setHoldHighlightPreview] =
+    useState<CustomSelectionResult | null>(null);
+  const holdHighlightPreviewRef = useRef<CustomSelectionResult | null>(null);
+  const justHandledHoldHighlightAtRef = useRef<number>(0);
   const onDimensionsRef = useRef(onDimensions);
   onDimensionsRef.current = onDimensions;
   const onReflowDataReadyRef = useRef(onReflowDataReady);
@@ -663,6 +712,27 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     [onPreviewStylusStrokes]
   );
 
+  const handleCommitNotebookStylus = useCallback(
+    (next: StylusStroke[]) => {
+      onCommitStylusStrokes?.('notebook', pageNumber, next);
+    },
+    [onCommitStylusStrokes, pageNumber]
+  );
+
+  const handlePreviewNotebookStylus = useCallback(
+    (next: StylusStroke[]) => {
+      onPreviewStylusStrokes?.('notebook', pageNumber, next);
+    },
+    [onPreviewStylusStrokes, pageNumber]
+  );
+
+  const handleNotebookStylusHint = useCallback(
+    (msg: string) => {
+      onNotify?.('info', msg);
+    },
+    [onNotify]
+  );
+
   useEffect(() => {
     const el = sheetRef.current;
     if (!el) return;
@@ -939,47 +1009,10 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     }
   };
 
-  const handleSelectionEnd = () => {
-    if (notebookDrawMode !== 'none') return;
+  const computeSheetVisibleBounds = useCallback(() => {
     const sheet = sheetRef.current;
-    const content = contentRef.current;
-    if (!sheet || !content) return;
-
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-      setPendingSelection(null);
-      return;
-    }
-
-    const text = sel.toString().replace(/\s+/g, ' ').trim();
-    if (!text) {
-      setPendingSelection(null);
-      return;
-    }
-
-    const range = sel.getRangeAt(0);
-    if (!content.contains(range.commonAncestorContainer)) {
-      return;
-    }
-
+    if (!sheet) return undefined;
     const sheetRect = sheet.getBoundingClientRect();
-    const rects = range.getClientRects();
-    if (rects.length === 0) return;
-
-    const first = rects[0];
-    const last = rects[rects.length - 1];
-
-    if (isTextMarkupTool) {
-      const color =
-        activeTool === 'highlight'
-          ? activeColor || DEFAULT_MARKER_HEX
-          : activeColor;
-      createSyncedMarkup(text, activeTool, color);
-      clearBrowserSelection();
-      setPendingSelection(null);
-      return;
-    }
-
     const scrollParent = sheet.closest('[data-pdf-viewport]') as HTMLElement | null;
     const vpRect = scrollParent
       ? scrollParent.getBoundingClientRect()
@@ -989,26 +1022,642 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           right: window.innerWidth,
           bottom: window.innerHeight,
         };
-
-    const visibleBounds = {
+    return {
       left: Math.max(0, vpRect.left - sheetRect.left),
       top: Math.max(0, vpRect.top - sheetRect.top),
       right: Math.min(sheetRect.width, vpRect.right - sheetRect.left),
       bottom: Math.min(sheetRect.height, vpRect.bottom - sheetRect.top),
     };
+  }, []);
+
+  const extractNativeNotebookSelection =
+    useCallback((): PendingReflowSelection | null => {
+      const sheet = sheetRef.current;
+      const content = contentRef.current;
+      if (!sheet || !content) return null;
+
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+
+      const text = sel.toString().replace(/\s+/g, ' ').trim();
+      if (!text) return null;
+
+      const range = sel.getRangeAt(0);
+      if (!content.contains(range.commonAncestorContainer)) return null;
+
+      const sheetRect = sheet.getBoundingClientRect();
+      const rects = range.getClientRects();
+      if (rects.length === 0) return null;
+
+      const first = rects[0];
+      const last = rects[rects.length - 1];
+      const inputKind = classifySelectionInput(
+        lastPointerTypeRef.current,
+        isCoarsePointerDevice()
+      );
+
+      return {
+        text,
+        inputKind,
+        anchor: {
+          x: first.left - sheetRect.left + first.width / 2,
+          topY: first.top - sheetRect.top,
+          bottomY: last.bottom - sheetRect.top,
+          pageWidth: sheetRect.width,
+          pageHeight: sheetRect.height,
+          visibleBounds: computeSheetVisibleBounds(),
+        },
+      };
+    }, [computeSheetVisibleBounds]);
+
+  const collectNotebookSelectableBoxes = useCallback((): CustomSelectableBox[] => {
+    const sheet = sheetRef.current;
+    const content = contentRef.current;
+    if (!sheet || !content) return [];
+    const sheetRect = sheet.getBoundingClientRect();
+    return extractWordBoxesFromContainer(content, sheetRect);
+  }, []);
+
+  const applyCustomNotebookSelection = useCallback(
+    (
+      sel: CustomSelectionResult | null,
+      inputKind: SelectionInputKind,
+      commitMarkup = false
+    ) => {
+      const sheet = sheetRef.current;
+      if (!sel || !sheet) {
+        setCustomSelection(null);
+        setPendingSelection(null);
+        return;
+      }
+      if (commitMarkup && isTextMarkupTool) {
+        const color =
+          activeTool === 'highlight'
+            ? activeColor || DEFAULT_MARKER_HEX
+            : activeColor;
+        createSyncedMarkup(sel.text, activeTool, color);
+        setCustomSelection(null);
+        setPendingSelection(null);
+        return;
+      }
+      const sheetRect = sheet.getBoundingClientRect();
+      setActiveMarkup(null);
+      setCustomSelection(sel);
+      setPendingSelection({
+        text: sel.text,
+        inputKind,
+        anchor: {
+          x: sel.anchor.x,
+          topY: sel.anchor.topY,
+          bottomY: sel.anchor.bottomY,
+          pageWidth: sheetRect.width,
+          pageHeight: sheetRect.height,
+          visibleBounds: computeSheetVisibleBounds(),
+        },
+      });
+    },
+    [
+      activeColor,
+      activeTool,
+      computeSheetVisibleBounds,
+      createSyncedMarkup,
+      isTextMarkupTool,
+    ]
+  );
+
+  // Clear custom selection when mode or tool changes
+  useEffect(() => {
+    if (
+      selectionMode !== 'app' ||
+      notebookDrawMode !== 'none' ||
+      (activeTool !== 'select' && !isTextMarkupTool)
+    ) {
+      setCustomSelection(null);
+    }
+    if (selectionMode === 'browser' && activeTool === 'select') {
+      setPendingSelection(null);
+    }
+  }, [activeTool, isTextMarkupTool, notebookDrawMode, selectionMode]);
+
+  // Live native handle-drag tracking in Notebook view via `selectionchange`
+  useEffect(() => {
+    if (
+      selectionMode !== 'auto' ||
+      activeTool !== 'select' ||
+      notebookDrawMode !== 'none' ||
+      stylusActive
+    ) {
+      return;
+    }
+    let rafId = 0;
+    const onSelectionChange = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const extracted = extractNativeNotebookSelection();
+        if (extracted) {
+          setPendingSelection(extracted);
+        } else {
+          setPendingSelection((prev) => (prev ? null : prev));
+        }
+      });
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      document.removeEventListener('selectionchange', onSelectionChange);
+    };
+  }, [
+    activeTool,
+    extractNativeNotebookSelection,
+    notebookDrawMode,
+    selectionMode,
+    stylusActive,
+  ]);
+
+  const handleRepositionPopup = useCallback(() => {
+    if (selectionMode === 'app') {
+      const visibleBounds = computeSheetVisibleBounds();
+      setPendingSelection((prev) =>
+        prev
+          ? {
+              ...prev,
+              anchor: {
+                ...prev.anchor,
+                visibleBounds,
+              },
+            }
+          : null
+      );
+      return;
+    }
+    const extracted = extractNativeNotebookSelection();
+    if (extracted) {
+      setPendingSelection(extracted);
+    } else {
+      setPendingSelection(null);
+    }
+  }, [computeSheetVisibleBounds, extractNativeNotebookSelection, selectionMode]);
+
+  // Cancel any in-flight touch hold-to-highlight when switching tools or unmounting
+  useEffect(() => {
+    if (!isTextMarkupTool || notebookDrawMode !== 'none' || stylusActive) {
+      if (holdDragRef.current?.timer !== null && holdDragRef.current?.timer !== undefined) {
+        window.clearTimeout(holdDragRef.current.timer);
+      }
+      holdDragRef.current = null;
+      holdHighlightPreviewRef.current = null;
+      setHoldHighlightPreview(null);
+    }
+    return () => {
+      if (holdDragRef.current?.timer !== null && holdDragRef.current?.timer !== undefined) {
+        window.clearTimeout(holdDragRef.current.timer);
+      }
+      holdDragRef.current = null;
+    };
+  }, [isTextMarkupTool, notebookDrawMode, stylusActive]);
+
+  // Prevent browser scroll from hijacking the drag ONLY after the 320ms hold-to-highlight locks
+  useEffect(() => {
+    const contentEl = contentRef.current;
+    if (!contentEl || !isTextMarkupTool || notebookDrawMode !== 'none' || stylusActive) {
+      return;
+    }
+    const onTouchMove = (ev: TouchEvent) => {
+      if (holdDragRef.current?.activated) {
+        ev.preventDefault();
+      }
+    };
+    contentEl.addEventListener('touchmove', onTouchMove, {passive: false});
+    return () => {
+      contentEl.removeEventListener('touchmove', onTouchMove);
+    };
+  }, [isTextMarkupTool, notebookDrawMode, stylusActive, reflowData]);
+
+  const handleCustomContentPointerDown = (
+    e: React.PointerEvent<HTMLElement>
+  ) => {
+    if (notebookDrawMode !== 'none' || stylusActive) {
+      return;
+    }
+    if (sheetRef.current?.closest('[data-laser-active="true"]')) {
+      return;
+    }
+    if (
+      e.target instanceof Element &&
+      e.target.closest('textarea, input, button, [contenteditable="true"]')
+    ) {
+      return;
+    }
+
+    // 1. Mobile & Tablet Hold-to-Highlight (ONLY when Highlighter / Underline / Strike is selected first!)
+    // Holding a word for HOLD_TO_HIGHLIGHT_MS highlights ONLY that word (and drags word-by-word if you slide)
+    // and commits silently on release with ZERO popups.
+    if (
+      shouldUseTouchHoldHighlight({
+        activeTool,
+        pointerType: e.pointerType,
+        stylusActive,
+      })
+    ) {
+      const sheet = sheetRef.current;
+      if (!sheet) return;
+      const boxes = collectNotebookSelectableBoxes();
+      customBoxesRef.current = boxes;
+      if (boxes.length === 0) return;
+
+      const sheetRect = sheet.getBoundingClientRect();
+      const startX = e.clientX - sheetRect.left;
+      const startY = e.clientY - sheetRect.top;
+      const hitIdx = findHitBoxIndex(boxes, startX, startY, 18);
+      if (hitIdx < 0) return;
+
+      if (holdDragRef.current?.timer !== null && holdDragRef.current?.timer !== undefined) {
+        window.clearTimeout(holdDragRef.current.timer);
+      }
+
+      const pointerId = e.pointerId;
+      const targetEl = e.currentTarget;
+      const timer = window.setTimeout(() => {
+        const activeHold = holdDragRef.current;
+        if (!activeHold || activeHold.pointerId !== pointerId) return;
+        activeHold.activated = true;
+        activeHold.timer = null;
+        try {
+          targetEl.setPointerCapture(pointerId);
+        } catch {
+          // ignore
+        }
+        try {
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate(12);
+          }
+        } catch {
+          // ignore
+        }
+        const curSheet = sheetRef.current;
+        if (!curSheet) return;
+        const curRect = curSheet.getBoundingClientRect();
+        const initial = buildCustomSelectionFromIndices(
+          customBoxesRef.current,
+          activeHold.lockedStartIdx,
+          activeHold.lockedStartIdx,
+          curRect.width,
+          curRect.height
+        );
+        if (initial) {
+          holdHighlightPreviewRef.current = initial;
+          setHoldHighlightPreview(initial);
+          setPendingSelection(null);
+          setActiveMarkup(null);
+        }
+      }, HOLD_TO_HIGHLIGHT_MS);
+
+      holdDragRef.current = {
+        startX,
+        startY,
+        pointerId,
+        lockedStartIdx: hitIdx,
+        activated: false,
+        hasDraggedAfterLock: false,
+        timer,
+      };
+      return;
+    }
+
+    // 1b. Stylus immediate drag-to-highlight on coarse tablets when CSS suppresses native selection for markup tools
+    if (
+      e.pointerType === 'pen' &&
+      isTextMarkupTool &&
+      isCoarsePointerDevice() &&
+      selectionMode !== 'app'
+    ) {
+      const sheet = sheetRef.current;
+      if (!sheet) return;
+      const boxes = collectNotebookSelectableBoxes();
+      customBoxesRef.current = boxes;
+      if (boxes.length === 0) return;
+      const sheetRect = sheet.getBoundingClientRect();
+      const startX = e.clientX - sheetRect.left;
+      const startY = e.clientY - sheetRect.top;
+      const hitIdx = findHitBoxIndex(boxes, startX, startY, 18);
+      if (hitIdx < 0) return;
+      holdDragRef.current = {
+        startX,
+        startY,
+        pointerId: e.pointerId,
+        lockedStartIdx: hitIdx,
+        activated: true,
+        hasDraggedAfterLock: false,
+        timer: null,
+      };
+      const initial = buildCustomSelectionFromIndices(
+        boxes,
+        hitIdx,
+        hitIdx,
+        sheetRect.width,
+        sheetRect.height
+      );
+      if (initial) {
+        holdHighlightPreviewRef.current = initial;
+        setHoldHighlightPreview(initial);
+      }
+      return;
+    }
+
+    if (selectionMode !== 'app') {
+      return;
+    }
+    if (activeTool !== 'select' && !isTextMarkupTool) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const sheet = sheetRef.current;
+    if (!sheet) return;
+    const boxes = collectNotebookSelectableBoxes();
+    customBoxesRef.current = boxes;
+    if (boxes.length === 0) return;
+
+    const sheetRect = sheet.getBoundingClientRect();
+    const startX = e.clientX - sheetRect.left;
+    const startY = e.clientY - sheetRect.top;
+    const isTouch = e.pointerType === 'touch';
+
+    let longPressTimer: number | null = null;
+    if (isTouch) {
+      longPressTimer = window.setTimeout(() => {
+        const drag = customDragRef.current;
+        if (!drag || drag.pointerId !== e.pointerId) return;
+        drag.selecting = true;
+        const initial = computeCustomTextSelection(
+          customBoxesRef.current,
+          drag.startX,
+          drag.startY,
+          drag.startX,
+          drag.startY,
+          sheetRect.width,
+          sheetRect.height
+        );
+        if (initial) {
+          applyCustomNotebookSelection(initial, 'touch', false);
+        }
+      }, 260);
+    }
+
+    customDragRef.current = {
+      startX,
+      startY,
+      pointerId: e.pointerId,
+      pointerType: e.pointerType,
+      selecting: !isTouch,
+      longPressTimer,
+    };
+  };
+
+  const handleCustomContentPointerMove = (
+    e: React.PointerEvent<HTMLElement>
+  ) => {
+    const activeHold = holdDragRef.current;
+    if (activeHold && activeHold.pointerId === e.pointerId) {
+      const sheet = sheetRef.current;
+      if (!sheet) return;
+      const sheetRect = sheet.getBoundingClientRect();
+      const curX = e.clientX - sheetRect.left;
+      const curY = e.clientY - sheetRect.top;
+      const dist = Math.hypot(curX - activeHold.startX, curY - activeHold.startY);
+
+      if (!activeHold.activated) {
+        if (dist > HOLD_CANCEL_MOVE_PX) {
+          if (activeHold.timer !== null) window.clearTimeout(activeHold.timer);
+          holdDragRef.current = null;
+        }
+        return;
+      }
+
+      e.preventDefault();
+      if (!activeHold.hasDraggedAfterLock) {
+        if (dist <= HOLD_CANCEL_MOVE_PX) {
+          return;
+        }
+        activeHold.hasDraggedAfterLock = true;
+      }
+      const endIdx = findNearestBoxIndex(customBoxesRef.current, curX, curY);
+      if (endIdx < 0) return;
+      const sel = buildCustomSelectionFromIndices(
+        customBoxesRef.current,
+        activeHold.lockedStartIdx,
+        endIdx,
+        sheetRect.width,
+        sheetRect.height
+      );
+      if (sel) {
+        holdHighlightPreviewRef.current = sel;
+        setHoldHighlightPreview(sel);
+      }
+      return;
+    }
+
+    const drag = customDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || selectionMode !== 'app') {
+      return;
+    }
+    const sheet = sheetRef.current;
+    if (!sheet) return;
+    const sheetRect = sheet.getBoundingClientRect();
+    const curX = e.clientX - sheetRect.left;
+    const curY = e.clientY - sheetRect.top;
+    const dx = curX - drag.startX;
+    const dy = curY - drag.startY;
+    const dist = Math.hypot(dx, dy);
+
+    if (!drag.selecting) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+        if (drag.longPressTimer !== null) window.clearTimeout(drag.longPressTimer);
+        customDragRef.current = null;
+        return;
+      }
+      if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        if (drag.longPressTimer !== null) window.clearTimeout(drag.longPressTimer);
+        drag.longPressTimer = null;
+        drag.selecting = true;
+      } else {
+        return;
+      }
+    }
+
+    if (dist < 4 && drag.pointerType !== 'touch') return;
+    const sel = computeCustomTextSelection(
+      customBoxesRef.current,
+      drag.startX,
+      drag.startY,
+      curX,
+      curY,
+      sheetRect.width,
+      sheetRect.height
+    );
+    if (sel) {
+      const inputKind = classifySelectionInput(
+        drag.pointerType,
+        isCoarsePointerDevice()
+      );
+      applyCustomNotebookSelection(sel, inputKind, false);
+    }
+  };
+
+  const handleCustomContentPointerUp = (
+    e: React.PointerEvent<HTMLElement>
+  ) => {
+    const activeHold = holdDragRef.current;
+    if (activeHold && activeHold.pointerId === e.pointerId) {
+      if (activeHold.timer !== null) {
+        window.clearTimeout(activeHold.timer);
+      }
+      const wasActivated = activeHold.activated;
+      const latestPreview = holdHighlightPreviewRef.current;
+      holdDragRef.current = null;
+      holdHighlightPreviewRef.current = null;
+      setHoldHighlightPreview(null);
+
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+
+      if (wasActivated && e.type !== 'pointercancel' && isTextMarkupTool) {
+        const sheet = sheetRef.current;
+        let finalSel = latestPreview;
+        if (activeHold.hasDraggedAfterLock && sheet) {
+          const sheetRect = sheet.getBoundingClientRect();
+          const endX = e.clientX - sheetRect.left;
+          const endY = e.clientY - sheetRect.top;
+          const endIdx = findNearestBoxIndex(customBoxesRef.current, endX, endY);
+          if (endIdx >= 0) {
+            finalSel =
+              buildCustomSelectionFromIndices(
+                customBoxesRef.current,
+                activeHold.lockedStartIdx,
+                endIdx,
+                sheetRect.width,
+                sheetRect.height
+              ) ?? latestPreview;
+          }
+        }
+        if (finalSel) {
+          justHandledHoldHighlightAtRef.current = Date.now();
+          const color =
+            activeTool === 'highlight'
+              ? activeColor || DEFAULT_MARKER_HEX
+              : activeColor;
+          createSyncedMarkup(finalSel.text, activeTool, color);
+          clearBrowserSelection();
+          setCustomSelection(null);
+          setPendingSelection(null);
+        }
+      }
+      return;
+    }
+
+    const drag = customDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (drag.longPressTimer !== null) {
+      window.clearTimeout(drag.longPressTimer);
+    }
+    const wasSelecting = drag.selecting;
+    const sheet = sheetRef.current;
+    customDragRef.current = null;
+
+    if (!wasSelecting || !sheet) return;
+    const sheetRect = sheet.getBoundingClientRect();
+    const endX = e.clientX - sheetRect.left;
+    const endY = e.clientY - sheetRect.top;
+    const dist = Math.hypot(endX - drag.startX, endY - drag.startY);
+    if (dist < 4 && drag.pointerType !== 'touch') {
+      setCustomSelection(null);
+      setPendingSelection(null);
+      return;
+    }
+    const sel = computeCustomTextSelection(
+      customBoxesRef.current,
+      drag.startX,
+      drag.startY,
+      endX,
+      endY,
+      sheetRect.width,
+      sheetRect.height
+    );
+    if (sel) {
+      const inputKind = classifySelectionInput(
+        drag.pointerType,
+        isCoarsePointerDevice()
+      );
+      applyCustomNotebookSelection(sel, inputKind, isTextMarkupTool);
+    }
+  };
+
+  const handleCustomNotebookHandleDrag = useCallback(
+    (handle: 'start' | 'end', localX: number, localY: number) => {
+      const sheet = sheetRef.current;
+      if (!customSelection || !sheet) return;
+      const sheetRect = sheet.getBoundingClientRect();
+      const boxes =
+        customBoxesRef.current.length > 0
+          ? customBoxesRef.current
+          : collectNotebookSelectableBoxes();
+      customBoxesRef.current = boxes;
+      const next = updateCustomSelectionHandle(
+        boxes,
+        customSelection.startIdx,
+        customSelection.endIdx,
+        handle,
+        localX,
+        localY,
+        sheetRect.width,
+        sheetRect.height
+      );
+      if (next) {
+        const inputKind = classifySelectionInput(
+          lastPointerTypeRef.current,
+          isCoarsePointerDevice()
+        );
+        applyCustomNotebookSelection(next, inputKind, false);
+      }
+    },
+    [
+      applyCustomNotebookSelection,
+      collectNotebookSelectableBoxes,
+      customSelection,
+    ]
+  );
+
+  const handleSelectionEnd = () => {
+    if (notebookDrawMode !== 'none' || selectionMode === 'app') return;
+    if (sheetRef.current?.closest('[data-laser-active="true"]')) return;
+    if (Date.now() - justHandledHoldHighlightAtRef.current < 260) return;
+    const extracted = extractNativeNotebookSelection();
+    if (!extracted) {
+      setPendingSelection(null);
+      return;
+    }
+
+    if (isTextMarkupTool) {
+      const color =
+        activeTool === 'highlight'
+          ? activeColor || DEFAULT_MARKER_HEX
+          : activeColor;
+      createSyncedMarkup(extracted.text, activeTool, color);
+      clearBrowserSelection();
+      setPendingSelection(null);
+      return;
+    }
+
+    if (selectionMode === 'browser') {
+      setPendingSelection(null);
+      return;
+    }
 
     setActiveMarkup(null);
-    setPendingSelection({
-      text,
-      anchor: {
-        x: first.left - sheetRect.left + first.width / 2,
-        topY: first.top - sheetRect.top,
-        bottomY: last.bottom - sheetRect.top,
-        pageWidth: sheetRect.width,
-        pageHeight: sheetRect.height,
-        visibleBounds,
-      },
-    });
+    setPendingSelection(extracted);
   };
 
   // Render text with inline bold/italic runs + synced highlights + search match marks
@@ -1184,7 +1833,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           ['--nb-unit' as string]: `${metrics.unitPx}px`,
           ['--nb-line-color' as string]: resolvedLineRgba,
         }}
-        className="relative rounded-[2px] ff-nb-ruled-surface shadow-[0_10px_28px_rgba(68,52,34,0.18)] ring-1 ring-amber-900/15 dark:ring-amber-200/10 flex items-center justify-center text-xs shrink-0"
+        className={`relative rounded-[2px] ff-nb-ruled-surface ${
+          performanceMode ? 'shadow-none' : 'shadow-sm'
+        } ring-1 ring-amber-900/15 dark:ring-amber-200/10 flex items-center justify-center text-xs shrink-0`}
       >
         Laying out Page {pageNumber} onto notebook lines…
       </div>
@@ -1277,6 +1928,8 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             onPreviewStylusStrokes ? handleFallbackPreviewPdfStylus : undefined
           }
           onAutoActivateStylus={onAutoActivateStylus}
+          performanceMode={performanceMode}
+          selectionMode={selectionMode}
           onNotify={onNotify}
         />
       </div>
@@ -1606,7 +2259,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           {onPatchDocState && (
             <div
               onClick={(e) => e.stopPropagation()}
-              className="absolute top-1 right-1 z-20 opacity-0 group-hover/fig:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 rounded-lg border border-slate-300/80 dark:border-slate-600/80 bg-white/92 dark:bg-[#161E2E]/92 backdrop-blur-xs shadow-sm px-1 py-0.5 text-[10px]"
+              className="absolute top-1 right-1 z-20 opacity-0 group-hover/fig:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 rounded-lg border border-slate-300/80 dark:border-slate-600/80 bg-white dark:bg-[#161E2E] shadow-sm px-1 py-0.5 text-[10px]"
             >
               {(
                 [
@@ -1966,10 +2619,28 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
       data-notebook-reflow="true"
       data-notebook-unit={unit}
       data-notebook-paper={paperStyle}
+      onPointerDownCapture={(e) => {
+        lastPointerTypeRef.current = e.pointerType;
+      }}
+      onContextMenu={(e) => {
+        if (
+          notebookDrawMode === 'none' &&
+          ((isTextMarkupTool && lastPointerTypeRef.current === 'touch') ||
+            (selectionMode !== 'browser' &&
+              (activeTool === 'select' || isTextMarkupTool))) &&
+          !(
+            e.target instanceof Element &&
+            e.target.closest('textarea, input, [contenteditable="true"]')
+          )
+        ) {
+          e.preventDefault();
+        }
+      }}
       onMouseUp={(e) => {
         if (e.button === 0) handleSelectionEnd();
       }}
       onTouchEnd={() => {
+        if (Date.now() - justHandledHoldHighlightAtRef.current < 260) return;
         setTimeout(() => handleSelectionEnd(), 40);
       }}
       onClick={() => setActiveMarkup(null)}
@@ -1982,8 +2653,11 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
         ['--nb-unit' as string]: `${unit}px`,
         ['--nb-line-color' as string]: resolvedLineRgba,
         ['--nb-line-color-v' as string]: resolvedGridVRgba,
+        contain: 'layout style',
       }}
-      className="relative rounded-[2px] shrink-0 overflow-visible shadow-[0_10px_28px_rgba(68,52,34,0.2),0_2px_6px_rgba(68,52,34,0.12)] dark:shadow-[0_14px_38px_rgba(0,0,0,0.62)] ring-1 ring-black/10 dark:ring-white/10"
+      className={`relative rounded-[2px] shrink-0 overflow-visible ${
+        performanceMode ? 'shadow-none' : 'shadow-sm'
+      } ring-1 ring-black/10 dark:ring-white/10`}
     >
       {/* Inner sheet frame: unruled header band on top, ruled/grid/dotted writing body below */}
       <div className="relative w-full h-full rounded-[2px] overflow-hidden flex flex-col">
@@ -2171,8 +2845,17 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                 {/* Right Notes Reflow Column */}
                 <article
                   ref={contentRef}
-                  className="relative flex-1 min-w-0 sm:pl-5 select-text"
-                  style={{['--nb-unit' as string]: `${unit}px`}}
+                  data-selection-mode={selectionMode}
+                  data-markup-tool={isTextMarkupTool ? activeTool : undefined}
+                  onPointerDown={handleCustomContentPointerDown}
+                  onPointerMove={handleCustomContentPointerMove}
+                  onPointerUp={handleCustomContentPointerUp}
+                  onPointerCancel={handleCustomContentPointerUp}
+                  className="relative flex-1 min-w-0 sm:pl-5 ff-nb-text-surface"
+                  style={{
+                    ['--nb-unit' as string]: `${unit}px`,
+                    touchAction: holdHighlightPreview ? 'none' : undefined,
+                  }}
                 >
                   {visibleBlocksWithMeta.length > 0 ? (
                     visibleBlocksWithMeta.map(
@@ -2241,9 +2924,16 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             /* STANDARD / TWO-COLUMN REFLOW ARTICLE — EVERY child snaps strictly to --nb-unit */
             <article
               ref={contentRef}
-              className="relative select-text"
+              data-selection-mode={selectionMode}
+              data-markup-tool={isTextMarkupTool ? activeTool : undefined}
+              onPointerDown={handleCustomContentPointerDown}
+              onPointerMove={handleCustomContentPointerMove}
+              onPointerUp={handleCustomContentPointerUp}
+              onPointerCancel={handleCustomContentPointerUp}
+              className="relative ff-nb-text-surface"
               style={{
                 ['--nb-unit' as string]: `${unit}px`,
+                touchAction: holdHighlightPreview ? 'none' : undefined,
                 ...(isTwoCol
                   ? {
                       columnCount: 2,
@@ -2283,20 +2973,17 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             active={stylusActive}
             hidden={hideAnnotations}
             isDarkSurface={isDarkPaper}
+            performanceMode={performanceMode}
             settings={stylusSettings}
             strokes={stylusStrokes}
             getBlockRects={getReflowBlockRects}
             layoutRevision={`${sheetSize.w}x${sheetSize.h}-${unit}-${effectiveTheme.paperStyle}-${effectiveTheme.pageWidth}-${effectiveTheme.fontFamily}-${docState.collapsedHeadings.join(',')}-${zoomFactor}`}
-            onCommitPageStrokes={(next) =>
-              onCommitStylusStrokes('notebook', pageNumber, next)
-            }
+            onCommitPageStrokes={handleCommitNotebookStylus}
             onPreviewPageStrokes={
-              onPreviewStylusStrokes
-                ? (next) => onPreviewStylusStrokes('notebook', pageNumber, next)
-                : undefined
+              onPreviewStylusStrokes ? handlePreviewNotebookStylus : undefined
             }
             onAutoActivateStylus={onAutoActivateStylus}
-            onHint={(msg) => onNotify?.('info', msg)}
+            onHint={handleNotebookStylusHint}
           />
         ) : (
           (pageStrokes.length > 0 ||
@@ -2456,7 +3143,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           style={{left: activeMarkup.x, top: activeMarkup.y}}
           onClick={(e) => e.stopPropagation()}
           onMouseUp={(e) => e.stopPropagation()}
-          className="absolute z-40 rounded-xl border border-slate-300/80 dark:border-slate-600/80 bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md shadow-lg px-2 py-1.5 flex items-center gap-1.5 ff-popup-enter"
+          className="absolute z-40 rounded-xl border border-slate-300/80 dark:border-slate-600/80 bg-white dark:bg-[#161E2E] shadow-md px-2 py-1.5 flex items-center gap-1.5 ff-popup-enter"
         >
           {MARKER_PRESETS.map((preset) => (
             <button
@@ -2510,74 +3197,152 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
         </div>
       )}
 
-      {/* Compact Glassmorphic Text Selection Pop-up (same actions as Original PDF view) */}
-      {pendingSelection && activeTool === 'select' && (
-        <TextSelectionPopup
-          anchor={pendingSelection.anchor}
-          readingFilter={readingFilter}
-          selectedText={pendingSelection.text}
-          estimatedFontSizePt={Math.round(metrics.bodyFontSizePx)}
-          defaultHighlightColor={activeColor}
-          onHighlight={(colorHex) => {
-            createSyncedMarkup(pendingSelection.text, 'highlight', colorHex);
-            clearBrowserSelection();
-            setPendingSelection(null);
+      {/* Live Touch Hold-to-Highlight Preview (Notebook view — zero popups, silent auto-commit on release) */}
+      {holdHighlightPreview && isTextMarkupTool && sheetRef.current && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-20"
+          style={{
+            mixBlendMode: isDarkPaper ? 'screen' : 'multiply',
           }}
-          onUnderline={() => {
-            createSyncedMarkup(pendingSelection.text, 'underline', '#16A34A');
-            clearBrowserSelection();
-            setPendingSelection(null);
-          }}
-          onStrikethrough={() => {
-            createSyncedMarkup(pendingSelection.text, 'strikethrough', '#D93025');
-            clearBrowserSelection();
-            setPendingSelection(null);
-          }}
-          onComment={(commentText, colorHex) => {
-            createSyncedMarkup(
-              pendingSelection.text,
-              'highlight',
-              colorHex,
-              commentText
+        >
+          {holdHighlightPreview.lineRects.map((rect, idx) => {
+            const w = sheetRef.current?.clientWidth || metrics.pageWidthPx;
+            const h = sheetRef.current?.clientHeight || unit * 22;
+            const previewColor =
+              activeTool === 'highlight'
+                ? activeColor || DEFAULT_MARKER_HEX
+                : activeColor;
+            return (
+              <div
+                key={idx}
+                className="absolute rounded-[3px]"
+                style={{
+                  left: `${rect.x * w}px`,
+                  top:
+                    activeTool === 'underline'
+                      ? `${(rect.y + rect.h) * h - 2}px`
+                      : activeTool === 'strikethrough'
+                        ? `${(rect.y + rect.h * 0.5) * h - 1}px`
+                        : `${rect.y * h}px`,
+                  width: `${rect.w * w}px`,
+                  height:
+                    activeTool === 'highlight' ? `${rect.h * h}px` : '2.5px',
+                  backgroundColor: previewColor,
+                  opacity:
+                    activeTool === 'highlight'
+                      ? isDarkPaper
+                        ? 0.48
+                        : 0.65
+                      : 0.9,
+                }}
+              />
             );
-            clearBrowserSelection();
-            setPendingSelection(null);
-          }}
-          onCopy={() => {
-            if (navigator.clipboard?.writeText) {
-              void navigator.clipboard.writeText(pendingSelection.text).then(
-                () => onNotify?.('success', 'Copied selected text'),
-                () => onNotify?.('info', 'Could not access clipboard')
-              );
-            }
-            clearBrowserSelection();
-            setPendingSelection(null);
-          }}
-          onEditText={() => {
-            clearBrowserSelection();
-            setPendingSelection(null);
-            onNotify?.(
-              'info',
-              'Switch to Original PDF to cover & retype PDF text',
-              'Notebook view is view-only reflow and never alters the PDF file.'
-            );
-          }}
-          onAddToNotes={() => {
-            onAddSelectionToNotes(pendingSelection.text, pageNumber);
-            clearBrowserSelection();
-            setPendingSelection(null);
-          }}
-          onMakeQuestion={() => {
-            onMakeSelectionQuestion(pendingSelection.text, pageNumber);
-            clearBrowserSelection();
-            setPendingSelection(null);
-          }}
-          onClose={() => {
-            clearBrowserSelection();
-            setPendingSelection(null);
-          }}
-        />
+          })}
+        </div>
       )}
+
+      {/* Custom App Selection Overlay & Draggable Handles (Selection mode: App menu only) */}
+      {selectionMode === 'app' &&
+        customSelection &&
+        activeTool === 'select' &&
+        sheetRef.current && (
+          <CustomSelectionOverlay
+            selection={customSelection}
+            pageWidth={sheetRef.current.clientWidth || metrics.pageWidthPx}
+            pageHeight={sheetRef.current.clientHeight || unit * 22}
+            containerRef={sheetRef}
+            onDragHandle={handleCustomNotebookHandleDrag}
+          />
+        )}
+
+      {/* Compact Glassmorphic Text Selection Pop-up (same actions as Original PDF view) */}
+      {pendingSelection &&
+        activeTool === 'select' &&
+        selectionMode !== 'browser' && (
+          <TextSelectionPopup
+            anchor={pendingSelection.anchor}
+            readingFilter={readingFilter}
+            selectedText={pendingSelection.text}
+            estimatedFontSizePt={Math.round(metrics.bodyFontSizePx)}
+            defaultHighlightColor={activeColor}
+            selectionMode={selectionMode}
+            inputKind={pendingSelection.inputKind}
+            platform={detectPlatform()}
+            onRequestReposition={handleRepositionPopup}
+            onHighlight={(colorHex) => {
+              createSyncedMarkup(pendingSelection.text, 'highlight', colorHex);
+              clearBrowserSelection();
+              setCustomSelection(null);
+              setPendingSelection(null);
+            }}
+            onUnderline={() => {
+              createSyncedMarkup(pendingSelection.text, 'underline', '#16A34A');
+              clearBrowserSelection();
+              setCustomSelection(null);
+              setPendingSelection(null);
+            }}
+            onStrikethrough={() => {
+              createSyncedMarkup(
+                pendingSelection.text,
+                'strikethrough',
+                '#D93025'
+              );
+              clearBrowserSelection();
+              setCustomSelection(null);
+              setPendingSelection(null);
+            }}
+            onComment={(commentText, colorHex) => {
+              createSyncedMarkup(
+                pendingSelection.text,
+                'highlight',
+                colorHex,
+                commentText
+              );
+              clearBrowserSelection();
+              setCustomSelection(null);
+              setPendingSelection(null);
+            }}
+            onCopy={() => {
+              if (navigator.clipboard?.writeText) {
+                void navigator.clipboard.writeText(pendingSelection.text).then(
+                  () => onNotify?.('success', 'Copied selected text'),
+                  () => onNotify?.('info', 'Could not access clipboard')
+                );
+              }
+              clearBrowserSelection();
+              setCustomSelection(null);
+              setPendingSelection(null);
+            }}
+            onEditText={() => {
+              clearBrowserSelection();
+              setCustomSelection(null);
+              setPendingSelection(null);
+              onNotify?.(
+                'info',
+                'Switch to Original PDF to cover & retype PDF text',
+                'Notebook view is view-only reflow and never alters the PDF file.'
+              );
+            }}
+            onAddToNotes={() => {
+              onAddSelectionToNotes(pendingSelection.text, pageNumber);
+              clearBrowserSelection();
+              setCustomSelection(null);
+              setPendingSelection(null);
+            }}
+            onMakeQuestion={() => {
+              onMakeSelectionQuestion(pendingSelection.text, pageNumber);
+              clearBrowserSelection();
+              setCustomSelection(null);
+              setPendingSelection(null);
+            }}
+            onClose={() => {
+              clearBrowserSelection();
+              setCustomSelection(null);
+              setPendingSelection(null);
+            }}
+          />
+        )}
     </div>
   );
 };

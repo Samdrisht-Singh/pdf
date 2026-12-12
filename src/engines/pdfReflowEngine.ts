@@ -1,4 +1,5 @@
 import type {PDFDocumentProxy, PDFPageProxy, PageViewport} from 'pdfjs-dist';
+import {computeReflowStructureInWorker} from './computeWorkerClient';
 import {
   computeNormalizedBounds,
   mergeSelectionRectsByLine,
@@ -1803,6 +1804,56 @@ interface PdfTextItemLike {
   fontName?: string;
 }
 
+export interface ReflowStructureInput {
+  pageNumber: number;
+  spans: ReflowRawTextSpan[];
+  imageBoxes: DetectedImageBox[];
+  figures: ReflowFigureBlock[];
+  pageWidth: number;
+  pageHeight: number;
+  repeatedChromeSignatures?: Set<string>;
+}
+
+export interface ReflowStructureResult {
+  reflowable: boolean;
+  reasonCode?: ReflowFallbackReasonCode;
+  reason?: string;
+  blocks: ReflowBlock[];
+  hiddenChrome: ReflowChromeItem[];
+}
+
+/**
+ * Pure CPU reflow grouping, reflowability analysis, and chrome filtering.
+ * Runs inside the offline Compute Web Worker in browsers (and synchronously in Node).
+ */
+export function computeReflowStructureFromSpans(
+  input: ReflowStructureInput
+): ReflowStructureResult {
+  const lines = groupSpansIntoLines(input.spans, input.pageWidth);
+  const analysis = analyzePageReflowability({
+    lines,
+    spans: input.spans,
+    imageBoxes: input.imageBoxes,
+    pageWidth: input.pageWidth,
+    pageHeight: input.pageHeight,
+  });
+  const {blocks, hiddenChrome} = buildReflowBlocksWithChrome({
+    pageNumber: input.pageNumber,
+    lines,
+    figures: input.figures,
+    pageWidth: input.pageWidth,
+    pageHeight: input.pageHeight,
+    repeatedChromeSignatures: input.repeatedChromeSignatures,
+  });
+  return {
+    reflowable: analysis.reflowable,
+    reasonCode: analysis.reasonCode,
+    reason: analysis.reason,
+    blocks,
+    hiddenChrome,
+  };
+}
+
 export async function extractPdfPageReflow(
   page: PDFPageProxy,
   pageNumber: number,
@@ -1815,22 +1866,21 @@ export async function extractPdfPageReflow(
   const pageWidth = viewport.width;
   const pageHeight = viewport.height;
 
-  // Fetch operator list first so PDF.js loads font descriptors into commonObjs
-  // AND gives us exact image bounding boxes + original text fill colors.
+  // Fetch operator list first so PDF.js populates commonObjs font cache once
   let imageBoxes: DetectedImageBox[] = [];
   let textColorRuns: DetectedTextColorRun[] = [];
   try {
-    const opList = await page.getOperatorList();
+    const opListResult = await page.getOperatorList();
     imageBoxes = extractImageBoxesFromOpList(
-      opList.fnArray,
-      opList.argsArray,
+      opListResult.fnArray,
+      opListResult.argsArray,
       viewport.transform,
       pageWidth,
       pageHeight
     );
     textColorRuns = extractTextColorRunsFromOpList(
-      opList.fnArray,
-      opList.argsArray,
+      opListResult.fnArray,
+      opListResult.argsArray,
       viewport.transform,
       pageHeight
     );
@@ -1840,32 +1890,52 @@ export async function extractPdfPageReflow(
   }
 
   const textContent = await page.getTextContent();
+
   const styles = (textContent.styles ?? {}) as Record<
     string,
     {fontFamily?: string; ascent?: number; descent?: number}
   >;
+
+  // Spatial y-bucket index for O(1) span -> fill-color matching instead of O(N*M) scan
+  const colorRunsByBucket = new Map<number, DetectedTextColorRun[]>();
+  for (const run of textColorRuns) {
+    const bucket = Math.round(run.yBaseline / 14);
+    let list = colorRunsByBucket.get(bucket);
+    if (!list) {
+      list = [];
+      colorRunsByBucket.set(bucket, list);
+    }
+    list.push(run);
+  }
 
   const matchSpanColorHex = (
     x: number,
     yBaseline: number,
     str: string
   ): string | undefined => {
-    if (textColorRuns.length === 0) return undefined;
+    if (colorRunsByBucket.size === 0) return undefined;
     const trimmed = str.trim();
+    const baseBucket = Math.round(yBaseline / 14);
     let bestHex: string | undefined;
     let bestScore = Infinity;
-    for (const run of textColorRuns) {
-      const dy = Math.abs(run.yBaseline - yBaseline);
-      if (dy > 14) continue;
-      const dx = Math.abs(run.x - x);
-      const textBonus =
-        trimmed && run.text && (run.text.includes(trimmed) || trimmed.includes(run.text))
-          ? -35
-          : 0;
-      const score = dy * 4 + dx * 0.4 + textBonus;
-      if (score < bestScore) {
-        bestScore = score;
-        bestHex = run.colorHex;
+    for (let b = baseBucket - 1; b <= baseBucket + 1; b++) {
+      const candidates = colorRunsByBucket.get(b);
+      if (!candidates) continue;
+      for (const run of candidates) {
+        const dy = Math.abs(run.yBaseline - yBaseline);
+        if (dy > 14) continue;
+        const dx = Math.abs(run.x - x);
+        const textBonus =
+          trimmed &&
+          run.text &&
+          (run.text.includes(trimmed) || trimmed.includes(run.text))
+            ? -35
+            : 0;
+        const score = dy * 4 + dx * 0.4 + textBonus;
+        if (score < bestScore) {
+          bestScore = score;
+          bestHex = run.colorHex;
+        }
       }
     }
     return bestHex;
@@ -1884,28 +1954,26 @@ export async function extractPdfPageReflow(
 
   const spans: ReflowRawTextSpan[] = [];
   let flattenedText = '';
+  const vpTx: [number, number, number, number, number, number] = [
+    viewport.transform[0],
+    viewport.transform[1],
+    viewport.transform[2],
+    viewport.transform[3],
+    viewport.transform[4],
+    viewport.transform[5],
+  ];
 
   for (const rawItem of textContent.items) {
     const item = rawItem as PdfTextItemLike;
     if (!item.str) continue;
-    const tx = multiplyMatrix(
-      [
-        viewport.transform[0],
-        viewport.transform[1],
-        viewport.transform[2],
-        viewport.transform[3],
-        viewport.transform[4],
-        viewport.transform[5],
-      ],
-      [
-        item.transform[0],
-        item.transform[1],
-        item.transform[2],
-        item.transform[3],
-        item.transform[4],
-        item.transform[5],
-      ]
-    );
+    const tx = multiplyMatrix(vpTx, [
+      item.transform[0],
+      item.transform[1],
+      item.transform[2],
+      item.transform[3],
+      item.transform[4],
+      item.transform[5],
+    ]);
     const fontSize = Math.max(4, Math.hypot(tx[2], tx[3]));
     const rotationDeg = Math.abs((Math.atan2(tx[1], tx[0]) * 180) / Math.PI);
     const width = Math.max(0, item.width);
@@ -1967,15 +2035,6 @@ export async function extractPdfPageReflow(
     });
   }
 
-  const lines = groupSpansIntoLines(spans, pageWidth);
-  const analysis = analyzePageReflowability({
-    lines,
-    spans,
-    imageBoxes,
-    pageWidth,
-    pageHeight,
-  });
-
   // Render cropped PNGs for detected images in browser environments (skip full-page scans)
   const figures: ReflowFigureBlock[] = [];
   const pageArea = Math.max(1, pageWidth * pageHeight);
@@ -1984,7 +2043,7 @@ export async function extractPdfPageReflow(
   );
 
   let renderedCanvas: HTMLCanvasElement | null = null;
-  const renderScale = 2;
+  const renderScale = 1.75;
   if (
     contentBoxes.length > 0 &&
     options?.renderImages !== false &&
@@ -2039,6 +2098,8 @@ export async function extractPdfPageReflow(
           natW = sw;
           natH = sh;
         }
+        crop.width = 0;
+        crop.height = 0;
       }
     }
 
@@ -2053,14 +2114,27 @@ export async function extractPdfPageReflow(
     });
   });
 
-  const {blocks, hiddenChrome} = buildReflowBlocksWithChrome({
+  if (renderedCanvas) {
+    renderedCanvas.width = 0;
+    renderedCanvas.height = 0;
+    renderedCanvas = null;
+  }
+
+  // Offload pure CPU reflow structure grouping to Web Worker for dense pages in browser
+  const structureInput: ReflowStructureInput = {
     pageNumber,
-    lines,
+    spans,
+    imageBoxes,
     figures,
     pageWidth,
     pageHeight,
     repeatedChromeSignatures: options?.repeatedChromeSignatures,
-  });
+  };
+  const structure =
+    spans.length >= 24
+      ? (await computeReflowStructureInWorker(structureInput)) ??
+        computeReflowStructureFromSpans(structureInput)
+      : computeReflowStructureFromSpans(structureInput);
 
   const charCount = flattenedText.replace(/\s+/g, '').length;
 
@@ -2068,11 +2142,11 @@ export async function extractPdfPageReflow(
     pageNumber,
     pageWidth,
     pageHeight,
-    reflowable: analysis.reflowable,
-    reasonCode: analysis.reasonCode,
-    reason: analysis.reason,
-    blocks,
-    hiddenChrome,
+    reflowable: structure.reflowable,
+    reasonCode: structure.reasonCode,
+    reason: structure.reason,
+    blocks: structure.blocks,
+    hiddenChrome: structure.hiddenChrome,
     spans,
     flattenedText,
     imageCount: figures.length,

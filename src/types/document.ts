@@ -386,6 +386,8 @@ export interface DocumentTab {
   copyViewMode?: WorkingCopyViewMode;
 }
 
+export type SelectionMode = 'auto' | 'app' | 'browser';
+
 export interface AppPreferences {
   theme: ThemeMode;
   notebookMode: boolean;
@@ -398,6 +400,10 @@ export interface AppPreferences {
   lastPositions: Record<string, number>;
   /** Optional subtle attribution footer on exported PDFs & study packs (user-toggleable, default off) */
   includeExportAttribution?: boolean;
+  /** Lowers canvas DPR cap, tightens page virtualisation, and disables blur/heavy effects for older laptops & phones */
+  performanceMode?: boolean;
+  /** Text selection popup & native menu handling: 'auto' (default), 'app' (own handles), 'browser' (native menu only) */
+  selectionMode?: SelectionMode;
 }
 
 export interface ToastMessage {

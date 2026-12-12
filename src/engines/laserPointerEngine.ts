@@ -21,6 +21,31 @@ export const DEFAULT_LASER_SETTINGS: LaserPointerSettings = {
   fadeTimeMs: 900,
 };
 
+/**
+ * Upward offset (CSS px) applied ONLY for finger touch (`pointerType === 'touch'`)
+ * so the glowing laser dot / trail / reading-line floats clearly above the fingertip
+ * instead of being hidden underneath the finger on phones and tablets.
+ * Strictly 0 for mouse and stylus (`pen`).
+ */
+export const TOUCH_LASER_OFFSET_Y_PX = 44;
+
+export function resolveLaserPointerPosition(
+  rawX: number,
+  rawY: number,
+  pointerType: string | null | undefined,
+  viewportHeight: number
+): {x: number; y: number} {
+  const safeH = Math.max(1, viewportHeight);
+  if (pointerType === 'touch') {
+    const offsetY = Math.max(6, Math.min(safeH - 4, rawY - TOUCH_LASER_OFFSET_Y_PX));
+    return {x: rawX, y: offsetY};
+  }
+  return {
+    x: rawX,
+    y: Math.max(0, Math.min(safeH, rawY)),
+  };
+}
+
 export interface LaserTrailPoint {
   x: number;
   y: number;
@@ -169,6 +194,7 @@ export function computeReadingLineBand(
 /**
  * Renders one ephemeral laser pointer frame onto a 2D Canvas.
  * Purely visual overlay — never touches or mutates any PDF/document data.
+ * Uses zero-blur glow layers and bucketed trail paths so 60–120fps frames stay <1ms.
  */
 export function renderLaserFrame(
   ctx: CanvasRenderingContext2D,
@@ -179,43 +205,66 @@ export function renderLaserFrame(
   ctx.clearRect(0, 0, width, height);
   const {settings, cursor, trail, nowMs} = state;
   const {mode, color, radius, glow, opacity, fadeTimeMs} = settings;
+  const {r, g, b} = hexToRgbTuple(color);
+  const rgba = (a: number) =>
+    `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, a)).toFixed(3)})`;
 
   if (mode === 'reading-line') {
     if (!cursor) return;
     const band = computeReadingLineBand(cursor.y, height, radius);
 
     ctx.save();
-    // Soft luminous halo above & below reading bar when glow > 0
+    // Fast layered glow bands above & below reading bar (no expensive ctx.shadowBlur)
     if (glow > 0) {
-      ctx.shadowColor = hexToRgba(color, opacity * 0.65);
-      ctx.shadowBlur = glow;
+      const spread = Math.max(4, Math.round(glow * 0.75));
+      ctx.fillStyle = rgba(opacity * 0.08);
+      ctx.fillRect(0, Math.max(0, band.top - spread), width, band.height + spread * 2);
+      const innerSpread = Math.max(2, Math.round(spread * 0.45));
+      ctx.fillStyle = rgba(opacity * 0.14);
+      ctx.fillRect(
+        0,
+        Math.max(0, band.top - innerSpread),
+        width,
+        band.height + innerSpread * 2
+      );
     }
 
     // Translucent reading highlight bar spanning the reading viewport
     const barAlpha = Math.min(0.42, opacity * 0.28);
-    ctx.fillStyle = hexToRgba(color, barAlpha);
+    ctx.fillStyle = rgba(barAlpha);
     ctx.fillRect(0, band.top, width, band.height);
 
     // Crisp top & bottom guide hairlines
-    ctx.shadowBlur = 0;
     const edgeAlpha = Math.min(0.85, opacity * 0.68);
-    ctx.fillStyle = hexToRgba(color, edgeAlpha);
+    ctx.fillStyle = rgba(edgeAlpha);
     ctx.fillRect(0, band.top, width, 1.5);
     ctx.fillRect(0, band.top + band.height - 1.5, width, 1.5);
 
-    // Subtle word-tracking dot along the reading bar
+    // Subtle word-tracking dot along the reading bar with zero-blur radial halo
     const indicatorR = Math.max(3, Math.min(7, radius * 0.42));
     if (glow > 0) {
-      ctx.shadowColor = hexToRgba(color, opacity * 0.85);
-      ctx.shadowBlur = Math.max(4, glow * 0.55);
+      const haloR = indicatorR + Math.max(4, glow * 0.65);
+      const grad = ctx.createRadialGradient(
+        cursor.x,
+        band.centerY,
+        indicatorR * 0.2,
+        cursor.x,
+        band.centerY,
+        haloR
+      );
+      grad.addColorStop(0, rgba(opacity * 0.8));
+      grad.addColorStop(1, rgba(0));
+      ctx.beginPath();
+      ctx.arc(cursor.x, band.centerY, haloR, 0, Math.PI * 2);
+      ctx.fillStyle = grad;
+      ctx.fill();
     }
     ctx.beginPath();
     ctx.arc(cursor.x, band.centerY, indicatorR, 0, Math.PI * 2);
-    ctx.fillStyle = hexToRgba(color, Math.min(1, opacity));
+    ctx.fillStyle = rgba(Math.min(1, opacity));
     ctx.fill();
 
     // Hot white center pinpoint
-    ctx.shadowBlur = 0;
     ctx.beginPath();
     ctx.arc(cursor.x, band.centerY, indicatorR * 0.42, 0, Math.PI * 2);
     ctx.fillStyle = `rgba(255, 255, 255, ${(opacity * 0.85).toFixed(3)})`;
@@ -224,11 +273,10 @@ export function renderLaserFrame(
     return;
   }
 
-  // Fading trail mode: draw tapered glowing ribbon segments first
+  // Fading trail mode: batch segments into 8 age buckets with zero per-segment tuple allocations
   if (mode === 'trail' && trail.length >= 2) {
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
+    const BUCKETS = 8;
+    const buckets: number[][] = [[], [], [], [], [], [], [], []];
 
     for (let i = 1; i < trail.length; i++) {
       const p0 = trail[i - 1];
@@ -236,35 +284,55 @@ export function renderLaserFrame(
       if (p0.strokeId !== p1.strokeId) continue;
 
       const ageMs = nowMs - p1.t;
-      const segAlpha = computeTrailPointAlpha(ageMs, fadeTimeMs, opacity);
-      if (segAlpha <= 0.01) continue;
+      if (ageMs >= fadeTimeMs) continue;
+      const lifeRatio = Math.max(0, Math.min(0.9999, 1 - ageMs / fadeTimeMs));
+      const bIdx = Math.min(BUCKETS - 1, (lifeRatio * BUCKETS) | 0);
+      buckets[bIdx].push(i);
+    }
 
-      const lifeRatio = Math.max(0, 1 - ageMs / fadeTimeMs);
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (let bIdx = 0; bIdx < BUCKETS; bIdx++) {
+      const idxs = buckets[bIdx];
+      const count = idxs.length;
+      if (count === 0) continue;
+
+      const lifeRatio = (bIdx + 0.5) / BUCKETS;
+      const ageMid = (1 - lifeRatio) * fadeTimeMs;
+      const segAlpha = computeTrailPointAlpha(ageMid, fadeTimeMs, opacity);
+      if (segAlpha <= 0.01) continue;
       const segWidth = Math.max(1.2, radius * 1.15 * (0.28 + 0.72 * lifeRatio));
 
-      // Soft outer glow pass
-      if (glow > 0) {
+      const traceBucket = () => {
         ctx.beginPath();
-        ctx.moveTo(p0.x, p0.y);
-        ctx.lineTo(p1.x, p1.y);
-        ctx.strokeStyle = hexToRgba(color, segAlpha * 0.34);
+        for (let k = 0; k < count; k++) {
+          const i = idxs[k];
+          const p0 = trail[i - 1];
+          const p1 = trail[i];
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+        }
+      };
+
+      // Soft outer glow pass (1 batched stroke per bucket)
+      if (glow > 0) {
+        traceBucket();
+        ctx.strokeStyle = rgba(segAlpha * 0.34);
         ctx.lineWidth = segWidth + glow * 0.75;
         ctx.stroke();
       }
 
-      // Vivid laser core pass
-      ctx.beginPath();
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
-      ctx.strokeStyle = hexToRgba(color, segAlpha);
+      // Vivid laser core pass (1 batched stroke per bucket)
+      traceBucket();
+      ctx.strokeStyle = rgba(segAlpha);
       ctx.lineWidth = segWidth;
       ctx.stroke();
 
       // Luminous bright inner filament near the leading head
       if (lifeRatio > 0.35) {
-        ctx.beginPath();
-        ctx.moveTo(p0.x, p0.y);
-        ctx.lineTo(p1.x, p1.y);
+        traceBucket();
         ctx.strokeStyle = `rgba(255, 255, 255, ${(segAlpha * 0.65).toFixed(3)})`;
         ctx.lineWidth = Math.max(0.8, segWidth * 0.36);
         ctx.stroke();
@@ -290,9 +358,9 @@ export function renderLaserFrame(
         cursor.y,
         haloR
       );
-      grad.addColorStop(0, hexToRgba(color, Math.min(1, dotOpacity * 0.92)));
-      grad.addColorStop(0.38, hexToRgba(color, dotOpacity * 0.42));
-      grad.addColorStop(1, hexToRgba(color, 0));
+      grad.addColorStop(0, rgba(Math.min(1, dotOpacity * 0.92)));
+      grad.addColorStop(0.38, rgba(dotOpacity * 0.42));
+      grad.addColorStop(1, rgba(0));
 
       ctx.beginPath();
       ctx.arc(cursor.x, cursor.y, haloR, 0, Math.PI * 2);
@@ -303,7 +371,7 @@ export function renderLaserFrame(
     // Crisp laser body
     ctx.beginPath();
     ctx.arc(cursor.x, cursor.y, coreR, 0, Math.PI * 2);
-    ctx.fillStyle = hexToRgba(color, dotOpacity);
+    ctx.fillStyle = rgba(dotOpacity);
     ctx.fill();
 
     // Hot white optical core

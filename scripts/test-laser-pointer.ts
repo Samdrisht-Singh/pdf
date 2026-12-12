@@ -8,8 +8,10 @@ import {
   loadLaserSettings,
   pruneLaserTrail,
   renderLaserFrame,
+  resolveLaserPointerPosition,
   sanitizeLaserSettings,
   saveLaserSettings,
+  TOUCH_LASER_OFFSET_Y_PX,
   type LaserTrailPoint,
 } from '../src/engines/laserPointerEngine';
 import {computeDesktopToolbarLayout} from '../src/utils/toolbarLayout';
@@ -213,6 +215,49 @@ test('8. Zero external URLs, AI calls, or network dependencies in Step 5 modules
     assert.ok(!/\bfetch\s*\(/i.test(src), `Network fetch found in ${f}`);
     assert.ok(!/@google\/genai|openai|anthropic/i.test(src), `AI SDK found in ${f}`);
   }
+});
+
+test('9. Mobile & tablet touch laser floats cleanly above fingertip and stays pressed without scroll hijack', () => {
+  assert.ok(
+    TOUCH_LASER_OFFSET_Y_PX >= 32 && TOUCH_LASER_OFFSET_Y_PX <= 60,
+    `Expected comfortable touch upward offset (32–60px), got ${TOUCH_LASER_OFFSET_Y_PX}`
+  );
+
+  // Touch shifts laser cleanly ABOVE finger so fingertip never covers beam
+  const touchMid = resolveLaserPointerPosition(220, 340, 'touch', 800);
+  assert.equal(touchMid.x, 220);
+  assert.equal(touchMid.y, 340 - TOUCH_LASER_OFFSET_Y_PX);
+
+  // Touch near top edge clamps cleanly inside viewport
+  const touchTop = resolveLaserPointerPosition(220, 12, 'touch', 800);
+  assert.ok(touchTop.y >= 6 && touchTop.y < 20);
+
+  // Mouse & stylus keep exact 0-offset pinpoint accuracy
+  const mousePt = resolveLaserPointerPosition(220, 340, 'mouse', 800);
+  assert.deepEqual(mousePt, {x: 220, y: 340});
+  const penPt = resolveLaserPointerPosition(220, 340, 'pen', 800);
+  assert.deepEqual(penPt, {x: 220, y: 340});
+
+  const overlaySrc = fs.readFileSync(
+    path.resolve('src/components/LaserPointerOverlay.tsx'),
+    'utf8'
+  );
+  assert.ok(
+    overlaySrc.includes('resolveLaserPointerPosition'),
+    'LaserPointerOverlay must route coordinates through resolveLaserPointerPosition'
+  );
+  assert.ok(
+    overlaySrc.includes("container.style.touchAction = 'pinch-zoom'"),
+    'LaserPointerOverlay must prevent 1-finger browser scroll hijack while preserving 2-finger pinch-zoom'
+  );
+  assert.ok(
+    overlaySrc.includes("container.addEventListener('touchmove', onTouchMove, {passive: false})"),
+    'LaserPointerOverlay must preventDefault on single-finger touchmove so laser stays pressed while sliding'
+  );
+  assert.ok(
+    overlaySrc.includes("container.dataset.laserActive = 'true'"),
+    'LaserPointerOverlay must mark container with data-laser-active while active'
+  );
 });
 
 console.log(`\nStep 5 Laser Pointer: ${passed} tests passed.`);

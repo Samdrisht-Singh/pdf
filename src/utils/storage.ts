@@ -12,6 +12,8 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   defaultImageQuality: 0.85,
   lastPositions: {},
   includeExportAttribution: false,
+  performanceMode: false,
+  selectionMode: 'auto',
 };
 
 export function clampNotebookLineHeight(val: unknown): number {
@@ -63,6 +65,13 @@ export function loadPreferences(): AppPreferences {
           ? parsed.lastPositions
           : {},
       includeExportAttribution: Boolean(parsed.includeExportAttribution),
+      performanceMode: Boolean(parsed.performanceMode),
+      selectionMode:
+        parsed.selectionMode === 'auto' ||
+        parsed.selectionMode === 'app' ||
+        parsed.selectionMode === 'browser'
+          ? parsed.selectionMode
+          : 'auto',
     };
   } catch {
     return {...DEFAULT_PREFERENCES};

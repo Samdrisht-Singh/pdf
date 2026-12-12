@@ -55,6 +55,7 @@ import {
   restoreScrollTopFromAnchor,
   type PageBaseSize,
   type ScrollAnchor,
+  type VisibleWindowRange,
 } from '../engines/pdfViewportLayout';
 import {MARKER_PRESETS} from '../engines/textSelectionGeometry';
 import type {
@@ -76,6 +77,7 @@ import type {
   ReadingFilter,
   SavedSignature,
   SearchMatch,
+  SelectionMode,
   StampKind,
   StylusSettings,
   StylusStroke,
@@ -241,6 +243,10 @@ interface PdfReaderProps {
   rightPanel?: React.ReactNode;
   /** Optional user-toggleable attribution footer on Notebook PDF exports (default off) */
   includeExportAttribution?: boolean;
+  /** Lowers render resolution caps and visual effects for maximum FPS on older devices */
+  performanceMode?: boolean;
+  /** Selection popup & native OS menu handling mode */
+  selectionMode?: SelectionMode;
   onNotify: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -253,7 +259,7 @@ const EMPTY_ANNOTATIONS: PdfAnnotation[] = [];
 const EMPTY_STROKES: StylusStroke[] = [];
 const EMPTY_OCCLUSION_MASKS: ImageOcclusionMask[] = [];
 const CONTINUOUS_GAP_PX = 28;
-const CONTINUOUS_OVERSCAN_PAGES = 2;
+const CONTINUOUS_OVERSCAN_PAGES = 1;
 
 export const PdfReader: React.FC<PdfReaderProps> = ({
   tab,
@@ -347,6 +353,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   floatingTextBar,
   rightPanel,
   includeExportAttribution = false,
+  performanceMode = false,
+  selectionMode = 'auto',
   onNotify,
 }) => {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -361,7 +369,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const [nbMeasuredHeights, setNbMeasuredHeights] = useState<Map<number, number>>(
     () => new Map()
   );
-  const [scrollTop, setScrollTop] = useState(0);
+  // Keep raw scrollTop in a ref (NEVER React state) so intra-page scrolling causes 0 re-renders!
+  const scrollTopRef = useRef(0);
 
   // Bounded-concurrency priority render queue shared across visible pages
   const renderQueue = useMemo(() => new PdfRenderQueue(2), []);
@@ -416,10 +425,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const [containerSize, setContainerSize] = useState<{w: number; h: number}>({
-    w: 900,
-    h: 700,
-  });
+  const [containerSize, setContainerSize] = useState<{w: number; h: number}>(
+    () => ({
+      w:
+        typeof window !== 'undefined'
+          ? Math.max(320, Math.round(window.innerWidth))
+          : 900,
+      h:
+        typeof window !== 'undefined'
+          ? Math.max(400, Math.round(window.innerHeight - 110))
+          : 700,
+    })
+  );
 
   // Reload per-document notebook note-making state when switching files or working copies
   useEffect(() => {
@@ -737,16 +754,17 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           });
         }
 
-        // Probe pages 2..N in non-blocking batches to capture exact sizes for mixed-orientation PDFs
+        // Probe pages 2..N in non-blocking batches, committing setPageSizesMap AT MOST ONCE
+        // at the end so multi-page / mixed-size PDFs never blink or shift layout every 16ms during load.
         if (doc.numPages > 1) {
-          const BATCH_SIZE = 24;
+          const BATCH_SIZE = 32;
           let nextPage = 2;
+          let totalDiffs = 0;
           const discovered = new Map<number, PageBaseSize>(initialSizes);
 
           const probeBatch = async () => {
             if (!active) return;
             const end = Math.min(doc.numPages, nextPage + BATCH_SIZE - 1);
-            let anyDiff = false;
             for (let p = nextPage; p <= end; p++) {
               if (!active) return;
               try {
@@ -754,11 +772,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 const vp = pg.getViewport({scale: 1});
                 if (vp.width > 0 && vp.height > 0) {
                   if (
-                    Math.abs(vp.width - firstSize.width) >= 1 ||
-                    Math.abs(vp.height - firstSize.height) >= 1
+                    Math.abs(vp.width - firstSize.width) >= 2 ||
+                    Math.abs(vp.height - firstSize.height) >= 2
                   ) {
                     discovered.set(p, {width: vp.width, height: vp.height});
-                    anyDiff = true;
+                    totalDiffs++;
                   }
                 }
               } catch {
@@ -766,16 +784,15 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               }
             }
             if (!active) return;
-            if (anyDiff) {
-              setPageSizesMap(new Map(discovered));
-            }
             nextPage = end + 1;
-            if (nextPage <= doc.numPages && active) {
+            if (nextPage <= doc.numPages) {
               probeTimer = window.setTimeout(() => void probeBatch(), 16);
+            } else if (totalDiffs > 0) {
+              setPageSizesMap(new Map(discovered));
             }
           };
 
-          probeTimer = window.setTimeout(() => void probeBatch(), 16);
+          probeTimer = window.setTimeout(() => void probeBatch(), 40);
         }
       } catch (err) {
         if (!active) return;
@@ -806,21 +823,46 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     setPageInput(String(tab.currentPage));
   }, [tab.currentPage]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
+    // Synchronous initial measurement before first paint avoids 900px -> realWidth scale flash
+    const initRect = el.getBoundingClientRect();
+    const initW = Math.round(initRect.width);
+    const initH = Math.round(initRect.height);
+    if (initW > 40 && initH > 40) {
+      setContainerSize((prev) =>
+        Math.abs(prev.w - initW) < 4 && Math.abs(prev.h - initH) < 4
+          ? prev
+          : {w: initW, h: initH}
+      );
+    }
+
+    let resizeTimer: number | null = null;
     const observer = new ResizeObserver((entries) => {
       const entry = entries[0];
-      if (entry) {
-        const w = Math.round(entry.contentRect.width);
-        const h = Math.round(entry.contentRect.height);
-        setContainerSize((prev) =>
-          Math.abs(prev.w - w) < 2 && Math.abs(prev.h - h) < 2 ? prev : {w, h}
-        );
-      }
+      if (!entry) return;
+      const w = Math.round(entry.contentRect.width);
+      const h = Math.round(entry.contentRect.height);
+      if (w < 40 || h < 40) return;
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null;
+        setContainerSize((prev) => {
+          // Ignore scrollbar-gutter toggle (~15px) or minor mobile address-bar height jitter
+          // so loading a tall document never cancels & restarts canvas renders mid-load.
+          const widthDiff = Math.abs(prev.w - w);
+          const heightDiff = Math.abs(prev.h - h);
+          if (widthDiff < 6 && heightDiff < 24) return prev;
+          return {w, h};
+        });
+      }, 100);
     });
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      if (resizeTimer !== null) window.clearTimeout(resizeTimer);
+      observer.disconnect();
+    };
   }, []);
 
   useEffect(() => {
@@ -904,21 +946,21 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     const padY = isPhone ? 32 : 64;
     const availW = Math.max(240, containerSize.w - padX);
     const availH = Math.max(240, containerSize.h - padY);
+    let raw = tab.zoom;
     if (tab.fitMode === 'width') {
       // Keep single/continuous pages near a calm, comfortable ~900px reading width on wide screens
       const targetW =
         tab.viewMode === 'double'
           ? Math.min(availW, 1320) / 2 - 14
           : Math.min(availW, 900);
-      return Math.max(0.25, Math.min(4, targetW / basePageSize.width));
-    }
-    if (tab.fitMode === 'page') {
+      raw = Math.max(0.25, Math.min(4, targetW / basePageSize.width));
+    } else if (tab.fitMode === 'page') {
       const targetW = tab.viewMode === 'double' ? availW / 2 - 14 : availW;
       const scaleW = targetW / basePageSize.width;
       const scaleH = availH / basePageSize.height;
-      return Math.max(0.25, Math.min(4, Math.min(scaleW, scaleH)));
+      raw = Math.max(0.25, Math.min(4, Math.min(scaleW, scaleH)));
     }
-    return tab.zoom;
+    return Math.round(raw * 1000) / 1000;
   }, [
     containerSize.w,
     containerSize.h,
@@ -980,17 +1022,42 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   continuousLayoutRef.current = continuousLayout;
   const containerSizeRef = useRef(containerSize);
   containerSizeRef.current = containerSize;
+  const effectiveOverscan = performanceMode ? 0 : CONTINUOUS_OVERSCAN_PAGES;
+  const effectiveOverscanRef = useRef(effectiveOverscan);
+  effectiveOverscanRef.current = effectiveOverscan;
 
-  // Virtualisation window in Continuous mode (mounts only visible pages + small overscan buffer)
-  const windowRange = useMemo(
-    () =>
-      computeVisibleWindow(
-        continuousLayout,
-        scrollTop,
-        Math.max(containerSize.h, 400),
-        CONTINUOUS_OVERSCAN_PAGES
-      ),
-    [continuousLayout, scrollTop, containerSize.h]
+  // Virtualisation window in Continuous mode: only commits React state when the mounted
+  // page range or spacer geometry actually changes (0 re-renders per intra-page scroll frame!)
+  const [windowRange, setWindowRange] = useState<VisibleWindowRange>(() =>
+    computeVisibleWindow(
+      continuousLayout,
+      scrollTopRef.current,
+      Math.max(containerSize.h, 400),
+      effectiveOverscan
+    )
+  );
+
+  const syncWindowRange = useCallback(
+    (
+      nextScrollTop: number,
+      layout = continuousLayoutRef.current,
+      viewportH = Math.max(containerSizeRef.current.h, 400),
+      overscan = effectiveOverscanRef.current
+    ) => {
+      scrollTopRef.current = nextScrollTop;
+      const nextWin = computeVisibleWindow(layout, nextScrollTop, viewportH, overscan);
+      setWindowRange((prev) =>
+        prev.startPage === nextWin.startPage &&
+        prev.endPage === nextWin.endPage &&
+        prev.firstVisiblePage === nextWin.firstVisiblePage &&
+        prev.lastVisiblePage === nextWin.lastVisiblePage &&
+        Math.abs(prev.topSpacerPx - nextWin.topSpacerPx) < 0.5 &&
+        Math.abs(prev.bottomSpacerPx - nextWin.bottomSpacerPx) < 0.5
+          ? prev
+          : nextWin
+      );
+    },
+    []
   );
 
   // Preserve scroll anchor across zoom, resize, view-mode switch, Notebook toggle, and doc load
@@ -1030,6 +1097,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
 
     const el = viewportRef.current;
+    let resolvedScrollTop = el ? el.scrollTop : scrollTopRef.current;
     if (tab.viewMode === 'continuous' && el && pdfDoc) {
       if (anchorTriggerChanged) {
         const anchor: ScrollAnchor = switchingIntoContinuous
@@ -1057,7 +1125,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         if (Math.abs(el.scrollTop - targetTop) >= 0.5) {
           el.scrollTop = targetTop;
         }
-        setScrollTop((prev) => (Math.abs(prev - targetTop) < 0.5 ? prev : targetTop));
+        resolvedScrollTop = targetTop;
       } else if (prevLayoutRef.current !== continuousLayout) {
         // Dynamic height refinement (e.g. mixed-orientation page probed or Notebook reflow measured)
         // Compensate scrollTop so the current reading page does not shift by a single pixel!
@@ -1073,11 +1141,17 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           );
           const nextTop = Math.max(0, el.scrollTop + delta);
           el.scrollTop = nextTop;
-          setScrollTop((prev) => (Math.abs(prev - nextTop) < 0.5 ? prev : nextTop));
+          resolvedScrollTop = nextTop;
         }
       }
     }
 
+    syncWindowRange(
+      resolvedScrollTop,
+      continuousLayout,
+      Math.max(containerSize.h, 400),
+      effectiveOverscan
+    );
     prevLayoutRef.current = continuousLayout;
   }, [
     continuousLayout,
@@ -1087,6 +1161,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     tab.viewMode,
     notebookMode,
     pdfDoc,
+    effectiveOverscan,
+    syncWindowRange,
   ]);
 
   const goToPage = useCallback(
@@ -1109,10 +1185,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         );
         scrollGuardRef.current.lockForProgrammaticScroll(clamped, 300);
         viewportRef.current.scrollTop = targetTop;
-        setScrollTop(targetTop);
+        syncWindowRange(targetTop);
       }
     },
-    [pdfDoc?.numPages, tab.numPages, tab.viewMode]
+    [pdfDoc?.numPages, tab.numPages, tab.viewMode, syncWindowRange]
   );
 
   // Sync scroll when an external component (MobileBottomBar, StudyNotes, Doubt Parking, Keyboard) jumps pages
@@ -1129,53 +1205,62 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     );
     scrollGuardRef.current.lockForProgrammaticScroll(tab.currentPage, 300);
     viewportRef.current.scrollTop = targetTop;
-    setScrollTop((prev) => (Math.abs(prev - targetTop) < 0.5 ? prev : targetTop));
-  }, [tab.currentPage, tab.viewMode, pdfDoc]);
+    syncWindowRange(targetTop);
+  }, [tab.currentPage, tab.viewMode, pdfDoc, syncWindowRange]);
 
-  // Single source of truth for Continuous scroll: rAF virtual-window update + 120ms debounced current-page detection
-  const handleContinuousScroll = useCallback(() => {
-    if (tab.viewMode !== 'continuous' || !viewportRef.current) return;
-
-    if (scrollRafRef.current === null) {
-      scrollRafRef.current = window.requestAnimationFrame(() => {
-        scrollRafRef.current = null;
-        if (viewportRef.current) {
-          const nextSt = viewportRef.current.scrollTop;
-          setScrollTop((prev) => (Math.abs(prev - nextSt) < 1 ? prev : nextSt));
-        }
-      });
-    }
-
-    if (scrollGuardRef.current.isLocked()) {
-      return;
-    }
-
+  // Single source of truth for Continuous scroll: native {passive: true} listener +
+  // rAF ref-based virtual window sync (0 re-renders inside same page) + debounced current-page detection
+  useEffect(() => {
     const el = viewportRef.current;
-    scrollAnchorRef.current = captureScrollAnchor(
-      continuousLayoutRef.current,
-      el.scrollTop,
-      Math.max(containerSizeRef.current.h, 400)
-    );
+    if (!el || tab.viewMode !== 'continuous') return;
 
-    if (scrollPageDebounceRef.current !== null) {
-      window.clearTimeout(scrollPageDebounceRef.current);
-    }
-    scrollPageDebounceRef.current = window.setTimeout(() => {
-      scrollPageDebounceRef.current = null;
-      if (scrollGuardRef.current.isLocked()) return;
-      const container = viewportRef.current;
-      if (!container) return;
-      const detected = findCurrentPageAtScroll(
-        continuousLayoutRef.current,
-        container.scrollTop,
-        Math.max(containerSizeRef.current.h, 400)
-      );
-      if (detected !== currentPageRef.current) {
-        lastScrollReportedPageRef.current = detected;
-        onUpdateTabRef.current({currentPage: detected});
+    const onScrollPassive = () => {
+      if (scrollRafRef.current === null) {
+        scrollRafRef.current = window.requestAnimationFrame(() => {
+          scrollRafRef.current = null;
+          const container = viewportRef.current;
+          if (!container) return;
+          const nextSt = container.scrollTop;
+          syncWindowRange(nextSt);
+          if (!scrollGuardRef.current.isLocked()) {
+            scrollAnchorRef.current = captureScrollAnchor(
+              continuousLayoutRef.current,
+              nextSt,
+              Math.max(containerSizeRef.current.h, 400)
+            );
+          }
+        });
       }
-    }, 120);
-  }, [tab.viewMode]);
+
+      if (scrollGuardRef.current.isLocked()) {
+        return;
+      }
+
+      if (scrollPageDebounceRef.current !== null) {
+        window.clearTimeout(scrollPageDebounceRef.current);
+      }
+      scrollPageDebounceRef.current = window.setTimeout(() => {
+        scrollPageDebounceRef.current = null;
+        if (scrollGuardRef.current.isLocked()) return;
+        const container = viewportRef.current;
+        if (!container) return;
+        const detected = findCurrentPageAtScroll(
+          continuousLayoutRef.current,
+          container.scrollTop,
+          Math.max(containerSizeRef.current.h, 400)
+        );
+        if (detected !== currentPageRef.current) {
+          lastScrollReportedPageRef.current = detected;
+          onUpdateTabRef.current({currentPage: detected});
+        }
+      }, 150);
+    };
+
+    el.addEventListener('scroll', onScrollPassive, {passive: true});
+    return () => {
+      el.removeEventListener('scroll', onScrollPassive);
+    };
+  }, [tab.viewMode, syncWindowRange]);
 
   useEffect(() => {
     const q = searchQuery.trim();
@@ -1499,9 +1584,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           <>
             <div
               onClick={() => onChangeLeftPanel('none')}
-              className="md:hidden fixed inset-0 z-30 bg-black/35 backdrop-blur-[1px]"
+              className="md:hidden fixed inset-0 z-30 bg-black/40"
             />
-            <aside className="fixed md:static inset-y-0 left-0 z-40 md:z-auto w-64 md:w-56 bg-[#F8FAFC] dark:bg-[#121824] border-r border-[#E2E8F0] dark:border-[#243044] flex flex-col shrink-0 min-h-0 shadow-xl md:shadow-none">
+            <aside className="fixed md:static inset-y-0 left-0 z-40 md:z-auto w-64 md:w-56 bg-[#F8FAFC] dark:bg-[#121824] border-r border-[#E2E8F0] dark:border-[#243044] flex flex-col shrink-0 min-h-0 shadow-md md:shadow-none">
               <div className="h-10 px-3.5 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between">
                 <span className="text-xs font-semibold text-[#141B29] dark:text-slate-200">
                   {panelTitle}
@@ -1758,7 +1843,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             <button
               type="button"
               onClick={onExitFocusMode}
-              className="absolute top-3 right-4 z-30 inline-flex items-center gap-1.5 rounded-xl bg-white/80 hover:bg-white dark:bg-[#161E2E]/80 dark:hover:bg-[#161E2E] backdrop-blur-md border border-slate-300/80 dark:border-slate-600/80 px-3 py-1.5 text-xs font-medium text-[#141B29] dark:text-slate-100 shadow-sm transition-colors cursor-pointer ff-popup-enter"
+              className="absolute top-3 right-4 z-30 inline-flex items-center gap-1.5 rounded-xl bg-white/95 hover:bg-white dark:bg-[#161E2E]/95 dark:hover:bg-[#161E2E] border border-slate-300/80 dark:border-slate-600/80 px-3 py-1.5 text-xs font-medium text-[#141B29] dark:text-slate-100 shadow-sm transition-colors cursor-pointer"
               title="Exit Focus Mode (Esc or Shift+F)"
             >
               <Minimize2 className="w-3.5 h-3.5 text-[#D93025]" />
@@ -1769,7 +1854,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           {/* Top-Right Notebook Corner Controls (Customise, Contents, Sticky, Pen, Eraser, Export PDF) */}
           {notebookMode && !focusMode && (
             <div
-              className={`absolute right-3 sm:right-4 z-30 flex items-center gap-1 rounded-xl bg-white/90 dark:bg-[#161E2E]/90 backdrop-blur-md border border-[#E2E8F0] dark:border-[#2A364B] shadow-md px-1.5 py-1 transition-all ${
+              className={`absolute right-3 sm:right-4 z-30 flex items-center gap-1 rounded-xl bg-white/95 dark:bg-[#161E2E]/95 border border-[#E2E8F0] dark:border-[#2A364B] shadow-sm px-1.5 py-1 ${
                 searchOpen ? 'top-14' : 'top-3'
               }`}
               role="toolbar"
@@ -1966,7 +2051,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
           {/* Floating In-Document Search Bar */}
           {searchOpen && (
-            <div className="absolute top-3 right-4 z-20 flex items-center gap-1.5 rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#2A364B] shadow-md px-3 py-1.5 ff-popup-enter">
+            <div className="absolute top-3 right-4 z-20 flex items-center gap-1.5 rounded-xl bg-white/98 dark:bg-[#161E2E]/98 border border-[#E2E8F0] dark:border-[#2A364B] shadow-sm px-3 py-1.5">
               <Search className="w-3.5 h-3.5 text-[#5A6578] shrink-0" />
               <input
                 ref={searchInputRef}
@@ -2031,7 +2116,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           <div
             ref={viewportRef}
             data-pdf-viewport="true"
-            onScroll={handleContinuousScroll}
             className="flex-1 overflow-auto [scrollbar-gutter:stable] px-3 py-5 sm:px-10 sm:py-8"
           >
             {loadingDoc && (
@@ -2144,6 +2228,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onAutoActivateStylus={handleAutoActivateStylus}
                       readOnlyOriginal={readOnlyOriginal}
                       onRecordTextEditHistory={onRecordTextEditHistory}
+                      performanceMode={performanceMode}
+                      selectionMode={selectionMode}
                       onNotify={onNotify}
                     />
                   ) : (
@@ -2209,6 +2295,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onDeleteOcclusionMask={onDeleteOcclusionMask}
                       onGradeOcclusionMask={onGradeOcclusionMask}
                       snipModeActive={snipModeActive}
+                      performanceMode={performanceMode}
+                      selectionMode={selectionMode}
                       onCaptureSnip={onCaptureSnip}
                       onNotify={onNotify}
                     />
@@ -2234,6 +2322,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               active={laserActive}
               settings={laserSettings}
               containerRef={viewportRef}
+              performanceMode={performanceMode}
             />
           )}
 

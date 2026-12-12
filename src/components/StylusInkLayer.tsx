@@ -1,5 +1,6 @@
 import {Move, Trash2, X} from 'lucide-react';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {computeSafeCanvasDimensions} from '../engines/pdfViewportLayout';
 import {
   applyAreaEraseToStrokes,
   computeStrokesBounds,
@@ -38,6 +39,8 @@ export interface StylusInkLayerProps {
   hidden?: boolean;
   /** Dark paper/filter flag so highlighter switches to screen blend */
   isDarkSurface?: boolean;
+  /** Lowers canvas DPR cap in Performance mode */
+  performanceMode?: boolean;
   settings: StylusSettings;
   /** All strokes for this page & surface */
   strokes: StylusStroke[];
@@ -64,7 +67,7 @@ function hashStrokeSeed(id: string): number {
   return Math.abs(h % 997) + 1;
 }
 
-export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
+const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   pageNumber,
   surface,
   width,
@@ -72,6 +75,7 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
   active,
   hidden = false,
   isDarkSurface = false,
+  performanceMode = false,
   settings,
   strokes,
   getBlockRects,
@@ -84,6 +88,14 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const liveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  // Cached host rect during active pointer gesture so coalesced pointermove avoids layout thrash
+  const activeHostRectRef = useRef<DOMRect | null>(null);
+  // Tracks how many points of the current live pen/pencil stroke have already been painted incrementally
+  const liveDrawnCountRef = useRef<number>(0);
+  const liveNeedsFullClearRef = useRef<boolean>(true);
+
+  const shouldMountCommitted = !hidden && (strokes.length > 0 || active);
+  const shouldMountLive = active;
 
   // Palm rejection + multi-touch tracking
   const palmTrackerRef = useRef<PalmRejectionTracker>({
@@ -172,17 +184,20 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
   // Repaint the committed strokes canvas (only runs when strokes / layout / selection change)
   const paintCommittedCanvas = useCallback(() => {
     const canvas = committedCanvasRef.current;
-    if (!canvas || width < 2 || height < 2) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-    const targetW = Math.max(1, Math.floor(width * dpr));
-    const targetH = Math.max(1, Math.floor(height * dpr));
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
+    if (!canvas || !shouldMountCommitted || width < 2 || height < 2) return;
+    const dims = computeSafeCanvasDimensions(
+      width,
+      height,
+      window.devicePixelRatio || 1,
+      performanceMode
+    );
+    if (canvas.width !== dims.pixelW || canvas.height !== dims.pixelH) {
+      canvas.width = dims.pixelW;
+      canvas.height = dims.pixelH;
     }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(dims.effectiveDpr, 0, 0, dims.effectiveDpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
     if (hidden) return;
@@ -234,39 +249,104 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
         ctx.restore();
       }
     }
-  }, [width, height, hidden, strokes, selectedIdSet, isDarkSurface, readBlockRects]);
+  }, [
+    shouldMountCommitted,
+    width,
+    height,
+    performanceMode,
+    hidden,
+    strokes,
+    selectedIdSet,
+    isDarkSurface,
+    readBlockRects,
+  ]);
 
   useEffect(() => {
     paintCommittedCanvas();
   }, [paintCommittedCanvas, layoutRevision]);
 
-  // Size the live canvas whenever surface dimensions change
+  // Size the live canvas whenever surface dimensions change or stylus activates
   useEffect(() => {
     const canvas = liveCanvasRef.current;
-    if (!canvas || width < 2 || height < 2) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-    const targetW = Math.max(1, Math.floor(width * dpr));
-    const targetH = Math.max(1, Math.floor(height * dpr));
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
+    if (!canvas || !shouldMountLive || width < 2 || height < 2) return;
+    const dims = computeSafeCanvasDimensions(
+      width,
+      height,
+      window.devicePixelRatio || 1,
+      performanceMode
+    );
+    if (canvas.width !== dims.pixelW || canvas.height !== dims.pixelH) {
+      canvas.width = dims.pixelW;
+      canvas.height = dims.pixelH;
+      liveDrawnCountRef.current = 0;
+      liveNeedsFullClearRef.current = true;
     }
-  }, [width, height]);
+  }, [shouldMountLive, width, height, performanceMode]);
 
-  // Repaint ONLY the lightweight live stroke canvas on rAF (60–120fps, zero React re-renders)
+  // Release GPU backing stores cleanly on unmount
+  useEffect(() => {
+    return () => {
+      const committed = committedCanvasRef.current;
+      if (committed) {
+        committed.width = 0;
+        committed.height = 0;
+      }
+      const live = liveCanvasRef.current;
+      if (live) {
+        live.width = 0;
+        live.height = 0;
+      }
+    };
+  }, []);
+
+  // Repaint ONLY the live stroke canvas on rAF (incremental O(1) segments for pen/pencil)
   const paintLiveCanvas = useCallback(() => {
     rafPendingRef.current = false;
     const canvas = liveCanvasRef.current;
-    if (!canvas || width < 2 || height < 2) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    if (!canvas || !shouldMountLive || width < 2 || height < 2) return;
+    const dims = computeSafeCanvasDimensions(
+      width,
+      height,
+      window.devicePixelRatio || 1,
+      performanceMode
+    );
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, width, height);
+    ctx.setTransform(dims.effectiveDpr, 0, 0, dims.effectiveDpr, 0, 0);
 
     const draw = drawingRef.current;
 
-    // Draw live stroke / lasso / eraser cursor
+    // Fast incremental O(1) path for active pen/pencil strokes (no full-canvas clear or O(N) replay!)
+    const incrementalTool: 'pen' | 'pencil' | null =
+      draw && (draw.mode === 'pen' || draw.mode === 'pencil') ? draw.mode : null;
+    if (
+      draw &&
+      incrementalTool &&
+      !draw.snappedShape &&
+      !liveNeedsFullClearRef.current &&
+      liveDrawnCountRef.current > 0 &&
+      draw.points.length >= liveDrawnCountRef.current
+    ) {
+      const startIdx = Math.max(0, liveDrawnCountRef.current - 2);
+      const segPts = draw.points.slice(startIdx);
+      if (segPts.length >= 2) {
+        const baseW = scaleStrokeWidthForSurface(settings.width, width);
+        drawStylusStrokeOnCanvas(ctx, segPts, {
+          tool: incrementalTool,
+          color: settings.color,
+          baseWidthPx: baseW,
+          isDarkSurface,
+          seed: 42 + startIdx,
+        });
+      }
+      liveDrawnCountRef.current = draw.points.length;
+      return;
+    }
+
+    // Full clear + draw (start/end of stroke, highlighter to prevent alpha stacking, shape snap, lasso, eraser)
+    ctx.clearRect(0, 0, width, height);
+    liveNeedsFullClearRef.current = false;
+
     if (draw) {
       if (
         draw.mode === 'pen' ||
@@ -291,7 +371,12 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
           isDarkSurface,
           seed: 42,
         });
+        liveDrawnCountRef.current =
+          (draw.mode === 'pen' || draw.mode === 'pencil') && !draw.snappedShape
+            ? draw.points.length
+            : 0;
       } else if (draw.mode === 'lasso' && draw.points.length >= 2) {
+        liveDrawnCountRef.current = 0;
         ctx.save();
         ctx.strokeStyle = '#d93025';
         ctx.fillStyle = 'rgba(217, 48, 37, 0.08)';
@@ -306,7 +391,11 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
         ctx.fill();
         ctx.stroke();
         ctx.restore();
+      } else {
+        liveDrawnCountRef.current = 0;
       }
+    } else {
+      liveDrawnCountRef.current = 0;
     }
 
     // Eraser cursor ring
@@ -335,7 +424,7 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
       ctx.stroke();
       ctx.restore();
     }
-  }, [active, width, height, settings, isDarkSurface]);
+  }, [active, shouldMountLive, width, height, performanceMode, settings, isDarkSurface]);
 
   const scheduleLivePaint = useCallback(() => {
     if (rafPendingRef.current) return;
@@ -365,8 +454,12 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
     };
   }, [active, onAutoActivateStylus]);
 
-  const toLocalPoint = (clientX: number, clientY: number): {x: number; y: number} => {
-    const rect = hostRef.current?.getBoundingClientRect();
+  const toLocalPoint = (
+    clientX: number,
+    clientY: number,
+    cachedRect?: DOMRect | null
+  ): {x: number; y: number} => {
+    const rect = cachedRect ?? hostRef.current?.getBoundingClientRect();
     if (!rect || rect.width === 0 || rect.height === 0) return {x: 0, y: 0};
     return {
       x: Math.max(0, Math.min(width, clientX - rect.left)),
@@ -385,6 +478,9 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
         if (drawingRef.current?.pointerType === 'touch') {
           clearHoldTimer();
           drawingRef.current = null;
+          activeHostRectRef.current = null;
+          liveDrawnCountRef.current = 0;
+          liveNeedsFullClearRef.current = true;
           scheduleLivePaint();
         }
         return;
@@ -412,7 +508,8 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
       // ignore if capture unavailable
     }
 
-    const pt = toLocalPoint(e.clientX, e.clientY);
+    activeHostRectRef.current = hostRef.current?.getBoundingClientRect() ?? null;
+    const pt = toLocalPoint(e.clientX, e.clientY, activeHostRectRef.current);
     const now = e.timeStamp || performance.now();
     const initialPressure = normalizePressure(e.pressure, e.pointerType, 0, 0.55);
 
@@ -443,6 +540,8 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
       setSelectedIds([]);
     }
 
+    liveDrawnCountRef.current = 0;
+    liveNeedsFullClearRef.current = true;
     drawingRef.current = {
       pointerId: e.pointerId,
       pointerType: e.pointerType,
@@ -537,6 +636,8 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
       const recognized = recognizeAndStraightenShape(current.points);
       if (recognized) {
         current.snappedShape = recognized;
+        liveDrawnCountRef.current = 0;
+        liveNeedsFullClearRef.current = true;
         setSnappedBadge(
           recognized.kind === 'line'
             ? 'Line'
@@ -554,27 +655,31 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const ptNow = toLocalPoint(e.clientX, e.clientY);
+    const draw = drawingRef.current;
 
     // Show soft eraser hover ring even before pressing
     if (
       active &&
       (settings.tool === 'eraser-stroke' || settings.tool === 'eraser-area') &&
-      !drawingRef.current
+      !draw
     ) {
-      eraserCursorRef.current = {x: ptNow.x, y: ptNow.y, visible: true};
+      const ptHover = toLocalPoint(e.clientX, e.clientY);
+      eraserCursorRef.current = {x: ptHover.x, y: ptHover.y, visible: true};
+      liveNeedsFullClearRef.current = true;
       scheduleLivePaint();
       return;
     }
 
-    const draw = drawingRef.current;
     if (!draw || draw.pointerId !== e.pointerId) return;
 
     e.preventDefault();
     e.stopPropagation();
 
+    const cachedRect = activeHostRectRef.current;
+
     // Dragging lasso-selected strokes
     if (draw.mode === 'lasso-drag' && draw.lassoDragStart) {
+      const ptNow = toLocalPoint(e.clientX, e.clientY, cachedRect);
       draw.lassoDragDx = ptNow.x - draw.lassoDragStart.x;
       draw.lassoDragDy = ptNow.y - draw.lassoDragStart.y;
       paintCommittedCanvas();
@@ -608,7 +713,7 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
 
     let movedSignificantly = false;
     for (const s of list) {
-      const local = toLocalPoint(s.clientX, s.clientY);
+      const local = toLocalPoint(s.clientX, s.clientY, cachedRect);
       const dist = Math.hypot(local.x - draw.lastX, local.y - draw.lastY);
       if (dist < 1.35) continue;
 
@@ -630,6 +735,7 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
 
       if (draw.mode === 'eraser-stroke' || draw.mode === 'eraser-area') {
         eraserCursorRef.current = {x: local.x, y: local.y, visible: true};
+        liveNeedsFullClearRef.current = true;
         runEraserAtPoint(local.x, local.y);
       }
     }
@@ -637,6 +743,8 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
     if (movedSignificantly) {
       if (draw.snappedShape) {
         draw.snappedShape = null;
+        liveDrawnCountRef.current = 0;
+        liveNeedsFullClearRef.current = true;
         setSnappedBadge(null);
       }
       scheduleShapeHoldSnap();
@@ -669,6 +777,9 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
     }
 
     drawingRef.current = null;
+    activeHostRectRef.current = null;
+    liveDrawnCountRef.current = 0;
+    liveNeedsFullClearRef.current = true;
     setSnappedBadge(null);
 
     if (cancelled) {
@@ -811,33 +922,38 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
       data-stylus-layer={`${surface}-${pageNumber}`}
       className="absolute inset-0 z-25 pointer-events-none select-none"
     >
-      {/* 1. Committed Vector Ink Canvas */}
-      <canvas
-        ref={committedCanvasRef}
-        style={{width, height}}
-        className="absolute inset-0 pointer-events-none"
-      />
+      {/* 1. Committed Vector Ink Canvas (lazy-mounted: 0 GPU canvases on pages without ink!) */}
+      {shouldMountCommitted && (
+        <canvas
+          ref={committedCanvasRef}
+          style={{width, height}}
+          className="absolute inset-0 pointer-events-none"
+        />
+      )}
 
-      {/* 2. Low-Lag Live Stroke & Pointer Events Capture Canvas */}
-      <canvas
-        ref={liveCanvasRef}
-        style={{width, height}}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={(e) => finishPointer(e, false)}
-        onPointerCancel={(e) => finishPointer(e, true)}
-        onPointerLeave={() => {
-          if (eraserCursorRef.current.visible) {
-            eraserCursorRef.current.visible = false;
-            scheduleLivePaint();
-          }
-        }}
-        className={`absolute inset-0 ${touchActionClass} ${cursorClass}`}
-      />
+      {/* 2. Low-Lag Live Stroke & Pointer Events Capture Canvas (mounted ONLY while Stylus Doodle is open) */}
+      {shouldMountLive && (
+        <canvas
+          ref={liveCanvasRef}
+          style={{width, height}}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={(e) => finishPointer(e, false)}
+          onPointerCancel={(e) => finishPointer(e, true)}
+          onPointerLeave={() => {
+            if (eraserCursorRef.current.visible) {
+              eraserCursorRef.current.visible = false;
+              liveNeedsFullClearRef.current = true;
+              scheduleLivePaint();
+            }
+          }}
+          className={`absolute inset-0 ${touchActionClass} ${cursorClass}`}
+        />
+      )}
 
       {/* Quiet snapped-shape indicator during hold-still */}
       {snappedBadge && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 pointer-events-none rounded-lg bg-[#141B29]/85 text-white px-2.5 py-1 text-[11px] font-medium shadow-sm">
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 pointer-events-none rounded-lg bg-[#141B29]/90 text-white px-2.5 py-1 text-[11px] font-medium shadow-sm">
           Snapped · {snappedBadge}
         </div>
       )}
@@ -858,7 +974,7 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
                   : Math.min(height - 44, selectionBounds.y + selectionBounds.h + 8)
               ),
             }}
-            className="absolute z-40 pointer-events-auto h-9 px-2 rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#2A364B] shadow-md flex items-center gap-1.5 ff-popup-enter"
+            className="absolute z-40 pointer-events-auto h-9 px-2 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-md flex items-center gap-1.5 ff-popup-enter"
           >
             <span className="inline-flex items-center gap-1 text-[11px] text-[#5A6578] dark:text-slate-300 pr-1.5 border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
               <Move className="w-3 h-3 text-[#D93025]" />
@@ -912,3 +1028,5 @@ export const StylusInkLayer: React.FC<StylusInkLayerProps> = ({
     </div>
   );
 };
+
+export const StylusInkLayer = React.memo(StylusInkLayerInner);

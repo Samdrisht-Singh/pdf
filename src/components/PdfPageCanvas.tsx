@@ -7,7 +7,10 @@ import {
   sampleCoverBackgroundColor,
   type GroupedPdfTextLine,
 } from '../engines/pdfTextEditEngine';
-import type {PdfRenderQueue} from '../engines/pdfViewportLayout';
+import {
+  computeSafeCanvasDimensions,
+  type PdfRenderQueue,
+} from '../engines/pdfViewportLayout';
 import {
   buildSoftQuadSvgPath,
   computeNormalizedBounds,
@@ -18,11 +21,29 @@ import {
   type PdfQuad,
   type ViewportRect,
 } from '../engines/textSelectionGeometry';
+import {
+  HOLD_CANCEL_MOVE_PX,
+  HOLD_TO_HIGHLIGHT_MS,
+  buildCustomSelectionFromIndices,
+  classifySelectionInput,
+  computeCustomTextSelection,
+  detectPlatform,
+  extractWordBoxesFromContainer,
+  findHitBoxIndex,
+  findNearestBoxIndex,
+  isCoarsePointerDevice,
+  shouldUseTouchHoldHighlight,
+  updateCustomSelectionHandle,
+  type CustomSelectableBox,
+  type CustomSelectionResult,
+  type SelectionInputKind,
+} from '../engines/touchSelectionEngine';
 import type {
   AnnotationTool,
   NotebookPaperStyle,
   PdfAnnotation,
   ReadingFilter,
+  SelectionMode,
   StampKind,
   StylusSettings,
   StylusStroke,
@@ -36,6 +57,7 @@ import {
   AnnotationLayer,
   getProjectedQuadsForAnnotation,
 } from './AnnotationLayer';
+import {CustomSelectionOverlay} from './CustomSelectionOverlay';
 import {
   ImageOcclusionLayer,
   type OcclusionLayerMode,
@@ -120,6 +142,8 @@ interface PdfPageCanvasProps {
   onDeleteOcclusionMask?: (id: string) => void;
   onGradeOcclusionMask?: (id: string, result: 'knew' | 'missed') => void;
   snipModeActive?: boolean;
+  performanceMode?: boolean;
+  selectionMode?: SelectionMode;
   onCaptureSnip?: (payload: {
     pageNumber: number;
     dataUrl: string;
@@ -148,6 +172,7 @@ interface PendingTextSelection {
   pdfQuads: PdfQuad[];
   anchor: TextSelectionPopupAnchor;
   estimatedFontSizePt: number;
+  inputKind: SelectionInputKind;
 }
 
 let sharedMeasureCtx: CanvasRenderingContext2D | null = null;
@@ -212,18 +237,67 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   onDeleteOcclusionMask,
   onGradeOcclusionMask,
   snipModeActive = false,
+  performanceMode = false,
+  selectionMode = 'auto',
   onCaptureSnip,
   onNotify,
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
+  const lastPointerTypeRef = useRef<string | null>(null);
+  const customBoxesRef = useRef<CustomSelectableBox[]>([]);
+  const customDragRef = useRef<{
+    startX: number;
+    startY: number;
+    pointerId: number;
+    pointerType: string;
+    selecting: boolean;
+    longPressTimer: number | null;
+  } | null>(null);
+  const [customSelection, setCustomSelection] =
+    useState<CustomSelectionResult | null>(null);
+  const holdDragRef = useRef<{
+    startX: number;
+    startY: number;
+    pointerId: number;
+    lockedStartIdx: number;
+    activated: boolean;
+    hasDraggedAfterLock: boolean;
+    timer: number | null;
+  } | null>(null);
+  const [holdHighlightPreview, setHoldHighlightPreview] =
+    useState<CustomSelectionResult | null>(null);
+  const holdHighlightPreviewRef = useRef<CustomSelectionResult | null>(null);
+  const justHandledHoldHighlightAtRef = useRef<number>(0);
+  const lastRenderedKeyRef = useRef<string | null>(null);
   const onDimensionsRef = useRef(onDimensions);
   onDimensionsRef.current = onDimensions;
   const onGroupedLinesReadyRef = useRef(onGroupedLinesReady);
   onGroupedLinesReadyRef.current = onGroupedLinesReady;
   const renderPriorityRef = useRef(renderPriority);
   renderPriorityRef.current = renderPriority;
+
+  const handleCommitStylusPage = useCallback(
+    (next: StylusStroke[]) => {
+      onCommitStylusStrokes?.(pageNumber, next);
+    },
+    [onCommitStylusStrokes, pageNumber]
+  );
+
+  const handlePreviewStylusPage = useCallback(
+    (next: StylusStroke[]) => {
+      onPreviewStylusStrokes?.(pageNumber, next);
+    },
+    [onPreviewStylusStrokes, pageNumber]
+  );
+
+  const handleStylusHint = useCallback(
+    (msg: string) => {
+      onNotify?.('info', msg);
+    },
+    [onNotify]
+  );
 
   // Cache PDF text content per (pdfDoc, pageNumber) so search/zoom never re-extracts
   const textContentCacheRef = useRef<{
@@ -325,6 +399,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
     ) {
       textContentCacheRef.current = null;
       groupedLinesLoadedForRef.current = null;
+      lastRenderedKeyRef.current = null;
       setCanvasReady(false);
     }
   }, [pdfDoc, pageNumber]);
@@ -333,6 +408,18 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   // Strictly isolated from annotations, stylus strokes, search queries, and callback identities.
   // Uses an offscreen backbuffer canvas and atomic blit so zoom/re-render NEVER flashes white.
   useEffect(() => {
+    const docId =
+      (pdfDoc as unknown as {fingerprints?: string[]}).fingerprints?.[0] ??
+      String(pdfDoc.numPages);
+    const renderKey = `${docId}-${pageNumber}-${scale}-${performanceMode ? 1 : 0}`;
+    if (
+      lastRenderedKeyRef.current === renderKey &&
+      canvasRef.current &&
+      canvasRef.current.width > 0
+    ) {
+      return;
+    }
+
     let cancelled = false;
     let renderTask: {cancel: () => void; promise: Promise<void>} | null = null;
     const taskKey = `pdf-page-${pageNumber}`;
@@ -361,9 +448,12 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         );
         setViewport(nextViewport);
 
-        const dpr = Math.min(window.devicePixelRatio || 1, 2.25);
-        const pixelW = Math.max(1, Math.floor(nextViewport.width * dpr));
-        const pixelH = Math.max(1, Math.floor(nextViewport.height * dpr));
+        const {pixelW, pixelH, effectiveDpr: dpr} = computeSafeCanvasDimensions(
+          nextViewport.width,
+          nextViewport.height,
+          window.devicePixelRatio || 1,
+          performanceMode
+        );
 
         // Render into offscreen backbuffer so visible canvas never blinks white mid-render
         const offscreen = document.createElement('canvas');
@@ -401,6 +491,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             visCtx.setTransform(1, 0, 0, 1, 0, 0);
             visCtx.drawImage(offscreen, 0, 0);
           }
+          lastRenderedKeyRef.current = renderKey;
           setCanvasReady(true);
         }
 
@@ -447,7 +538,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         }
       }
     };
-  }, [pdfDoc, pageNumber, scale, renderQueue]);
+  }, [pdfDoc, pageNumber, scale, renderQueue, performanceMode]);
 
   // 2. LIGHTWEIGHT TEXT LAYER & SEARCH HIGHLIGHT EFFECT:
   // Runs independently of PDF canvas rendering so typing in Search NEVER repaints the canvas.
@@ -703,6 +794,11 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       bottom: Math.min(size.h, vpRect.bottom - pageRect.top),
     };
 
+    const inputKind = classifySelectionInput(
+      lastPointerTypeRef.current,
+      isCoarsePointerDevice()
+    );
+
     return {
       text: selectedText,
       lineRects,
@@ -716,12 +812,619 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         visibleBounds,
       },
       estimatedFontSizePt,
+      inputKind,
     };
   }, [scale, size.h, size.w, viewport]);
+
+  const computePageVisibleBounds = useCallback(() => {
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return undefined;
+    const pageRect = wrapper.getBoundingClientRect();
+    const scrollParent = wrapper.closest('[data-pdf-viewport]') as HTMLElement | null;
+    const vpRect = scrollParent
+      ? scrollParent.getBoundingClientRect()
+      : {
+          left: 0,
+          top: 0,
+          right: window.innerWidth,
+          bottom: window.innerHeight,
+        };
+    return {
+      left: Math.max(0, vpRect.left - pageRect.left),
+      top: Math.max(0, vpRect.top - pageRect.top),
+      right: Math.min(size.w, vpRect.right - pageRect.left),
+      bottom: Math.min(size.h, vpRect.bottom - pageRect.top),
+    };
+  }, [size.h, size.w]);
+
+  const collectPdfSelectableBoxes = useCallback((): CustomSelectableBox[] => {
+    const layer = textLayerRef.current;
+    const wrapper = wrapperRef.current;
+    if (!layer || !wrapper) return [];
+    const pageRect = wrapper.getBoundingClientRect();
+    return extractWordBoxesFromContainer(layer, pageRect);
+  }, []);
+
+  const applyCustomSelection = useCallback(
+    (sel: CustomSelectionResult | null, inputKind: SelectionInputKind, commitMarkup = false) => {
+      if (!sel || !viewport) {
+        setCustomSelection(null);
+        setPendingSelection(null);
+        return;
+      }
+      const lineRects: ViewportRect[] = sel.lineRects.map((r) => ({
+        x: r.x * size.w,
+        y: r.y * size.h,
+        w: r.w * size.w,
+        h: r.h * size.h,
+      }));
+      const pdfQuads = lineRects.map((r) => viewportRectToPdfQuad(r, viewport));
+      const avgHeightPx =
+        lineRects.reduce((acc, r) => acc + r.h, 0) / Math.max(1, lineRects.length);
+      const estimatedFontSizePt = Math.max(
+        8,
+        Math.min(36, Math.round((avgHeightPx / Math.max(0.25, scale)) * 0.85))
+      );
+      const extracted: PendingTextSelection = {
+        text: sel.text,
+        lineRects,
+        pdfQuads,
+        anchor: {
+          x: sel.anchor.x,
+          topY: sel.anchor.topY,
+          bottomY: sel.anchor.bottomY,
+          pageWidth: size.w,
+          pageHeight: size.h,
+          visibleBounds: computePageVisibleBounds(),
+        },
+        estimatedFontSizePt,
+        inputKind,
+      };
+      if (commitMarkup && isTextMarkupTool) {
+        const color =
+          activeTool === 'highlight'
+            ? activeColor || DEFAULT_MARKER_HEX
+            : activeColor;
+        createTextMarkupFromSelection(extracted, activeTool, color);
+        setCustomSelection(null);
+        setPendingSelection(null);
+        return;
+      }
+      setSelectedMarkupId(null);
+      setCustomSelection(sel);
+      setPendingSelection(extracted);
+    },
+    [
+      activeColor,
+      activeTool,
+      computePageVisibleBounds,
+      createTextMarkupFromSelection,
+      isTextMarkupTool,
+      scale,
+      size.h,
+      size.w,
+      viewport,
+    ]
+  );
+
+  // Clear custom selection when switching away from 'app' mode or non-select tool
+  useEffect(() => {
+    if (selectionMode !== 'app' || (activeTool !== 'select' && !isTextMarkupTool)) {
+      setCustomSelection(null);
+    }
+    if (selectionMode === 'browser' && activeTool === 'select') {
+      setPendingSelection(null);
+    }
+  }, [activeTool, isTextMarkupTool, selectionMode]);
+
+  // Live handle-drag tracking via document `selectionchange` (Android Chrome / iOS Safari handles)
+  useEffect(() => {
+    if (selectionMode !== 'auto' || activeTool !== 'select' || stylusActive) {
+      return;
+    }
+    let rafId = 0;
+    const onSelectionChange = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const extracted = extractCurrentSelection();
+        if (extracted) {
+          setPendingSelection(extracted);
+        } else {
+          setPendingSelection((prev) => (prev ? null : prev));
+        }
+      });
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      document.removeEventListener('selectionchange', onSelectionChange);
+    };
+  }, [activeTool, extractCurrentSelection, selectionMode, stylusActive]);
+
+  // Reposition active popup smoothly on scroll & resize (never overlaps or blindly dismisses)
+  const handleRepositionPopup = useCallback(() => {
+    if (selectionMode === 'app') {
+      const visibleBounds = computePageVisibleBounds();
+      setPendingSelection((prev) =>
+        prev
+          ? {
+              ...prev,
+              anchor: {
+                ...prev.anchor,
+                visibleBounds,
+              },
+            }
+          : null
+      );
+      return;
+    }
+    const extracted = extractCurrentSelection();
+    if (extracted) {
+      setPendingSelection(extracted);
+    } else {
+      setPendingSelection(null);
+    }
+  }, [computePageVisibleBounds, extractCurrentSelection, selectionMode]);
+
+  // Cancel any in-flight touch hold-to-highlight when switching tools or unmounting
+  useEffect(() => {
+    if (!isTextMarkupTool || stylusActive) {
+      if (holdDragRef.current?.timer !== null && holdDragRef.current?.timer !== undefined) {
+        window.clearTimeout(holdDragRef.current.timer);
+      }
+      holdDragRef.current = null;
+      holdHighlightPreviewRef.current = null;
+      setHoldHighlightPreview(null);
+    }
+    return () => {
+      if (holdDragRef.current?.timer !== null && holdDragRef.current?.timer !== undefined) {
+        window.clearTimeout(holdDragRef.current.timer);
+      }
+      holdDragRef.current = null;
+    };
+  }, [isTextMarkupTool, stylusActive]);
+
+  // While a touch hold-to-highlight is locked & active, prevent browser scrolling from hijacking the drag.
+  // Before the hold timer fires, touchmove is untouched so normal 1-finger scrolling stays smooth.
+  useEffect(() => {
+    const layer = textLayerRef.current;
+    if (!layer || !isTextMarkupTool || stylusActive) return;
+    const onTouchMove = (ev: TouchEvent) => {
+      if (holdDragRef.current?.activated) {
+        ev.preventDefault();
+      }
+    };
+    layer.addEventListener('touchmove', onTouchMove, {passive: false});
+    return () => {
+      layer.removeEventListener('touchmove', onTouchMove);
+    };
+  }, [isTextMarkupTool, stylusActive]);
+
+  const commitSilentMarkup = useCallback(
+    (sel: CustomSelectionResult) => {
+      if (!viewport || !isTextMarkupTool) return;
+      const lineRects: ViewportRect[] = sel.lineRects.map((r) => ({
+        x: r.x * size.w,
+        y: r.y * size.h,
+        w: r.w * size.w,
+        h: r.h * size.h,
+      }));
+      const pdfQuads = lineRects.map((r) => viewportRectToPdfQuad(r, viewport));
+      const avgHeightPx =
+        lineRects.reduce((acc, r) => acc + r.h, 0) / Math.max(1, lineRects.length);
+      const estimatedFontSizePt = Math.max(
+        8,
+        Math.min(36, Math.round((avgHeightPx / Math.max(0.25, scale)) * 0.85))
+      );
+      const color =
+        activeTool === 'highlight'
+          ? activeColor || DEFAULT_MARKER_HEX
+          : activeColor;
+      createTextMarkupFromSelection(
+        {
+          text: sel.text,
+          lineRects,
+          pdfQuads,
+          anchor: {
+            x: sel.anchor.x,
+            topY: sel.anchor.topY,
+            bottomY: sel.anchor.bottomY,
+            pageWidth: size.w,
+            pageHeight: size.h,
+          },
+          estimatedFontSizePt,
+          inputKind: 'touch',
+        },
+        activeTool,
+        color
+      );
+      clearBrowserSelection();
+      setPendingSelection(null);
+      setCustomSelection(null);
+    },
+    [
+      activeColor,
+      activeTool,
+      createTextMarkupFromSelection,
+      isTextMarkupTool,
+      scale,
+      size.h,
+      size.w,
+      viewport,
+    ]
+  );
+
+  const handleCustomLayerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (stylusActive) return;
+    if (wrapperRef.current?.closest('[data-laser-active="true"]')) return;
+
+    // 1. Mobile & Tablet Hold-to-Highlight (ONLY when Highlighter / Underline / Strike is selected first!)
+    // Holding a word for HOLD_TO_HIGHLIGHT_MS highlights ONLY that word (and drags word-by-word if you slide)
+    // and commits silently on release with ZERO popups.
+    if (
+      shouldUseTouchHoldHighlight({
+        activeTool,
+        pointerType: e.pointerType,
+        stylusActive,
+      })
+    ) {
+      const wrapper = wrapperRef.current;
+      if (!wrapper) return;
+      const boxes = collectPdfSelectableBoxes();
+      customBoxesRef.current = boxes;
+      if (boxes.length === 0) return;
+
+      const pageRect = wrapper.getBoundingClientRect();
+      const startX = e.clientX - pageRect.left;
+      const startY = e.clientY - pageRect.top;
+      // Only engage hold-to-highlight when touching directly on/near a word (not blank margins)
+      const hitIdx = findHitBoxIndex(boxes, startX, startY, 18);
+      if (hitIdx < 0) return;
+
+      if (holdDragRef.current?.timer !== null && holdDragRef.current?.timer !== undefined) {
+        window.clearTimeout(holdDragRef.current.timer);
+      }
+
+      const pointerId = e.pointerId;
+      const timer = window.setTimeout(() => {
+        const activeHold = holdDragRef.current;
+        if (!activeHold || activeHold.pointerId !== pointerId) return;
+        activeHold.activated = true;
+        activeHold.timer = null;
+        try {
+          textLayerRef.current?.setPointerCapture(pointerId);
+        } catch {
+          // ignore if pointer capture unavailable
+        }
+        try {
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate(12);
+          }
+        } catch {
+          // ignore
+        }
+        const initial = buildCustomSelectionFromIndices(
+          customBoxesRef.current,
+          activeHold.lockedStartIdx,
+          activeHold.lockedStartIdx,
+          size.w,
+          size.h
+        );
+        if (initial) {
+          holdHighlightPreviewRef.current = initial;
+          setHoldHighlightPreview(initial);
+          setPendingSelection(null);
+          setSelectedMarkupId(null);
+        }
+      }, HOLD_TO_HIGHLIGHT_MS);
+
+      holdDragRef.current = {
+        startX,
+        startY,
+        pointerId,
+        lockedStartIdx: hitIdx,
+        activated: false,
+        hasDraggedAfterLock: false,
+        timer,
+      };
+      return;
+    }
+
+    // 1b. Stylus direct drag-to-highlight on coarse tablets when CSS suppresses native selection for markup tools
+    if (
+      e.pointerType === 'pen' &&
+      isTextMarkupTool &&
+      isCoarsePointerDevice() &&
+      selectionMode !== 'app'
+    ) {
+      const wrapper = wrapperRef.current;
+      if (!wrapper) return;
+      const boxes = collectPdfSelectableBoxes();
+      customBoxesRef.current = boxes;
+      if (boxes.length === 0) return;
+      const pageRect = wrapper.getBoundingClientRect();
+      const startX = e.clientX - pageRect.left;
+      const startY = e.clientY - pageRect.top;
+      const hitIdx = findHitBoxIndex(boxes, startX, startY, 18);
+      if (hitIdx < 0) return;
+      holdDragRef.current = {
+        startX,
+        startY,
+        pointerId: e.pointerId,
+        lockedStartIdx: hitIdx,
+        activated: true,
+        hasDraggedAfterLock: false,
+        timer: null,
+      };
+      const initial = buildCustomSelectionFromIndices(
+        boxes,
+        hitIdx,
+        hitIdx,
+        size.w,
+        size.h
+      );
+      if (initial) {
+        holdHighlightPreviewRef.current = initial;
+        setHoldHighlightPreview(initial);
+      }
+      return;
+    }
+
+    if (selectionMode !== 'app') return;
+    if (activeTool !== 'select' && !isTextMarkupTool) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
+    const boxes = collectPdfSelectableBoxes();
+    customBoxesRef.current = boxes;
+    if (boxes.length === 0) return;
+
+    const pageRect = wrapper.getBoundingClientRect();
+    const startX = e.clientX - pageRect.left;
+    const startY = e.clientY - pageRect.top;
+    const isTouch = e.pointerType === 'touch';
+
+    let longPressTimer: number | null = null;
+    if (isTouch) {
+      longPressTimer = window.setTimeout(() => {
+        const drag = customDragRef.current;
+        if (!drag || drag.pointerId !== e.pointerId) return;
+        drag.selecting = true;
+        const initial = computeCustomTextSelection(
+          customBoxesRef.current,
+          drag.startX,
+          drag.startY,
+          drag.startX,
+          drag.startY,
+          size.w,
+          size.h
+        );
+        if (initial) {
+          applyCustomSelection(initial, 'touch', false);
+        }
+      }, 260);
+    }
+
+    customDragRef.current = {
+      startX,
+      startY,
+      pointerId: e.pointerId,
+      pointerType: e.pointerType,
+      selecting: !isTouch,
+      longPressTimer,
+    };
+  };
+
+  const handleCustomLayerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const activeHold = holdDragRef.current;
+    if (activeHold && activeHold.pointerId === e.pointerId) {
+      const wrapper = wrapperRef.current;
+      if (!wrapper) return;
+      const pageRect = wrapper.getBoundingClientRect();
+      const curX = e.clientX - pageRect.left;
+      const curY = e.clientY - pageRect.top;
+      const dist = Math.hypot(curX - activeHold.startX, curY - activeHold.startY);
+
+      if (!activeHold.activated) {
+        // Finger moved before hold completed -> user is scrolling; cancel hold cleanly
+        if (dist > HOLD_CANCEL_MOVE_PX) {
+          if (activeHold.timer !== null) window.clearTimeout(activeHold.timer);
+          holdDragRef.current = null;
+        }
+        return;
+      }
+
+      e.preventDefault();
+      // Keep single-word hold tightly locked until the finger intentionally drags across words
+      if (!activeHold.hasDraggedAfterLock) {
+        if (dist <= HOLD_CANCEL_MOVE_PX) {
+          return;
+        }
+        activeHold.hasDraggedAfterLock = true;
+      }
+      const endIdx = findNearestBoxIndex(customBoxesRef.current, curX, curY);
+      if (endIdx < 0) return;
+      const sel = buildCustomSelectionFromIndices(
+        customBoxesRef.current,
+        activeHold.lockedStartIdx,
+        endIdx,
+        size.w,
+        size.h
+      );
+      if (sel) {
+        holdHighlightPreviewRef.current = sel;
+        setHoldHighlightPreview(sel);
+      }
+      return;
+    }
+
+    const drag = customDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId || selectionMode !== 'app') return;
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
+    const pageRect = wrapper.getBoundingClientRect();
+    const curX = e.clientX - pageRect.left;
+    const curY = e.clientY - pageRect.top;
+    const dx = curX - drag.startX;
+    const dy = curY - drag.startY;
+    const dist = Math.hypot(dx, dy);
+
+    if (!drag.selecting) {
+      // On touch: vertical scroll cancels long-press so normal scrolling stays effortless;
+      // intentional horizontal drag starts custom selection.
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+        if (drag.longPressTimer !== null) window.clearTimeout(drag.longPressTimer);
+        customDragRef.current = null;
+        return;
+      }
+      if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        if (drag.longPressTimer !== null) window.clearTimeout(drag.longPressTimer);
+        drag.longPressTimer = null;
+        drag.selecting = true;
+      } else {
+        return;
+      }
+    }
+
+    if (dist < 4 && drag.pointerType !== 'touch') return;
+    const sel = computeCustomTextSelection(
+      customBoxesRef.current,
+      drag.startX,
+      drag.startY,
+      curX,
+      curY,
+      size.w,
+      size.h
+    );
+    if (sel) {
+      const inputKind = classifySelectionInput(
+        drag.pointerType,
+        isCoarsePointerDevice()
+      );
+      applyCustomSelection(sel, inputKind, false);
+    }
+  };
+
+  const handleCustomLayerPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const activeHold = holdDragRef.current;
+    if (activeHold && activeHold.pointerId === e.pointerId) {
+      if (activeHold.timer !== null) {
+        window.clearTimeout(activeHold.timer);
+      }
+      const wasActivated = activeHold.activated;
+      const latestPreview = holdHighlightPreviewRef.current;
+      holdDragRef.current = null;
+      holdHighlightPreviewRef.current = null;
+      setHoldHighlightPreview(null);
+
+      try {
+        if (textLayerRef.current?.hasPointerCapture(e.pointerId)) {
+          textLayerRef.current.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+
+      if (wasActivated && e.type !== 'pointercancel') {
+        const wrapper = wrapperRef.current;
+        let finalSel = latestPreview;
+        if (activeHold.hasDraggedAfterLock && wrapper) {
+          const pageRect = wrapper.getBoundingClientRect();
+          const endX = e.clientX - pageRect.left;
+          const endY = e.clientY - pageRect.top;
+          const endIdx = findNearestBoxIndex(customBoxesRef.current, endX, endY);
+          if (endIdx >= 0) {
+            finalSel =
+              buildCustomSelectionFromIndices(
+                customBoxesRef.current,
+                activeHold.lockedStartIdx,
+                endIdx,
+                size.w,
+                size.h
+              ) ?? latestPreview;
+          }
+        }
+        if (finalSel) {
+          justHandledHoldHighlightAtRef.current = Date.now();
+          commitSilentMarkup(finalSel);
+        }
+      }
+      return;
+    }
+
+    const drag = customDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (drag.longPressTimer !== null) {
+      window.clearTimeout(drag.longPressTimer);
+    }
+    const wasSelecting = drag.selecting;
+    const wrapper = wrapperRef.current;
+    customDragRef.current = null;
+
+    if (!wasSelecting || !wrapper) return;
+    const pageRect = wrapper.getBoundingClientRect();
+    const endX = e.clientX - pageRect.left;
+    const endY = e.clientY - pageRect.top;
+    const dist = Math.hypot(endX - drag.startX, endY - drag.startY);
+    if (dist < 4 && drag.pointerType !== 'touch') {
+      setCustomSelection(null);
+      setPendingSelection(null);
+      return;
+    }
+    const sel = computeCustomTextSelection(
+      customBoxesRef.current,
+      drag.startX,
+      drag.startY,
+      endX,
+      endY,
+      size.w,
+      size.h
+    );
+    if (sel) {
+      const inputKind = classifySelectionInput(
+        drag.pointerType,
+        isCoarsePointerDevice()
+      );
+      applyCustomSelection(sel, inputKind, isTextMarkupTool);
+    }
+  };
+
+  const handleCustomHandleDrag = useCallback(
+    (handle: 'start' | 'end', localX: number, localY: number) => {
+      if (!customSelection) return;
+      const boxes =
+        customBoxesRef.current.length > 0
+          ? customBoxesRef.current
+          : collectPdfSelectableBoxes();
+      customBoxesRef.current = boxes;
+      const next = updateCustomSelectionHandle(
+        boxes,
+        customSelection.startIdx,
+        customSelection.endIdx,
+        handle,
+        localX,
+        localY,
+        size.w,
+        size.h
+      );
+      if (next) {
+        const inputKind = classifySelectionInput(
+          lastPointerTypeRef.current,
+          isCoarsePointerDevice()
+        );
+        applyCustomSelection(next, inputKind, false);
+      }
+    },
+    [applyCustomSelection, collectPdfSelectableBoxes, customSelection, size.h, size.w]
+  );
 
   const handleInteractionEnd = (clientX: number, clientY: number) => {
     // Only handle text selection / markup hit-testing in Select or Text-Markup modes
     if (activeTool !== 'select' && !isTextMarkupTool) return;
+    if (wrapperRef.current?.closest('[data-laser-active="true"]')) return;
+    // Skip trailing touchEnd right after a hold-to-highlight commit (never show popups or double-hit)
+    if (Date.now() - justHandledHoldHighlightAtRef.current < 260) return;
 
     // If page is a scanned image with no selectable text and user tried to highlight/underline/strike
     if (isTextMarkupTool && hasTextLayer === false) {
@@ -735,27 +1438,34 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       return;
     }
 
-    const extracted = extractCurrentSelection();
-    if (extracted) {
-      setSelectedMarkupId(null);
-      if (isTextMarkupTool) {
-        // Immediate notebook-marker application when Highlight / Underline / Strike tool is active
-        const color =
-          activeTool === 'highlight'
-            ? activeColor || DEFAULT_MARKER_HEX
-            : activeColor;
-        createTextMarkupFromSelection(extracted, activeTool, color);
-        clearBrowserSelection();
-        setPendingSelection(null);
-      } else {
-        // Select mode -> show floating action pop-up
-        setPendingSelection(extracted);
+    // In 'app' mode, selection is managed by custom pointer handlers & handles (no native selection)
+    if (selectionMode !== 'app') {
+      const extracted = extractCurrentSelection();
+      if (extracted) {
+        setSelectedMarkupId(null);
+        if (isTextMarkupTool) {
+          // Immediate notebook-marker application when Highlight / Underline / Strike tool is active
+          const color =
+            activeTool === 'highlight'
+              ? activeColor || DEFAULT_MARKER_HEX
+              : activeColor;
+          createTextMarkupFromSelection(extracted, activeTool, color);
+          clearBrowserSelection();
+          setPendingSelection(null);
+        } else if (selectionMode !== 'browser') {
+          // Select mode -> show floating action pop-up (skipped in 'browser' native-only mode)
+          setPendingSelection(extracted);
+        } else {
+          setPendingSelection(null);
+        }
+        return;
       }
-      return;
     }
 
     // No text selected (collapsed click) -> check if user clicked an existing highlight/underline/strike
-    setPendingSelection(null);
+    if (selectionMode !== 'app') {
+      setPendingSelection(null);
+    }
     const wrapper = wrapperRef.current;
     if (!wrapper || hideAnnotations) return;
     const pageRect = wrapper.getBoundingClientRect();
@@ -814,10 +1524,23 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   return (
     <div
       ref={wrapperRef}
+      onPointerDownCapture={(e) => {
+        lastPointerTypeRef.current = e.pointerType;
+      }}
+      onContextMenu={(e) => {
+        if (
+          (isTextMarkupTool && lastPointerTypeRef.current === 'touch') ||
+          (selectionMode !== 'browser' &&
+            (activeTool === 'select' || isTextMarkupTool))
+        ) {
+          e.preventDefault();
+        }
+      }}
       onMouseUp={(e) => {
         if (e.button === 0) handleInteractionEnd(e.clientX, e.clientY);
       }}
       onTouchEnd={(e) => {
+        if (Date.now() - justHandledHoldHighlightAtRef.current < 260) return;
         const touch = e.changedTouches[0];
         if (touch) {
           setTimeout(() => handleInteractionEnd(touch.clientX, touch.clientY), 40);
@@ -825,10 +1548,14 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       }}
       className={`relative rounded-[2px] shrink-0 overflow-visible ${
         notebookMode
-          ? 'ff-notebook-paper shadow-[0_10px_28px_rgba(68,52,34,0.2),0_2px_6px_rgba(68,52,34,0.12),-3px_0_0_#c8b799] dark:shadow-[0_14px_38px_rgba(0,0,0,0.62),-3px_0_0_#2c2a24] ring-1 ring-amber-900/15 dark:ring-amber-200/10'
-          : 'bg-white shadow-[0_6px_26px_rgba(15,23,42,0.09),0_1px_4px_rgba(15,23,42,0.06)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.48)] ring-1 ring-black/[0.06] dark:ring-white/[0.08]'
+          ? performanceMode
+            ? 'ff-notebook-paper ring-1 ring-amber-900/20 dark:ring-amber-200/15'
+            : 'ff-notebook-paper shadow-sm ring-1 ring-amber-900/15 dark:ring-amber-200/10'
+          : performanceMode
+            ? 'bg-white ring-1 ring-black/10 dark:ring-white/15'
+            : 'bg-white shadow-sm ring-1 ring-black/[0.08] dark:ring-white/[0.1]'
       }`}
-      style={{width: size.w, height: size.h}}
+      style={{width: size.w, height: size.h, contain: 'layout style'}}
       data-page-number={pageNumber}
       data-notebook-mode={notebookMode ? notebookPaper : undefined}
     >
@@ -861,13 +1588,13 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           className={`block transition-[filter] duration-150 ${filterClass}`}
         />
 
-        {/* Calm exact-height placeholder while queued/rendering first frame */}
+        {/* Calm static exact-height placeholder while queued/rendering first frame (zero pulse blink) */}
         {!canvasReady && !error && (
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-white/95 dark:bg-[#151C28]/95 text-[#64748B] dark:text-slate-400"
           >
-            <div className="w-16 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700 animate-pulse mb-2" />
+            <div className="w-14 h-1 rounded-full bg-slate-200/80 dark:bg-slate-700/70 mb-2" />
             <span className="text-[11px] font-mono tabular-nums">
               Page {pageNumber}
             </span>
@@ -908,13 +1635,77 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           </svg>
         )}
 
+        {/* 2b. Live Touch Hold-to-Highlight Preview (no popup, silent commit on release) */}
+        {holdHighlightPreview && isTextMarkupTool && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+            style={{
+              mixBlendMode: readingFilter === 'dark' ? 'screen' : 'multiply',
+            }}
+          >
+            {holdHighlightPreview.lineRects.map((rect, idx) => {
+              const previewColor =
+                activeTool === 'highlight'
+                  ? activeColor || DEFAULT_MARKER_HEX
+                  : activeColor;
+              return (
+                <div
+                  key={idx}
+                  className="absolute rounded-[3px]"
+                  style={{
+                    left: `${rect.x * size.w}px`,
+                    top:
+                      activeTool === 'underline'
+                        ? `${(rect.y + rect.h) * size.h - 2}px`
+                        : activeTool === 'strikethrough'
+                          ? `${(rect.y + rect.h * 0.5) * size.h - 1}px`
+                          : `${rect.y * size.h}px`,
+                    width: `${rect.w * size.w}px`,
+                    height:
+                      activeTool === 'highlight'
+                        ? `${rect.h * size.h}px`
+                        : '2.5px',
+                    backgroundColor: previewColor,
+                    opacity:
+                      activeTool === 'highlight'
+                        ? readingFilter === 'dark'
+                          ? 0.48
+                          : 0.65
+                        : 0.9,
+                  }}
+                />
+              );
+            })}
+          </div>
+        )}
+
         {/* 3. Selectable Text Layer */}
         <div
           ref={textLayerRef}
           className="ff-text-layer"
+          data-selection-mode={selectionMode}
           data-markup-tool={isTextMarkupTool ? activeTool : undefined}
+          style={{
+            touchAction: holdHighlightPreview ? 'none' : undefined,
+          }}
+          onPointerDown={handleCustomLayerPointerDown}
+          onPointerMove={handleCustomLayerPointerMove}
+          onPointerUp={handleCustomLayerPointerUp}
+          onPointerCancel={handleCustomLayerPointerUp}
         />
       </div>
+
+      {/* 3b. Custom App Selection Overlay & Draggable Handles (Selection mode: App menu only) */}
+      {selectionMode === 'app' && customSelection && activeTool === 'select' && (
+        <CustomSelectionOverlay
+          selection={customSelection}
+          pageWidth={size.w}
+          pageHeight={size.h}
+          containerRef={wrapperRef}
+          onDragHandle={handleCustomHandleDrag}
+        />
+      )}
 
       {/* 4. Interactive Annotation Layer (underlines, strikes, shapes, notes, cover & retype, recolor popover) */}
       <AnnotationLayer
@@ -959,17 +1750,16 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           active={stylusActive}
           hidden={hideAnnotations}
           isDarkSurface={readingFilter === 'dark'}
+          performanceMode={performanceMode}
           settings={stylusSettings}
           strokes={stylusStrokes}
           layoutRevision={`${scale}-${size.w}x${size.h}`}
-          onCommitPageStrokes={(next) => onCommitStylusStrokes(pageNumber, next)}
+          onCommitPageStrokes={handleCommitStylusPage}
           onPreviewPageStrokes={
-            onPreviewStylusStrokes
-              ? (next) => onPreviewStylusStrokes(pageNumber, next)
-              : undefined
+            onPreviewStylusStrokes ? handlePreviewStylusPage : undefined
           }
           onAutoActivateStylus={onAutoActivateStylus}
-          onHint={(msg) => onNotify?.('info', msg)}
+          onHint={handleStylusHint}
         />
       )}
 
@@ -1011,8 +1801,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         <div
           onMouseUp={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
-          className={`absolute top-3 left-1/2 -translate-x-1/2 z-30 max-w-[92%] rounded-xl border border-amber-400/80 bg-amber-50/95 dark:bg-[#161E2E]/95 backdrop-blur-md px-3 py-2 shadow-md flex flex-wrap items-center justify-center gap-2 text-xs text-amber-950 dark:text-amber-200 transition-transform ff-popup-enter ${
-            ocrHintPulse ? 'scale-105 ring-2 ring-[#D93025]' : ''
+          className={`absolute top-3 left-1/2 -translate-x-1/2 z-30 max-w-[92%] rounded-xl border border-amber-400/80 bg-amber-50/95 dark:bg-[#161E2E]/95 px-3 py-2 shadow-sm flex flex-wrap items-center justify-center gap-2 text-xs text-amber-950 dark:text-amber-200 ${
+            ocrHintPulse ? 'ring-2 ring-[#D93025]' : ''
           }`}
         >
           <ScanText className="w-4 h-4 text-[#D93025] shrink-0" />
@@ -1044,13 +1834,17 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       )}
 
       {/* 6. Compact Glassmorphic Text Selection Pop-up */}
-      {pendingSelection && activeTool === 'select' && (
+      {pendingSelection && activeTool === 'select' && selectionMode !== 'browser' && (
         <TextSelectionPopup
           anchor={pendingSelection.anchor}
           readingFilter={readingFilter}
           selectedText={pendingSelection.text}
           estimatedFontSizePt={pendingSelection.estimatedFontSizePt}
           defaultHighlightColor={activeColor}
+          selectionMode={selectionMode}
+          inputKind={pendingSelection.inputKind}
+          platform={detectPlatform()}
+          onRequestReposition={handleRepositionPopup}
           onHighlight={(colorHex) => {
             createTextMarkupFromSelection(
               pendingSelection,
@@ -1058,6 +1852,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               colorHex
             );
             clearBrowserSelection();
+            setCustomSelection(null);
             setPendingSelection(null);
           }}
           onUnderline={() => {
@@ -1067,6 +1862,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               '#16A34A'
             );
             clearBrowserSelection();
+            setCustomSelection(null);
             setPendingSelection(null);
           }}
           onStrikethrough={() => {
@@ -1076,6 +1872,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               '#D93025'
             );
             clearBrowserSelection();
+            setCustomSelection(null);
             setPendingSelection(null);
           }}
           onComment={(commentText, colorHex) => {
@@ -1086,6 +1883,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               commentText
             );
             clearBrowserSelection();
+            setCustomSelection(null);
             setPendingSelection(null);
           }}
           onCopy={() => {
@@ -1099,6 +1897,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               onNotify?.('info', 'Clipboard unavailable in this browser');
             }
             clearBrowserSelection();
+            setCustomSelection(null);
             setPendingSelection(null);
           }}
           onEditText={({text, isBold, fontSize: editSize, color}) => {
@@ -1162,6 +1961,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               afterText: text,
             });
             clearBrowserSelection();
+            setCustomSelection(null);
             setPendingSelection(null);
             onNotify?.(
               'info',
@@ -1174,6 +1974,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               ? () => {
                   onAddSelectionToNotes(pendingSelection.text, pageNumber);
                   clearBrowserSelection();
+                  setCustomSelection(null);
                   setPendingSelection(null);
                 }
               : undefined
@@ -1183,12 +1984,14 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               ? () => {
                   onMakeSelectionQuestion(pendingSelection.text, pageNumber);
                   clearBrowserSelection();
+                  setCustomSelection(null);
                   setPendingSelection(null);
                 }
               : undefined
           }
           onClose={() => {
             clearBrowserSelection();
+            setCustomSelection(null);
             setPendingSelection(null);
           }}
         />

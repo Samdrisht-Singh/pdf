@@ -53,6 +53,39 @@ export interface ScrollAnchor {
 
 export const DEFAULT_A4_SIZE: PageBaseSize = {width: 595, height: 842};
 
+export const MAX_CANVAS_PIXELS_NORMAL = 4_000_000; // ~16 MB RGBA max per canvas
+export const MAX_CANVAS_PIXELS_PERF = 1_600_000; // ~6.4 MB RGBA max per canvas
+
+/**
+ * Caps canvas backing-store dimensions by both DPR and total pixel area so
+ * high-DPI displays and 200%–300% zoom never blow up GPU memory or stall frames.
+ */
+export function computeSafeCanvasDimensions(
+  cssWidth: number,
+  cssHeight: number,
+  devicePixelRatio = 1,
+  performanceMode = false
+): {pixelW: number; pixelH: number; effectiveDpr: number} {
+  const safeW = Math.max(1, cssWidth);
+  const safeH = Math.max(1, cssHeight);
+  const maxDpr = performanceMode ? 1.0 : 1.75;
+  const maxPixels = performanceMode
+    ? MAX_CANVAS_PIXELS_PERF
+    : MAX_CANVAS_PIXELS_NORMAL;
+
+  let effectiveDpr = Math.min(Math.max(1, devicePixelRatio || 1), maxDpr);
+  const rawArea = safeW * safeH * effectiveDpr * effectiveDpr;
+  if (rawArea > maxPixels) {
+    effectiveDpr = Math.max(0.75, effectiveDpr * Math.sqrt(maxPixels / rawArea));
+  }
+
+  return {
+    pixelW: Math.max(1, Math.floor(safeW * effectiveDpr)),
+    pixelH: Math.max(1, Math.floor(safeH * effectiveDpr)),
+    effectiveDpr,
+  };
+}
+
 /**
  * Computes exact scaled dimensions and cumulative Y offsets for every page 1..numPages.
  * Used for both Original PDF view (exact `baseSize * scale`) and Notebook Reflow view

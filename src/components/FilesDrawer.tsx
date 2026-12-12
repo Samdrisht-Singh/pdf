@@ -25,6 +25,7 @@ import {
   Upload,
   WifiOff,
   X,
+  Zap,
 } from 'lucide-react';
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {bundleFilesAsZip, detectWebpEncodeSupport} from '../engines/imageEngine';
@@ -51,6 +52,7 @@ import type {
   HistoryEntry,
   NotebookPaperStyle,
   PageSizeKey,
+  SelectionMode,
   StudyNoteFont,
   ThemeMode,
   VaultFile,
@@ -1067,6 +1069,100 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                       className="w-full accent-[#D93025] cursor-pointer"
                       aria-label="Shared notebook line height"
                     />
+                  </div>
+                </div>
+
+                {/* Performance Mode */}
+                <div className="rounded-lg border border-[#DDE2EA] dark:border-[#283347] p-3.5 bg-[#F8FAFC] dark:bg-[#111723]">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold flex items-center gap-1.5">
+                        <Zap className="w-3.5 h-3.5 text-[#D93025]" />
+                        <span>Performance mode</span>
+                      </div>
+                      <p className="text-[11px] text-[#5A6578] dark:text-slate-400">
+                        Lowers page canvas resolution cap, disables shadows, blur, and animations for smoother 60 FPS scrolling on large PDFs and older devices.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdatePreferences({
+                          performanceMode: !preferences.performanceMode,
+                        })
+                      }
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                        preferences.performanceMode
+                          ? 'bg-[#D93025] text-white'
+                          : 'border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F]'
+                      }`}
+                      aria-pressed={Boolean(preferences.performanceMode)}
+                    >
+                      {preferences.performanceMode ? 'Enabled' : 'Off'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Selection Mode (Touch / Tablet / Desktop Native Menu Conflict Control) */}
+                <div className="rounded-lg border border-[#DDE2EA] dark:border-[#283347] p-3.5 bg-[#F8FAFC] dark:bg-[#111723] space-y-2.5">
+                  <div>
+                    <div className="text-xs font-semibold">Selection mode</div>
+                    <p className="text-[11px] text-[#5A6578] dark:text-slate-400">
+                      Controls how FolioForge handles text selection on phones, tablets, stylus, and desktop to avoid overlapping the browser’s native Copy / Search / Share bar.
+                    </p>
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-label="Selection mode"
+                    className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+                  >
+                    {(
+                      [
+                        {
+                          id: 'auto',
+                          label: 'Auto',
+                          desc: 'Default — keeps our menu below touch selections, above for stylus & mouse.',
+                        },
+                        {
+                          id: 'app',
+                          label: 'App menu only',
+                          desc: 'Custom app handles with zero native browser pop-up.',
+                        },
+                        {
+                          id: 'browser',
+                          label: 'Browser menu only',
+                          desc: 'Native OS menu only; hides FolioForge’s floating selection bar.',
+                        },
+                      ] as Array<{id: SelectionMode; label: string; desc: string}>
+                    ).map((opt) => {
+                      const active = (preferences.selectionMode ?? 'auto') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() =>
+                            onUpdatePreferences({selectionMode: opt.id})
+                          }
+                          className={`text-left rounded-md border p-2.5 transition-colors cursor-pointer ${
+                            active
+                              ? 'border-[#D93025] bg-[#D93025]/8 text-[#141B29] dark:text-slate-100'
+                              : 'border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F] hover:border-[#D93025]/60'
+                          }`}
+                        >
+                          <div className="text-xs font-semibold flex items-center justify-between gap-1">
+                            <span>{opt.label}</span>
+                            {active && (
+                              <Check className="w-3.5 h-3.5 text-[#D93025] shrink-0" />
+                            )}
+                          </div>
+                          <p className="mt-1 text-[10.5px] leading-snug text-[#5A6578] dark:text-slate-400">
+                            {opt.desc}
+                          </p>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 

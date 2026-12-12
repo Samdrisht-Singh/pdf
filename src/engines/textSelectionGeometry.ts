@@ -424,6 +424,10 @@ export interface SelectionPopupPositionInput {
   };
   gap?: number;
   margin?: number;
+  /** Preferred side relative to the selection band. Defaults to 'above'. Use 'below' on touch devices where the native bar sits above. */
+  preferredPlacement?: 'above' | 'below';
+  /** Extra top clearance reserved above selectionTopY for the browser's native selection menu if fallback ever places above. */
+  nativeTopReservePx?: number;
 }
 
 export interface SelectionPopupPositionResult {
@@ -433,15 +437,18 @@ export interface SelectionPopupPositionResult {
 }
 
 /**
- * Computes popup coordinates placed just above the text selection (or below if
- * there is not enough room above), strictly clamped inside the visible viewport
- * so the popup NEVER covers the selected text and NEVER clips off-screen at any zoom.
+ * Computes popup coordinates placed cleanly above or below the text selection
+ * (defaulting to 'above' on desktop/stylus, or 'below' on touch devices where
+ * the OS native bar sits above), strictly clamped inside the visible viewport
+ * so the popup NEVER covers the selected text or native menu and NEVER clips off-screen.
  */
 export function computeSelectionPopupPosition(
   input: SelectionPopupPositionInput
 ): SelectionPopupPositionResult {
   const gap = input.gap ?? 10;
   const margin = input.margin ?? 8;
+  const preferred = input.preferredPlacement ?? 'above';
+  const nativeTopReserve = Math.max(0, input.nativeTopReservePx ?? 0);
 
   const visLeft = Math.max(0, input.visibleBounds?.left ?? 0);
   const visTop = Math.max(0, input.visibleBounds?.top ?? 0);
@@ -459,11 +466,37 @@ export function computeSelectionPopupPosition(
   const desiredLeft = input.anchorCenterX - input.popupWidth / 2;
   const left = Math.max(minLeft, Math.min(maxLeft, desiredLeft));
 
-  const aboveTop = input.selectionTopY - input.popupHeight - gap;
+  const aboveTop = input.selectionTopY - nativeTopReserve - input.popupHeight - gap;
   const belowTop = input.selectionBottomY + gap;
 
   const fitsAbove = aboveTop >= visTop + margin;
   const fitsBelow = belowTop + input.popupHeight <= visBottom - margin;
+
+  if (preferred === 'below') {
+    if (fitsBelow) {
+      return {left: roundCoord(left), top: roundCoord(belowTop), placement: 'below'};
+    }
+    if (fitsAbove) {
+      return {left: roundCoord(left), top: roundCoord(aboveTop), placement: 'above'};
+    }
+    // Neither fits with full clearance: avoid colliding with the top native bar zone
+    // by anchoring cleanly inside the bottom of the visible viewport unless space above
+    // (past nativeTopReserve) is strictly larger.
+    const usableSpaceAbove = Math.max(0, input.selectionTopY - nativeTopReserve - visTop);
+    const spaceBelow = Math.max(0, visBottom - input.selectionBottomY);
+    if (spaceBelow >= usableSpaceAbove || nativeTopReserve > 0) {
+      const clampedBelow = Math.max(
+        visTop + margin,
+        Math.min(visBottom - input.popupHeight - margin, belowTop)
+      );
+      return {left: roundCoord(left), top: roundCoord(clampedBelow), placement: 'below'};
+    }
+    const clampedAbove = Math.max(
+      visTop + margin,
+      Math.min(visBottom - input.popupHeight - margin, aboveTop)
+    );
+    return {left: roundCoord(left), top: roundCoord(clampedAbove), placement: 'above'};
+  }
 
   if (fitsAbove) {
     return {left: roundCoord(left), top: roundCoord(aboveTop), placement: 'above'};

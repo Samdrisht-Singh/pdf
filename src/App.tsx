@@ -570,7 +570,7 @@ export default function App() {
     };
   }, []);
 
-  // Theme sync
+  // Theme & Performance Mode sync
   useEffect(() => {
     const root = document.documentElement;
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -583,6 +583,7 @@ export default function App() {
     };
 
     applyTheme();
+    root.classList.toggle('ff-perf-mode', Boolean(preferences.performanceMode));
     media.addEventListener('change', applyTheme);
     if (prefsSaveTimerRef.current !== null) {
       window.clearTimeout(prefsSaveTimerRef.current);
@@ -1327,10 +1328,15 @@ export default function App() {
 
   // Measure desktop toolbar container width so overflow items move cleanly into "More" with zero clipping
   useEffect(() => {
+    const applyWidth = (raw: number) => {
+      const next = Math.round(raw);
+      if (next <= 0) return;
+      setToolbarWidth((prev) => (Math.abs(prev - next) < 2 ? prev : next));
+    };
     const syncWidth = () => {
       const el = desktopToolbarRef.current;
       const measured = el ? el.getBoundingClientRect().width : 0;
-      setToolbarWidth(measured > 0 ? measured : window.innerWidth);
+      applyWidth(measured > 0 ? measured : window.innerWidth);
     };
     syncWidth();
     window.addEventListener('resize', syncWidth);
@@ -1339,7 +1345,7 @@ export default function App() {
     if (typeof ResizeObserver !== 'undefined' && desktopToolbarRef.current) {
       observer = new ResizeObserver((entries) => {
         const w = entries[0]?.contentRect.width ?? 0;
-        if (w > 0) setToolbarWidth(w);
+        if (w > 0) applyWidth(w);
       });
       observer.observe(desktopToolbarRef.current);
     }
@@ -2584,12 +2590,20 @@ export default function App() {
   ]);
 
   // 1. Quiet reading-position autosave (scroll-only): writes lastPage/pagesVisited to IndexedDB
-  //    with ZERO React state mutations so scrolling never triggers re-renders or flicker.
+  //    during browser idle time with ZERO React state mutations so scrolling never drops frames.
   useEffect(() => {
     if (!activeTab?.activeCopyId || activeTab.copyViewMode === 'original') return;
     const copyId = activeTab.activeCopyId;
     const pageNow = activeTab.currentPage;
-    const timer = window.setTimeout(() => {
+    let idleHandle: number | null = null;
+    const delayMs = preferences.performanceMode ? 2400 : 1600;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: {timeout?: number}) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    const runSave = () => {
+      idleHandle = null;
       const prevCopy = activeWorkingCopyRef.current;
       const visited = Array.from(
         new Set([...(prevCopy?.studyProgress?.pagesVisited ?? [1]), pageNow])
@@ -2611,12 +2625,31 @@ export default function App() {
         .catch(() => {
           // Ignore transient storage errors
         });
-    }, 1500);
-    return () => window.clearTimeout(timer);
-  }, [activeTab?.activeCopyId, activeTab?.copyViewMode, activeTab?.currentPage]);
+    };
 
-  // 2. Debounced autosave of editable working copy data (annotations, ink, notes, study state, theme)
-  //    NEVER depends on activeWorkingCopy.* fields and NEVER calls refreshWorkingCopyMeta in a loop!
+    const timer = window.setTimeout(() => {
+      if (typeof win.requestIdleCallback === 'function') {
+        idleHandle = win.requestIdleCallback(runSave, {timeout: 2000});
+      } else {
+        runSave();
+      }
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(timer);
+      if (idleHandle !== null && typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(idleHandle);
+      }
+    };
+  }, [
+    activeTab?.activeCopyId,
+    activeTab?.copyViewMode,
+    activeTab?.currentPage,
+    preferences.performanceMode,
+  ]);
+
+  // 2. Debounced, idle-scheduled autosave of editable working copy data
+  //    NEVER depends on activeWorkingCopy.* fields and NEVER interrupts scrolling/drawing frames.
   useEffect(() => {
     if (!activeTab?.activeCopyId || activeTab.copyViewMode === 'original') return;
     if (skipNextCopyAutosaveRef.current) {
@@ -2625,7 +2658,15 @@ export default function App() {
     }
     const copyId = activeTab.activeCopyId;
     const docKey = docPositionKey(activeTab.name, activeTab.bytes.byteLength);
-    const timer = window.setTimeout(() => {
+    let idleHandle: number | null = null;
+    const delayMs = preferences.performanceMode ? 1800 : 1100;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: {timeout?: number}) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    const runSave = () => {
+      idleHandle = null;
       const nbState =
         notebookDocStateRef.current ?? loadNotebookDocState(docKey);
       const docNotes = studyNotebooks.filter((n) => n.docKey === docKey);
@@ -2664,8 +2705,22 @@ export default function App() {
         .catch(() => {
           // Ignore transient quota errors; storage status banner alerts user
         });
-    }, 450);
-    return () => window.clearTimeout(timer);
+    };
+
+    const timer = window.setTimeout(() => {
+      if (typeof win.requestIdleCallback === 'function') {
+        idleHandle = win.requestIdleCallback(runSave, {timeout: 2000});
+      } else {
+        runSave();
+      }
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(timer);
+      if (idleHandle !== null && typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(idleHandle);
+      }
+    };
   }, [
     activeTab?.activeCopyId,
     activeTab?.copyViewMode,
@@ -2680,6 +2735,7 @@ export default function App() {
     activeNotebookTheme,
     textEditHistory,
     notebookEditSaveTick,
+    preferences.performanceMode,
   ]);
 
   const applyWorkingCopyToActiveTab = useCallback(
@@ -6405,6 +6461,8 @@ export default function App() {
             snipModeActive={isViewingOriginal ? false : snipModeActive}
             onCaptureSnip={handleCaptureSnip}
             readOnlyOriginal={isViewingOriginal}
+            performanceMode={Boolean(preferences.performanceMode)}
+            selectionMode={preferences.selectionMode ?? 'auto'}
             selectedTextAnnotationId={selectedTextAnnId}
             onSelectTextAnnotation={setSelectedTextAnnId}
             textEditFormat={textEditFormat}

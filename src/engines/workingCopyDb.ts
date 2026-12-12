@@ -15,6 +15,7 @@ import type {
   WorkingCopyStudyProgress,
 } from '../types/document';
 import {EMPTY_NOTEBOOK_DOC_STATE} from '../utils/notebookTheme';
+import {computeSha256InWorker} from './computeWorkerClient';
 
 interface WorkingCopyDBSchema extends DBSchema {
   originals: {
@@ -186,15 +187,24 @@ function sha256PureJs(bytes: Uint8Array): string {
  * reliably even if the file was renamed on disk.
  */
 export async function computePdfSha256(bytes: Uint8Array): Promise<string> {
+  // Offload large PDF hashing (>= 256 KB) to the offline Web Worker so the main thread never stalls
+  if (bytes.byteLength >= 256 * 1024) {
+    const workerDigest = await computeSha256InWorker(bytes);
+    if (workerDigest) return workerDigest;
+  }
+
   if (
     typeof crypto !== 'undefined' &&
     crypto.subtle &&
     typeof crypto.subtle.digest === 'function'
   ) {
     try {
-      const copy = new Uint8Array(bytes.byteLength);
-      copy.set(bytes);
-      const digest = await crypto.subtle.digest('SHA-256', copy.buffer);
+      const digest = await crypto.subtle.digest(
+        'SHA-256',
+        bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+          ? (bytes.buffer as ArrayBuffer)
+          : bytes.slice().buffer
+      );
       return Array.from(new Uint8Array(digest))
         .map((b) => b.toString(16).padStart(2, '0'))
         .join('');
@@ -466,29 +476,52 @@ export async function saveWorkingCopyPatch(
   const existing = await getWorkingCopyById(copyId);
   if (!existing) return null;
 
+  const useIdb = hasIndexedDb();
   const updated: WorkingCopyRecord = {
     ...existing,
     ...(patch.name !== undefined ? {name: patch.name.trim() || existing.name} : {}),
     ...(patch.annotations !== undefined
-      ? {annotations: cloneJson(patch.annotations)}
+      ? {annotations: useIdb ? patch.annotations : patch.annotations.slice()}
       : {}),
     ...(patch.stylusStrokes !== undefined
-      ? {stylusStrokes: cloneJson(patch.stylusStrokes)}
+      ? {stylusStrokes: useIdb ? patch.stylusStrokes : patch.stylusStrokes.slice()}
       : {}),
     ...(patch.notebookDocState !== undefined
-      ? {notebookDocState: cloneJson(patch.notebookDocState)}
+      ? {
+          notebookDocState: useIdb
+            ? patch.notebookDocState
+            : {...patch.notebookDocState},
+        }
       : {}),
     ...(patch.notebookTheme !== undefined
-      ? {notebookTheme: cloneJson(patch.notebookTheme)}
+      ? {
+          notebookTheme: useIdb
+            ? patch.notebookTheme
+            : patch.notebookTheme
+              ? {...patch.notebookTheme}
+              : undefined,
+        }
       : {}),
     ...(patch.studyNotebooks !== undefined
-      ? {studyNotebooks: cloneJson(patch.studyNotebooks)}
+      ? {
+          studyNotebooks: useIdb
+            ? patch.studyNotebooks
+            : patch.studyNotebooks.slice(),
+        }
       : {}),
     ...(patch.studyProgress !== undefined
-      ? {studyProgress: cloneJson(patch.studyProgress)}
+      ? {
+          studyProgress: useIdb
+            ? patch.studyProgress
+            : {...patch.studyProgress},
+        }
       : {}),
     ...(patch.textEditHistory !== undefined
-      ? {textEditHistory: cloneJson(patch.textEditHistory)}
+      ? {
+          textEditHistory: useIdb
+            ? patch.textEditHistory
+            : patch.textEditHistory.slice(),
+        }
       : {}),
     ...(patch.mutatedPdfBytes !== undefined
       ? {mutatedPdfBytes: patch.mutatedPdfBytes?.slice()}
@@ -496,7 +529,7 @@ export async function saveWorkingCopyPatch(
     updatedAt: Date.now(),
   };
 
-  if (!hasIndexedDb()) {
+  if (!useIdb) {
     memCopies.set(updated.id, updated);
     return updated;
   }
