@@ -44,7 +44,7 @@ interface FloatingPanelProps {
   children: React.ReactNode;
 }
 
-const STORAGE_PREFIX = 'ff_floating_panel_v1';
+const STORAGE_PREFIX = 'ff_floating_panel_v2';
 
 function getScreenBucket(): string {
   if (typeof window === 'undefined') return '1280x800';
@@ -611,7 +611,7 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
       </div>
 
       {!rect.collapsed && (
-        <div className="flex-1 overflow-y-auto min-h-0 relative">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 relative">
           {children}
           {resizable && (
             <div

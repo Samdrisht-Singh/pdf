@@ -77,7 +77,9 @@ export const LaserToolbar: React.FC<LaserToolbarProps> = ({
     <FloatingPanel
       panelId="laser-settings"
       title="Laser Pointer"
-      defaultWidth={370}
+      defaultWidth={customiseOpen ? 310 : 256}
+      minWidth={240}
+      resizable={false}
       defaultHeight={customiseOpen ? 390 : 108}
       defaultPosition={{x: 24, y: 140}}
       onClose={onClose}
@@ -251,49 +253,49 @@ export const LaserToolbar: React.FC<LaserToolbarProps> = ({
         </div>
       )}
 
-      {/* Compact Main Floating Control Bar */}
-      <div className="flex items-center gap-1 px-2 py-1.5 rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-lg">
-        {/* Segmented Mode Selector */}
+      {/* Compact Icon-Only Floating Control Bar (Hover for tooltips, zero horizontal scroll) */}
+      <div className="w-full flex items-center justify-between gap-1 px-1.5 py-1 rounded-xl bg-[#F8FAFC] dark:bg-[#0F141E] border border-[#E2E8F0] dark:border-[#243044]">
+        {/* Segmented Mode Symbols */}
         <div
-          className="flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-100/90 dark:bg-slate-800/80"
+          className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100/90 dark:bg-slate-800/80"
           role="group"
           aria-label="Laser pointer mode"
         >
-          {MODE_OPTIONS.map(({id, label, shortLabel, icon: Icon, title}) => {
+          {MODE_OPTIONS.map(({id, label, icon: Icon, title}) => {
             const active = settings.mode === id;
             return (
               <button
                 key={id}
                 type="button"
                 onClick={() => onPatchSettings({mode: id})}
-                title={title}
+                title={`${label} — ${title}`}
+                aria-label={label}
                 aria-pressed={active}
-                className={`min-h-[38px] px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`w-9 h-8 rounded-lg inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
                   active
                     ? 'bg-[#D93025] text-white shadow-xs'
-                    : 'text-[#475569] dark:text-slate-300 hover:text-[#141B29] dark:hover:text-white'
+                    : 'text-[#475569] dark:text-slate-300 hover:bg-white dark:hover:bg-slate-700 hover:text-[#141B29] dark:hover:text-white'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">{label}</span>
-                <span className="sm:hidden">{shortLabel}</span>
+                <Icon className="w-4 h-4 shrink-0" />
               </button>
             );
           })}
         </div>
 
-        <div className="h-5 w-px bg-[#E2E8F0] dark:bg-[#243044] mx-0.5 shrink-0" />
+        <div className="h-5 w-px bg-[#E2E8F0] dark:bg-[#243044] shrink-0" />
 
-        {/* Colour swatch + Customise trigger */}
+        {/* Colour swatch + Customise symbol */}
         <button
           type="button"
           onClick={() => setCustomiseOpen((v) => !v)}
           aria-expanded={customiseOpen}
-          title="Customise laser colour, radius, glow, opacity & fade time"
-          className={`min-h-[38px] px-2.5 rounded-xl inline-flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+          aria-label="Customise laser settings"
+          title="Customise — Colour, radius, glow, opacity & fade time"
+          className={`h-8 px-2 rounded-lg inline-flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer ${
             customiseOpen
-              ? 'bg-[#D93025]/10 text-[#D93025]'
-              : 'text-[#475569] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              ? 'bg-[#D93025]/15 text-[#D93025]'
+              : 'text-[#475569] dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
           }`}
         >
           <span
@@ -303,13 +305,7 @@ export const LaserToolbar: React.FC<LaserToolbarProps> = ({
             }}
           />
           <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden sm:inline">Customise</span>
         </button>
-
-        {/* Quiet shortcut cue (unboxed, zero-pill) */}
-        <span className="hidden md:inline-block px-1.5 text-[11px] text-[#64748B] dark:text-slate-400 font-mono whitespace-nowrap">
-          L
-        </span>
 
         {/* Close */}
         <button

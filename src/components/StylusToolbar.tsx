@@ -158,9 +158,10 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
     <FloatingPanel
       panelId="stylus-options"
       title="Stylus & Pen"
-      defaultWidth={480}
-      defaultHeight={180}
-      defaultPosition={{x: 24, y: 128}}
+      defaultWidth={340}
+      minWidth={300}
+      resizable={false}
+      defaultPosition={{x: 24, y: 140}}
       onClose={onClose}
     >
     <div
@@ -170,7 +171,7 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
       aria-label="Stylus Doodle tools"
     >
       {/* Row 1: Brush / Eraser / Lasso tools + Undo/Redo + Close */}
-      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+      <div className="flex flex-wrap items-center gap-1">
         <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#E2E8F0] dark:border-[#283347]">
           {TOOL_ITEMS.map(({id, label, icon: Icon, title}) => {
             const isActive = settings.tool === id;
@@ -184,11 +185,11 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
                     ? 'bg-[#D93025] text-white'
                     : 'text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
-                title={title}
+                title={`${label} — ${title}`}
+                aria-label={label}
                 aria-pressed={isActive}
               >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">{label}</span>
+                <Icon className="w-4 h-4 shrink-0" />
               </button>
             );
           })}
@@ -226,8 +227,7 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
             className="min-h-[40px] sm:min-h-[34px] px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
             title="Insert a blank page after the current page to sketch freely"
           >
-            <FilePlus2 className="w-3.5 h-3.5 text-[#D93025]" />
-            <span className="hidden md:inline">Blank Page</span>
+            <FilePlus2 className="w-4 h-4 text-[#D93025]" />
           </button>
         )}
 
