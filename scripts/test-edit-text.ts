@@ -642,7 +642,63 @@ async function runTests() {
     }
   );
 
-  console.log(`\nStep 2 Edit Text tests: ${passed}/11 PASSED`);
+  await check(
+    '12. Overlapping/duplicate PDF text runs deduplicate cleanly (no "A. TextA. Text Files" repeats) and drag threshold protects clicks',
+    () => {
+      const dupItems: RawPdfTextItem[] = [
+        // Overlapping prefix + full span (faux-bold / dual PDF layer)
+        {
+          str: 'A. Text',
+          transform: [14, 0, 0, 14, 60, 760],
+          width: 48,
+          height: 14,
+          fontName: 'Helvetica-Bold sans-serif',
+        },
+        {
+          str: 'A. Text Files',
+          transform: [14, 0, 0, 14, 60.2, 760],
+          width: 85,
+          height: 14,
+          fontName: 'Helvetica-Bold sans-serif',
+        },
+        // Overlapping repeated sentence with trailing extension
+        {
+          str: "For example, the number 123 is stored as the characters '1', '2'",
+          transform: [12, 0, 0, 12, 60, 730],
+          width: 280,
+          height: 12,
+          fontName: 'Helvetica sans-serif',
+        },
+        {
+          str: "For example, the number 123 is stored as the characters '1', '2' and '3'.",
+          transform: [12, 0, 0, 12, 60.4, 730],
+          width: 320,
+          height: 12,
+          fontName: 'Helvetica sans-serif',
+        },
+      ];
+
+      const lines = groupPdfTextItemsIntoLines(dupItems, 595, 842, 1);
+      assert.equal(lines.length, 2);
+      assert.equal(lines[0].text, 'A. Text Files');
+      assert.equal(
+        lines[1].text,
+        "For example, the number 123 is stored as the characters '1', '2' and '3'."
+      );
+
+      const src = fs.readFileSync('src/components/AnnotationLayer.tsx', 'utf8');
+      assert.ok(
+        src.includes('Math.hypot(dxPx, dyPx) < 6'),
+        'AnnotationLayer must enforce 6px drag threshold'
+      );
+      assert.ok(
+        src.includes('freshTextEditIdRef'),
+        'AnnotationLayer must auto-discard untouched freshly clicked PDF text blocks'
+      );
+    }
+  );
+
+  console.log(`\nStep 2 Edit Text tests: ${passed}/12 PASSED`);
 }
 
 runTests().catch((err) => {

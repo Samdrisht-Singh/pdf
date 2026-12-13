@@ -451,6 +451,56 @@ export function groupPdfTextItemsIntoLines(
 
     // Build exact tight line bounding box + style metadata for each segment
     for (const seg of segments) {
+      // Deduplicate horizontally overlapping spans (faux-bold overprints, duplicate PDF/OCR layers)
+      const dedupSeg: PreparedItem[] = [];
+      for (const item of seg) {
+        const curTrim = item.str.trim();
+        if (!curTrim) continue;
+        const prev = dedupSeg[dedupSeg.length - 1];
+        if (!prev) {
+          dedupSeg.push(item);
+          continue;
+        }
+        const prevEnd = prev.x + prev.w;
+        const overlapX = Math.min(prevEnd, item.x + item.w) - Math.max(prev.x, item.x);
+        const minW = Math.min(prev.w, item.w);
+        const prevTrim = prev.str.trim();
+
+        if (overlapX > Math.max(2, minW * 0.42)) {
+          // Exact duplicate or contained substring -> keep the longer/more complete run
+          if (prevTrim === curTrim || prevTrim.includes(curTrim)) {
+            continue;
+          }
+          if (curTrim.includes(prevTrim)) {
+            dedupSeg[dedupSeg.length - 1] = item;
+            continue;
+          }
+          // Partial suffix-prefix overlap (e.g. "characters '1', '2'" overlapping "'1', '2' and '3'.")
+          let mergedTail: string | null = null;
+          const maxCheck = Math.min(prevTrim.length, curTrim.length);
+          for (let k = maxCheck; k >= 3; k--) {
+            if (prevTrim.endsWith(curTrim.slice(0, k))) {
+              mergedTail = curTrim.slice(k);
+              break;
+            }
+          }
+          if (mergedTail !== null) {
+            if (mergedTail.trim().length > 0) {
+              dedupSeg.push({
+                ...item,
+                str: mergedTail,
+                x: Math.max(item.x, prevEnd),
+                w: Math.max(1.5, item.x + item.w - Math.max(item.x, prevEnd)),
+              });
+            }
+            continue;
+          }
+        }
+        dedupSeg.push(item);
+      }
+
+      if (dedupSeg.length === 0) continue;
+
       let text = '';
       let minX = Infinity;
       let maxX = -Infinity;
@@ -463,10 +513,10 @@ export function groupPdfTextItemsIntoLines(
       const colorCounts = new Map<string, number>();
       const fontCounts = new Map<string, number>();
 
-      for (let i = 0; i < seg.length; i++) {
-        const it = seg[i];
+      for (let i = 0; i < dedupSeg.length; i++) {
+        const it = dedupSeg[i];
         if (i > 0) {
-          const prev = seg[i - 1];
+          const prev = dedupSeg[i - 1];
           const gap = it.x - (prev.x + prev.w);
           const needsSpace =
             gap > Math.max(1.2, it.fontSize * 0.22) &&
@@ -595,7 +645,35 @@ export function groupPdfTextItemsIntoLines(
     return a.box.x - b.box.x;
   });
 
-  return groupedLines;
+  // Deduplicate overlapping lines produced by duplicate PDF text/OCR layers
+  const dedupedLines: GroupedPdfTextLine[] = [];
+  for (const line of groupedLines) {
+    const dupIdx = dedupedLines.findIndex((existing) => {
+      const overlapX =
+        Math.min(existing.box.x + existing.box.w, line.box.x + line.box.w) -
+        Math.max(existing.box.x, line.box.x);
+      const overlapY =
+        Math.min(existing.box.y + existing.box.h, line.box.y + line.box.h) -
+        Math.max(existing.box.y, line.box.y);
+      if (overlapX <= 0 || overlapY <= 0) return false;
+      const minW = Math.min(existing.box.w, line.box.w);
+      const minH = Math.min(existing.box.h, line.box.h);
+      if (overlapX < minW * 0.55 || overlapY < minH * 0.55) return false;
+      const a = existing.text.toLowerCase();
+      const b = line.text.toLowerCase();
+      return a === b || a.includes(b) || b.includes(a);
+    });
+    if (dupIdx === -1) {
+      dedupedLines.push(line);
+    } else if (line.text.length > dedupedLines[dupIdx].text.length) {
+      dedupedLines[dupIdx] = line;
+    }
+  }
+
+  return dedupedLines.map((ln, idx) => ({
+    ...ln,
+    id: `p${pageNumber}-line-${idx}`,
+  }));
 }
 
 /**
@@ -609,6 +687,9 @@ export async function extractGroupedLinesFromPdfPage(
   const viewport = pdfPage.getViewport({scale: 1});
   const pageWidth = viewport.width;
   const pageHeight = viewport.height;
+  const vb = (viewport.viewBox ?? [0, 0, pageWidth, pageHeight]) as number[];
+  const vbX0 = Number(vb[0] ?? 0);
+  const vbY0 = Number(vb[1] ?? 0);
 
   const textContent = await pdfPage.getTextContent();
   const imageBoxes: PdfImageBox[] = [];
@@ -676,8 +757,8 @@ export async function extractGroupedLinesFromPdfPage(
           [ctm[2] + ctm[4], ctm[3] + ctm[5]],
           [ctm[0] + ctm[2] + ctm[4], ctm[1] + ctm[3] + ctm[5]],
         ];
-        const xs = corners.map((p) => p[0]);
-        const ys = corners.map((p) => p[1]);
+        const xs = corners.map((p) => p[0] - vbX0);
+        const ys = corners.map((p) => p[1] - vbY0);
         const minX = Math.min(...xs);
         const maxX = Math.max(...xs);
         const minY = Math.min(...ys);
@@ -715,9 +796,14 @@ export async function extractGroupedLinesFromPdfPage(
         : '#141b29';
     if (item.str.trim().length > 0) colorCursor++;
 
+    // Normalize non-zero PDF CropBox/MediaBox origin into 0..pageWidth / 0..pageHeight space
+    const tr = Array.isArray(item.transform) ? item.transform.slice() : [12, 0, 0, 12, 0, 0];
+    if (vbX0 !== 0) tr[4] = tr[4] - vbX0;
+    if (vbY0 !== 0) tr[5] = tr[5] - vbY0;
+
     rawItems.push({
       str: item.str,
-      transform: item.transform,
+      transform: tr,
       width: item.width,
       height: item.height,
       fontName: combinedFont,
@@ -732,6 +818,22 @@ export async function extractGroupedLinesFromPdfPage(
     pageNumber,
     imageBoxes
   );
+
+  // Restore CropBox/MediaBox origin offset on PDF user-space quads so pdfQuadToViewport aligns exactly
+  if (vbX0 !== 0 || vbY0 !== 0) {
+    for (const ln of lines) {
+      ln.pdfQuad = [
+        Number((ln.pdfQuad[0] + vbX0).toFixed(2)),
+        Number((ln.pdfQuad[1] + vbY0).toFixed(2)),
+        Number((ln.pdfQuad[2] + vbX0).toFixed(2)),
+        Number((ln.pdfQuad[3] + vbY0).toFixed(2)),
+        Number((ln.pdfQuad[4] + vbX0).toFixed(2)),
+        Number((ln.pdfQuad[5] + vbY0).toFixed(2)),
+        Number((ln.pdfQuad[6] + vbX0).toFixed(2)),
+        Number((ln.pdfQuad[7] + vbY0).toFixed(2)),
+      ];
+    }
+  }
 
   return {lines, imageBoxes};
 }

@@ -3,6 +3,7 @@ import {
   Bold,
   Check,
   MessageSquare,
+  Move,
   Pencil,
   RotateCcw,
   RotateCw,
@@ -189,6 +190,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     origY: number;
     origX2?: number;
     origY2?: number;
+    hasDragged?: boolean;
   } | null>(null);
   const [resizing, setResizing] = useState<{
     id: string;
@@ -208,6 +210,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   >({});
   const textBlockNodeMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const inlineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const freshTextEditIdRef = useRef<string | null>(null);
 
   const pageAnns = useMemo(
     () => annotations.filter((a) => a.pageNumber === pageNumber),
@@ -380,7 +383,24 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   const commitInlineTextBoxEdit = (ann: PdfAnnotation) => {
     const prevText = ann.text ?? '';
     const nextText = inlineEditDraft;
+    const isFresh = freshTextEditIdRef.current === ann.id;
+    freshTextEditIdRef.current = null;
     setInlineEditId(null);
+
+    // Auto-discard untouched freshly clicked PDF block or empty newly added text box
+    if (isFresh) {
+      if (ann.tool === 'textEdit' && nextText.trim() === (ann.originalText ?? '').trim()) {
+        onDeleteAnnotation(ann.id);
+        selectBox(null, false);
+        return;
+      }
+      if (ann.tool === 'text' && nextText.trim().length === 0) {
+        onDeleteAnnotation(ann.id);
+        selectBox(null, false);
+        return;
+      }
+    }
+
     if (nextText !== prevText) {
       onUpdateAnnotation(ann.id, {text: nextText});
       onRecordTextEditHistory?.({
@@ -390,6 +410,16 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         beforeText: prevText,
         afterText: nextText,
       });
+    }
+  };
+
+  const cancelInlineTextBoxEdit = (ann: PdfAnnotation) => {
+    const isFresh = freshTextEditIdRef.current === ann.id;
+    freshTextEditIdRef.current = null;
+    setInlineEditId(null);
+    if (isFresh) {
+      onDeleteAnnotation(ann.id);
+      selectBox(null, false);
     }
   };
 
@@ -465,8 +495,16 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
     const pt = toNormalized(e.clientX, e.clientY);
 
-    if (activeTool === 'text' || activeTool === 'note') {
-      setEditingNote({x: pt.x, y: pt.y, tool: activeTool, value: ''});
+    if (activeTool === 'text') {
+      // Clicking empty space in Edit Text mode cleanly finishes editing / deselects
+      // (never spawns accidental "Type text overlay..." popups; use toolbar "Add Text" or double-click blank space)
+      selectBox(null, false);
+      setEditingNote(null);
+      return;
+    }
+
+    if (activeTool === 'note') {
+      setEditingNote({x: pt.x, y: pt.y, tool: 'note', value: ''});
       return;
     }
 
@@ -567,8 +605,17 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       return;
     }
     if (moving) {
-      const dx = (e.clientX - moving.startClientX) / Math.max(width, 1);
-      const dy = (e.clientY - moving.startClientY) / Math.max(height, 1);
+      const dxPx = e.clientX - moving.startClientX;
+      const dyPx = e.clientY - moving.startClientY;
+      // Require 6px movement before dragging so normal clicks never accidentally nudge text blocks
+      if (!moving.hasDragged && Math.hypot(dxPx, dyPx) < 6) {
+        return;
+      }
+      if (!moving.hasDragged) {
+        setMoving({...moving, hasDragged: true});
+      }
+      const dx = dxPx / Math.max(width, 1);
+      const dy = dyPx / Math.max(height, 1);
       const patch: Partial<PdfAnnotation> = {
         x: Math.max(0, Math.min(0.96, moving.origX + dx)),
         y: Math.max(0, Math.min(0.96, moving.origY + dy)),
@@ -781,9 +828,48 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       strokeWidth: 1,
       createdAt: Date.now(),
     });
+    freshTextEditIdRef.current = newId;
     selectBox(newId, true);
     setInlineEditId(newId);
     setInlineEditDraft(block.text);
+  };
+
+  const handleBlankDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (activeTool !== 'text') return;
+    if (e.target !== layerRef.current) return;
+    e.stopPropagation();
+    const pt = toNormalized(e.clientX, e.clientY);
+    const newId = makeId();
+    onAddAnnotation({
+      id: newId,
+      pageNumber,
+      tool: 'text',
+      x: Math.max(0.02, Math.min(0.68, pt.x)),
+      y: Math.max(0.02, Math.min(0.92, pt.y)),
+      w: 0.34,
+      h: 0.045,
+      color: textEditFormat.color || activeColor,
+      strokeWidth: 1,
+      fontSize: textEditFormat.fontSize || fontSize,
+      fontFamily: textEditFormat.fontFamily,
+      isBold: textEditFormat.isBold,
+      isItalic: textEditFormat.isItalic,
+      isUnderline: textEditFormat.isUnderline,
+      highlightBgColor:
+        textEditFormat.highlightBgColor === 'transparent'
+          ? undefined
+          : textEditFormat.highlightBgColor,
+      textAlign: textEditFormat.textAlign,
+      lineHeight: textEditFormat.lineHeight,
+      letterSpacing: textEditFormat.letterSpacing,
+      rotation: 0,
+      text: '',
+      createdAt: Date.now(),
+    });
+    freshTextEditIdRef.current = newId;
+    selectBox(newId, true);
+    setInlineEditId(newId);
+    setInlineEditDraft('');
   };
 
   const selectedMarkupAnn = selectedMarkupId
@@ -820,9 +906,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onDoubleClick={handleBlankDoubleClick}
       className={`absolute inset-0 z-10 ${
         isDrawingMode
-          ? 'pointer-events-auto cursor-crosshair touch-none'
+          ? activeTool === 'text'
+            ? 'pointer-events-auto cursor-default'
+            : 'pointer-events-auto cursor-crosshair touch-none'
           : 'pointer-events-none'
       }`}
     >
@@ -1192,10 +1281,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 }}
                 title={
                   block.lines.length > 1
-                    ? 'Click to edit this paragraph in place'
-                    : 'Click to edit this line in place'
+                    ? 'Click to edit paragraph'
+                    : 'Click to edit text'
                 }
-                className="absolute pointer-events-auto rounded-[2px] border border-transparent hover:border-[#D93025]/70 hover:bg-[#D93025]/[0.06] transition-colors cursor-text"
+                className="absolute pointer-events-auto rounded-[2px] border border-transparent hover:border-[#2563EB]/50 hover:bg-[#2563EB]/[0.06] transition-colors cursor-text"
               />
             );
           });
@@ -1224,12 +1313,20 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             }
             selectBox(ann.id, isTextItem);
             if (inlineEditId === ann.id) return;
+            // In Edit Text mode, clicking an edited PDF block enters inline typing directly
+            // instead of accidentally dragging it off its original line!
+            if (ann.tool === 'textEdit' && activeTool === 'text') {
+              setInlineEditId(ann.id);
+              setInlineEditDraft(ann.text ?? '');
+              return;
+            }
             setMoving({
               id: ann.id,
               startClientX: e.clientX,
               startClientY: e.clientY,
               origX: ann.x,
               origY: ann.y,
+              hasDragged: false,
             });
           };
 
@@ -1248,10 +1345,14 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               8,
               (ann.fontSize ?? 12) * Math.max(0.4, scale)
             );
-            const coverBg = ann.coverBgColor ?? '#FFFFFF';
+            const coverBg =
+              ann.coverBgColor && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(ann.coverBgColor)
+                ? ann.coverBgColor
+                : '#FFFFFF';
             const hasHighlightBg =
               Boolean(ann.highlightBgColor) &&
-              ann.highlightBgColor !== 'transparent';
+              ann.highlightBgColor !== 'transparent' &&
+              ann.highlightBgColor !== 'rgba(0, 0, 0, 0)';
             const containerBg = hasHighlightBg ? ann.highlightBgColor! : coverBg;
             const isInline = inlineEditId === ann.id;
             const baseLeft = ann.x !== undefined ? left : first.box.x;
@@ -1306,7 +1407,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
             return (
               <React.Fragment key={ann.id}>
-                {/* Opaque background-matched cover patches completely masking original PDF glyphs */}
+                {/* Opaque background-matched cover patches tightly masking original PDF glyphs without clipping neighboring lines */}
                 {quads.map((q, idx) => (
                   <div
                     key={`${ann.id}-cover-${idx}`}
@@ -1318,24 +1419,28 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                         onApplyFormatPainter(ann.id);
                       }
                       selectBox(ann.id, true);
+                      if (activeTool === 'text') {
+                        setInlineEditId(ann.id);
+                        setInlineEditDraft(ann.text ?? '');
+                      }
                     }}
                     style={{
-                      left: q.box.x - 1.5,
-                      top: q.box.y - 1.5,
-                      width: q.box.w + 3,
-                      height: q.box.h + 3,
+                      left: q.box.x - 1.2,
+                      top: q.box.y - 0.8,
+                      width: q.box.w + 2.4,
+                      height: q.box.h + 1.6,
                       backgroundColor: coverBg,
                       zIndex: 2,
                     }}
                     className={`absolute rounded-[1px] ${
                       canInteractText
-                        ? 'pointer-events-auto cursor-pointer'
+                        ? 'pointer-events-auto cursor-text'
                         : 'pointer-events-none'
                     }`}
                   />
                 ))}
 
-                {/* Editable & Movable/Resizable/Rotatable Replacement Text with Solid Masking */}
+                {/* Clean In-Place Editable Replacement Text with Guaranteed Opaque Masking */}
                 <div
                   ref={(node) => {
                     if (node) {
@@ -1358,7 +1463,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     top: baseTop + pushDownY,
                     width: containerW,
                     minHeight: boxH,
-                    backgroundColor: containerBg,
+                    backgroundColor: coverBg,
                     zIndex: isInline ? 18 : isSel ? 14 : 6,
                     transform:
                       ann.rotation && Math.abs(ann.rotation) > 0.2
@@ -1371,45 +1476,97 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     canInteractText
                       ? formatPainterStyle
                         ? 'pointer-events-auto cursor-crosshair'
-                        : 'pointer-events-auto cursor-move'
+                        : activeTool === 'text'
+                          ? 'pointer-events-auto cursor-text'
+                          : 'pointer-events-auto cursor-move'
                       : 'pointer-events-none'
-                  } ${isSel ? 'outline outline-1 outline-[#D93025]' : ''}`}
+                  } ${
+                    isInline
+                      ? 'ring-2 ring-[#2563EB]/60 shadow-xs'
+                      : isSel
+                        ? 'outline outline-1 outline-[#2563EB]/70'
+                        : ''
+                  }`}
                 >
                   {isInline ? (
-                    <textarea
-                      ref={inlineTextareaRef}
-                      autoFocus
-                      rows={1}
-                      value={inlineEditDraft}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onChange={(e) => setInlineEditDraft(e.target.value)}
-                      onBlur={() => commitInlineTextBoxEdit(ann)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape') {
-                          e.stopPropagation();
-                          setInlineEditId(null);
-                        } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                          e.preventDefault();
-                          commitInlineTextBoxEdit(ann);
-                        }
-                      }}
-                      style={{
-                        ...sharedTypography,
-                        backgroundColor: containerBg,
-                        width: '100%',
-                        minHeight: boxH,
-                        border: 0,
-                        outline: 'none',
-                        resize: 'none',
-                        overflow: 'hidden',
-                        display: 'block',
-                      }}
-                      className="block w-full focus:outline-none"
-                    />
+                    <>
+                      <textarea
+                        ref={inlineTextareaRef}
+                        autoFocus
+                        rows={1}
+                        value={inlineEditDraft}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onChange={(e) => setInlineEditDraft(e.target.value)}
+                        onBlur={() => commitInlineTextBoxEdit(ann)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.stopPropagation();
+                            cancelInlineTextBoxEdit(ann);
+                          } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                            e.preventDefault();
+                            commitInlineTextBoxEdit(ann);
+                          }
+                        }}
+                        style={{
+                          ...sharedTypography,
+                          backgroundColor: containerBg,
+                          width: '100%',
+                          minHeight: boxH,
+                          border: 0,
+                          outline: 'none',
+                          resize: 'none',
+                          overflow: 'hidden',
+                          display: 'block',
+                        }}
+                        className="block w-full focus:outline-none"
+                      />
+                      {/* Compact inline Done / Reset pill while actively typing */}
+                      <div
+                        onMouseDown={(e) => e.preventDefault()}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        className="absolute -top-7 right-0 z-20 flex items-center gap-1 bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] rounded-md shadow-sm px-1 py-0.5 text-[10px] font-sans font-normal not-italic no-underline text-[#141B29] dark:text-slate-100 whitespace-nowrap"
+                      >
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            commitInlineTextBoxEdit(ann);
+                          }}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#2563EB] text-white font-medium cursor-pointer"
+                          title="Finish editing (Ctrl+Enter)"
+                        >
+                          <Check className="w-2.5 h-2.5" />
+                          <span>Done</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            freshTextEditIdRef.current = null;
+                            setInlineEditId(null);
+                            onRecordTextEditHistory?.({
+                              action: 'reset-line',
+                              pageNumber,
+                              annotationId: ann.id,
+                              beforeText: ann.text,
+                              afterText: ann.originalText ?? ann.selectedText,
+                            });
+                            onDeleteAnnotation(ann.id);
+                            selectBox(null, false);
+                          }}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          title="Restore original PDF text"
+                        >
+                          <RotateCcw className="w-2.5 h-2.5" />
+                          <span>Reset</span>
+                        </button>
+                      </div>
+                    </>
                   ) : (
                     <div
                       style={{
                         ...sharedTypography,
+                        backgroundColor: containerBg,
                         width: '100%',
                         minHeight: boxH,
                       }}
@@ -1420,7 +1577,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
                   {isSel && !isInline && (
                     <>
-                      {/* Floating mini action bar (Edit, Reset Line, Delete) */}
+                      {/* Compact floating action bar (Edit, Move, Reset, Delete) */}
                       <div
                         onPointerDown={(e) => e.stopPropagation()}
                         className="absolute -top-8 left-0 z-20 flex items-center gap-1 bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] rounded-md shadow px-1 py-0.5 text-[10px] font-sans font-normal not-italic no-underline text-[#141B29] dark:text-slate-100 whitespace-nowrap"
@@ -1433,10 +1590,29 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                             setInlineEditDraft(ann.text ?? '');
                           }}
                           className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                          title="Edit text (or double-click)"
+                          title="Edit text"
                         >
                           <Pencil className="w-2.5 h-2.5" />
                           <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            setMoving({
+                              id: ann.id,
+                              startClientX: e.clientX,
+                              startClientY: e.clientY,
+                              origX: ann.x,
+                              origY: ann.y,
+                              hasDragged: true,
+                            });
+                          }}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-grab active:cursor-grabbing"
+                          title="Drag to reposition text block"
+                        >
+                          <Move className="w-2.5 h-2.5" />
+                          <span>Move</span>
                         </button>
                         <button
                           type="button"
@@ -1472,28 +1648,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                         </button>
                       </div>
 
-                      {/* Rotate handle */}
-                      <button
-                        type="button"
-                        onPointerDown={(e) => {
-                          e.stopPropagation();
-                          const parent = e.currentTarget.parentElement;
-                          if (!parent) return;
-                          const r = parent.getBoundingClientRect();
-                          setRotating({
-                            id: ann.id,
-                            centerX: r.left + r.width / 2,
-                            centerY: r.top + r.height / 2,
-                          });
-                        }}
-                        title="Drag to rotate"
-                        aria-label="Rotate text"
-                        className="absolute -top-3.5 right-0 w-4 h-4 rounded-full bg-white dark:bg-[#18202F] border border-[#D93025] text-[#D93025] flex items-center justify-center shadow-xs cursor-grab"
-                      >
-                        <RotateCw className="w-2.5 h-2.5" />
-                      </button>
-
-                      {/* Bottom-right resize handle */}
+                      {/* Subtle bottom-right resize handle */}
                       <div
                         onPointerDown={(e) => {
                           e.stopPropagation();
@@ -1505,8 +1660,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                             origH: Math.max(0.03, ann.h),
                           });
                         }}
-                        title="Drag to resize box"
-                        className="absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-xs bg-[#D93025] border border-white cursor-nwse-resize"
+                        title="Drag to resize box width"
+                        className="absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-xs bg-[#2563EB] border border-white cursor-nwse-resize"
                       />
                     </>
                   )}
@@ -1609,7 +1764,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     onKeyDown={(e) => {
                       if (e.key === 'Escape') {
                         e.stopPropagation();
-                        setInlineEditId(null);
+                        cancelInlineTextBoxEdit(ann);
                       } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                         e.preventDefault();
                         commitInlineTextBoxEdit(ann);
