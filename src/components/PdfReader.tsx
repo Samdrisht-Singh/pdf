@@ -1631,12 +1631,58 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       if (!pdfDoc) return '';
       const clamped = Math.max(1, Math.min(pdfDoc.numPages, pageNum));
       const page = await pdfDoc.getPage(clamped);
+      const viewport = page.getViewport({scale: 1});
+      const pageH = viewport.height || 792;
       const tc = await page.getTextContent();
-      return (tc.items as Array<{str?: string; hasEOL?: boolean}>)
-        .map((it) => `${it.str ?? ''}${it.hasEOL ? '\n' : ' '}`)
-        .join('')
-        .replace(/[ \t]+/g, ' ')
-        .trim();
+
+      type RawTextItem = {
+        str?: string;
+        hasEOL?: boolean;
+        transform?: number[];
+      };
+
+      // Group PDF.js items into visual lines in top-to-bottom, left-to-right reading order
+      const positioned = (tc.items as RawTextItem[])
+        .filter((it) => typeof it.str === 'string' && it.str.length > 0)
+        .map((it) => {
+          const x = it.transform ? it.transform[4] : 0;
+          const y = it.transform ? it.transform[5] : 0;
+          return {str: it.str ?? '', x, y, hasEOL: Boolean(it.hasEOL)};
+        });
+
+      positioned.sort((a, b) => {
+        if (Math.abs(a.y - b.y) > 3.5) return b.y - a.y;
+        return a.x - b.x;
+      });
+
+      const lines: {y: number; text: string}[] = [];
+      for (const item of positioned) {
+        const last = lines[lines.length - 1];
+        if (last && Math.abs(last.y - item.y) <= 3.5) {
+          last.text += (last.text.endsWith(' ') || item.str.startsWith(' ') ? '' : ' ') + item.str;
+        } else {
+          lines.push({y: item.y, text: item.str});
+        }
+      }
+
+      // Exclude tiny running page-number headers/footers in the very top/bottom 5% margin
+      const filtered = lines
+        .filter((ln) => {
+          const t = ln.text.trim();
+          if (!t) return false;
+          const inMarginBand = ln.y > pageH * 0.94 || ln.y < pageH * 0.06;
+          if (
+            inMarginBand &&
+            t.length <= 28 &&
+            /(?:page\s*#?\s*\d+|\b\d+\s*(?:\/|of)\s*\d+\b|^\d{1,4}$)/i.test(t)
+          ) {
+            return false;
+          }
+          return true;
+        })
+        .map((ln) => ln.text.replace(/[ \t]+/g, ' ').trim());
+
+      return filtered.join('\n').trim();
     },
     [pdfDoc]
   );

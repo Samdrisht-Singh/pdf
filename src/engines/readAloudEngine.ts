@@ -1,18 +1,29 @@
 export type ReadAloudSleepTimer = 'off' | 'page' | '10' | '20' | '30';
 
 export interface ReadAloudSettings {
-  rate: number; // 0.6 .. 2.2
-  pitch: number; // 0.7 .. 1.4
+  /** Playback speed: 0.5x .. 2.5x */
+  rate: number;
+  /** Voice pitch: 0.5 .. 2.0 */
+  pitch: number;
+  /** Fine voice frequency / tone in Hz: 90 .. 210 Hz (150 Hz = neutral) */
+  frequencyHz: number;
+  /** Playback volume: 0.1 .. 1.0 */
+  volume: number;
   voiceURI: string; // '' = auto local voice
   autoAdvancePage: boolean;
+  /** Strip page numbers ("page #1"), section prefixes ("1.1"), bullets & headers before speaking */
+  cleanReading: boolean;
   sleepTimer: ReadAloudSleepTimer;
 }
 
 export const DEFAULT_READ_ALOUD_SETTINGS: ReadAloudSettings = {
   rate: 1.0,
   pitch: 1.0,
+  frequencyHz: 150,
+  volume: 1.0,
   voiceURI: '',
   autoAdvancePage: true,
+  cleanReading: true,
   sleepTimer: 'off',
 };
 
@@ -28,12 +39,20 @@ export function loadReadAloudSettings(): ReadAloudSettings {
     const parsed = JSON.parse(raw) as Partial<ReadAloudSettings>;
     const rate =
       typeof parsed.rate === 'number' && Number.isFinite(parsed.rate)
-        ? Math.max(0.6, Math.min(2.2, parsed.rate))
+        ? Math.max(0.5, Math.min(2.5, parsed.rate))
         : DEFAULT_READ_ALOUD_SETTINGS.rate;
     const pitch =
       typeof parsed.pitch === 'number' && Number.isFinite(parsed.pitch)
-        ? Math.max(0.7, Math.min(1.4, parsed.pitch))
+        ? Math.max(0.5, Math.min(2.0, parsed.pitch))
         : DEFAULT_READ_ALOUD_SETTINGS.pitch;
+    const frequencyHz =
+      typeof parsed.frequencyHz === 'number' && Number.isFinite(parsed.frequencyHz)
+        ? Math.max(90, Math.min(210, Math.round(parsed.frequencyHz)))
+        : DEFAULT_READ_ALOUD_SETTINGS.frequencyHz;
+    const volume =
+      typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
+        ? Math.max(0.1, Math.min(1.0, parsed.volume))
+        : DEFAULT_READ_ALOUD_SETTINGS.volume;
     const sleepTimer: ReadAloudSleepTimer =
       parsed.sleepTimer === 'off' ||
       parsed.sleepTimer === 'page' ||
@@ -45,11 +64,15 @@ export function loadReadAloudSettings(): ReadAloudSettings {
     return {
       rate,
       pitch,
+      frequencyHz,
+      volume,
       voiceURI: typeof parsed.voiceURI === 'string' ? parsed.voiceURI : '',
       autoAdvancePage:
         typeof parsed.autoAdvancePage === 'boolean'
           ? parsed.autoAdvancePage
           : true,
+      cleanReading:
+        typeof parsed.cleanReading === 'boolean' ? parsed.cleanReading : true,
       sleepTimer,
     };
   } catch {
@@ -70,6 +93,22 @@ export function saveReadAloudSettings(
   return next;
 }
 
+/**
+ * Combines coarse Pitch (0.5–2.0) and Frequency setter (90–210 Hz, neutral 150 Hz)
+ * into the Web Speech API utterance.pitch range [0.1, 2.0].
+ */
+export function computeEffectiveSpeechPitch(
+  pitch: number,
+  frequencyHz: number
+): number {
+  const safePitch = Number.isFinite(pitch) ? Math.max(0.5, Math.min(2.0, pitch)) : 1.0;
+  const safeFreq = Number.isFinite(frequencyHz)
+    ? Math.max(90, Math.min(210, frequencyHz))
+    : 150;
+  const freqFactor = safeFreq / 150; // 0.60 .. 1.40
+  return Number(Math.max(0.1, Math.min(2.0, safePitch * freqFactor)).toFixed(3));
+}
+
 export function isSpeechSynthesisSupported(): boolean {
   return (
     typeof window !== 'undefined' &&
@@ -79,16 +118,91 @@ export function isSpeechSynthesisSupported(): boolean {
 }
 
 /**
- * Cleans PDF extracted text (de-hyphenates line-wrap breaks, collapses spaces)
- * and splits cleanly into speakable sentences supporting English & Hindi (Devanagari purna viram ।).
+ * Removes noisy PDF layout artifacts before Read Aloud speaks:
+ * - Page markers ("page #1", "Page 1 of 12", "p. 4", "- 3 -", "1 / 12", standalone numbers)
+ * - Outline/section number prefixes ("1.1 ", "2.3.4 ", "[1] ", "• ")
+ * - Repeated decorative dots/dashes/underscores and raw URLs
  */
-export function splitTextIntoSentences(rawText: string): string[] {
+export function cleanTextForReadAloud(rawText: string): string {
+  if (!rawText) return '';
+
+  const lines = rawText.replace(/\r\n/g, '\n').split('\n');
+  const cleanedLines: string[] = [];
+
+  for (const rawLine of lines) {
+    let line = rawLine.trim();
+    if (!line) continue;
+
+    // Skip standalone page numbers & header/footer page stamps
+    if (
+      /^(?:page\s*#?\s*\d+(?:\s*(?:of|\/)\s*\d+)?|p{1,2}\.?\s*\d+(?:\s*[-–]\s*\d+)?|#\s*\d+|[-–—|•·]*\s*\d{1,4}\s*[-–—|•·]*|\d{1,4}\s*(?:\/|of)\s*\d{1,4})$/i.test(
+        line
+      )
+    ) {
+      continue;
+    }
+
+    // Skip decorative separator lines (-----, ....., _____)
+    if (/^[.\-_=~*•▪◦·—–|/\\#]+$/.test(line)) {
+      continue;
+    }
+
+    // Strip inline page stamps like "page #1", "(Page 3)", "[p. 12]"
+    line = line
+      .replace(/[[(]?\bpage\s*#\s*\d+(?:\s*(?:of|\/)\s*\d+)?[\])]?/gi, ' ')
+      .replace(/[[(]\s*(?:page|p\.?)\s*\d+(?:\s*(?:of|\/)\s*\d+)?\s*[\])]/gi, ' ');
+
+    // Strip leading outline/section numbers like "1.1 ", "2.3.4 ", "1.2.3. ", "[1] ", "(i) ", bullets
+    line = line
+      .replace(/^\s*(?:\d+(?:\.\d+)+)\.?[\s:–—-]+/, '')
+      .replace(/^\s*(?:\[\d{1,3}\]|\(\d{1,3}\)|[•▪▫►▶●○◦‣⁃→⇒✦★■□]+)\s+/, '');
+
+    // Collapse noisy leader dots (TOC "Chapter 1 ........ 12")
+    line = line.replace(/\.{3,}\s*\d*\b/g, ' ');
+    line = line.replace(/[_=~-]{4,}/g, ' ');
+
+    // Shorten raw URLs so TTS doesn't spell out https://www...
+    line = line.replace(/https?:\/\/\S+/gi, 'link');
+
+    line = line.replace(/[ \t]{2,}/g, ' ').trim();
+    if (!line) continue;
+
+    // Skip lines that became just a bare number or symbol after stripping
+    if (/^[\d.\-#/()[\]\s]+$/.test(line)) continue;
+
+    cleanedLines.push(line);
+  }
+
+  return cleanedLines.join('\n');
+}
+
+export interface SplitSentencesOptions {
+  cleanReading?: boolean;
+}
+
+/**
+ * Cleans PDF extracted text (de-hyphenates line-wrap breaks, strips page/section noise
+ * when `cleanReading` is enabled, collapses spaces) and splits cleanly into speakable
+ * sentences supporting English & Hindi (Devanagari purna viram ।).
+ */
+export function splitTextIntoSentences(
+  rawText: string,
+  options: SplitSentencesOptions = {}
+): string[] {
   if (!rawText || !rawText.trim()) return [];
 
+  const useClean = options.cleanReading !== false;
+
   // Rejoin hyphenated line breaks like "photo-\nsynthesis" -> "photosynthesis"
-  let cleaned = rawText
+  let prepared = rawText
     .replace(/([A-Za-z])-\s*\n\s*([a-z])/g, '$1$2')
-    .replace(/\r\n/g, '\n')
+    .replace(/\r\n/g, '\n');
+
+  if (useClean) {
+    prepared = cleanTextForReadAloud(prepared);
+  }
+
+  let cleaned = prepared
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{2,}/g, '\n')
     .trim();
@@ -110,14 +224,13 @@ export function splitTextIntoSentences(rawText: string): string[] {
     .map((s) => s.replaceAll(ABBR_TOKEN, '.').trim())
     .filter((s) => s.length > 0);
 
-  // Merge tiny fragments (< 4 chars, e.g. stray page numbers) or split ultra-long run-on chunks (> 320 chars)
+  // Split ultra-long run-on chunks (> 320 chars) cleanly on commas/semicolons
   const sentences: string[] = [];
   for (const part of rawParts) {
     if (part.length <= 320) {
       sentences.push(part);
       continue;
     }
-    // Split long run-on sentences cleanly on commas/semicolons/word boundaries
     const clauses = part.split(/(?<=[,;:])\s+/);
     let buf = '';
     for (const clause of clauses) {

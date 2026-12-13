@@ -1,5 +1,6 @@
 import {Check, Plus, Trash2, X} from 'lucide-react';
-import React, {useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {
   addCustomHighlighterSwatch,
   removeCustomHighlighterSwatch,
@@ -12,6 +13,7 @@ import {MARKER_PRESETS} from '../engines/textSelectionGeometry';
 interface HighlighterPalettePopoverProps {
   activeColor: string;
   settings: HighlighterPaletteSettings;
+  anchorRect?: {left: number; top: number; right: number; bottom: number} | null;
   onSelectColor: (hex: string) => void;
   onUpdateSettings: (next: HighlighterPaletteSettings) => void;
   onClose: () => void;
@@ -19,11 +21,39 @@ interface HighlighterPalettePopoverProps {
 
 export const HighlighterPalettePopover: React.FC<
   HighlighterPalettePopoverProps
-> = ({activeColor, settings, onSelectColor, onUpdateSettings, onClose}) => {
+> = ({
+  activeColor,
+  settings,
+  anchorRect,
+  onSelectColor,
+  onUpdateSettings,
+  onClose,
+}) => {
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const [customHex, setCustomHex] = useState('#A7F3D0');
   const [customLabel, setCustomLabel] = useState('');
   const [editingMeaningId, setEditingMeaningId] = useState<string | null>(null);
   const [meaningDraft, setMeaningDraft] = useState('');
+
+  // Dismiss immediately when tapping outside or pressing Escape so user goes straight back to highlighting
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      if (target.closest('[data-more-highlighter-colors="true"]')) return;
+      onClose();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [onClose]);
 
   const activePreset = MARKER_PRESETS.find(
     (p) => p.hex.toLowerCase() === activeColor.toLowerCase()
@@ -35,11 +65,25 @@ export const HighlighterPalettePopover: React.FC<
     ? settings.customMeanings[activePreset.id] || activePreset.meaning
     : activeCustom?.label;
 
-  return (
+  // Anchor cleanly right below the "+" trigger button, clamped inside viewport, always above every top bar
+  const popoverWidth = 276;
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const rawLeft = anchorRect
+    ? Math.round(anchorRect.left - popoverWidth / 2 + 8)
+    : Math.round((vw - popoverWidth) / 2);
+  const clampedLeft = Math.max(12, Math.min(rawLeft, vw - popoverWidth - 12));
+  const rawTop = anchorRect ? Math.round(anchorRect.bottom + 8) : 92;
+  const clampedTop = Math.max(48, Math.min(rawTop, vh - 320));
+
+  const content = (
     <div
+      ref={popoverRef}
+      data-highlighter-palette-popover="true"
+      style={{top: clampedTop, left: clampedLeft}}
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
-      className="w-[276px] max-w-[calc(100vw-24px)] rounded-xl border border-[#DDE2EA] dark:border-[#2A374E] bg-white dark:bg-[#151C28] shadow-xl p-3 space-y-2.5 text-xs select-none z-50"
+      className="fixed w-[276px] max-w-[calc(100vw-24px)] rounded-xl border border-[#DDE2EA] dark:border-[#2A374E] bg-white dark:bg-[#151C28] shadow-2xl p-3 space-y-2.5 text-xs select-none z-[95]"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
@@ -62,7 +106,7 @@ export const HighlighterPalettePopover: React.FC<
         </button>
       </div>
 
-      {/* 12 Curated Study Highlighter Colours */}
+      {/* 12 Curated Study Highlighter Colours — 1 click selects & returns straight to highlighting */}
       <div className="grid grid-cols-6 gap-1.5">
         {MARKER_PRESETS.map((preset) => {
           const selected =
@@ -73,7 +117,10 @@ export const HighlighterPalettePopover: React.FC<
             <button
               key={preset.id}
               type="button"
-              onClick={() => onSelectColor(preset.hex)}
+              onClick={() => {
+                onSelectColor(preset.hex);
+                onClose();
+              }}
               onDoubleClick={() => {
                 setEditingMeaningId(preset.id);
                 setMeaningDraft(meaning);
@@ -84,7 +131,7 @@ export const HighlighterPalettePopover: React.FC<
                   ? 'ring-2 ring-offset-1 ring-[#D93025] dark:ring-offset-[#151C28] scale-105'
                   : 'hover:scale-105'
               }`}
-              title={`${preset.label} — ${meaning} (double-click to rename meaning)`}
+              title={`${preset.label} — ${meaning}`}
               aria-label={`${preset.label} (${meaning})`}
             >
               {selected && <Check className="w-3.5 h-3.5 text-[#141B29]" />}
@@ -209,6 +256,7 @@ export const HighlighterPalettePopover: React.FC<
               onUpdateSettings(next);
               onSelectColor(customHex);
               setCustomLabel('');
+              onClose();
             }}
             className="h-7 px-2 rounded-md bg-[#141B29] dark:bg-slate-200 text-white dark:text-slate-900 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
             title="Save custom colour swatch"
@@ -230,7 +278,10 @@ export const HighlighterPalettePopover: React.FC<
                 >
                   <button
                     type="button"
-                    onClick={() => onSelectColor(sw.hex)}
+                    onClick={() => {
+                      onSelectColor(sw.hex);
+                      onClose();
+                    }}
                     className="inline-flex items-center gap-1 cursor-pointer"
                     title={`Use ${sw.label}`}
                   >
@@ -264,4 +315,9 @@ export const HighlighterPalettePopover: React.FC<
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(content, document.body);
+  }
+  return content;
 };

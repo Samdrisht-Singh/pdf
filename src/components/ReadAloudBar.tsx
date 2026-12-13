@@ -3,6 +3,7 @@ import {
   ChevronRight,
   Pause,
   Play,
+  RotateCcw,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
@@ -13,7 +14,9 @@ import {
 } from 'lucide-react';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
+  DEFAULT_READ_ALOUD_SETTINGS,
   READ_ALOUD_SPEED_PRESETS,
+  computeEffectiveSpeechPitch,
   detectTextLanguage,
   formatReadAloudRemaining,
   getAvailableLocalVoices,
@@ -67,6 +70,7 @@ export const ReadAloudBar: React.FC<ReadAloudBarProps> = ({
 
   const [sourceMode, setSourceMode] = useState<'page' | 'selection'>('page');
   const [activePage, setActivePage] = useState(currentPage);
+  const [rawSourceText, setRawSourceText] = useState('');
   const [sentences, setSentences] = useState<string[]>([]);
   const [sentenceIdx, setSentenceIdx] = useState(0);
   const [spokenCharRange, setSpokenCharRange] = useState<{
@@ -133,6 +137,7 @@ export const ReadAloudBar: React.FC<ReadAloudBarProps> = ({
   const updateSettings = useCallback((patch: Partial<ReadAloudSettings>) => {
     setSettings((prev) => {
       const next = saveReadAloudSettings({...prev, ...patch});
+      settingsRef.current = next;
       if (patch.sleepTimer !== undefined) {
         if (
           patch.sleepTimer === '10' ||
@@ -172,7 +177,6 @@ export const ReadAloudBar: React.FC<ReadAloudBarProps> = ({
       }
 
       if (index < 0 || index >= list.length) {
-        // Reached end of current sentence list
         const curSettings = settingsRef.current;
         if (
           modeForList === 'page' &&
@@ -204,7 +208,11 @@ export const ReadAloudBar: React.FC<ReadAloudBarProps> = ({
       const utter = new window.SpeechSynthesisUtterance(text);
       const curSettings = settingsRef.current;
       utter.rate = curSettings.rate;
-      utter.pitch = curSettings.pitch;
+      utter.pitch = computeEffectiveSpeechPitch(
+        curSettings.pitch,
+        curSettings.frequencyHz
+      );
+      utter.volume = curSettings.volume;
       utter.lang = detectTextLanguage(text) === 'hi-IN' ? 'hi-IN' : 'en-US';
 
       const allRawVoices = window.speechSynthesis.getVoices() || [];
@@ -267,7 +275,10 @@ export const ReadAloudBar: React.FC<ReadAloudBarProps> = ({
       setStatus('loading');
       try {
         const plain = await getPagePlainText(clamped);
-        const parts = splitTextIntoSentences(plain);
+        setRawSourceText(plain);
+        const parts = splitTextIntoSentences(plain, {
+          cleanReading: settingsRef.current.cleanReading,
+        });
         setSentences(parts);
         setSentenceIdx(0);
         setSpokenCharRange(null);
@@ -296,7 +307,10 @@ export const ReadAloudBar: React.FC<ReadAloudBarProps> = ({
   // Triggered when user selects text & clicks "Read aloud" in TextSelectionPopup
   useEffect(() => {
     if (!open || !selectedTextQueue || !selectedTextQueue.text.trim()) return;
-    const parts = splitTextIntoSentences(selectedTextQueue.text);
+    setRawSourceText(selectedTextQueue.text);
+    const parts = splitTextIntoSentences(selectedTextQueue.text, {
+      cleanReading: settingsRef.current.cleanReading,
+    });
     onClearSelectedTextQueue?.();
     if (parts.length === 0) return;
     setSourceMode('selection');
@@ -319,6 +333,17 @@ export const ReadAloudBar: React.FC<ReadAloudBarProps> = ({
     }
   }, [open, currentPage, status, sourceMode]);
 
+  const restartCurrentIfPlaying = useCallback(() => {
+    if (status === 'playing' && sentencesRef.current.length > 0) {
+      speakSentenceAt(
+        sentencesRef.current,
+        sentenceIdx,
+        activePageRef.current,
+        sourceModeRef.current
+      );
+    }
+  }, [sentenceIdx, speakSentenceAt, status]);
+
   const handlePlayPause = () => {
     if (!supported) {
       onNotify?.('error', 'Browser Speech Synthesis not supported');
@@ -337,7 +362,6 @@ export const ReadAloudBar: React.FC<ReadAloudBarProps> = ({
       try {
         window.speechSynthesis.resume();
       } catch {
-        // fallback restart current sentence
         speakSentenceAt(
           sentencesRef.current,
           sentenceIdx,
@@ -365,6 +389,11 @@ export const ReadAloudBar: React.FC<ReadAloudBarProps> = ({
     [sentenceIdx, sentences.length, settings.rate]
   );
 
+  const isVoiceCustomized =
+    Math.abs(settings.rate - DEFAULT_READ_ALOUD_SETTINGS.rate) > 0.01 ||
+    Math.abs(settings.pitch - DEFAULT_READ_ALOUD_SETTINGS.pitch) > 0.01 ||
+    settings.frequencyHz !== DEFAULT_READ_ALOUD_SETTINGS.frequencyHz;
+
   if (!open) return null;
 
   return (
@@ -372,16 +401,16 @@ export const ReadAloudBar: React.FC<ReadAloudBarProps> = ({
       panelId="read-aloud"
       title={`Read Aloud · p.${activePage}`}
       headerExtra={<Volume2 className="w-3.5 h-3.5 text-[#D93025]" />}
-      defaultPosition={{x: 24, y: 84}}
-      defaultWidth={340}
-      minWidth={280}
+      defaultPosition={{x: 24, y: 120}}
+      defaultWidth={352}
+      minWidth={290}
       maxWidth={480}
       onClose={() => {
         stopSpeech();
         onClose();
       }}
     >
-      <div className="p-2.5 space-y-2 text-xs">
+      <div className="p-2.5 space-y-2.5 text-xs">
         {!supported ? (
           <div className="rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 p-2.5 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
             <VolumeX className="w-4 h-4 shrink-0 mt-0.5" />
@@ -392,7 +421,7 @@ export const ReadAloudBar: React.FC<ReadAloudBarProps> = ({
         ) : (
           <>
             {/* Live Spoken Sentence Teleprompter */}
-            <div className="rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-slate-50/90 dark:bg-[#0F141E] p-2 min-h-[54px] max-h-[88px] overflow-y-auto">
+            <div className="rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-slate-50/90 dark:bg-[#0F141E] p-2 min-h-[52px] max-h-[84px] overflow-y-auto">
               {status === 'loading' ? (
                 <p className="text-[11px] text-[#5A6578] dark:text-slate-400">
                   Extracting text from page {activePage}…
@@ -557,46 +586,143 @@ export const ReadAloudBar: React.FC<ReadAloudBarProps> = ({
                     ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025]'
                     : 'border-[#E2E8F0] dark:border-[#243044] text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
-                title="Voice, speed & timer settings"
+                title="Voice picker, clean reading & sleep timer"
               >
                 <SlidersHorizontal className="w-3 h-3" />
-                <span>{settings.rate.toFixed(2).replace(/\.00$/, '')}x</span>
+                <span>Voice</span>
               </button>
             </div>
 
-            {/* Quick Speed Pills */}
-            <div className="flex items-center gap-1 flex-wrap">
-              {READ_ALOUD_SPEED_PRESETS.map((spd) => (
-                <button
-                  key={spd}
-                  type="button"
-                  onClick={() => {
-                    updateSettings({rate: spd});
-                    if (status === 'playing') {
-                      speakSentenceAt(sentences, sentenceIdx, activePage, sourceMode);
+            {/* Direct Speed, Pitch & Frequency (Hz) Voice Tuning Sliders */}
+            <div className="rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-slate-50/70 dark:bg-[#0F141E]/80 p-2 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1 flex-wrap">
+                  {READ_ALOUD_SPEED_PRESETS.map((spd) => (
+                    <button
+                      key={spd}
+                      type="button"
+                      onClick={() => {
+                        updateSettings({rate: spd});
+                        if (status === 'playing') {
+                          speakSentenceAt(sentences, sentenceIdx, activePage, sourceMode);
+                        }
+                      }}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono cursor-pointer border ${
+                        Math.abs(settings.rate - spd) < 0.02
+                          ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025] font-semibold'
+                          : 'border-[#E2E8F0] dark:border-[#243044] text-[#5A6578] dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {spd}x
+                    </button>
+                  ))}
+                </div>
+                {isVoiceCustomized && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateSettings({
+                        rate: DEFAULT_READ_ALOUD_SETTINGS.rate,
+                        pitch: DEFAULT_READ_ALOUD_SETTINGS.pitch,
+                        frequencyHz: DEFAULT_READ_ALOUD_SETTINGS.frequencyHz,
+                      });
+                      if (status === 'playing') {
+                        speakSentenceAt(sentences, sentenceIdx, activePage, sourceMode);
+                      }
+                    }}
+                    className="inline-flex items-center gap-0.5 text-[10px] text-[#5A6578] hover:text-[#D93025] cursor-pointer shrink-0"
+                    title="Reset Speed, Pitch & Frequency to defaults"
+                  >
+                    <RotateCcw className="w-2.5 h-2.5" />
+                    <span>Reset</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                {/* Speed */}
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between text-[10px] text-[#5A6578] dark:text-slate-400">
+                    <span>Speed</span>
+                    <span className="font-mono text-[#141B29] dark:text-slate-200">
+                      {settings.rate.toFixed(2).replace(/0$/, '')}x
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Speech speed"
+                    min={0.5}
+                    max={2.5}
+                    step={0.05}
+                    value={settings.rate}
+                    onChange={(e) => updateSettings({rate: Number(e.target.value)})}
+                    onPointerUp={restartCurrentIfPlaying}
+                    onKeyUp={restartCurrentIfPlaying}
+                    className="w-full accent-[#D93025] cursor-pointer"
+                  />
+                </div>
+
+                {/* Pitch */}
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between text-[10px] text-[#5A6578] dark:text-slate-400">
+                    <span>Pitch</span>
+                    <span className="font-mono text-[#141B29] dark:text-slate-200">
+                      {settings.pitch.toFixed(2).replace(/0$/, '')}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Voice pitch"
+                    min={0.5}
+                    max={2.0}
+                    step={0.05}
+                    value={settings.pitch}
+                    onChange={(e) => updateSettings({pitch: Number(e.target.value)})}
+                    onPointerUp={restartCurrentIfPlaying}
+                    onKeyUp={restartCurrentIfPlaying}
+                    className="w-full accent-[#D93025] cursor-pointer"
+                  />
+                </div>
+
+                {/* Frequency (Hz) */}
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between text-[10px] text-[#5A6578] dark:text-slate-400">
+                    <span>Freq</span>
+                    <span className="font-mono text-[#141B29] dark:text-slate-200">
+                      {settings.frequencyHz}Hz
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Voice frequency in Hz"
+                    min={90}
+                    max={210}
+                    step={5}
+                    value={settings.frequencyHz}
+                    onChange={(e) =>
+                      updateSettings({frequencyHz: Number(e.target.value)})
                     }
-                  }}
-                  className={`px-2 py-0.5 rounded text-[10.5px] font-mono cursor-pointer border ${
-                    Math.abs(settings.rate - spd) < 0.02
-                      ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025] font-semibold'
-                      : 'border-[#E2E8F0] dark:border-[#243044] text-[#5A6578] dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {spd}x
-                </button>
-              ))}
+                    onPointerUp={restartCurrentIfPlaying}
+                    onKeyUp={restartCurrentIfPlaying}
+                    className="w-full accent-[#D93025] cursor-pointer"
+                  />
+                </div>
+              </div>
+
               {sourceMode === 'selection' && (
-                <button
-                  type="button"
-                  onClick={() => void loadAndPlayPage(currentPage, true)}
-                  className="ml-auto px-2 py-0.5 rounded text-[10.5px] bg-slate-100 dark:bg-slate-800 text-[#141B29] dark:text-slate-200 hover:text-[#D93025] cursor-pointer"
-                >
-                  Read full p.{currentPage}
-                </button>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => void loadAndPlayPage(currentPage, true)}
+                    className="px-2 py-0.5 rounded text-[10.5px] bg-slate-200/80 dark:bg-slate-800 text-[#141B29] dark:text-slate-200 hover:text-[#D93025] cursor-pointer"
+                  >
+                    Read full p.{currentPage}
+                  </button>
+                </div>
               )}
             </div>
 
-            {/* Expandable Voice, Pitch, Sleep Timer & Auto-Advance Settings */}
+            {/* Expandable Voice, Clean Reading, Volume, Sleep Timer & Auto-Advance */}
             {showOptions && (
               <div className="pt-2 border-t border-[#E2E8F0] dark:border-[#243044] space-y-2">
                 <div className="space-y-1">
@@ -625,19 +751,23 @@ export const ReadAloudBar: React.FC<ReadAloudBarProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <div className="space-y-0.5">
                     <div className="flex items-center justify-between text-[10.5px] text-[#5A6578] dark:text-slate-400">
-                      <span>Pitch</span>
-                      <span className="font-mono">{settings.pitch.toFixed(1)}</span>
+                      <span>Volume</span>
+                      <span className="font-mono">
+                        {Math.round(settings.volume * 100)}%
+                      </span>
                     </div>
                     <input
                       type="range"
-                      min={0.7}
-                      max={1.4}
-                      step={0.1}
-                      value={settings.pitch}
+                      aria-label="Voice volume"
+                      min={0.1}
+                      max={1.0}
+                      step={0.05}
+                      value={settings.volume}
                       onChange={(e) =>
-                        updateSettings({pitch: Number(e.target.value)})
+                        updateSettings({volume: Number(e.target.value)})
                       }
-                      className="w-full accent-[#D93025]"
+                      onPointerUp={restartCurrentIfPlaying}
+                      className="w-full accent-[#D93025] cursor-pointer"
                     />
                   </div>
                   <div className="space-y-0.5">
@@ -662,6 +792,29 @@ export const ReadAloudBar: React.FC<ReadAloudBarProps> = ({
                     </select>
                   </div>
                 </div>
+
+                <label className="flex items-center gap-2 text-[11px] text-[#141B29] dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={settings.cleanReading}
+                    onChange={(e) => {
+                      const nextClean = e.target.checked;
+                      updateSettings({cleanReading: nextClean});
+                      if (rawSourceText) {
+                        const rebuilt = splitTextIntoSentences(rawSourceText, {
+                          cleanReading: nextClean,
+                        });
+                        setSentences(rebuilt);
+                        setSentenceIdx(0);
+                        if (status === 'playing' && rebuilt.length > 0) {
+                          speakSentenceAt(rebuilt, 0, activePage, sourceMode);
+                        }
+                      }
+                    }}
+                    className="accent-[#D93025]"
+                  />
+                  <span>Skip page numbers (&ldquo;page #1&rdquo;), section IDs (&ldquo;1.1&rdquo;) &amp; symbols</span>
+                </label>
 
                 <label className="flex items-center gap-2 text-[11px] text-[#141B29] dark:text-slate-200 cursor-pointer">
                   <input

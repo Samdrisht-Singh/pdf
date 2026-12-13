@@ -426,6 +426,13 @@ export default function App() {
   const [highlighterSettings, setHighlighterSettings] =
     useState<HighlighterPaletteSettings>(() => loadHighlighterSettings());
   const [highlighterPaletteOpen, setHighlighterPaletteOpen] = useState(false);
+  const [highlighterPaletteAnchor, setHighlighterPaletteAnchor] = useState<{
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  } | null>(null);
+  const highlighterPaletteBtnRef = useRef<HTMLButtonElement | null>(null);
   const [readAloudOpen, setReadAloudOpen] = useState(false);
   const lastHighlightColorRef = useRef<string>(DEFAULT_MARKER_HEX);
   const [strokeWidth, setStrokeWidth] = useState(2.5);
@@ -1661,6 +1668,8 @@ export default function App() {
     if (defaultColor) setActiveColor(defaultColor);
     setShowStartScreen(false);
     setInsertMenuOpen(false);
+    setMoreMenuOpen(false);
+    setHighlighterPaletteOpen(false);
     if (
       ribbonTab !== 'home' &&
       ribbonTab !== 'comment' &&
@@ -4775,7 +4784,7 @@ export default function App() {
 
       {/* TOP DOCUMENT TAB STRIP (Desktop/Tablet, hidden in Focus Mode) */}
       {!focusMode && (
-        <header data-locked-top-bar="true" className="hidden md:flex w-full max-w-full min-w-0 overflow-hidden h-9 bg-[#141C2B] dark:bg-[#0A0E16] text-white items-center justify-between gap-3 px-2.5 shrink-0 select-none">
+        <header data-locked-top-bar="true" className="relative z-50 hidden md:flex w-full max-w-full min-w-0 overflow-hidden h-9 bg-[#141C2B] dark:bg-[#0A0E16] text-white items-center justify-between gap-3 px-2.5 shrink-0 select-none">
           <div className="flex items-center gap-2 min-w-0 flex-1 h-full">
             <button
               type="button"
@@ -4926,7 +4935,7 @@ export default function App() {
 
       {/* ONE SLIM, GROUPED TOP TOOLBAR (Hidden in Focus Mode) */}
       {!focusMode && (
-        <div className="bg-white dark:bg-[#151C28] border-b border-[#E2E8F0] dark:border-[#243044] shrink-0 select-none z-20">
+        <div className="relative z-40 bg-white dark:bg-[#151C28] border-b border-[#E2E8F0] dark:border-[#243044] shrink-0 select-none">
           {/* Mobile Compact Header (< 768px) */}
           <div className="flex md:hidden h-11 px-2.5 items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -5234,8 +5243,20 @@ export default function App() {
                         );
                       })}
                       <button
+                        ref={highlighterPaletteBtnRef}
                         type="button"
-                        onClick={() => setHighlighterPaletteOpen((v) => !v)}
+                        onClick={() => {
+                          if (!highlighterPaletteOpen && highlighterPaletteBtnRef.current) {
+                            const r = highlighterPaletteBtnRef.current.getBoundingClientRect();
+                            setHighlighterPaletteAnchor({
+                              left: r.left,
+                              top: r.top,
+                              right: r.right,
+                              bottom: r.bottom,
+                            });
+                          }
+                          setHighlighterPaletteOpen((v) => !v);
+                        }}
                         data-more-highlighter-colors="true"
                         className={`w-4 h-4 rounded-full border text-[10px] font-bold inline-flex items-center justify-center transition-colors cursor-pointer ${
                           highlighterPaletteOpen
@@ -5248,21 +5269,21 @@ export default function App() {
                         +
                       </button>
                       {highlighterPaletteOpen && (
-                        <div className="fixed top-20 left-4 sm:left-auto z-50">
-                          <HighlighterPalettePopover
-                            activeColor={activeColor}
-                            settings={highlighterSettings}
-                            onSelectColor={(hex) => {
-                              lastHighlightColorRef.current = hex;
-                              setActiveColor(hex);
-                              setHighlighterSettings((prev) =>
-                                recordRecentHighlighterHex(prev, hex)
-                              );
-                            }}
-                            onUpdateSettings={setHighlighterSettings}
-                            onClose={() => setHighlighterPaletteOpen(false)}
-                          />
-                        </div>
+                        <HighlighterPalettePopover
+                          activeColor={activeColor}
+                          settings={highlighterSettings}
+                          anchorRect={highlighterPaletteAnchor}
+                          onSelectColor={(hex) => {
+                            lastHighlightColorRef.current = hex;
+                            setActiveColor(hex);
+                            setActiveTool('highlight');
+                            setHighlighterSettings((prev) =>
+                              recordRecentHighlighterHex(prev, hex)
+                            );
+                          }}
+                          onUpdateSettings={setHighlighterSettings}
+                          onClose={() => setHighlighterPaletteOpen(false)}
+                        />
                       )}
                     </div>
                   )}

@@ -26,6 +26,8 @@ import {
   exportBookmarksToMarkdown,
 } from '../src/engines/notebookBookmarksEngine';
 import {
+  cleanTextForReadAloud,
+  computeEffectiveSpeechPitch,
   splitTextIntoSentences,
   detectTextLanguage,
   pickBestVoice,
@@ -102,6 +104,16 @@ function testStep5HighlighterColours() {
   assert.ok(popupSrc.includes('MARKER_PRESETS'), 'TextSelectionPopup exposes expanded palette');
   const annotSrc = readProjectFile('src/components/AnnotationLayer.tsx');
   assert.ok(annotSrc.includes('type="color"'), 'AnnotationLayer supports custom colour recolouring');
+  const wcBarSrc = readProjectFile('src/components/WorkingCopyBar.tsx');
+  assert.ok(
+    wcBarSrc.includes('relative z-10') && !wcBarSrc.includes('z-20'),
+    'WorkingCopyBar stays at z-10 below top toolbar dropdowns'
+  );
+  const hlPopSrc = readProjectFile('src/components/HighlighterPalettePopover.tsx');
+  assert.ok(
+    hlPopSrc.includes('createPortal') && hlPopSrc.includes('z-[95]'),
+    'HighlighterPalettePopover renders via high-z portal above WorkingCopyBar'
+  );
 
   console.log('✓ Step 5 (More Highlighter Colours): PASS');
 }
@@ -261,10 +273,36 @@ function testStep7ReadAloud() {
   const hitHi = searchTools('bolkar padho', true);
   assert.equal(hitHi[0]?.tool.id, 'tool-read-aloud', '"bolkar padho" surfaces Read Aloud tool first');
 
-  // 6. FloatingPanel + zero paid/cloud TTS APIs check
+  // 6. Clean reading strips "page #1", "1.1" prefixes & decorative separators while keeping prose decimals
+  const noisyPdf = [
+    'page #1',
+    '1.1 Binary Files Overview',
+    '2.3.4 Important Notes: The value is 3.14 units.',
+    'Page 1 of 12',
+    '-----',
+    '• Always close files safely.',
+  ].join('\n');
+  const cleanedPdf = cleanTextForReadAloud(noisyPdf);
+  assert.ok(!/page\s*#1/i.test(cleanedPdf), 'Strips standalone "page #1"');
+  assert.ok(!/Page 1 of 12/i.test(cleanedPdf), 'Strips "Page 1 of 12" footer');
+  assert.ok(!/\b1\.1\b/.test(cleanedPdf), 'Strips "1.1" heading prefix');
+  assert.ok(!/\b2\.3\.4\b/.test(cleanedPdf), 'Strips "2.3.4" sub-section prefix');
+  assert.ok(cleanedPdf.includes('Binary Files Overview'), 'Preserves heading words');
+  assert.ok(cleanedPdf.includes('3.14 units'), 'Preserves decimals inside sentences');
+  assert.ok(cleanedPdf.includes('Always close files safely.'), 'Preserves bullet sentence text');
+
+  // 7. Pitch + Frequency (Hz) effective pitch calculation
+  assert.equal(computeEffectiveSpeechPitch(1.0, 150), 1.0);
+  assert.ok(computeEffectiveSpeechPitch(1.0, 90) < 0.7);
+  assert.ok(computeEffectiveSpeechPitch(1.0, 210) > 1.3);
+
+  // 8. FloatingPanel + direct Speed/Pitch/Frequency sliders + zero paid/cloud TTS APIs check
   const barSrc = readProjectFile('src/components/ReadAloudBar.tsx');
   assert.ok(barSrc.includes('FloatingPanel'), 'ReadAloudBar uses movable FloatingPanel');
   assert.ok(barSrc.includes('speechSynthesis'), 'ReadAloudBar uses browser Web Speech API');
+  assert.ok(barSrc.includes('aria-label="Speech speed"'), 'Direct Speed slider present');
+  assert.ok(barSrc.includes('aria-label="Voice pitch"'), 'Direct Pitch slider present');
+  assert.ok(barSrc.includes('aria-label="Voice frequency in Hz"'), 'Direct Frequency (Hz) slider present');
   assert.ok(
     !/elevenlabs|openai|google.*tts|polly|azure/i.test(barSrc),
     'Zero paid/cloud TTS APIs referenced'

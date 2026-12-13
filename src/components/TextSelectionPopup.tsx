@@ -546,7 +546,7 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
           />
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5">
-              {MARKER_PRESETS.map((preset) => (
+              {PRIMARY_MARKER_PRESETS.map((preset) => (
                 <button
                   key={preset.id}
                   type="button"

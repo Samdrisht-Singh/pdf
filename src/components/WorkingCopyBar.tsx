@@ -14,6 +14,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import type {
   StorageQuotaStatus,
   WorkingCopyRecord,
@@ -62,17 +63,35 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
   onOpenSyncSettings,
 }) => {
   const [exportOpen, setExportOpen] = useState(false);
+  const [exportMenuPos, setExportMenuPos] = useState<{top: number; left: number}>({
+    top: 112,
+    left: 16,
+  });
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const exportBtnRef = useRef<HTMLButtonElement | null>(null);
+  const exportMenuPortalRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!exportOpen) return;
     const onDown = (e: PointerEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setExportOpen(false);
+      const target = e.target as Node;
+      if (
+        menuRef.current?.contains(target) ||
+        exportMenuPortalRef.current?.contains(target)
+      ) {
+        return;
       }
+      setExportOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportOpen(false);
     };
     window.addEventListener('pointerdown', onDown);
-    return () => window.removeEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
   }, [exportOpen]);
 
   const savedLabel =
@@ -91,7 +110,7 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
     <div
       data-working-copy-bar="true"
       data-locked-top-bar="true"
-      className="h-9 w-full max-w-full min-w-0 overflow-x-auto no-scrollbar bg-[#F8FAFC] dark:bg-[#111722] border-b border-[#E2E8F0] dark:border-[#243044] px-2.5 sm:px-3.5 flex items-center justify-between gap-2 text-xs shrink-0 select-none z-20"
+      className="relative z-10 h-9 w-full max-w-full min-w-0 overflow-x-auto no-scrollbar bg-[#F8FAFC] dark:bg-[#111722] border-b border-[#E2E8F0] dark:border-[#243044] px-2.5 sm:px-3.5 flex items-center justify-between gap-2 text-xs shrink-0 select-none"
     >
       {/* Left: Original | My copy segmented toggle + active copy name */}
       <div className="flex items-center gap-2 min-w-0">
@@ -238,8 +257,25 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
         {/* Export dropdown */}
         <div ref={menuRef} className="relative">
           <button
+            ref={exportBtnRef}
             type="button"
-            onClick={() => setExportOpen((v) => !v)}
+            onClick={() => {
+              if (!exportOpen && exportBtnRef.current) {
+                const rect = exportBtnRef.current.getBoundingClientRect();
+                const menuW = 224;
+                setExportMenuPos({
+                  top: Math.round(rect.bottom + 6),
+                  left: Math.max(
+                    8,
+                    Math.min(
+                      Math.round(rect.right - menuW),
+                      window.innerWidth - menuW - 8
+                    )
+                  ),
+                });
+              }
+              setExportOpen((v) => !v);
+            }}
             aria-expanded={exportOpen}
             className="h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium text-[#141B29] dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
             title="Export Edited PDF, Original PDF, Notebook PDF, or JSON Backup"
@@ -249,8 +285,14 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
             <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
           </button>
 
-          {exportOpen && (
-            <div className="absolute right-0 top-7 w-56 rounded-xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 z-40 space-y-0.5">
+          {exportOpen &&
+            typeof document !== 'undefined' &&
+            createPortal(
+              <div
+                ref={exportMenuPortalRef}
+                style={{top: exportMenuPos.top, left: exportMenuPos.left}}
+                className="fixed w-56 rounded-xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 z-[90] space-y-0.5"
+              >
               <button
                 type="button"
                 onClick={() => {
@@ -320,8 +362,9 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
                 <History className="w-3.5 h-3.5 shrink-0" />
                 <span>Restore Backup &amp; Storage…</span>
               </button>
-            </div>
-          )}
+              </div>,
+              document.body
+            )}
         </div>
       </div>
     </div>
