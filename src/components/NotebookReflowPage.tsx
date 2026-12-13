@@ -1,5 +1,13 @@
 import {StickyNoteCard} from './StickyNoteCard';
 import {
+  NOTEBOOK_STICKERS,
+  STICKY_FLAG_MEANINGS,
+  WASHI_TAPES,
+  type DoodleBorderStyle,
+  type PageStickerPlacement,
+} from '../engines/notePowerEngine';
+import {splitWordForBionic} from '../engines/readingAidsEngine';
+import {
   AlertCircle,
   AlignCenter,
   AlignLeft,
@@ -162,6 +170,11 @@ interface NotebookReflowPageProps {
   pageBookmark?: NotebookBookmark | null;
   onClickBookmarkRibbon?: () => void;
   onReadAloudText?: (text: string) => void;
+  onDefineWordText?: (text: string) => void;
+  bionicReading?: boolean;
+  preReadMode?: boolean;
+  doodleBorder?: DoodleBorderStyle;
+  pagePlacements?: PageStickerPlacement[];
   onRecordTextEditHistory?: (entry: {
     action:
       | 'edit'
@@ -346,6 +359,11 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   pageBookmark = null,
   onClickBookmarkRibbon,
   onReadAloudText,
+  onDefineWordText,
+  bionicReading = false,
+  preReadMode = false,
+  doodleBorder = 'none',
+  pagePlacements = [],
   onRecordTextEditHistory,
   onNotify,
 }) => {
@@ -1673,19 +1691,38 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     setPendingSelection(extracted);
   };
 
-  // Render text with inline bold/italic runs + synced highlights + search match marks
-  const renderRichText = (text: string, runs?: ReflowInlineRun[]) => {
+  // Render text with inline bold/italic runs + optional Bionic bolding + Pre-read dimming + synced highlights + search marks
+  const renderRichText = (
+    text: string,
+    runs?: ReflowInlineRun[],
+    isHeadingContext: boolean = false
+  ) => {
     const chunks = mergeRunsWithAnnotations(text, runs, pageMarkups);
     const qLower = searchQuery.trim().toLowerCase();
 
+    const renderBionicWords = (raw: string, keyPrefix: string) => {
+      if (!bionicReading || isHeadingContext) return raw;
+      const tokens = raw.split(/(\s+)/);
+      return tokens.map((tok, ti) => {
+        if (!tok || /^\s+$/.test(tok)) return tok;
+        const {bold, rest} = splitWordForBionic(tok);
+        return (
+          <React.Fragment key={`${keyPrefix}-b-${ti}`}>
+            <strong className="font-semibold">{bold}</strong>
+            {rest}
+          </React.Fragment>
+        );
+      });
+    };
+
     return chunks.map((chunk, idx) => {
       const renderSearchSplit = (raw: string) => {
-        if (!qLower) return raw;
+        if (!qLower) return renderBionicWords(raw, `${idx}`);
         const lower = raw.toLowerCase();
         const parts: React.ReactNode[] = [];
         let cursor = 0;
         let hit = lower.indexOf(qLower, cursor);
-        if (hit === -1) return raw;
+        if (hit === -1) return renderBionicWords(raw, `${idx}`);
         while (hit !== -1) {
           if (hit > cursor) parts.push(raw.slice(cursor, hit));
           parts.push(
@@ -1703,6 +1740,11 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
         return parts;
       };
 
+      const preReadDimClass =
+        preReadMode && !isHeadingContext && !chunk.bold && !chunk.annotation
+          ? 'opacity-25 transition-opacity duration-200 hover:opacity-100'
+          : '';
+
       const wrapInlineWeight = (node: React.ReactNode) => {
         if (chunk.bold && chunk.italic) {
           return (
@@ -1713,9 +1755,13 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           return <strong className="font-bold">{node}</strong>;
         }
         if (chunk.italic) {
-          return <em className="italic">{node}</em>;
+          return <em className={`italic ${preReadDimClass}`}>{node}</em>;
         }
-        return node;
+        return preReadDimClass ? (
+          <span className={preReadDimClass}>{node}</span>
+        ) : (
+          node
+        );
       };
 
       if (!chunk.annotation) {
@@ -2152,7 +2198,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
               }}
               className={block.level === 1 ? 'tracking-tight' : ''}
             >
-              {renderRichText(headingDisplay)}
+              {renderRichText(headingDisplay, undefined, true)}
               {isCollapsed && collapsedCount > 0 && (
                 <span
                   onClick={(e) => {
@@ -3299,6 +3345,16 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                   }
                 : undefined
             }
+            onDefineWord={
+              onDefineWordText
+                ? () => {
+                    onDefineWordText(pendingSelection.text);
+                    clearBrowserSelection();
+                    setCustomSelection(null);
+                    setPendingSelection(null);
+                  }
+                : undefined
+            }
             onClose={() => {
               clearBrowserSelection();
               setCustomSelection(null);
@@ -3306,6 +3362,71 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             }}
           />
         )}
+
+      {/* Optional Doodle Border overlay for Notebook feel */}
+      {doodleBorder !== 'none' && (
+        <div
+          data-doodle-border={doodleBorder}
+          className={`pointer-events-none absolute inset-2 z-10 rounded-lg ${
+            doodleBorder === 'hand-drawn'
+              ? 'border-2 border-dashed border-amber-700/35 dark:border-amber-300/30'
+              : doodleBorder === 'notebook-dots'
+                ? 'border-2 border-dotted border-slate-400/55 dark:border-slate-500/45'
+                : doodleBorder === 'corners'
+                  ? 'border border-double border-rose-500/35 dark:border-rose-400/30'
+                  : 'border-2 border-amber-600/25 dark:border-amber-400/25 ring-2 ring-inset ring-amber-500/10'
+          }`}
+        />
+      )}
+
+      {/* Pinned Washi Tape, Stickers & Sticky Flags from Step 10 Note Power */}
+      {pagePlacements.length > 0 && (
+        <div
+          data-page-decor-strip="true"
+          className="pointer-events-none absolute top-1.5 left-2 z-20 flex items-center gap-1 flex-wrap max-w-[65%]"
+        >
+          {pagePlacements.map((pl) => {
+            if (pl.kind === 'washi') {
+              const wt = WASHI_TAPES.find((w) => w.id === pl.itemId);
+              if (!wt) return null;
+              return (
+                <span
+                  key={pl.id}
+                  style={{background: wt.bgCss, borderColor: wt.borderColor}}
+                  className="h-4 px-2 rounded-xs border text-[9px] font-semibold text-[#141B29] opacity-90 shadow-xs"
+                >
+                  {pl.label || wt.label}
+                </span>
+              );
+            }
+            if (pl.kind === 'flag') {
+              const fl = STICKY_FLAG_MEANINGS.find((f) => f.id === pl.itemId);
+              if (!fl) return null;
+              return (
+                <span
+                  key={pl.id}
+                  style={{backgroundColor: fl.color}}
+                  className="h-4 px-1.5 rounded-r-full text-[9px] font-semibold text-white shadow-xs"
+                >
+                  {fl.label}
+                </span>
+              );
+            }
+            const st = NOTEBOOK_STICKERS.find((s) => s.id === pl.itemId);
+            if (!st) return null;
+            return (
+              <span
+                key={pl.id}
+                style={{color: st.color}}
+                className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-white/90 border border-black/10 text-xs shadow-xs"
+                title={st.label}
+              >
+                {st.symbol}
+              </span>
+            );
+          })}
+        </div>
+      )}
 
       {/* Notebook-style Coloured Page-Edge Bookmark Ribbon Tab */}
       {pageBookmark && (

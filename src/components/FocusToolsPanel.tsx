@@ -1,0 +1,547 @@
+import {
+  Brain,
+  Eye,
+  Focus,
+  Headphones,
+  Play,
+  RotateCcw,
+  Square,
+  Timer,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
+import {
+  AMBIENT_CHANNELS,
+  OfflineAmbientMixer,
+  extractPreReadOutline,
+  getTodayPagesReadCount,
+  logMindWander,
+  saveFocusToolsSettings,
+  summarizeWeeklyMindWanders,
+  type AmbientChannelId,
+  type FocusOverlayMode,
+  type FocusToolsSettings,
+} from '../engines/focusToolsEngine';
+import {FloatingPanel} from './FloatingPanel';
+
+interface FocusToolsPanelProps {
+  open: boolean;
+  currentPage: number;
+  settings: FocusToolsSettings;
+  onUpdateSettings: (next: FocusToolsSettings) => void;
+  getPagePlainText?: (pageNumber: number) => Promise<string>;
+  onClose: () => void;
+}
+
+export const FocusToolsPanel: React.FC<FocusToolsPanelProps> = ({
+  open,
+  currentPage,
+  settings,
+  onUpdateSettings,
+  getPagePlainText,
+  onClose,
+}) => {
+  const [tab, setTab] = useState<'focus' | 'ambient' | 'mind'>('focus');
+  const mixerRef = useRef<OfflineAmbientMixer | null>(null);
+  const [ambientPlaying, setAmbientPlaying] = useState(false);
+
+  // Two-minute gentle start state
+  const [twoMinRunning, setTwoMinRunning] = useState(false);
+  const [twoMinRemaining, setTwoMinRemaining] = useState(120);
+  const [twoMinDone, setTwoMinDone] = useState(false);
+
+  // Pre-read headings/terms preview
+  const [preReadOutline, setPreReadOutline] = useState<{
+    headings: string[];
+    keyTerms: string[];
+  }>({headings: [], keyTerms: []});
+
+  useEffect(() => {
+    if (!twoMinRunning) return;
+    const id = window.setInterval(() => {
+      setTwoMinRemaining((prev) => {
+        if (prev <= 1) {
+          setTwoMinRunning(false);
+          setTwoMinDone(true);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [twoMinRunning]);
+
+  useEffect(() => {
+    if (!open || !settings.preReadMode || !getPagePlainText) return;
+    let cancelled = false;
+    void getPagePlainText(currentPage)
+      .then((txt) => {
+        if (!cancelled) setPreReadOutline(extractPreReadOutline(txt));
+      })
+      .catch(() => {
+        if (!cancelled) setPreReadOutline({headings: [], keyTerms: []});
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, settings.preReadMode, currentPage, getPagePlainText]);
+
+  // Stop audio on unmount only (closing panel lets ambient sound keep playing calmly if desired)
+  useEffect(() => {
+    return () => {
+      mixerRef.current?.stop();
+    };
+  }, []);
+
+  const patchSettings = (patch: Partial<FocusToolsSettings>) => {
+    onUpdateSettings(saveFocusToolsSettings({...settings, ...patch}));
+  };
+
+  const toggleAmbient = () => {
+    if (!mixerRef.current) {
+      mixerRef.current = new OfflineAmbientMixer();
+    }
+    if (ambientPlaying) {
+      mixerRef.current.stop();
+      setAmbientPlaying(false);
+    } else {
+      const ok = mixerRef.current.start(settings.ambientVolumes);
+      setAmbientPlaying(ok);
+    }
+  };
+
+  const handleChannelVolume = (id: AmbientChannelId, val: number) => {
+    const nextVols = {...settings.ambientVolumes, [id]: val};
+    patchSettings({ambientVolumes: nextVols});
+    mixerRef.current?.setChannelVolume(id, val);
+  };
+
+  const todayPages = getTodayPagesReadCount(settings);
+  const weeklyMind = useMemo(
+    () => summarizeWeeklyMindWanders(settings.mindWanderLog),
+    [settings.mindWanderLog]
+  );
+
+  if (!open) return null;
+
+  const mins = String(Math.floor(twoMinRemaining / 60)).padStart(2, '0');
+  const secs = String(twoMinRemaining % 60).padStart(2, '0');
+
+  return (
+    <FloatingPanel
+      panelId="focus-tools"
+      title="Focus Tools"
+      headerExtra={<Focus className="w-3.5 h-3.5 text-[#D93025]" />}
+      defaultPosition={{x: 28, y: 120}}
+      defaultWidth={356}
+      minWidth={300}
+      maxWidth={480}
+      onClose={onClose}
+    >
+      <div className="p-2.5 space-y-2.5 text-xs">
+        {/* Sub-tabs */}
+        <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#0F141E]">
+          {(
+            [
+              {id: 'focus', label: 'Ruler & Read', icon: Eye},
+              {id: 'ambient', label: 'Ambient', icon: Headphones},
+              {id: 'mind', label: '2-Min & Mind', icon: Brain},
+            ] as const
+          ).map(({id, label, icon: Icon}) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`h-7 rounded-md inline-flex items-center justify-center gap-1 text-[11px] font-medium cursor-pointer transition-colors ${
+                tab === id
+                  ? 'bg-white dark:bg-[#1E293B] text-[#D93025] shadow-xs'
+                  : 'text-[#5A6578] dark:text-slate-400 hover:text-[#141B29] dark:hover:text-slate-200'
+              }`}
+            >
+              <Icon className="w-3 h-3" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* TAB 1: READING RULER, SPOTLIGHT, PRE-READ, DAILY GOAL */}
+        {tab === 'focus' && (
+          <div className="space-y-2.5">
+            <div className="space-y-1">
+              <div className="text-[10.5px] font-semibold text-[#5A6578] dark:text-slate-400">
+                Line Focus Overlay
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    {id: 'off', label: 'Off'},
+                    {id: 'ruler', label: 'Ruler'},
+                    {id: 'spotlight', label: 'Spotlight'},
+                  ] as {id: FocusOverlayMode; label: string}[]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => patchSettings({overlayMode: opt.id})}
+                    className={`py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                      settings.overlayMode === opt.id
+                        ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025]'
+                        : 'border-[#E2E8F0] dark:border-[#243044] text-[#5A6578] dark:text-slate-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {settings.overlayMode !== 'off' && (
+              <div className="grid grid-cols-2 gap-2 rounded-lg bg-slate-50 dark:bg-[#0F141E] p-2 border border-[#E2E8F0] dark:border-[#243044]">
+                <div className="space-y-0.5">
+                  <div className="flex justify-between text-[10px] text-[#5A6578] dark:text-slate-400">
+                    <span>Band height</span>
+                    <span className="font-mono">{settings.bandHeightPx}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={40}
+                    max={180}
+                    step={4}
+                    value={settings.bandHeightPx}
+                    onChange={(e) =>
+                      patchSettings({bandHeightPx: Number(e.target.value)})
+                    }
+                    className="w-full accent-[#D93025]"
+                  />
+                </div>
+                {settings.overlayMode === 'spotlight' && (
+                  <div className="space-y-0.5">
+                    <div className="flex justify-between text-[10px] text-[#5A6578] dark:text-slate-400">
+                      <span>Dim strength</span>
+                      <span className="font-mono">
+                        {Math.round(settings.dimOpacity * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={0.8}
+                      step={0.05}
+                      value={settings.dimOpacity}
+                      onChange={(e) =>
+                        patchSettings({dimOpacity: Number(e.target.value)})
+                      }
+                      className="w-full accent-[#D93025]"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="flex items-center gap-2 text-[11px] text-[#141B29] dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.followLaserAndTouch}
+                  onChange={(e) =>
+                    patchSettings({followLaserAndTouch: e.target.checked})
+                  }
+                  className="accent-[#D93025]"
+                />
+                <span>Focus-lines follow laser, mouse, or finger touch</span>
+              </label>
+              <label className="flex items-center gap-2 text-[11px] text-[#141B29] dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.sprintDimming}
+                  onChange={(e) =>
+                    patchSettings({sprintDimming: e.target.checked})
+                  }
+                  className="accent-[#D93025]"
+                />
+                <span>Calm edge dimming during Study Sprints</span>
+              </label>
+              <label className="flex items-center gap-2 text-[11px] text-[#141B29] dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.preReadMode}
+                  onChange={(e) =>
+                    patchSettings({preReadMode: e.target.checked})
+                  }
+                  className="accent-[#D93025]"
+                />
+                <span>Pre-read mode (headings &amp; bold terms first)</span>
+              </label>
+            </div>
+
+            {settings.preReadMode && (
+              <div className="rounded-lg border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/20 p-2 space-y-1.5 max-h-36 overflow-y-auto">
+                <div className="text-[10.5px] font-semibold text-amber-900 dark:text-amber-200">
+                  Page {currentPage} Pre-Read Skim
+                </div>
+                {preReadOutline.headings.length > 0 ? (
+                  <ul className="space-y-0.5 text-[11px] text-[#141B29] dark:text-slate-100 list-disc pl-4">
+                    {preReadOutline.headings.map((h, idx) => (
+                      <li key={idx}>{h}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-[10.5px] text-[#5A6578] dark:text-slate-400">
+                    Headings highlighted in Notebook view; flip off Pre-read when ready for full text.
+                  </p>
+                )}
+                {preReadOutline.keyTerms.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-1">
+                    {preReadOutline.keyTerms.map((term) => (
+                      <span
+                        key={term}
+                        className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-[#151C28] border border-amber-200 dark:border-amber-800/50 text-[10px] font-medium"
+                      >
+                        {term}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Quiet Daily Reading Goal Ink Bar */}
+            <div className="rounded-lg border border-[#E2E8F0] dark:border-[#243044] p-2 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10.5px] font-semibold text-[#141B29] dark:text-slate-200">
+                  Daily reading goal (quiet ink bar)
+                </span>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={settings.dailyPageGoal}
+                    onChange={(e) =>
+                      patchSettings({
+                        dailyPageGoal: Math.max(1, Number(e.target.value) || 1),
+                      })
+                    }
+                    className="w-12 h-6 px-1.5 rounded border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#0F141E] text-[11px] font-mono text-center"
+                    aria-label="Daily page goal"
+                  />
+                  <span className="text-[10px] text-[#5A6578] dark:text-slate-400">
+                    pages
+                  </span>
+                </div>
+              </div>
+              <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round((todayPages / Math.max(1, settings.dailyPageGoal)) * 100)
+                    )}%`,
+                  }}
+                  className="h-full bg-[#141B29] dark:bg-amber-400 transition-all"
+                />
+              </div>
+              <div className="text-[10px] text-[#5A6578] dark:text-slate-400">
+                Today: {todayPages} of {settings.dailyPageGoal} pages visited
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: AMBIENT SOUND MIXER (7 CHANNELS, 100% LOCAL WEB AUDIO) */}
+        {tab === 'ambient' && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={toggleAmbient}
+                className={`h-8 px-3 rounded-lg inline-flex items-center gap-1.5 font-medium cursor-pointer ${
+                  ambientPlaying
+                    ? 'bg-[#D93025] text-white'
+                    : 'bg-[#141B29] dark:bg-slate-200 text-white dark:text-slate-900'
+                }`}
+              >
+                {ambientPlaying ? (
+                  <>
+                    <Square className="w-3 h-3" />
+                    <span>Stop Mix</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3 h-3" />
+                    <span>Play Ambient Mix</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const zeroed = Object.fromEntries(
+                    AMBIENT_CHANNELS.map((c) => [c.id, 0])
+                  ) as Record<AmbientChannelId, number>;
+                  patchSettings({ambientVolumes: zeroed});
+                  for (const c of AMBIENT_CHANNELS) {
+                    mixerRef.current?.setChannelVolume(c.id, 0);
+                  }
+                }}
+                className="h-7 px-2 rounded-lg border border-[#E2E8F0] dark:border-[#243044] text-[10.5px] text-[#5A6578] dark:text-slate-300 inline-flex items-center gap-1 cursor-pointer"
+                title="Mute all channels"
+              >
+                <VolumeX className="w-3 h-3" />
+                <span>Mute all</span>
+              </button>
+            </div>
+
+            <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+              {AMBIENT_CHANNELS.map((ch) => {
+                const vol = settings.ambientVolumes[ch.id] ?? 0;
+                return (
+                  <div
+                    key={ch.id}
+                    className="rounded-lg border border-[#E2E8F0] dark:border-[#243044] px-2 py-1.5 flex items-center gap-2"
+                  >
+                    <Volume2
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        vol > 0 && ambientPlaying
+                          ? 'text-[#D93025]'
+                          : 'text-[#64748B] dark:text-slate-500'
+                      }`}
+                    />
+                    <div className="w-24 shrink-0">
+                      <div className="text-[11px] font-medium text-[#141B29] dark:text-slate-100 leading-tight">
+                        {ch.label}
+                      </div>
+                      <div className="text-[9.5px] text-[#64748B] dark:text-slate-400 truncate">
+                        {ch.description}
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label={`${ch.label} volume`}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={vol}
+                      onChange={(e) =>
+                        handleChannelVolume(ch.id, Number(e.target.value))
+                      }
+                      className="flex-1 accent-[#D93025] cursor-pointer"
+                    />
+                    <span className="w-7 text-right font-mono text-[10px] text-[#5A6578] dark:text-slate-400">
+                      {Math.round(vol * 100)}%
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="text-[10px] text-[#64748B] dark:text-slate-400 leading-snug">
+              Mix is remembered locally. Sound source: browser Web Audio procedural synthesis (MIT, ₹0, no external audio downloads or tracking).
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: TWO-MINUTE START & MIND-WANDER WEEKLY SUMMARY */}
+        {tab === 'mind' && (
+          <div className="space-y-2.5">
+            {/* Two-Minute Start */}
+            <div className="rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-slate-50/80 dark:bg-[#0F141E] p-2.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 font-semibold text-[#141B29] dark:text-slate-100">
+                  <Timer className="w-3.5 h-3.5 text-[#D93025]" />
+                  <span>Two-Minute Start</span>
+                </div>
+                <span className="font-mono text-sm font-bold text-[#141B29] dark:text-slate-100">
+                  {mins}:{secs}
+                </span>
+              </div>
+              <p className="text-[10.5px] text-[#5A6578] dark:text-slate-400">
+                {twoMinDone
+                  ? 'Two minutes complete. Keep going if it feels easy, or pause guilt-free.'
+                  : 'Low-friction start: just read for 2 minutes with zero pressure.'}
+              </p>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (twoMinRemaining === 0) setTwoMinRemaining(120);
+                    setTwoMinDone(false);
+                    setTwoMinRunning((v) => !v);
+                  }}
+                  className="h-7 px-3 rounded-lg bg-[#D93025] text-white text-[11px] font-medium cursor-pointer"
+                >
+                  {twoMinRunning ? 'Pause' : twoMinRemaining < 120 && twoMinRemaining > 0 ? 'Resume' : 'Start 2 minutes'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTwoMinRunning(false);
+                    setTwoMinDone(false);
+                    setTwoMinRemaining(120);
+                  }}
+                  className="h-7 px-2 rounded-lg border border-[#E2E8F0] dark:border-[#243044] text-[#5A6578] dark:text-slate-300 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Mind-Wander Button & Calm 7-Day Focus Drop Summary */}
+            <div className="rounded-lg border border-[#E2E8F0] dark:border-[#243044] p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#141B29] dark:text-slate-100">
+                  Mind-Wander Check-In
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings(logMindWander(settings, currentPage))
+                  }
+                  className="h-7 px-2.5 rounded-lg bg-slate-900 dark:bg-slate-200 text-white dark:text-slate-900 text-[11px] font-medium cursor-pointer"
+                >
+                  Mind wandered — back
+                </button>
+              </div>
+
+              <div className="text-[10.5px] text-[#5A6578] dark:text-slate-400">
+                {weeklyMind.totalThisWeek === 0
+                  ? 'Tap whenever you notice drifting off. After a few days you will see when focus naturally dips.'
+                  : `${weeklyMind.totalThisWeek} gentle check-in${weeklyMind.totalThisWeek === 1 ? '' : 's'} this week${weeklyMind.peakWindowLabel ? ` · Focus dips most in ${weeklyMind.peakWindowLabel}` : ''}.`}
+              </div>
+
+              <div className="grid grid-cols-6 gap-1 pt-1 items-end h-14">
+                {weeklyMind.buckets.map((b) => {
+                  const pct =
+                    weeklyMind.peakCount > 0
+                      ? Math.max(8, Math.round((b.count / weeklyMind.peakCount) * 100))
+                      : 8;
+                  return (
+                    <div
+                      key={b.label}
+                      className="flex flex-col items-center gap-0.5 h-full justify-end"
+                      title={`${b.label}: ${b.count}`}
+                    >
+                      <div
+                        style={{height: `${b.count > 0 ? pct : 8}%`}}
+                        className={`w-full rounded-t ${
+                          b.count > 0
+                            ? 'bg-[#D93025]/75'
+                            : 'bg-slate-200 dark:bg-slate-800'
+                        }`}
+                      />
+                      <span className="text-[8.5px] text-[#64748B] dark:text-slate-400 truncate max-w-full">
+                        {b.label.split(' ')[0]}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </FloatingPanel>
+  );
+};

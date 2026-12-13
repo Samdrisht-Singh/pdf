@@ -63,6 +63,25 @@ import {NotesCommentsPanel} from './NotesCommentsPanel';
 import {BookmarksPanel} from './BookmarksPanel';
 import {ChangesPanel} from './ChangesPanel';
 import {ReadAloudBar} from './ReadAloudBar';
+import {FocusReadingOverlay} from './FocusReadingOverlay';
+import {FocusToolsPanel} from './FocusToolsPanel';
+import {RevisionMemoryPanel} from './RevisionMemoryPanel';
+import {NotePowerPanel} from './NotePowerPanel';
+import {ReadingAidsPanel} from './ReadingAidsPanel';
+import {
+  getTodayPagesReadCount,
+  type FocusToolsSettings,
+} from '../engines/focusToolsEngine';
+import type {RevisionMemoryStore} from '../engines/revisionMemoryEngine';
+import {
+  playSubtleTactileSound,
+  type NotePowerStore,
+  type PageStickerPlacement,
+} from '../engines/notePowerEngine';
+import {
+  computeActiveWarmTintOpacity,
+  type ReadingAidsStore,
+} from '../engines/readingAidsEngine';
 import {
   collectWorkingCopyChanges,
   type ChangeItem,
@@ -279,6 +298,26 @@ interface PdfReaderProps {
   readAloudOpen?: boolean;
   onOpenReadAloud?: () => void;
   onCloseReadAloud?: () => void;
+  focusToolsOpen?: boolean;
+  onCloseFocusTools?: () => void;
+  focusToolsSettings?: FocusToolsSettings;
+  onUpdateFocusToolsSettings?: (next: FocusToolsSettings) => void;
+  sprintActive?: boolean;
+  revisionMemoryOpen?: boolean;
+  onCloseRevisionMemory?: () => void;
+  revisionStore?: RevisionMemoryStore;
+  onUpdateRevisionStore?: (next: RevisionMemoryStore) => void;
+  notePowerOpen?: boolean;
+  onCloseNotePower?: () => void;
+  notePowerStore?: NotePowerStore;
+  onUpdateNotePowerStore?: (next: NotePowerStore) => void;
+  readingAidsOpen?: boolean;
+  onCloseReadingAids?: () => void;
+  readingAidsStore?: ReadingAidsStore;
+  onUpdateReadingAidsStore?: (next: ReadingAidsStore) => void;
+  dictInitialQuery?: string;
+  openDocNames?: string[];
+  onDefineWordText?: (text: string) => void;
   historyEntries?: HistoryEntry[];
   textEditHistory?: TextEditHistoryEntry[];
   canUndo?: boolean;
@@ -402,6 +441,26 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   readAloudOpen = false,
   onOpenReadAloud,
   onCloseReadAloud,
+  focusToolsOpen = false,
+  onCloseFocusTools,
+  focusToolsSettings,
+  onUpdateFocusToolsSettings,
+  sprintActive = false,
+  revisionMemoryOpen = false,
+  onCloseRevisionMemory,
+  revisionStore,
+  onUpdateRevisionStore,
+  notePowerOpen = false,
+  onCloseNotePower,
+  notePowerStore,
+  onUpdateNotePowerStore,
+  readingAidsOpen = false,
+  onCloseReadingAids,
+  readingAidsStore,
+  onUpdateReadingAidsStore,
+  dictInitialQuery = '',
+  openDocNames = [],
+  onDefineWordText,
   historyEntries = [],
   textEditHistory = [],
   canUndo = false,
@@ -1734,6 +1793,71 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     [goToPage, tab.numPages]
   );
 
+  // Step 10: Quiet optional page-turn animation & paper rustle feel
+  const prevFeelPageRef = useRef<number>(tab.currentPage);
+  const [pageTurnPulse, setPageTurnPulse] = useState(false);
+  useEffect(() => {
+    if (tab.currentPage === prevFeelPageRef.current) return;
+    prevFeelPageRef.current = tab.currentPage;
+    if (notePowerStore?.feel.paperRustleSound) {
+      playSubtleTactileSound('paper-rustle');
+    }
+    if (notePowerStore?.feel.pageTurnAnimation) {
+      setPageTurnPulse(true);
+      const t = window.setTimeout(() => setPageTurnPulse(false), 180);
+      return () => window.clearTimeout(t);
+    }
+    return undefined;
+  }, [
+    tab.currentPage,
+    notePowerStore?.feel.paperRustleSound,
+    notePowerStore?.feel.pageTurnAnimation,
+  ]);
+
+  // Step 10: Per-page pinned stickers, washi tapes & sticky flags
+  const pagePlacementsByPage = useMemo(() => {
+    const map = new Map<number, PageStickerPlacement[]>();
+    const placements = notePowerStore?.byDoc[effectiveDocKey]?.placements ?? [];
+    for (const pl of placements) {
+      const list = map.get(pl.pageNumber) ?? [];
+      list.push(pl);
+      map.set(pl.pageNumber, list);
+    }
+    return map;
+  }, [notePowerStore, effectiveDocKey]);
+
+  // Step 9: Adapt Notebook Cornell cues into flashcard generator format
+  const cornellCuesList = useMemo(() => {
+    const out: {pageNumber: number; cue: string; answer: string}[] = [];
+    for (const [k, cue] of Object.entries(notebookDocState.cornellCues || {})) {
+      const trimmed = (cue || '').trim();
+      if (!trimmed) continue;
+      const m = /^(\d+)/.exec(k);
+      const pageNumber = m ? Number(m[1]) : tab.currentPage;
+      const summary = notebookDocState.cornellSummaries?.[pageNumber] || '';
+      out.push({
+        pageNumber,
+        cue: trimmed,
+        answer: summary || `Review page ${pageNumber} notes for "${trimmed}"`,
+      });
+    }
+    return out;
+  }, [notebookDocState.cornellCues, notebookDocState.cornellSummaries, tab.currentPage]);
+
+  // Step 11: Warm tint opacity (supports scheduled evening/morning window)
+  const [warmTintTick, setWarmTintTick] = useState(0);
+  useEffect(() => {
+    if (!readingAidsStore?.warmTint.scheduleEnabled) return;
+    const id = window.setInterval(() => setWarmTintTick((v) => v + 1), 60_000);
+    return () => window.clearInterval(id);
+  }, [readingAidsStore?.warmTint.scheduleEnabled]);
+
+  const activeWarmTintOpacity = useMemo(() => {
+    void warmTintTick;
+    if (!readingAidsStore) return 0;
+    return computeActiveWarmTintOpacity(readingAidsStore.warmTint);
+  }, [readingAidsStore, warmTintTick]);
+
   const panelTitle =
     leftPanel === 'thumbnails'
       ? 'Pages'
@@ -2356,11 +2480,15 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
             {!loadingDoc && !loadError && pdfDoc && (
               <div
-                className={
+                className={`${
                   tab.viewMode === 'double'
                     ? 'flex flex-wrap items-start justify-center gap-6 min-h-full'
                     : 'flex flex-col items-center gap-7 min-h-full'
-                }
+                } ${
+                  notePowerStore?.feel.pageTurnAnimation
+                    ? 'transition-opacity duration-200'
+                    : ''
+                } ${pageTurnPulse ? 'opacity-80' : 'opacity-100'}`}
               >
                 {tab.viewMode === 'continuous' && windowRange.topSpacerPx > 0 && (
                   <div
@@ -2453,6 +2581,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       pageBookmark={bookmarkByPage.get(pNum) ?? null}
                       onClickBookmarkRibbon={() => onChangeLeftPanel('bookmarks')}
                       onReadAloudText={handleReadAloudSelection}
+                      onDefineWordText={onDefineWordText}
+                      bionicReading={Boolean(readingAidsStore?.bionicReading)}
+                      preReadMode={Boolean(focusToolsSettings?.preReadMode)}
+                      doodleBorder={notePowerStore?.feel.doodleBorder ?? 'none'}
+                      pagePlacements={pagePlacementsByPage.get(pNum)}
                       onNotify={onNotify}
                     />
                   ) : (
@@ -2518,6 +2651,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       pageBookmark={bookmarkByPage.get(pNum) ?? null}
                       onClickBookmarkRibbon={() => onChangeLeftPanel('bookmarks')}
                       onReadAloudText={handleReadAloudSelection}
+                      onDefineWordText={onDefineWordText}
+                      pagePlacements={pagePlacementsByPage.get(pNum)}
                       onRecordTextEditHistory={onRecordTextEditHistory}
                       occlusionMode={occlusionMode}
                       occlusionColor={occlusionColor}
@@ -2548,6 +2683,29 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               </div>
             )}
           </div>
+
+          {/* Step 8 & 11: Non-blocking Reading Ruler, Spotlight, Sprint Dimming, Warm Tint & Quiet Daily Goal Ink Bar */}
+          {(focusToolsSettings || activeWarmTintOpacity > 0) && (
+            <FocusReadingOverlay
+              mode={focusToolsSettings?.overlayMode ?? 'off'}
+              bandHeightPx={focusToolsSettings?.bandHeightPx ?? 64}
+              dimOpacity={focusToolsSettings?.dimOpacity ?? 0.55}
+              followLaserAndTouch={focusToolsSettings?.followLaserAndTouch ?? true}
+              sprintDimActive={Boolean(
+                sprintActive && focusToolsSettings?.sprintDimming
+              )}
+              warmTintOpacity={activeWarmTintOpacity}
+              dailyPagesRead={
+                focusToolsSettings
+                  ? getTodayPagesReadCount(focusToolsSettings)
+                  : 0
+              }
+              dailyPageGoal={focusToolsSettings?.dailyPageGoal ?? 10}
+              showGoalBar={Boolean(
+                focusToolsSettings && focusToolsSettings.dailyPageGoal > 0
+              )}
+            />
+          )}
 
           {/* Ephemeral Laser Pointer Canvas Overlay (Dot, Fading Trail, Reading-Line Bar — never saved) */}
           {laserActive && laserSettings && (
@@ -2613,6 +2771,95 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               onNotify={onNotify}
             />
           )}
+
+          {/* Step 8: Focus Tools Floating Panel */}
+          {focusToolsOpen &&
+            focusToolsSettings &&
+            onUpdateFocusToolsSettings &&
+            onCloseFocusTools && (
+              <FocusToolsPanel
+                open={focusToolsOpen}
+                currentPage={tab.currentPage}
+                settings={focusToolsSettings}
+                onUpdateSettings={onUpdateFocusToolsSettings}
+                getPagePlainText={extractPlainTextForReadAloud}
+                onClose={onCloseFocusTools}
+              />
+            )}
+
+          {/* Step 9: Revision & Memory Floating Panel */}
+          {revisionMemoryOpen &&
+            revisionStore &&
+            onUpdateRevisionStore &&
+            onCloseRevisionMemory && (
+              <RevisionMemoryPanel
+                open={revisionMemoryOpen}
+                docKey={effectiveDocKey}
+                docName={tab.name}
+                currentPage={tab.currentPage}
+                numPages={tab.numPages}
+                annotations={tab.annotations}
+                cornellCues={cornellCuesList}
+                store={revisionStore}
+                onUpdateStore={onUpdateRevisionStore}
+                onJumpToPage={goToPage}
+                onClose={onCloseRevisionMemory}
+                onNotify={onNotify}
+              />
+            )}
+
+          {/* Step 10: Note Power & Notebook Feel Floating Panel */}
+          {notePowerOpen &&
+            notePowerStore &&
+            onUpdateNotePowerStore &&
+            onCloseNotePower && (
+              <NotePowerPanel
+                open={notePowerOpen}
+                docKey={effectiveDocKey}
+                docName={tab.name}
+                currentPage={tab.currentPage}
+                numPages={tab.numPages}
+                store={notePowerStore}
+                onUpdateStore={onUpdateNotePowerStore}
+                onJumpToPage={goToPage}
+                onQuickFlagBookmark={onUpsertBookmark}
+                getPagePlainText={extractPlainTextForReadAloud}
+                onClose={onCloseNotePower}
+                onNotify={onNotify}
+              />
+            )}
+
+          {/* Step 11: Reading Aids, Comfort & Organising Floating Panel */}
+          {readingAidsOpen &&
+            readingAidsStore &&
+            onUpdateReadingAidsStore &&
+            onCloseReadingAids &&
+            revisionStore && (
+              <ReadingAidsPanel
+                open={readingAidsOpen}
+                initialQuery={dictInitialQuery}
+                docKey={effectiveDocKey}
+                docName={tab.name}
+                openDocNames={openDocNames}
+                numPages={tab.numPages}
+                annotations={tab.annotations}
+                bookmarks={resolvedBookmarkItems}
+                revisionStore={revisionStore}
+                pagesReadByDate={focusToolsSettings?.pagesReadByDate ?? {}}
+                notebookTheme={activeNbTheme}
+                onUpdateNotebookTheme={(patch) => {
+                  onPatchNotebookTheme?.(patch);
+                  if (typeof patch.lineHeight === 'number') {
+                    onChangeNotebookLineHeight(patch.lineHeight);
+                  }
+                }}
+                store={readingAidsStore}
+                onUpdateStore={onUpdateReadingAidsStore}
+                onJumpToPage={goToPage}
+                onClose={onCloseReadingAids}
+                onNotify={onNotify}
+              />
+            )}
           {laserActive && !laserPanelOpen && (
             <button
               type="button"

@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   Bold,
+  BookA,
   BookPlus,
   Copy,
   HelpCircle,
@@ -75,6 +76,7 @@ interface TextSelectionPopupProps {
   onAddToNotes?: () => void;
   onMakeQuestion?: () => void;
   onReadAloud?: () => void;
+  onDefineWord?: () => void;
   onClose: () => void;
 }
 
@@ -97,6 +99,7 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
   onAddToNotes,
   onMakeQuestion,
   onReadAloud,
+  onDefineWord,
   onClose,
 }) => {
   const popupRef = useRef<HTMLDivElement | null>(null);
@@ -218,7 +221,8 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
       return useTouchLayout ? {w: 256, h: 44} : {w: 212, h: 36};
     }
     if (panel === 'more') {
-      return {w: 196, h: onReadAloud ? 232 : 198};
+      const extraRows = (onReadAloud ? 34 : 0) + (onDefineWord ? 34 : 0);
+      return {w: 196, h: 198 + extraRows};
     }
     if (panel === 'comment') {
       return {w: 268, h: 152};
@@ -481,6 +485,16 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
             >
               <Volume2 className="w-3.5 h-3.5 shrink-0 text-[#D93025]" />
               <span>Read aloud</span>
+            </button>
+          )}
+          {onDefineWord && (
+            <button
+              type="button"
+              onClick={onDefineWord}
+              className="w-full h-9 sm:h-8 px-2.5 rounded-lg flex items-center gap-2 text-xs font-medium hover:bg-slate-900/[0.06] dark:hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <BookA className="w-3.5 h-3.5 shrink-0 text-[#D93025]" />
+              <span>Define (EN / हिन्दी)</span>
             </button>
           )}
           <button

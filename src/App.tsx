@@ -1,9 +1,11 @@
 import {
   AlertCircle,
   ArrowRightLeft,
+  BookA,
   Bookmark,
   BookOpen,
   BookOpenCheck,
+  BrainCircuit,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -21,6 +23,7 @@ import {
   FilePlus,
   FilePlus2,
   FileText,
+  Focus,
   FolderOpen,
   Hash,
   Highlighter,
@@ -131,6 +134,28 @@ import {
   removeNotebookBookmark,
   upsertNotebookBookmark,
 } from './engines/notebookBookmarksEngine';
+import {
+  loadFocusToolsSettings,
+  recordPageReadToday,
+  saveFocusToolsSettings,
+  type FocusToolsSettings,
+} from './engines/focusToolsEngine';
+import {
+  loadRevisionMemoryStore,
+  type RevisionMemoryStore,
+} from './engines/revisionMemoryEngine';
+import {
+  loadNotePowerStore,
+  playSubtleTactileSound,
+  type NotePowerStore,
+} from './engines/notePowerEngine';
+import {
+  loadReadingAidsStore,
+  recordStudyMinutesToday,
+  recordVisitedPageForDoc,
+  saveReadingAidsStore,
+  type ReadingAidsStore,
+} from './engines/readingAidsEngine';
 import {
   clearCrashRecoverySnapshot,
   readCrashRecoverySnapshot,
@@ -434,6 +459,24 @@ export default function App() {
   } | null>(null);
   const highlighterPaletteBtnRef = useRef<HTMLButtonElement | null>(null);
   const [readAloudOpen, setReadAloudOpen] = useState(false);
+  // Steps 8–11: Focus Tools, Revision & Memory, Note Power, and Reading Aids (100% local, ₹0)
+  const [focusToolsOpen, setFocusToolsOpen] = useState(false);
+  const [focusToolsSettings, setFocusToolsSettings] = useState<FocusToolsSettings>(
+    () => loadFocusToolsSettings()
+  );
+  const [revisionMemoryOpen, setRevisionMemoryOpen] = useState(false);
+  const [revisionStore, setRevisionStore] = useState<RevisionMemoryStore>(() =>
+    loadRevisionMemoryStore()
+  );
+  const [notePowerOpen, setNotePowerOpen] = useState(false);
+  const [notePowerStore, setNotePowerStore] = useState<NotePowerStore>(() =>
+    loadNotePowerStore()
+  );
+  const [readingAidsOpen, setReadingAidsOpen] = useState(false);
+  const [readingAidsStore, setReadingAidsStore] = useState<ReadingAidsStore>(() =>
+    loadReadingAidsStore()
+  );
+  const [dictQuery, setDictQuery] = useState('');
   const lastHighlightColorRef = useRef<string>(DEFAULT_MARKER_HEX);
   const [strokeWidth, setStrokeWidth] = useState(2.5);
   const [fontSize, setFontSize] = useState(13);
@@ -1916,6 +1959,31 @@ export default function App() {
     });
   }, [activeDocKey]);
 
+  // Step 8 & 11: Quietly record pages read today & chapter progress when navigating pages
+  useEffect(() => {
+    if (!activeDocKey || !activeTab?.currentPage) return;
+    const p = activeTab.currentPage;
+    setFocusToolsSettings((prev) =>
+      saveFocusToolsSettings(recordPageReadToday(prev, p))
+    );
+    setReadingAidsStore((prev) =>
+      saveReadingAidsStore(recordVisitedPageForDoc(prev, activeDocKey, p))
+    );
+  }, [activeDocKey, activeTab?.currentPage]);
+
+  // Step 11: Quietly record study minutes once per minute while a document is actively visible
+  useEffect(() => {
+    if (!activeTab) return;
+    const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        setReadingAidsStore((prev) =>
+          saveReadingAidsStore(recordStudyMinutesToday(prev, 1))
+        );
+      }
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [activeTab?.id]);
+
   // Load autosaved Study Mode, Templates & Scanned Snips whenever active document changes
   useEffect(() => {
     if (!activeDocKey) {
@@ -2243,8 +2311,11 @@ export default function App() {
       if (surface === 'pdf') {
         updateActiveTab({isDirty: true});
       }
+      if (notePowerStore.feel.penSound) {
+        playSubtleTactileSound('pen-tick');
+      }
     },
-    [activeDocKey, updateActiveTab]
+    [activeDocKey, updateActiveTab, notePowerStore.feel.penSound]
   );
 
   const handlePreviewStylusStrokes = useCallback(
@@ -6241,6 +6312,47 @@ export default function App() {
                                 }}
                               />
                             )}
+                            {activeTab && (
+                              <>
+                                <div className="my-1 border-t border-[#E2E8F0] dark:border-[#243044]" />
+                                <DropdownItem
+                                  icon={Focus}
+                                  label="Focus Tools & Ambient"
+                                  active={focusToolsOpen}
+                                  onClick={() => {
+                                    setFocusToolsOpen((v) => !v);
+                                    setMoreMenuOpen(false);
+                                  }}
+                                />
+                                <DropdownItem
+                                  icon={BrainCircuit}
+                                  label="Revision & Memory"
+                                  active={revisionMemoryOpen}
+                                  onClick={() => {
+                                    setRevisionMemoryOpen((v) => !v);
+                                    setMoreMenuOpen(false);
+                                  }}
+                                />
+                                <DropdownItem
+                                  icon={Sparkles}
+                                  label="Note Power & Feel"
+                                  active={notePowerOpen}
+                                  onClick={() => {
+                                    setNotePowerOpen((v) => !v);
+                                    setMoreMenuOpen(false);
+                                  }}
+                                />
+                                <DropdownItem
+                                  icon={BookA}
+                                  label="Reading Aids & Summary"
+                                  active={readingAidsOpen}
+                                  onClick={() => {
+                                    setReadingAidsOpen((v) => !v);
+                                    setMoreMenuOpen(false);
+                                  }}
+                                />
+                              </>
+                            )}
 
                             {/* Page Organizer overflow actions */}
                             {toolbarLayout.overflowIds.includes('page:merge') && (
@@ -7057,6 +7169,35 @@ export default function App() {
             readAloudOpen={readAloudOpen}
             onOpenReadAloud={() => setReadAloudOpen(true)}
             onCloseReadAloud={() => setReadAloudOpen(false)}
+            focusToolsOpen={focusToolsOpen}
+            onCloseFocusTools={() => setFocusToolsOpen(false)}
+            focusToolsSettings={focusToolsSettings}
+            onUpdateFocusToolsSettings={setFocusToolsSettings}
+            sprintActive={sprintState.active}
+            revisionMemoryOpen={revisionMemoryOpen}
+            onCloseRevisionMemory={() => setRevisionMemoryOpen(false)}
+            revisionStore={revisionStore}
+            onUpdateRevisionStore={setRevisionStore}
+            notePowerOpen={notePowerOpen}
+            onCloseNotePower={() => setNotePowerOpen(false)}
+            notePowerStore={notePowerStore}
+            onUpdateNotePowerStore={setNotePowerStore}
+            readingAidsOpen={readingAidsOpen}
+            onCloseReadingAids={() => setReadingAidsOpen(false)}
+            readingAidsStore={readingAidsStore}
+            onUpdateReadingAidsStore={setReadingAidsStore}
+            dictInitialQuery={dictQuery}
+            openDocNames={tabs.map((t) => t.name)}
+            onDefineWordText={(selectedText) => {
+              const cleaned = selectedText
+                .trim()
+                .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+                .split(/\s+/)
+                .slice(0, 2)
+                .join(' ');
+              setDictQuery(cleaned);
+              setReadingAidsOpen(true);
+            }}
             historyEntries={sessionHistoryEntries}
             textEditHistory={textEditHistory}
             canUndo={activeTab.undoStack.length > 0}
@@ -7768,6 +7909,30 @@ export default function App() {
               if (activeTab) {
                 ensureReader();
                 setReadAloudOpen((v) => !v);
+              }
+              break;
+            case 'tool-focus-tools':
+              if (activeTab) {
+                ensureReader();
+                setFocusToolsOpen((v) => !v);
+              }
+              break;
+            case 'tool-revision-memory':
+              if (activeTab) {
+                ensureReader();
+                setRevisionMemoryOpen((v) => !v);
+              }
+              break;
+            case 'tool-note-power':
+              if (activeTab) {
+                ensureReader();
+                setNotePowerOpen((v) => !v);
+              }
+              break;
+            case 'tool-reading-aids':
+              if (activeTab) {
+                ensureReader();
+                setReadingAidsOpen((v) => !v);
               }
               break;
             case 'tool-split-screen':

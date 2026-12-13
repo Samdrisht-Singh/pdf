@@ -1,6 +1,12 @@
 import {ScanText, Square} from 'lucide-react';
 import type {PDFDocumentProxy, PageViewport} from 'pdfjs-dist';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {
+  NOTEBOOK_STICKERS,
+  STICKY_FLAG_MEANINGS,
+  WASHI_TAPES,
+  type PageStickerPlacement,
+} from '../engines/notePowerEngine';
 import {pdfjsLib} from '../engines/pdfjsLoader';
 import {
   extractGroupedLinesFromPdfPage,
@@ -123,6 +129,8 @@ interface PdfPageCanvasProps {
   pageBookmark?: NotebookBookmark | null;
   onClickBookmarkRibbon?: () => void;
   onReadAloudText?: (text: string) => void;
+  onDefineWordText?: (text: string) => void;
+  pagePlacements?: PageStickerPlacement[];
   notebookMode?: boolean;
   notebookPaper?: NotebookPaperStyle;
   onAddSelectionToNotes?: (selectedText: string, pageNumber: number) => void;
@@ -245,6 +253,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   pageBookmark = null,
   onClickBookmarkRibbon,
   onReadAloudText,
+  onDefineWordText,
+  pagePlacements = [],
   notebookMode = false,
   notebookPaper = 'ruled',
   onAddSelectionToNotes,
@@ -2061,12 +2071,71 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
                 }
               : undefined
           }
+          onDefineWord={
+            onDefineWordText
+              ? () => {
+                  onDefineWordText(pendingSelection.text);
+                  clearBrowserSelection();
+                  setCustomSelection(null);
+                  setPendingSelection(null);
+                }
+              : undefined
+          }
           onClose={() => {
             clearBrowserSelection();
             setCustomSelection(null);
             setPendingSelection(null);
           }}
         />
+      )}
+
+      {/* Pinned Washi Tape, Stickers & Sticky Flags from Step 10 Note Power */}
+      {pagePlacements.length > 0 && (
+        <div
+          data-page-decor-strip="true"
+          className="pointer-events-none absolute top-1.5 left-2 z-20 flex items-center gap-1 flex-wrap max-w-[65%]"
+        >
+          {pagePlacements.map((pl) => {
+            if (pl.kind === 'washi') {
+              const wt = WASHI_TAPES.find((w) => w.id === pl.itemId);
+              if (!wt) return null;
+              return (
+                <span
+                  key={pl.id}
+                  style={{background: wt.bgCss, borderColor: wt.borderColor}}
+                  className="h-4 px-2 rounded-xs border text-[9px] font-semibold text-[#141B29] opacity-90 shadow-xs"
+                >
+                  {pl.label || wt.label}
+                </span>
+              );
+            }
+            if (pl.kind === 'flag') {
+              const fl = STICKY_FLAG_MEANINGS.find((f) => f.id === pl.itemId);
+              if (!fl) return null;
+              return (
+                <span
+                  key={pl.id}
+                  style={{backgroundColor: fl.color}}
+                  className="h-4 px-1.5 rounded-r-full text-[9px] font-semibold text-white shadow-xs"
+                >
+                  {fl.label}
+                </span>
+              );
+            }
+            const st = NOTEBOOK_STICKERS.find((s) => s.id === pl.itemId);
+            if (!st) return null;
+            return (
+              <span
+                key={pl.id}
+                style={{color: st.color}}
+                className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-white/90 border border-black/10 text-xs shadow-xs"
+                title={st.label}
+              >
+                {st.symbol}
+              </span>
+            );
+          })}
+        </div>
       )}
 
       {/* Notebook-style Coloured Page-Edge Bookmark Ribbon Tab */}
