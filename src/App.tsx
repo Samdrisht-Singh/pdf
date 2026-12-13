@@ -1020,6 +1020,37 @@ export default function App() {
     [activeTabId, tabs]
   );
 
+  const handleDeleteAnnotations = useCallback(
+    (ids: string[]) => {
+      if (!activeTabId || ids.length === 0) return;
+      const cur = tabs.find((t) => t.id === activeTabId);
+      if (cur?.copyViewMode === 'original') return;
+      const idSet = new Set(ids);
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeTabId
+            ? {
+                ...t,
+                undoStack: [...t.undoStack.slice(-24), t.annotations],
+                redoStack: [],
+                annotations: t.annotations.flatMap((a) => {
+                  if (!idSet.has(a.id)) return [a];
+                  // Original PDF text blocks stay in state as seamless background masks until Reset
+                  if (a.tool === 'textEdit') {
+                    return [{...a, deleted: true, text: ''}];
+                  }
+                  // Newly added custom text boxes and all other overlays are removed completely
+                  return [];
+                }),
+                isDirty: true,
+              }
+            : t
+        )
+      );
+    },
+    [activeTabId, tabs]
+  );
+
   const handleUndo = useCallback(() => {
     if (!activeTab || activeTab.undoStack.length === 0) return;
     const prevAnns = activeTab.undoStack[activeTab.undoStack.length - 1];
@@ -4613,7 +4644,7 @@ export default function App() {
 
   return (
     <div
-      className="h-screen w-screen flex flex-col overflow-hidden bg-[#ECEEF2] dark:bg-[#0D1119] text-[#141B29] dark:text-[#F1F5F9]"
+      className="h-screen w-full max-w-full min-w-0 flex flex-col overflow-hidden bg-[#ECEEF2] dark:bg-[#0D1119] text-[#141B29] dark:text-[#F1F5F9]"
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -4685,7 +4716,7 @@ export default function App() {
 
       {/* TOP DOCUMENT TAB STRIP (Desktop/Tablet, hidden in Focus Mode) */}
       {!focusMode && (
-        <header data-locked-top-bar="true" className="hidden md:flex h-9 bg-[#141C2B] dark:bg-[#0A0E16] text-white items-center justify-between gap-3 px-2.5 shrink-0 select-none">
+        <header data-locked-top-bar="true" className="hidden md:flex w-full max-w-full min-w-0 overflow-hidden h-9 bg-[#141C2B] dark:bg-[#0A0E16] text-white items-center justify-between gap-3 px-2.5 shrink-0 select-none">
           <div className="flex items-center gap-2 min-w-0 flex-1 h-full">
             <button
               type="button"
@@ -4973,7 +5004,8 @@ export default function App() {
           <div
             ref={desktopToolbarRef}
             data-desktop-toolbar="true"
-            className="hidden md:flex h-11 px-2.5 items-center justify-between gap-2 overflow-visible"
+            data-locked-top-bar="true"
+            className="hidden md:flex w-full max-w-full min-w-0 h-11 px-2.5 items-center justify-between gap-2 overflow-hidden"
           >
             {/* Group 1: File CTA + Visible File & History Actions */}
             <div className="flex items-center gap-1 shrink-0">
@@ -6565,7 +6597,7 @@ export default function App() {
       )}
 
       {/* MAIN WORKSPACE CONTENT */}
-      <main className="flex-1 min-h-0 flex flex-col relative">
+      <main className="flex-1 min-h-0 min-w-0 w-full max-w-full flex flex-col relative overflow-hidden">
         {showStartScreen ? (
           <StartScreen
             hasOpenDocument={Boolean(activeTab)}
@@ -6774,6 +6806,7 @@ export default function App() {
             onAddAnnotation={handleAddAnnotation}
             onUpdateAnnotation={handleUpdateAnnotation}
             onDeleteAnnotation={handleDeleteAnnotation}
+            onDeleteAnnotations={handleDeleteAnnotations}
             onConsumePendingPlacement={() => {
               setPendingImageDataUrl(null);
               setActiveTool('select');

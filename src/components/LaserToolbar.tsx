@@ -77,9 +77,9 @@ export const LaserToolbar: React.FC<LaserToolbarProps> = ({
     <FloatingPanel
       panelId="laser-settings"
       title="Laser Pointer"
-      defaultWidth={340}
+      defaultWidth={370}
       defaultHeight={customiseOpen ? 390 : 108}
-      defaultPosition={{x: 24, y: 128}}
+      defaultPosition={{x: 24, y: 140}}
       onClose={onClose}
       headerExtra={
         onTurnOffLaser ? (
@@ -103,7 +103,7 @@ export const LaserToolbar: React.FC<LaserToolbarProps> = ({
     >
       {/* Compact Customise Popover */}
       {customiseOpen && (
-        <div className="w-[310px] sm:w-[340px] rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-4 space-y-3.5 text-xs text-[#141B29] dark:text-slate-100">
+        <div className="w-full rounded-xl bg-[#F8FAFC] dark:bg-[#0F141E] border border-[#E2E8F0] dark:border-[#243044] p-3 space-y-3 text-xs text-[#141B29] dark:text-slate-100">
           <div className="flex items-center justify-between">
             <span className="font-semibold text-[13px]">Laser pointer settings</span>
             <button

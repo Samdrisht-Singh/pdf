@@ -14,6 +14,7 @@ export interface FloatingPanelRect {
   y: number;
   w: number;
   h?: number;
+  userResizedH?: number;
   collapsed?: boolean;
   pinned?: boolean;
   translucent?: boolean;
@@ -164,7 +165,9 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
       if (raw) {
         const parsed = JSON.parse(raw) as FloatingPanelRect;
         if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
-          return parsed;
+          const b = getReservedViewportBounds();
+          const c = clampRectToReservedBounds({x: parsed.x, y: parsed.y, w: Math.max(minWidth, parsed.w || defaultWidth), h: parsed.h || defaultHeight}, b);
+          return {...parsed, x: c.x, y: c.y, w: c.w};
         }
       }
     } catch {
@@ -334,7 +337,7 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
         Math.min(bounds.maxY - rect.y, origH + (ev.clientY - startY))
       );
       setRect((prev) => {
-        const next = {...prev, w: nextW, h: nextH};
+        const next = {...prev, w: nextW, h: nextH, userResizedH: nextH};
         persistRect(next);
         return next;
       });
@@ -479,7 +482,7 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
         left: `${rect.x}px`,
         top: `${rect.y}px`,
         width: `${rect.w}px`,
-        height: !rect.collapsed && rect.h ? `${Math.min(rect.h, Math.max(140, getReservedViewportBounds().maxY - rect.y))}px` : undefined,
+        height: !rect.collapsed && rect.userResizedH ? `${Math.min(rect.userResizedH, Math.max(140, getReservedViewportBounds().maxY - rect.y))}px` : undefined,
         maxWidth: 'calc(100vw - 16px)',
         maxHeight: `${Math.max(140, getReservedViewportBounds().maxY - rect.y)}px`,
       }}

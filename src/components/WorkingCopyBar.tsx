@@ -90,7 +90,8 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
   return (
     <div
       data-working-copy-bar="true"
-      className="h-9 bg-[#F8FAFC] dark:bg-[#111722] border-b border-[#E2E8F0] dark:border-[#243044] px-2.5 sm:px-3.5 flex items-center justify-between gap-2 text-xs shrink-0 select-none z-20"
+      data-locked-top-bar="true"
+      className="h-9 w-full max-w-full min-w-0 overflow-x-auto no-scrollbar bg-[#F8FAFC] dark:bg-[#111722] border-b border-[#E2E8F0] dark:border-[#243044] px-2.5 sm:px-3.5 flex items-center justify-between gap-2 text-xs shrink-0 select-none z-20"
     >
       {/* Left: Original | My copy segmented toggle + active copy name */}
       <div className="flex items-center gap-2 min-w-0">

@@ -130,6 +130,7 @@ interface PdfReaderProps {
   onAddAnnotation: (ann: PdfAnnotation) => void;
   onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>) => void;
   onDeleteAnnotation: (id: string) => void;
+  onDeleteAnnotations?: (ids: string[]) => void;
   onConsumePendingPlacement: () => void;
   savedSignatures: SavedSignature[];
   onOpenSignatureModal: () => void;
@@ -288,6 +289,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onAddAnnotation,
   onUpdateAnnotation,
   onDeleteAnnotation,
+  onDeleteAnnotations,
   onConsumePendingPlacement,
   savedSignatures,
   onOpenSignatureModal,
@@ -1563,9 +1565,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           : 'Signatures';
 
   return (
-    <div className="flex flex-col flex-1 min-h-0">
+    <div className="flex flex-col flex-1 min-h-0 min-w-0 w-full max-w-full overflow-hidden">
       {!focusMode && topStrip}
-      <div className="flex flex-1 min-h-0 relative">
+      <div className="flex flex-1 min-h-0 min-w-0 w-full max-w-full relative overflow-hidden">
         {/* Far-left slim inspector icon rail (desktop, hidden in Focus mode) */}
         {!focusMode && (
           <aside className="hidden md:flex w-11 bg-white dark:bg-[#151C28] border-r border-[#E2E8F0] dark:border-[#243044] flex-col items-center py-2.5 gap-1.5 shrink-0">
@@ -2246,6 +2248,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onAddAnnotation={onAddAnnotation}
                       onUpdateAnnotation={onUpdateAnnotation}
                       onDeleteAnnotation={onDeleteAnnotation}
+                      onDeleteAnnotations={onDeleteAnnotations}
                       onConsumePendingPlacement={onConsumePendingPlacement}
                       onGoToOcr={onGoToOcr}
                       onSelectTool={onSelectTool}

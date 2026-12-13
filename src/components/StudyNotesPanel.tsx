@@ -474,7 +474,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
           ? {
               width: notesCollapsed
                 ? '36px'
-                : `${Math.max(220, Math.min(panelWidthPx, Math.floor(viewportW * 0.45)))}px`,
+                : `${Math.max(220, Math.min(expandedCanvas ? Math.floor(viewportW * 0.45) : panelWidthPx, Math.floor(viewportW * 0.45)))}px`,
               maxWidth: '45vw',
             }
           : {}),
@@ -791,7 +791,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
 
       {/* Template Switcher + Formatting Bar */}
       <div className="px-2.5 py-1.5 border-b border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#111723] flex flex-wrap items-center justify-between gap-1.5 shrink-0 select-none min-w-0">
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-0.5 min-w-0">
           {TEMPLATES.map((t) => (
             <button
               key={t.id}

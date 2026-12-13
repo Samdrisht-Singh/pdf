@@ -394,7 +394,7 @@ export const VisualCornellSheet: React.FC<VisualCornellSheetProps> = ({
 
       {/* Authentic Paper Cornell Notebook Page */}
       <div
-        className="rounded-xl border border-[#D4CEBC] dark:border-[#2D394E] shadow-md overflow-hidden bg-[#FAF8F0] dark:bg-[#141A24] text-[#1E293B] dark:text-slate-100"
+        className="w-full max-w-full min-w-0 rounded-xl border border-[#D4CEBC] dark:border-[#2D394E] shadow-md overflow-hidden bg-[#FAF8F0] dark:bg-[#141A24] text-[#1E293B] dark:text-slate-100"
       >
         {/* Top Header Band: Sage Title Box + Name / Date / Subject / Topic */}
         <div className="grid grid-cols-12 border-b-[1.5px] border-[#4A4E57] dark:border-slate-500">
