@@ -340,6 +340,8 @@ export interface PdfAnnotation {
   originalLineIds?: string[];
   /** Original line text before cover-and-retype */
   originalText?: string;
+  /** When true on a PDF 'textEdit' block, hides/masks the original PDF text seamlessly until Reset */
+  deleted?: boolean;
   /** Paper cover background hex for textEdit (defaults to #FFFFFF) */
   coverBgColor?: string;
   x2?: number; // used by line tool

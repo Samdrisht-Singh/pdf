@@ -985,7 +985,15 @@ export default function App() {
                 ...t,
                 undoStack: [...t.undoStack.slice(-24), t.annotations],
                 redoStack: [],
-                annotations: t.annotations.filter((a) => !idSet.has(a.id)),
+                annotations: t.annotations.flatMap((a) => {
+                  if (!idSet.has(a.id)) return [a];
+                  // Original PDF text blocks stay in state as seamless background masks until Reset
+                  if (a.tool === 'textEdit') {
+                    return [{...a, deleted: true, text: ''}];
+                  }
+                  // Newly added custom text boxes and all other overlays are removed completely
+                  return [];
+                }),
                 isDirty: true,
               }
             : t

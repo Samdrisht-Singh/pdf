@@ -551,26 +551,32 @@ export async function bakeAnnotationsToPdf(
       case 'textEdit': {
         const quads = resolvePdfQuads();
         const coverColor = hexToRgb(ann.coverBgColor ?? '#FFFFFF');
-        // 1. Cover original text visually with background-matched patches per line quad
-        //    (1.2pt bleed ensures ascenders/descenders never ghost underneath)
-        for (const q of quads) {
-          const xs = [q[0], q[2], q[4], q[6]];
-          const ys = [q[1], q[3], q[5], q[7]];
-          const minX = Math.min(...xs) - 1.2;
-          const maxX = Math.max(...xs) + 1.2;
-          const minY = Math.min(...ys) - 1.2;
-          const maxY = Math.max(...ys) + 1.2;
+        // 1. Cover the ENTIRE original paragraph union bounding box with a solid background-matched mask
+        //    (top +2.5pt, bottom +3.5pt bleed ensures ascenders/descenders never peek or half-slice)
+        if (quads.length > 0) {
+          let unionMinX = Infinity;
+          let unionMaxX = -Infinity;
+          let unionMinY = Infinity;
+          let unionMaxY = -Infinity;
+          for (const q of quads) {
+            const xs = [q[0], q[2], q[4], q[6]];
+            const ys = [q[1], q[3], q[5], q[7]];
+            unionMinX = Math.min(unionMinX, ...xs);
+            unionMaxX = Math.max(unionMaxX, ...xs);
+            unionMinY = Math.min(unionMinY, ...ys);
+            unionMaxY = Math.max(unionMaxY, ...ys);
+          }
           page.drawRectangle({
-            x: minX,
-            y: minY,
-            width: Math.max(4, maxX - minX),
-            height: Math.max(4, maxY - minY),
+            x: unionMinX - 2,
+            y: unionMinY - 3.5,
+            width: Math.max(4, unionMaxX - unionMinX + 4),
+            height: Math.max(4, unionMaxY - unionMinY + 6),
             color: coverColor,
           });
         }
 
-        // 2. Draw replacement text on top (visual cover & retype — NOT redaction)
-        const replacement = (ann.text ?? '').trim();
+        // 2. Draw replacement text on top (skipped when block is marked deleted or empty)
+        const replacement = ann.deleted ? '' : (ann.text ?? '').trim();
         if (replacement && quads.length > 0) {
           const first = quads[0];
           const [tlX, tlY, trX, trY, blX, blY] = first;

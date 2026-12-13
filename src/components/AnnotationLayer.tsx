@@ -266,8 +266,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         ann.lineHeight ?? DEFAULT_TEXT_EDIT_FORMAT.lineHeight;
 
       if (ann.tool === 'textEdit') {
-        // Seamless background hide-mask (empty text, not editing) does not push other text blocks
-        if (!isInline && activeText.trim().length === 0) continue;
+        // Seamless background hide-mask (deleted or empty text, not editing) does not push other text blocks
+        if (!isInline && (ann.deleted || activeText.trim().length === 0)) continue;
         const quads = getProjectedQuadsForAnnotation(
           ann,
           viewport,
@@ -276,7 +276,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         );
         const first = quads[0];
         if (!first) continue;
-        const maskPad = 3;
+        const maskPadX = 3;
+        const maskPadTop = 3;
+        const maskPadBottom = 4;
         const quadsMaxRight = quads.reduce(
           (acc, q) => Math.max(acc, q.box.x + q.box.w),
           first.box.x + first.box.w
@@ -293,15 +295,18 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           (acc, q) => Math.min(acc, q.box.y),
           first.box.y
         );
-        const unionLeft = Math.max(0, quadsMinLeft - maskPad);
-        const unionTop = Math.max(0, quadsMinTop - maskPad);
+        const unionLeft = Math.max(0, quadsMinLeft - maskPadX);
+        const unionTop = Math.max(0, quadsMinTop - maskPadTop);
         const unionW = Math.max(
           40,
-          Math.min(width - unionLeft, quadsMaxRight - quadsMinLeft + maskPad * 2)
+          Math.min(width - unionLeft, quadsMaxRight - quadsMinLeft + maskPadX * 2)
         );
         const unionH = Math.max(
           18,
-          Math.min(height - unionTop, quadsMaxBottom - quadsMinTop + maskPad * 2)
+          Math.min(
+            height - unionTop,
+            quadsMaxBottom - quadsMinTop + maskPadTop + maskPadBottom
+          )
         );
         const annLeftPx = ann.x * width;
         const annTopPx = ann.y * height;
@@ -315,12 +320,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           (ann.fontSize ?? 12) * Math.max(0.4, scale)
         );
         const containerW = Math.min(
-          Math.max(unionW + 4, ann.w * width + maskPad * 2, 80),
+          Math.max(unionW + 4, ann.w * width + maskPadX * 2, 80),
           Math.max(80, width - baseLeft - 4)
         );
         const minBoxH = Math.max(
           unionH,
-          computedPxSize * resolvedLineHeight + maskPad * 2
+          computedPxSize * resolvedLineHeight + maskPadTop + maskPadBottom
         );
         const estimatedH = estimateWrappedTextHeight({
           text: activeText,
@@ -328,7 +333,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           fontSizePx: computedPxSize,
           lineHeight: resolvedLineHeight,
           minHeightPx: minBoxH,
-          paddingYPx: maskPad * 2,
+          paddingYPx: maskPadTop + maskPadBottom,
         });
         const finalH = isInline
           ? Math.max(estimatedH, measuredTextHeights[ann.id] ?? 0)
@@ -412,6 +417,21 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     });
   };
 
+  const resetTextEditBlock = (ann: PdfAnnotation) => {
+    freshTextEditIdRef.current = null;
+    setInlineEditId(null);
+    onRecordTextEditHistory?.({
+      action: 'reset-line',
+      pageNumber,
+      annotationId: ann.id,
+      beforeText: ann.text,
+      afterText: ann.originalText ?? ann.selectedText,
+    });
+    // Reset permanently removes the edit/mask record so original PDF text reappears
+    onDeleteAnnotation(ann.id);
+    clearAllSelection();
+  };
+
   const deleteSelectedItems = (explicitIds?: string[]) => {
     const rawIds =
       explicitIds && explicitIds.length > 0
@@ -421,16 +441,24 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           : effectiveSelectedId
             ? [effectiveSelectedId]
             : [];
-    const pageAnnIdSet = new Set(pageAnns.map((a) => a.id));
+    const pageAnnById = new Map(pageAnns.map((a) => [a.id, a]));
     const uniqueIds = Array.from(new Set(rawIds)).filter((id) =>
-      pageAnnIdSet.has(id)
+      pageAnnById.has(id)
     );
     if (uniqueIds.length === 0) return;
     freshTextEditIdRef.current = null;
     if (onDeleteAnnotations) {
+      // Soft-deletes PDF 'textEdit' blocks ({deleted: true, text: ''}) & hard-removes user-added overlays
       onDeleteAnnotations(uniqueIds);
     } else {
-      for (const id of uniqueIds) onDeleteAnnotation(id);
+      for (const id of uniqueIds) {
+        const target = pageAnnById.get(id);
+        if (target?.tool === 'textEdit') {
+          onUpdateAnnotation(id, {deleted: true, text: ''});
+        } else {
+          onDeleteAnnotation(id);
+        }
+      }
     }
     clearAllSelection();
   };
@@ -486,22 +514,40 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     freshTextEditIdRef.current = null;
     setInlineEditId(null);
 
-    // Auto-discard untouched freshly clicked PDF block or empty newly added text box
-    if (isFresh) {
-      if (ann.tool === 'textEdit' && nextText.trim() === (ann.originalText ?? '').trim()) {
-        onDeleteAnnotation(ann.id);
-        selectBox(null, false);
-        return;
-      }
-      if (ann.tool === 'text' && nextText.trim().length === 0) {
-        onDeleteAnnotation(ann.id);
-        selectBox(null, false);
-        return;
-      }
+    // If user backspaced all text in an original PDF block to empty, keep it masked as deleted
+    if (ann.tool === 'textEdit' && nextText.trim().length === 0) {
+      onUpdateAnnotation(ann.id, {deleted: true, text: ''});
+      onRecordTextEditHistory?.({
+        action: 'edit',
+        pageNumber,
+        annotationId: ann.id,
+        beforeText: prevText,
+        afterText: '',
+      });
+      clearAllSelection();
+      return;
     }
 
-    if (nextText !== prevText) {
-      onUpdateAnnotation(ann.id, {text: nextText});
+    // Empty newly added custom text box -> remove completely from state with no leftover mask
+    if (ann.tool === 'text' && nextText.trim().length === 0) {
+      onDeleteAnnotation(ann.id);
+      clearAllSelection();
+      return;
+    }
+
+    // Auto-discard untouched freshly clicked PDF block
+    if (
+      isFresh &&
+      ann.tool === 'textEdit' &&
+      nextText.trim() === (ann.originalText ?? '').trim()
+    ) {
+      onDeleteAnnotation(ann.id);
+      selectBox(null, false);
+      return;
+    }
+
+    if (nextText !== prevText || ann.deleted) {
+      onUpdateAnnotation(ann.id, {text: nextText, deleted: false});
       onRecordTextEditHistory?.({
         action: 'edit',
         pageNumber,
@@ -1422,8 +1468,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             const isInline = inlineEditId === ann.id;
             const pushDownY = textBlockOffsets[ann.id] ?? 0;
 
-            // Compute exact union bounding box of the ENTIRE paragraph/block + 3px padding
-            const maskPad = 3;
+            // Compute exact union bounding box of the ENTIRE paragraph/block
+            // with expanded vertical padding (top - 3px, bottom + 4px) so descenders & lower edges never half-slice
+            const maskPadX = 3;
+            const maskPadTop = 3;
+            const maskPadBottom = 4;
             const quadsMaxRight = quads.reduce(
               (acc, q) => Math.max(acc, q.box.x + q.box.w),
               first.box.x + first.box.w
@@ -1440,24 +1489,29 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               (acc, q) => Math.min(acc, q.box.y),
               first.box.y
             );
-            const unionLeft = Math.max(0, quadsMinLeft - maskPad);
-            const unionTop = Math.max(0, quadsMinTop - maskPad);
+            const unionLeft = Math.max(0, quadsMinLeft - maskPadX);
+            const unionTop = Math.max(0, quadsMinTop - maskPadTop);
             const unionW = Math.max(
               40,
-              Math.min(width - unionLeft, quadsMaxRight - quadsMinLeft + maskPad * 2)
+              Math.min(width - unionLeft, quadsMaxRight - quadsMinLeft + maskPadX * 2)
             );
             const unionH = Math.max(
               18,
-              Math.min(height - unionTop, quadsMaxBottom - quadsMinTop + maskPad * 2)
+              Math.min(
+                height - unionTop,
+                quadsMaxBottom - quadsMinTop + maskPadTop + maskPadBottom
+              )
             );
 
-            // If original PDF text was intentionally erased/emptied (not actively typing),
-            // blend the solid mask seamlessly with the page background: zero borders, shadows, or hitboxes.
-            if (!isInline && (ann.text ?? '').trim().length === 0) {
+            // Deleted or emptied original PDF text block: render ONLY a seamless, non-interactive
+            // solid background mask matching the page color (no border, no resize handle, no hover, no text).
+            // Only Reset / Reset Page removes this mask and restores the original PDF text.
+            if (!isInline && (ann.deleted || (ann.text ?? '').trim().length === 0)) {
               return (
                 <div
                   key={ann.id}
                   data-text-mask-only={ann.id}
+                  data-deleted-pdf-block="true"
                   style={{
                     left: unionLeft,
                     top: unionTop,
@@ -1482,12 +1536,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             const containerLeft = isMovedByUser ? left : unionLeft;
             const containerTop = (isMovedByUser ? top : unionTop) + pushDownY;
             const containerW = Math.min(
-              Math.max(unionW + 4, w + maskPad * 2, 80),
+              Math.max(unionW + 4, w + maskPadX * 2, 80),
               Math.max(80, width - containerLeft - 4)
             );
             const boxH = Math.max(
               unionH,
-              computedPxSize * resolvedLineHeight + maskPad * 2
+              computedPxSize * resolvedLineHeight + maskPadTop + maskPadBottom
             );
             const sharedTypography: React.CSSProperties = {
               fontFamily: getCssFontFamily(ann.fontFamily),
@@ -1506,7 +1560,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               wordWrap: 'break-word',
               wordBreak: 'normal',
               boxSizing: 'border-box',
-              padding: `${maskPad}px`,
+              padding: `${maskPadTop}px ${maskPadX}px ${maskPadBottom}px ${maskPadX}px`,
               margin: 0,
             };
 
@@ -1640,22 +1694,25 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            freshTextEditIdRef.current = null;
-                            setInlineEditId(null);
-                            onRecordTextEditHistory?.({
-                              action: 'reset-line',
-                              pageNumber,
-                              annotationId: ann.id,
-                              beforeText: ann.text,
-                              afterText: ann.originalText ?? ann.selectedText,
-                            });
-                            deleteSelectedItems([ann.id]);
+                            resetTextEditBlock(ann);
                           }}
                           className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                           title="Restore original PDF text"
                         >
                           <RotateCcw className="w-2.5 h-2.5" />
                           <span>Reset</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            deleteSelectedItems([ann.id]);
+                          }}
+                          className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#D93025] text-white cursor-pointer"
+                          title="Delete / hide PDF text"
+                          aria-label="Delete PDF text"
+                        >
+                          <Trash2 className="w-2.5 h-2.5" />
                         </button>
                       </div>
                     </>
@@ -1715,14 +1772,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onRecordTextEditHistory?.({
-                              action: 'reset-line',
-                              pageNumber,
-                              annotationId: ann.id,
-                              beforeText: ann.text,
-                              afterText: ann.originalText ?? ann.selectedText,
-                            });
-                            deleteSelectedItems([ann.id]);
+                            resetTextEditBlock(ann);
                           }}
                           className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                           title="Reset block back to original PDF text"
@@ -1737,6 +1787,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                             deleteSelectedItems([ann.id]);
                           }}
                           className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#D93025] text-white cursor-pointer"
+                          title="Delete / hide PDF text"
                           aria-label="Delete edited text"
                         >
                           <Trash2 className="w-2.5 h-2.5" />

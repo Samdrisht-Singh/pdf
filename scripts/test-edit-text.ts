@@ -792,7 +792,91 @@ async function runTests() {
     }
   );
 
-  console.log(`\nStep 2 Edit Text tests: ${passed}/14 PASSED`);
+  await check(
+    '15. Delete permanently hides PDF textEdit blocks as {deleted: true, text: ""} while Reset restores them, user-added text removes cleanly, and mask pads top -3px / bottom +4px',
+    async () => {
+      const layerSrc = fs.readFileSync('src/components/AnnotationLayer.tsx', 'utf8');
+      const appSrc = fs.readFileSync('src/App.tsx', 'utf8');
+
+      // 1. Delete marks PDF textEdit blocks as {deleted: true, text: ''} while removing user-added text overlays
+      assert.ok(
+        appSrc.includes("if (a.tool === 'textEdit')") &&
+          appSrc.includes("return [{...a, deleted: true, text: ''}];"),
+        'handleDeleteAnnotations must mark PDF textEdit blocks as {deleted: true, text: ""} instead of removing them'
+      );
+      assert.ok(
+        layerSrc.includes("onUpdateAnnotation(ann.id, {deleted: true, text: ''})") &&
+          layerSrc.includes('data-deleted-pdf-block="true"') &&
+          layerSrc.includes('resetTextEditBlock'),
+        'AnnotationLayer must mark emptied/deleted textEdit blocks as deleted with seamless non-interactive mask and keep Reset separate'
+      );
+
+      // 2. Expanded top/bottom mask padding prevents half-sliced descenders at bottom edge
+      assert.ok(
+        layerSrc.includes('const maskPadTop = 3;') &&
+          layerSrc.includes('const maskPadBottom = 4;'),
+        'Mask union bounding box must pad top -3px and bottom +4px'
+      );
+
+      // 3. Find & Replace skips deleted PDF textEdit blocks
+      const deletedAnn: PdfAnnotation = {
+        id: 'te-del-1',
+        pageNumber: 1,
+        tool: 'textEdit',
+        x: 0.1,
+        y: 0.1,
+        w: 0.4,
+        h: 0.04,
+        pdfQuads: [[60, 756, 260, 756, 60, 738, 260, 738]],
+        originalLineId: 'p1-line-0',
+        originalLineIds: ['p1-line-0'],
+        originalText: 'Secret word to erase',
+        text: '',
+        deleted: true,
+        color: '#141b29',
+        coverBgColor: '#FFFFFF',
+        strokeWidth: 1,
+        createdAt: Date.now(),
+      };
+      const frRes = findAndReplaceTextEdits({
+        annotations: [deletedAnn],
+        pageLines: groupPdfTextItemsIntoLines(
+          [
+            {
+              str: 'Secret word to erase',
+              transform: [12, 0, 0, 12, 60, 740],
+              width: 140,
+              height: 12,
+            },
+          ],
+          595,
+          842,
+          1
+        ),
+        query: 'Secret',
+        replacement: 'Public',
+        pageFilter: 1,
+      });
+      assert.equal(frRes.replacedCount, 0, 'Find & Replace must not resurrect deleted PDF blocks');
+      assert.equal(frRes.nextAnnotations[0].deleted, true);
+
+      // 4. Baking a deleted textEdit writes a solid cover mask with zero replacement text
+      const doc = await PDFDocument.create();
+      const page = doc.addPage([595, 842]);
+      const font = await doc.embedFont(StandardFonts.Helvetica);
+      page.drawText('Original text to mask', {x: 60, y: 740, size: 12, font});
+      const baseBytes = new Uint8Array(await doc.save());
+      const bakedBytes = await bakeAnnotationsToPdf(baseBytes, [deletedAnn]);
+      assert.ok(
+        bakedBytes.byteLength > baseBytes.byteLength,
+        'Baked PDF should include the solid cover rectangle for deleted textEdit block'
+      );
+      const reloaded = await PDFDocument.load(bakedBytes);
+      assert.equal(reloaded.getPageCount(), 1);
+    }
+  );
+
+  console.log(`\nStep 2 Edit Text tests: ${passed}/15 PASSED`);
 }
 
 runTests().catch((err) => {

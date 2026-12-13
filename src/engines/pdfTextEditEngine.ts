@@ -344,13 +344,13 @@ export function groupPdfTextItemsIntoLines(
     );
     const rotationRad = Math.atan2(b, a);
     const rotationDeg = Number(((rotationRad * 180) / Math.PI).toFixed(1));
-    const h = Math.max(fontSize * 1.08, item.height || fontSize * 1.12);
+    const h = Math.max(fontSize * 1.2, item.height || fontSize * 1.2);
     const w = Math.max(
       1.5,
       item.width || item.str.length * fontSize * 0.52
     );
-    // Convert bottom-up PDF baseline (ty) into top-down box top (approx ascender ~0.86*fontSize above baseline)
-    const topY = pageHeight - ty - fontSize * 0.88;
+    // Convert bottom-up PDF baseline (ty) into top-down box top (~0.90*fontSize above baseline, ~0.30*fontSize below for descenders)
+    const topY = pageHeight - ty - fontSize * 0.9;
 
     prepared.push({
       str: item.str,
@@ -1270,6 +1270,7 @@ export function findAndReplaceTextEdits(opts: {
       for (const lid of ann.originalLineIds) coveredLineIds.add(lid);
     }
     if (ann.tool !== 'text' && ann.tool !== 'textEdit') return ann;
+    if (ann.deleted) return ann;
     if (pageFilter !== undefined && ann.pageNumber !== pageFilter) return ann;
     const cur = ann.text ?? '';
     const matches = cur.match(re);
