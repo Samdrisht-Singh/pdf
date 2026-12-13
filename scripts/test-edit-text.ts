@@ -19,6 +19,7 @@ import {
   type PdfImageBox,
   type RawPdfTextItem,
 } from '../src/engines/pdfTextEditEngine';
+import {computeSafeCanvasDimensions} from '../src/engines/pdfViewportLayout';
 import type {PdfAnnotation} from '../src/types/document';
 import {
   DEFAULT_NOTEBOOK_THEME,
@@ -698,7 +699,100 @@ async function runTests() {
     }
   );
 
-  console.log(`\nStep 2 Edit Text tests: ${passed}/12 PASSED`);
+  await check(
+    '13. Union-bbox solid mask, seamless empty delete mask, zero "Type text overlay..." popup, and Ctrl+Click multi-select bulk delete',
+    () => {
+      const src = fs.readFileSync('src/components/AnnotationLayer.tsx', 'utf8');
+      assert.ok(
+        !src.includes('Type text overlay'),
+        'Stray "Type text overlay..." popup placeholder must be completely removed'
+      );
+      assert.ok(
+        src.includes('data-text-union-mask') && src.includes('data-text-mask-only'),
+        'AnnotationLayer must render a single union-bbox solid mask and seamless borderless mask when text is cleared'
+      );
+      assert.ok(
+        src.includes("height: 'auto'") && src.includes('minHeight:'),
+        'Editable text container must grow vertically with height: auto and minHeight'
+      );
+      assert.ok(
+        src.includes('toggleMultiSelect') &&
+          src.includes('deleteSelectedItems') &&
+          src.includes('data-bulk-selection-bar'),
+        'AnnotationLayer must support Ctrl+Click / Cmd+Click multi-select and bulk deletion'
+      );
+      assert.ok(
+        src.includes("e.key === 'Delete' || e.key === 'Backspace'"),
+        'Keyboard Delete/Backspace handler must bulk-delete selected overlays'
+      );
+
+      // Paragraph grouping must keep 1.5x spaced paragraphs and inline bold continuation lines intact
+      const paraItems: RawPdfTextItem[] = [
+        {
+          str: 'Unlike ordinary text files, binary files store data in an',
+          transform: [12, 0, 0, 12, 50, 740],
+          width: 310,
+          height: 12,
+          fontName: 'Helvetica sans-serif',
+        },
+        {
+          str: 'internal binary representation that is not readable',
+          transform: [12, 0, 0, 12, 50, 721], // 19pt baseline step (~1.58x)
+          width: 280,
+          height: 12,
+          fontName: 'Helvetica-Bold sans-serif', // inline emphasis
+        },
+        {
+          str: 'directly by humans using a text editor.',
+          transform: [12, 0, 0, 12, 50, 702],
+          width: 210,
+          height: 12,
+          fontName: 'Helvetica sans-serif',
+        },
+      ];
+      const paraLines = groupPdfTextItemsIntoLines(paraItems, 595, 842, 1);
+      const paraBlocks = groupLinesIntoParagraphBlocks(paraLines, 595, 842);
+      assert.equal(
+        paraBlocks.length,
+        1,
+        '1.58x spaced paragraph with inline bold continuation must stay grouped as a single block'
+      );
+      assert.equal(paraBlocks[0].lines.length, 3);
+    }
+  );
+
+  await check(
+    '14. Crisp HiDPI PDF canvas rendering enforces >= 2x outputScale and passes transform to page.render()',
+    () => {
+      const dims1x = computeSafeCanvasDimensions(595, 842, 1, false);
+      assert.ok(
+        dims1x.effectiveDpr >= 2,
+        `Normal mode on 1x screen must render at >= 2x DPR, got ${dims1x.effectiveDpr}`
+      );
+      assert.equal(dims1x.pixelW, Math.floor(595 * dims1x.effectiveDpr));
+      assert.equal(dims1x.pixelH, Math.floor(842 * dims1x.effectiveDpr));
+
+      const dims2x = computeSafeCanvasDimensions(595, 842, 2, false);
+      assert.ok(
+        dims2x.effectiveDpr >= 2,
+        `Normal mode on 2x screen must render at >= 2x DPR, got ${dims2x.effectiveDpr}`
+      );
+
+      const dimsZoomed = computeSafeCanvasDimensions(595 * 1.5, 842 * 1.5, 2, false);
+      assert.ok(
+        dimsZoomed.effectiveDpr >= 2,
+        `Zoomed 150% page must still keep >= 2x DPR without blurry downscaling, got ${dimsZoomed.effectiveDpr}`
+      );
+
+      const canvasSrc = fs.readFileSync('src/components/PdfPageCanvas.tsx', 'utf8');
+      assert.ok(
+        canvasSrc.includes('transform: renderTransform'),
+        'PdfPageCanvas must pass outputScale transform matrix directly to page.render()'
+      );
+    }
+  );
+
+  console.log(`\nStep 2 Edit Text tests: ${passed}/14 PASSED`);
 }
 
 runTests().catch((err) => {

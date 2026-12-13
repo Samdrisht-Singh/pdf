@@ -128,6 +128,7 @@ interface PdfReaderProps {
   onAddAnnotation: (ann: PdfAnnotation) => void;
   onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>) => void;
   onDeleteAnnotation: (id: string) => void;
+  onDeleteAnnotations?: (ids: string[]) => void;
   onConsumePendingPlacement: () => void;
   savedSignatures: SavedSignature[];
   onOpenSignatureModal: () => void;
@@ -283,6 +284,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onAddAnnotation,
   onUpdateAnnotation,
   onDeleteAnnotation,
+  onDeleteAnnotations,
   onConsumePendingPlacement,
   savedSignatures,
   onOpenSignatureModal,
@@ -2262,6 +2264,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onAddAnnotation={onAddAnnotation}
                       onUpdateAnnotation={onUpdateAnnotation}
                       onDeleteAnnotation={onDeleteAnnotation}
+                      onDeleteAnnotations={onDeleteAnnotations}
                       onConsumePendingPlacement={onConsumePendingPlacement}
                       onGoToOcr={onGoToOcr}
                       onSelectTool={onSelectTool}

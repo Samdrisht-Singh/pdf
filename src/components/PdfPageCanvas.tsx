@@ -96,6 +96,7 @@ interface PdfPageCanvasProps {
   onAddAnnotation: (ann: PdfAnnotation) => void;
   onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>) => void;
   onDeleteAnnotation: (id: string) => void;
+  onDeleteAnnotations?: (ids: string[]) => void;
   onConsumePendingPlacement?: () => void;
   onGoToOcr?: () => void;
   onSelectTool?: (tool: AnnotationTool) => void;
@@ -208,6 +209,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   onAddAnnotation,
   onUpdateAnnotation,
   onDeleteAnnotation,
+  onDeleteAnnotations,
   onConsumePendingPlacement,
   onGoToOcr,
   onSelectTool,
@@ -448,10 +450,10 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         );
         setViewport(nextViewport);
 
-        const {pixelW, pixelH, effectiveDpr: dpr} = computeSafeCanvasDimensions(
+        const {pixelW, pixelH, effectiveDpr: outputScale} = computeSafeCanvasDimensions(
           nextViewport.width,
           nextViewport.height,
-          window.devicePixelRatio || 1,
+          Math.max(2, window.devicePixelRatio || 1),
           performanceMode
         );
 
@@ -462,14 +464,20 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         const offCtx = offscreen.getContext('2d');
         if (!offCtx) return;
 
-        offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        offCtx.setTransform(1, 0, 0, 1, 0, 0);
         offCtx.fillStyle = '#ffffff';
-        offCtx.fillRect(0, 0, nextViewport.width, nextViewport.height);
+        offCtx.fillRect(0, 0, pixelW, pixelH);
+
+        const renderTransform =
+          outputScale !== 1
+            ? [outputScale, 0, 0, outputScale, 0, 0]
+            : undefined;
 
         renderTask = page.render({
           canvas: offscreen,
           canvasContext: offCtx,
           viewport: nextViewport,
+          transform: renderTransform,
         });
         await renderTask.promise;
 
@@ -479,7 +487,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           return;
         }
 
-        // Atomic blit onto the visible canvas
+        // Atomic blit onto the visible canvas (keep CSS size strictly at viewport dimensions)
         const canvas = canvasRef.current;
         if (canvas) {
           if (canvas.width !== pixelW) canvas.width = pixelW;
@@ -1729,6 +1737,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         onAddAnnotation={onAddAnnotation}
         onUpdateAnnotation={onUpdateAnnotation}
         onDeleteAnnotation={onDeleteAnnotation}
+        onDeleteAnnotations={onDeleteAnnotations}
         onConsumePendingPlacement={onConsumePendingPlacement}
         groupedLines={groupedLines}
         sampleBackgroundColor={sampleBackgroundColor}

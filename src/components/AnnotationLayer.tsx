@@ -1,6 +1,4 @@
 import {
-  AlertTriangle,
-  Bold,
   Check,
   MessageSquare,
   Move,
@@ -58,6 +56,7 @@ interface AnnotationLayerProps {
   onAddAnnotation: (ann: PdfAnnotation) => void;
   onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>) => void;
   onDeleteAnnotation: (id: string) => void;
+  onDeleteAnnotations?: (ids: string[]) => void;
   onConsumePendingPlacement?: () => void;
   groupedLines?: GroupedPdfTextLine[];
   sampleBackgroundColor?: (boxCssPx: {
@@ -150,6 +149,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   onAddAnnotation,
   onUpdateAnnotation,
   onDeleteAnnotation,
+  onDeleteAnnotations,
   onConsumePendingPlacement,
   groupedLines = [],
   sampleBackgroundColor,
@@ -164,21 +164,14 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   const markupPopoverRef = useRef<HTMLDivElement | null>(null);
   const [draft, setDraft] = useState<DraftState | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([]);
   const [editingNote, setEditingNote] = useState<{
     x: number;
     y: number;
-    tool: 'text' | 'note';
     value: string;
   } | null>(null);
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [commentDraft, setCommentDraft] = useState('');
-  const [editingTextEditId, setEditingTextEditId] = useState<string | null>(null);
-  const [textEditDraft, setTextEditDraft] = useState<{
-    text: string;
-    isBold: boolean;
-    fontSize: number;
-    color: string;
-  } | null>(null);
   const [inlineEditId, setInlineEditId] = useState<string | null>(null);
   const [inlineEditDraft, setInlineEditDraft] = useState('');
 
@@ -273,6 +266,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         ann.lineHeight ?? DEFAULT_TEXT_EDIT_FORMAT.lineHeight;
 
       if (ann.tool === 'textEdit') {
+        // Seamless background hide-mask (empty text, not editing) does not push other text blocks
+        if (!isInline && activeText.trim().length === 0) continue;
         const quads = getProjectedQuadsForAnnotation(
           ann,
           viewport,
@@ -281,8 +276,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         );
         const first = quads[0];
         if (!first) continue;
-        const baseLeft = ann.x !== undefined ? ann.x * width : first.box.x;
-        const baseTop = ann.y !== undefined ? ann.y * height : first.box.y;
+        const maskPad = 3;
         const quadsMaxRight = quads.reduce(
           (acc, q) => Math.max(acc, q.box.x + q.box.w),
           first.box.x + first.box.w
@@ -299,19 +293,34 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           (acc, q) => Math.min(acc, q.box.y),
           first.box.y
         );
+        const unionLeft = Math.max(0, quadsMinLeft - maskPad);
+        const unionTop = Math.max(0, quadsMinTop - maskPad);
+        const unionW = Math.max(
+          40,
+          Math.min(width - unionLeft, quadsMaxRight - quadsMinLeft + maskPad * 2)
+        );
+        const unionH = Math.max(
+          18,
+          Math.min(height - unionTop, quadsMaxBottom - quadsMinTop + maskPad * 2)
+        );
+        const annLeftPx = ann.x * width;
+        const annTopPx = ann.y * height;
+        const isMovedByUser =
+          Math.abs(annLeftPx - quadsMinLeft) > 6 ||
+          Math.abs(annTopPx - quadsMinTop) > 6;
+        const baseLeft = isMovedByUser ? annLeftPx : unionLeft;
+        const baseTop = isMovedByUser ? annTopPx : unionTop;
         const computedPxSize = Math.max(
           8,
           (ann.fontSize ?? 12) * Math.max(0.4, scale)
         );
-        const rawW = Math.max(quadsMaxRight - quadsMinLeft, ann.w * width, 40);
         const containerW = Math.min(
-          Math.max(rawW + 8, 80),
-          Math.max(80, width - baseLeft - 6)
+          Math.max(unionW + 4, ann.w * width + maskPad * 2, 80),
+          Math.max(80, width - baseLeft - 4)
         );
         const minBoxH = Math.max(
-          quadsMaxBottom - quadsMinTop,
-          ann.h * height,
-          computedPxSize * resolvedLineHeight + 2
+          unionH,
+          computedPxSize * resolvedLineHeight + maskPad * 2
         );
         const estimatedH = estimateWrappedTextHeight({
           text: activeText,
@@ -319,7 +328,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           fontSizePx: computedPxSize,
           lineHeight: resolvedLineHeight,
           minHeightPx: minBoxH,
-          paddingYPx: 4,
+          paddingYPx: maskPad * 2,
         });
         const finalH = isInline
           ? Math.max(estimatedH, measuredTextHeights[ann.id] ?? 0)
@@ -379,6 +388,96 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     setSelectedId(id);
     onSelectTextAnnotation?.(isTextBox ? id : null);
   };
+
+  const clearAllSelection = () => {
+    setMultiSelectedIds([]);
+    selectBox(null, false);
+    setInlineEditId(null);
+  };
+
+  const toggleMultiSelect = (id: string) => {
+    setInlineEditId(null);
+    setMultiSelectedIds((prev) => {
+      // Seed from existing single selection so Click A -> Ctrl+Click B selects both A & B
+      const base =
+        prev.length === 0 && effectiveSelectedId && effectiveSelectedId !== id
+          ? [effectiveSelectedId]
+          : prev;
+      if (base.includes(id)) {
+        const next = base.filter((x) => x !== id);
+        if (next.length === 0) selectBox(null, false);
+        return next;
+      }
+      return [...base, id];
+    });
+  };
+
+  const deleteSelectedItems = (explicitIds?: string[]) => {
+    const rawIds =
+      explicitIds && explicitIds.length > 0
+        ? explicitIds
+        : multiSelectedIds.length > 0
+          ? multiSelectedIds
+          : effectiveSelectedId
+            ? [effectiveSelectedId]
+            : [];
+    const pageAnnIdSet = new Set(pageAnns.map((a) => a.id));
+    const uniqueIds = Array.from(new Set(rawIds)).filter((id) =>
+      pageAnnIdSet.has(id)
+    );
+    if (uniqueIds.length === 0) return;
+    freshTextEditIdRef.current = null;
+    if (onDeleteAnnotations) {
+      onDeleteAnnotations(uniqueIds);
+    } else {
+      for (const id of uniqueIds) onDeleteAnnotation(id);
+    }
+    clearAllSelection();
+  };
+
+  // Clear multi-selection if tool changes or annotations are hidden
+  useEffect(() => {
+    setMultiSelectedIds([]);
+  }, [activeTool, hideAnnotations]);
+
+  // Keyboard Delete / Backspace bulk deletion & Escape to clear multi-selection
+  useEffect(() => {
+    if (inlineEditId) return;
+    const hasSelection =
+      multiSelectedIds.length > 0 || Boolean(effectiveSelectedId);
+    if (!hasSelection) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        const idsToRemove =
+          multiSelectedIds.length > 0
+            ? multiSelectedIds
+            : effectiveSelectedId
+              ? [effectiveSelectedId]
+              : [];
+        const pageAnnIdSet = new Set(pageAnns.map((a) => a.id));
+        const matchingOnPage = idsToRemove.filter((id) => pageAnnIdSet.has(id));
+        if (matchingOnPage.length === 0) return;
+        e.preventDefault();
+        deleteSelectedItems(matchingOnPage);
+      } else if (e.key === 'Escape') {
+        clearAllSelection();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
 
   const commitInlineTextBoxEdit = (ann: PdfAnnotation) => {
     const prevText = ann.text ?? '';
@@ -483,28 +582,28 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isDrawingMode) {
-      selectBox(null, false);
-      setInlineEditId(null);
+      clearAllSelection();
       return;
     }
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     onSelectMarkup(null);
-    setInlineEditId(null);
 
     const pt = toNormalized(e.clientX, e.clientY);
 
     if (activeTool === 'text') {
-      // Clicking empty space in Edit Text mode cleanly finishes editing / deselects
-      // (never spawns accidental "Type text overlay..." popups; use toolbar "Add Text" or double-click blank space)
-      selectBox(null, false);
+      // Clicking blank space in Edit Text mode only deselects any active or Ctrl+Click selection
+      clearAllSelection();
       setEditingNote(null);
       return;
     }
 
+    setInlineEditId(null);
+    setMultiSelectedIds([]);
+
     if (activeTool === 'note') {
-      setEditingNote({x: pt.x, y: pt.y, tool: 'note', value: ''});
+      setEditingNote({x: pt.x, y: pt.y, value: ''});
       return;
     }
 
@@ -725,62 +824,24 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     setDraft(null);
   };
 
-  const commitInlineText = () => {
+  const commitStickyNote = () => {
     if (!editingNote) return;
     const text = editingNote.value.trim();
     if (text) {
-      const newId = makeId();
-      if (editingNote.tool === 'text') {
-        const lineCount = Math.max(1, text.split('\n').length);
-        onAddAnnotation({
-          id: newId,
-          pageNumber,
-          tool: 'text',
-          x: editingNote.x,
-          y: editingNote.y,
-          w: 0.36,
-          h: Math.min(0.45, Math.max(0.045, lineCount * 0.032)),
-          color: textEditFormat.color || activeColor,
-          strokeWidth: 1,
-          fontSize: textEditFormat.fontSize || fontSize,
-          fontFamily: textEditFormat.fontFamily,
-          isBold: textEditFormat.isBold,
-          isItalic: textEditFormat.isItalic,
-          isUnderline: textEditFormat.isUnderline,
-          highlightBgColor:
-            textEditFormat.highlightBgColor === 'transparent'
-              ? undefined
-              : textEditFormat.highlightBgColor,
-          textAlign: textEditFormat.textAlign,
-          lineHeight: textEditFormat.lineHeight,
-          letterSpacing: textEditFormat.letterSpacing,
-          rotation: 0,
-          text,
-          createdAt: Date.now(),
-        });
-        selectBox(newId, true);
-        onRecordTextEditHistory?.({
-          action: 'add',
-          pageNumber,
-          annotationId: newId,
-          afterText: text,
-        });
-      } else {
-        onAddAnnotation({
-          id: newId,
-          pageNumber,
-          tool: 'note',
-          x: editingNote.x,
-          y: editingNote.y,
-          w: 0.05,
-          h: 0.05,
-          color: activeColor,
-          strokeWidth: 1,
-          fontSize,
-          text,
-          createdAt: Date.now(),
-        });
-      }
+      onAddAnnotation({
+        id: makeId(),
+        pageNumber,
+        tool: 'note',
+        x: editingNote.x,
+        y: editingNote.y,
+        w: 0.05,
+        h: 0.05,
+        color: activeColor,
+        strokeWidth: 1,
+        fontSize,
+        text,
+        createdAt: Date.now(),
+      });
     }
     setEditingNote(null);
   };
@@ -790,6 +851,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     block: GroupedPdfTextBlock
   ) => {
     e.stopPropagation();
+    setMultiSelectedIds([]);
     const cssBox = {
       x: block.normBox.x * width,
       y: block.normBox.y * height,
@@ -834,44 +896,6 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     setInlineEditDraft(block.text);
   };
 
-  const handleBlankDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (activeTool !== 'text') return;
-    if (e.target !== layerRef.current) return;
-    e.stopPropagation();
-    const pt = toNormalized(e.clientX, e.clientY);
-    const newId = makeId();
-    onAddAnnotation({
-      id: newId,
-      pageNumber,
-      tool: 'text',
-      x: Math.max(0.02, Math.min(0.68, pt.x)),
-      y: Math.max(0.02, Math.min(0.92, pt.y)),
-      w: 0.34,
-      h: 0.045,
-      color: textEditFormat.color || activeColor,
-      strokeWidth: 1,
-      fontSize: textEditFormat.fontSize || fontSize,
-      fontFamily: textEditFormat.fontFamily,
-      isBold: textEditFormat.isBold,
-      isItalic: textEditFormat.isItalic,
-      isUnderline: textEditFormat.isUnderline,
-      highlightBgColor:
-        textEditFormat.highlightBgColor === 'transparent'
-          ? undefined
-          : textEditFormat.highlightBgColor,
-      textAlign: textEditFormat.textAlign,
-      lineHeight: textEditFormat.lineHeight,
-      letterSpacing: textEditFormat.letterSpacing,
-      rotation: 0,
-      text: '',
-      createdAt: Date.now(),
-    });
-    freshTextEditIdRef.current = newId;
-    selectBox(newId, true);
-    setInlineEditId(newId);
-    setInlineEditDraft('');
-  };
-
   const selectedMarkupAnn = selectedMarkupId
     ? pageAnns.find(
         (a) =>
@@ -906,7 +930,6 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onDoubleClick={handleBlankDoubleClick}
       className={`absolute inset-0 z-10 ${
         isDrawingMode
           ? activeTool === 'text'
@@ -915,6 +938,35 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           : 'pointer-events-none'
       }`}
     >
+      {/* Floating Bulk Selection Bar for Ctrl+Click Multi-Select */}
+      {!hideAnnotations && multiSelectedIds.length >= 2 && (
+        <div
+          data-bulk-selection-bar="true"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="absolute top-2 left-1/2 -translate-x-1/2 z-30 pointer-events-auto flex items-center gap-2 rounded-lg bg-[#141B29] text-white px-3 py-1.5 shadow-lg text-xs font-sans select-none"
+        >
+          <span className="font-medium tabular-nums">
+            {multiSelectedIds.length} selected
+          </span>
+          <button
+            type="button"
+            onClick={() => deleteSelectedItems(multiSelectedIds)}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D93025] hover:bg-[#b91c1c] text-white font-medium cursor-pointer"
+          >
+            <Trash2 className="w-3 h-3" />
+            <span>Delete Selected</span>
+          </button>
+          <button
+            type="button"
+            onClick={clearAllSelection}
+            className="px-1.5 py-0.5 rounded hover:bg-white/15 text-slate-300 cursor-pointer"
+            title="Clear selection (Esc)"
+          >
+            Clear
+          </button>
+        </div>
+      )}
       {/* Vector SVG layer for underlines, strikethroughs, area boxes, shapes, ink, check/cross/dot */}
       {/* Note: 'highlight' fills are rendered in the dedicated multiply-blend layer right above <canvas> */}
       {!hideAnnotations && (
@@ -1297,7 +1349,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           const top = ann.y * height;
           const w = ann.w * width;
           const h = ann.h * height;
-          const isSel = effectiveSelectedId === ann.id;
+          const isInMulti = multiSelectedIds.includes(ann.id);
+          const isSel = effectiveSelectedId === ann.id || isInMulti;
           const canInteractText =
             activeTool === 'select' || activeTool === 'text';
 
@@ -1306,6 +1359,18 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             if (isTextItem ? !canInteractText : activeTool !== 'select') return;
             e.stopPropagation();
             onSelectMarkup(null);
+
+            // Ctrl+Click (Windows/Linux) or Cmd+Click (Mac) toggles multi-selection
+            if (e.ctrlKey || e.metaKey) {
+              e.preventDefault();
+              toggleMultiSelect(ann.id);
+              return;
+            }
+
+            if (multiSelectedIds.length > 0) {
+              setMultiSelectedIds([]);
+            }
+
             if (isTextItem && formatPainterStyle && onApplyFormatPainter) {
               onApplyFormatPainter(ann.id);
               selectBox(ann.id, true);
@@ -1355,9 +1420,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               ann.highlightBgColor !== 'rgba(0, 0, 0, 0)';
             const containerBg = hasHighlightBg ? ann.highlightBgColor! : coverBg;
             const isInline = inlineEditId === ann.id;
-            const baseLeft = ann.x !== undefined ? left : first.box.x;
-            const baseTop = ann.y !== undefined ? top : first.box.y;
             const pushDownY = textBlockOffsets[ann.id] ?? 0;
+
+            // Compute exact union bounding box of the ENTIRE paragraph/block + 3px padding
+            const maskPad = 3;
             const quadsMaxRight = quads.reduce(
               (acc, q) => Math.max(acc, q.box.x + q.box.w),
               first.box.x + first.box.w
@@ -1374,15 +1440,54 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               (acc, q) => Math.min(acc, q.box.y),
               first.box.y
             );
-            const rawBoxW = Math.max(quadsMaxRight - quadsMinLeft, w, 40);
+            const unionLeft = Math.max(0, quadsMinLeft - maskPad);
+            const unionTop = Math.max(0, quadsMinTop - maskPad);
+            const unionW = Math.max(
+              40,
+              Math.min(width - unionLeft, quadsMaxRight - quadsMinLeft + maskPad * 2)
+            );
+            const unionH = Math.max(
+              18,
+              Math.min(height - unionTop, quadsMaxBottom - quadsMinTop + maskPad * 2)
+            );
+
+            // If original PDF text was intentionally erased/emptied (not actively typing),
+            // blend the solid mask seamlessly with the page background: zero borders, shadows, or hitboxes.
+            if (!isInline && (ann.text ?? '').trim().length === 0) {
+              return (
+                <div
+                  key={ann.id}
+                  data-text-mask-only={ann.id}
+                  style={{
+                    left: unionLeft,
+                    top: unionTop,
+                    width: unionW,
+                    height: unionH,
+                    backgroundColor: coverBg,
+                    border: 'none',
+                    outline: 'none',
+                    boxShadow: 'none',
+                    padding: 0,
+                    pointerEvents: 'none',
+                    zIndex: 2,
+                  }}
+                  className="absolute"
+                />
+              );
+            }
+
+            const isMovedByUser =
+              Math.abs(left - quadsMinLeft) > 6 ||
+              Math.abs(top - quadsMinTop) > 6;
+            const containerLeft = isMovedByUser ? left : unionLeft;
+            const containerTop = (isMovedByUser ? top : unionTop) + pushDownY;
             const containerW = Math.min(
-              Math.max(rawBoxW + 8, 80),
-              Math.max(80, width - baseLeft - 6)
+              Math.max(unionW + 4, w + maskPad * 2, 80),
+              Math.max(80, width - containerLeft - 4)
             );
             const boxH = Math.max(
-              quadsMaxBottom - quadsMinTop,
-              h,
-              computedPxSize * resolvedLineHeight + 2
+              unionH,
+              computedPxSize * resolvedLineHeight + maskPad * 2
             );
             const sharedTypography: React.CSSProperties = {
               fontFamily: getCssFontFamily(ann.fontFamily),
@@ -1401,46 +1506,34 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               wordWrap: 'break-word',
               wordBreak: 'normal',
               boxSizing: 'border-box',
-              padding: '1px 2px',
+              padding: `${maskPad}px`,
               margin: 0,
             };
 
             return (
               <React.Fragment key={ann.id}>
-                {/* Opaque background-matched cover patches tightly masking original PDF glyphs without clipping neighboring lines */}
-                {quads.map((q, idx) => (
+                {/* Single solid opaque union mask covering the ENTIRE original paragraph whenever the editable block is moved or pushed down */}
+                {(isMovedByUser || pushDownY > 0.5) && (
                   <div
-                    key={`${ann.id}-cover-${idx}`}
-                    onPointerDown={(e) => {
-                      if (!canInteractText) return;
-                      e.stopPropagation();
-                      onSelectMarkup(null);
-                      if (formatPainterStyle && onApplyFormatPainter) {
-                        onApplyFormatPainter(ann.id);
-                      }
-                      selectBox(ann.id, true);
-                      if (activeTool === 'text') {
-                        setInlineEditId(ann.id);
-                        setInlineEditDraft(ann.text ?? '');
-                      }
-                    }}
+                    data-text-union-mask={ann.id}
                     style={{
-                      left: q.box.x - 1.2,
-                      top: q.box.y - 0.8,
-                      width: q.box.w + 2.4,
-                      height: q.box.h + 1.6,
+                      left: unionLeft,
+                      top: unionTop,
+                      width: unionW,
+                      height: unionH,
                       backgroundColor: coverBg,
+                      border: 'none',
+                      outline: 'none',
+                      boxShadow: 'none',
+                      padding: 0,
+                      pointerEvents: 'none',
                       zIndex: 2,
                     }}
-                    className={`absolute rounded-[1px] ${
-                      canInteractText
-                        ? 'pointer-events-auto cursor-text'
-                        : 'pointer-events-none'
-                    }`}
+                    className="absolute"
                   />
-                ))}
+                )}
 
-                {/* Clean In-Place Editable Replacement Text with Guaranteed Opaque Masking */}
+                {/* Unified Solid Opaque Mask + Editable Paragraph Container (height: auto, minHeight >= original paragraph union height) */}
                 <div
                   ref={(node) => {
                     if (node) {
@@ -1450,18 +1543,21 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     }
                   }}
                   data-text-annotation-id={ann.id}
+                  data-multi-selected={isInMulti ? 'true' : undefined}
                   onPointerDown={startDrag}
                   onDoubleClick={(e) => {
-                    if (!canInteractText) return;
+                    if (!canInteractText || e.ctrlKey || e.metaKey) return;
                     e.stopPropagation();
+                    setMultiSelectedIds([]);
                     selectBox(ann.id, true);
                     setInlineEditId(ann.id);
                     setInlineEditDraft(ann.text ?? '');
                   }}
                   style={{
-                    left: baseLeft,
-                    top: baseTop + pushDownY,
+                    left: containerLeft,
+                    top: containerTop,
                     width: containerW,
+                    height: 'auto',
                     minHeight: boxH,
                     backgroundColor: coverBg,
                     zIndex: isInline ? 18 : isSel ? 14 : 6,
@@ -1483,9 +1579,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   } ${
                     isInline
                       ? 'ring-2 ring-[#2563EB]/60 shadow-xs'
-                      : isSel
-                        ? 'outline outline-1 outline-[#2563EB]/70'
-                        : ''
+                      : isInMulti
+                        ? 'outline outline-2 outline-[#2563EB] ring-2 ring-[#2563EB]/25'
+                        : isSel
+                          ? 'outline outline-1 outline-[#2563EB]/70'
+                          : ''
                   }`}
                 >
                   {isInline ? (
@@ -1551,8 +1649,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                               beforeText: ann.text,
                               afterText: ann.originalText ?? ann.selectedText,
                             });
-                            onDeleteAnnotation(ann.id);
-                            selectBox(null, false);
+                            deleteSelectedItems([ann.id]);
                           }}
                           className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                           title="Restore original PDF text"
@@ -1575,7 +1672,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     </div>
                   )}
 
-                  {isSel && !isInline && (
+                  {isSel && !isInline && multiSelectedIds.length < 2 && (
                     <>
                       {/* Compact floating action bar (Edit, Move, Reset, Delete) */}
                       <div
@@ -1625,8 +1722,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                               beforeText: ann.text,
                               afterText: ann.originalText ?? ann.selectedText,
                             });
-                            onDeleteAnnotation(ann.id);
-                            selectBox(null, false);
+                            deleteSelectedItems([ann.id]);
                           }}
                           className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                           title="Reset block back to original PDF text"
@@ -1638,8 +1734,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onDeleteAnnotation(ann.id);
-                            selectBox(null, false);
+                            deleteSelectedItems([ann.id]);
                           }}
                           className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#D93025] text-white cursor-pointer"
                           aria-label="Delete edited text"
@@ -1722,10 +1817,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   }
                 }}
                 data-text-annotation-id={ann.id}
+                data-multi-selected={isInMulti ? 'true' : undefined}
                 onPointerDown={startDrag}
                 onDoubleClick={(e) => {
-                  if (!canInteractText) return;
+                  if (!canInteractText || e.ctrlKey || e.metaKey) return;
                   e.stopPropagation();
+                  setMultiSelectedIds([]);
                   selectBox(ann.id, true);
                   setInlineEditId(ann.id);
                   setInlineEditDraft(ann.text ?? '');
@@ -1734,6 +1831,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   left,
                   top: top + pushDownY,
                   width: containerW,
+                  height: 'auto',
                   minHeight: minBoxH,
                   backgroundColor: boxBg,
                   zIndex: isInline ? 18 : isSel ? 14 : 6,
@@ -1750,7 +1848,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       ? 'pointer-events-auto cursor-crosshair'
                       : 'pointer-events-auto cursor-move'
                     : 'pointer-events-none'
-                } ${isSel ? 'outline outline-1 outline-[#D93025]' : ''}`}
+                } ${
+                  isInMulti
+                    ? 'outline outline-2 outline-[#2563EB] ring-2 ring-[#2563EB]/25'
+                    : isSel
+                      ? 'outline outline-1 outline-[#2563EB]/70'
+                      : ''
+                }`}
               >
                 {isInline ? (
                   <textarea
@@ -1795,7 +1899,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   </div>
                 )}
 
-                {isSel && !isInline && (
+                {isSel && !isInline && multiSelectedIds.length < 2 && (
                   <>
                     <div
                       onPointerDown={(e) => e.stopPropagation()}
@@ -1817,8 +1921,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onDeleteAnnotation(ann.id);
-                          selectBox(null, false);
+                          deleteSelectedItems([ann.id]);
                         }}
                         className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#D93025] text-white cursor-pointer"
                         aria-label="Delete text"
@@ -1869,12 +1972,17 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             return (
               <div
                 key={ann.id}
+                data-multi-selected={isInMulti ? 'true' : undefined}
                 onPointerDown={startDrag}
                 style={{left, top}}
-                className={`absolute group ${
+                className={`absolute group rounded ${
                   activeTool === 'select'
                     ? 'pointer-events-auto cursor-move'
                     : 'pointer-events-none'
+                } ${
+                  isInMulti
+                    ? 'outline outline-2 outline-[#2563EB] ring-2 ring-[#2563EB]/25'
+                    : ''
                 }`}
               >
                 <div className="w-6 h-6 rounded bg-amber-300 border border-amber-600 text-amber-950 flex items-center justify-center shadow-xs">
@@ -1885,12 +1993,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     <span className="font-semibold text-[10px] text-amber-800">
                       Note
                     </span>
-                    {activeTool === 'select' && (
+                    {activeTool === 'select' && multiSelectedIds.length < 2 && (
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          onDeleteAnnotation(ann.id);
+                          deleteSelectedItems([ann.id]);
                         }}
                         className="text-amber-800 hover:text-[#DC2626] cursor-pointer"
                         aria-label="Delete note"
@@ -1909,6 +2017,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             return (
               <div
                 key={ann.id}
+                data-multi-selected={isInMulti ? 'true' : undefined}
                 onPointerDown={startDrag}
                 style={{
                   left,
@@ -1922,16 +2031,21 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   activeTool === 'select'
                     ? 'pointer-events-auto cursor-move'
                     : 'pointer-events-none'
-                } ${isSel ? 'ring-2 ring-[#D93025]/50' : ''}`}
+                } ${
+                  isInMulti
+                    ? 'outline outline-2 outline-[#2563EB] ring-2 ring-[#2563EB]/25'
+                    : isSel
+                      ? 'ring-2 ring-[#D93025]/50'
+                      : ''
+                }`}
               >
                 {ann.stampKind ?? 'APPROVED'}
-                {isSel && (
+                {isSel && multiSelectedIds.length < 2 && (
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onDeleteAnnotation(ann.id);
-                      setSelectedId(null);
+                      deleteSelectedItems([ann.id]);
                     }}
                     className="absolute -top-5 -right-1 bg-[#D93025] text-white rounded p-0.5 cursor-pointer"
                     aria-label="Delete stamp"
@@ -1947,26 +2061,32 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             return (
               <div
                 key={ann.id}
+                data-multi-selected={isInMulti ? 'true' : undefined}
                 onPointerDown={startDrag}
                 style={{left, top, width: w, height: h}}
                 className={`absolute ${
                   activeTool === 'select'
                     ? 'pointer-events-auto cursor-move'
                     : 'pointer-events-none'
-                } ${isSel ? 'outline outline-1 outline-[#D93025]' : ''}`}
+                } ${
+                  isInMulti
+                    ? 'outline outline-2 outline-[#2563EB] ring-2 ring-[#2563EB]/25'
+                    : isSel
+                      ? 'outline outline-1 outline-[#D93025]'
+                      : ''
+                }`}
               >
                 <img
                   src={ann.imageDataUrl}
                   alt={ann.tool}
                   className="w-full h-full object-contain pointer-events-none select-none"
                 />
-                {isSel && (
+                {isSel && multiSelectedIds.length < 2 && (
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      onDeleteAnnotation(ann.id);
-                      setSelectedId(null);
+                      deleteSelectedItems([ann.id]);
                     }}
                     className="absolute -top-5 -right-1 bg-[#D93025] text-white rounded p-0.5 cursor-pointer"
                     aria-label={`Delete ${ann.tool}`}
@@ -1979,7 +2099,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           }
 
           // Delete button floating over selected SVG shapes
-          if (isSel) {
+          if (isSel && multiSelectedIds.length < 2) {
             return (
               <button
                 key={`del-${ann.id}`}
@@ -1987,8 +2107,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 style={{left: Math.max(0, left), top: Math.max(0, top - 22)}}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onDeleteAnnotation(ann.id);
-                  setSelectedId(null);
+                  deleteSelectedItems([ann.id]);
                 }}
                 className="absolute pointer-events-auto bg-[#D93025] text-white rounded px-1.5 py-0.5 text-[10px] flex items-center gap-1 shadow cursor-pointer"
               >
@@ -2160,99 +2279,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           );
         })()}
 
-      {/* Re-edit Modal for Existing Cover & Retype (textEdit) */}
-      {editingTextEditId && textEditDraft && (
-        <div
-          style={{
-            left: Math.max(8, Math.min(width - 310, width * 0.15)),
-            top: Math.max(8, Math.min(height - 210, height * 0.2)),
-          }}
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-          className="absolute z-40 pointer-events-auto w-[304px] rounded-lg bg-white dark:bg-[#18202F] border border-[#D93025] shadow-xl p-2.5 space-y-2 text-[#141B29] dark:text-slate-100"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold">Edit Replacement Text</span>
-            <button
-              type="button"
-              onClick={() => {
-                setEditingTextEditId(null);
-                setTextEditDraft(null);
-              }}
-              className="p-0.5 text-[#5A6578] cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="rounded border border-amber-400/70 bg-amber-50 dark:bg-amber-950/40 px-2 py-1 flex items-start gap-1.5 text-[10px] text-amber-900 dark:text-amber-200">
-            <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
-            <span>Cover &amp; Retype is visual only — NOT redaction.</span>
-          </div>
-          <textarea
-            autoFocus
-            rows={2}
-            value={textEditDraft.text}
-            onChange={(e) =>
-              setTextEditDraft({...textEditDraft, text: e.target.value})
-            }
-            className={`w-full rounded border border-[#DDE2EA] dark:border-[#283347] bg-[#F7F8FA] dark:bg-[#0F141E] p-1.5 text-xs focus:outline-none ${
-              textEditDraft.isBold ? 'font-bold' : ''
-            }`}
-          />
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() =>
-                  setTextEditDraft({...textEditDraft, isBold: !textEditDraft.isBold})
-                }
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-semibold cursor-pointer ${
-                  textEditDraft.isBold
-                    ? 'bg-[#D93025] border-[#D93025] text-white'
-                    : 'border-[#DDE2EA] dark:border-[#283347]'
-                }`}
-              >
-                <Bold className="w-3 h-3" />
-                <span>Bold</span>
-              </button>
-              <select
-                value={textEditDraft.fontSize}
-                onChange={(e) =>
-                  setTextEditDraft({
-                    ...textEditDraft,
-                    fontSize: Number(e.target.value),
-                  })
-                }
-                className="h-6 rounded border border-[#DDE2EA] dark:border-[#283347] bg-[#F7F8FA] dark:bg-[#0F141E] px-1 text-[11px] font-mono"
-              >
-                {[8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32].map((sz) => (
-                  <option key={sz} value={sz}>
-                    {sz}pt
-                  </option>
-                ))}
-              </select>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                onUpdateAnnotation(editingTextEditId, {
-                  text: textEditDraft.text,
-                  isBold: textEditDraft.isBold,
-                  fontSize: textEditDraft.fontSize,
-                  color: textEditDraft.color,
-                });
-                setEditingTextEditId(null);
-                setTextEditDraft(null);
-              }}
-              className="px-2.5 py-1 rounded bg-[#D93025] text-white text-[11px] font-medium cursor-pointer"
-            >
-              Update
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Inline Text Box / Sticky Note Input Popover */}
+      {/* Sticky Note Input Popover (sticky notes ONLY — never used for text overlays) */}
       {editingNote && (
         <div
           style={{
@@ -2260,7 +2287,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             top: Math.min(height - 96, Math.max(8, editingNote.y * height)),
           }}
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute z-30 pointer-events-auto w-52 rounded-md bg-white dark:bg-[#18202F] border border-[#D93025] shadow-lg p-2 space-y-1.5"
+          className="absolute z-30 pointer-events-auto w-52 rounded-md bg-white dark:bg-[#18202F] border border-amber-500 shadow-lg p-2 space-y-1.5"
         >
           <textarea
             autoFocus
@@ -2272,16 +2299,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                commitInlineText();
+                commitStickyNote();
               } else if (e.key === 'Escape') {
                 setEditingNote(null);
               }
             }}
-            placeholder={
-              editingNote.tool === 'note'
-                ? 'Type sticky note...'
-                : 'Type text overlay...'
-            }
+            placeholder="Type sticky note..."
             className="w-full rounded border border-[#DDE2EA] dark:border-[#283347] bg-[#F7F8FA] dark:bg-[#0F141E] p-1.5 text-xs text-[#141B29] dark:text-slate-100 focus:outline-none"
           />
           <div className="flex justify-end gap-1.5">
@@ -2294,8 +2317,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             </button>
             <button
               type="button"
-              onClick={commitInlineText}
-              className="px-2.5 py-0.5 rounded bg-[#D93025] text-white text-[11px] font-medium cursor-pointer"
+              onClick={commitStickyNote}
+              className="px-2.5 py-0.5 rounded bg-amber-600 text-white text-[11px] font-medium cursor-pointer"
             >
               Place
             </button>

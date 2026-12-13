@@ -972,6 +972,29 @@ export default function App() {
     [activeTabId, tabs]
   );
 
+  const handleDeleteAnnotations = useCallback(
+    (ids: string[]) => {
+      if (!activeTabId || ids.length === 0) return;
+      const cur = tabs.find((t) => t.id === activeTabId);
+      if (cur?.copyViewMode === 'original') return;
+      const idSet = new Set(ids);
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeTabId
+            ? {
+                ...t,
+                undoStack: [...t.undoStack.slice(-24), t.annotations],
+                redoStack: [],
+                annotations: t.annotations.filter((a) => !idSet.has(a.id)),
+                isDirty: true,
+              }
+            : t
+        )
+      );
+    },
+    [activeTabId, tabs]
+  );
+
   const handleUndo = useCallback(() => {
     if (!activeTab || activeTab.undoStack.length === 0) return;
     const prevAnns = activeTab.undoStack[activeTab.undoStack.length - 1];
@@ -6371,6 +6394,7 @@ export default function App() {
             onAddAnnotation={handleAddAnnotation}
             onUpdateAnnotation={handleUpdateAnnotation}
             onDeleteAnnotation={handleDeleteAnnotation}
+            onDeleteAnnotations={handleDeleteAnnotations}
             onConsumePendingPlacement={() => {
               setPendingImageDataUrl(null);
               setActiveTool('select');

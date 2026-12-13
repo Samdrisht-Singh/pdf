@@ -985,17 +985,24 @@ export function groupLinesIntoParagraphBlocks(
           continue;
         }
 
-        // Typography compatibility (keep headings / bold labels separate from body)
-        const maxFontDiff = Math.max(1.8, prev.fontSize * 0.15);
+        // Typography compatibility: keep bold single-line headings separate from body text,
+        // but don't fragment a body paragraph just because one line has inline bold emphasis
+        const maxFontDiff = Math.max(1.8, prev.fontSize * 0.16);
         if (Math.abs(ln.fontSize - prev.fontSize) > maxFontDiff) continue;
         if (ln.fontFamily !== prev.fontFamily) continue;
-        if (ln.isBold !== prev.isBold) continue;
+        const prevLooksLikeHeading =
+          prev.isBold &&
+          !ln.isBold &&
+          blk.lines.length === 1 &&
+          (prev.fontSize > ln.fontSize + 0.5 ||
+            (prev.text.trim().length <= 65 && !/[,;]$/.test(prev.text.trim())));
+        if (prevLooksLikeHeading) continue;
 
-        // Vertical adjacency
+        // Vertical adjacency (support 1.0x–1.65x paragraph line spacing without splitting)
         const gapY = ln.box.y - (prev.box.y + prev.box.h);
         const stepY = ln.box.y + ln.box.h - (prev.box.y + prev.box.h);
-        const maxGap = Math.max(prev.fontSize * 0.9, prev.box.h * 0.78);
-        const maxStep = Math.max(prev.fontSize * 1.95, prev.box.h * 1.8);
+        const maxGap = Math.max(prev.fontSize * 1.15, prev.box.h * 0.98);
+        const maxStep = Math.max(prev.fontSize * 2.15, prev.box.h * 1.95);
         if (gapY < -prev.box.h * 0.35 || gapY > maxGap || stepY <= 0 || stepY > maxStep) {
           continue;
         }
@@ -1003,7 +1010,7 @@ export function groupLinesIntoParagraphBlocks(
         // Respect paragraph breaks when vertical gap noticeably exceeds block's line spacing
         if (blk.stepCount > 0) {
           const avgStep = blk.stepSum / blk.stepCount;
-          if (stepY > avgStep * 1.35 + 2.5) continue;
+          if (stepY > avgStep * 1.38 + 2.5) continue;
         }
 
         // Respect end-of-paragraph short lines (e.g., last line of previous paragraph)
@@ -1011,7 +1018,7 @@ export function groupLinesIntoParagraphBlocks(
         if (
           blk.lines.length >= 2 &&
           /[.!?:"”’)]$/.test(prevTrim) &&
-          prev.box.w < blk.maxLineW * 0.74
+          prev.box.w < blk.maxLineW * 0.7
         ) {
           continue;
         }

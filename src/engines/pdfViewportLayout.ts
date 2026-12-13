@@ -53,12 +53,12 @@ export interface ScrollAnchor {
 
 export const DEFAULT_A4_SIZE: PageBaseSize = {width: 595, height: 842};
 
-export const MAX_CANVAS_PIXELS_NORMAL = 4_000_000; // ~16 MB RGBA max per canvas
-export const MAX_CANVAS_PIXELS_PERF = 1_600_000; // ~6.4 MB RGBA max per canvas
+export const MAX_CANVAS_PIXELS_NORMAL = 12_000_000; // crisp HiDPI rendering up to high zoom
+export const MAX_CANVAS_PIXELS_PERF = 2_400_000; // lean buffer in Performance mode
 
 /**
- * Caps canvas backing-store dimensions by both DPR and total pixel area so
- * high-DPI displays and 200%–300% zoom never blow up GPU memory or stall frames.
+ * Computes crisp HiDPI canvas backing-store dimensions using at least 2x outputScale
+ * in normal mode (or devicePixelRatio when higher, capped safely by GPU pixel budget).
  */
 export function computeSafeCanvasDimensions(
   cssWidth: number,
@@ -68,15 +68,16 @@ export function computeSafeCanvasDimensions(
 ): {pixelW: number; pixelH: number; effectiveDpr: number} {
   const safeW = Math.max(1, cssWidth);
   const safeH = Math.max(1, cssHeight);
-  const maxDpr = performanceMode ? 1.0 : 1.75;
+  const minDpr = performanceMode ? 1.0 : 2.0;
+  const maxDpr = performanceMode ? 1.25 : 3.0;
   const maxPixels = performanceMode
     ? MAX_CANVAS_PIXELS_PERF
     : MAX_CANVAS_PIXELS_NORMAL;
 
-  let effectiveDpr = Math.min(Math.max(1, devicePixelRatio || 1), maxDpr);
+  let effectiveDpr = Math.min(Math.max(minDpr, devicePixelRatio || 1), maxDpr);
   const rawArea = safeW * safeH * effectiveDpr * effectiveDpr;
   if (rawArea > maxPixels) {
-    effectiveDpr = Math.max(0.75, effectiveDpr * Math.sqrt(maxPixels / rawArea));
+    effectiveDpr = Math.max(1, effectiveDpr * Math.sqrt(maxPixels / rawArea));
   }
 
   return {
