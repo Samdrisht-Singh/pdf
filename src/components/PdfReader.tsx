@@ -60,11 +60,14 @@ import {
 } from '../engines/pdfViewportLayout';
 import {MARKER_PRESETS} from '../engines/textSelectionGeometry';
 import {NotesCommentsPanel} from './NotesCommentsPanel';
+import {BookmarksPanel} from './BookmarksPanel';
 import {ChangesPanel} from './ChangesPanel';
+import {ReadAloudBar} from './ReadAloudBar';
 import {
   collectWorkingCopyChanges,
   type ChangeItem,
 } from '../engines/changesEngine';
+import {reconcileBookmarkItems} from '../engines/notebookBookmarksEngine';
 import {collectNotesAndComments} from '../engines/stickyNotesEngine';
 import type {
   ImageOcclusionMask,
@@ -72,10 +75,12 @@ import type {
 } from '../engines/studyModeEngine';
 import type {
   AnnotationTool,
+  BookmarkCategory,
   DocumentTab,
   HistoryEntry,
   LaserPointerSettings,
   LeftPanelMode,
+  NotebookBookmark,
   NotebookCustomTheme,
   NotebookDocState,
   NotebookPaperStyle,
@@ -261,6 +266,19 @@ interface PdfReaderProps {
   stickyStartCollapsed?: boolean;
   stickyShowConnectors?: boolean;
   stickyAllowShadowTilt?: boolean;
+  highlightOpacity?: number;
+  onUpsertBookmark?: (input: {
+    pageNumber: number;
+    title: string;
+    color: string;
+    category: BookmarkCategory;
+    note?: string;
+    starred?: boolean;
+  }) => void;
+  onRemoveBookmark?: (pageNumber: number) => void;
+  readAloudOpen?: boolean;
+  onOpenReadAloud?: () => void;
+  onCloseReadAloud?: () => void;
   historyEntries?: HistoryEntry[];
   textEditHistory?: TextEditHistoryEntry[];
   canUndo?: boolean;
@@ -378,6 +396,12 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   stickyStartCollapsed = true,
   stickyShowConnectors = true,
   stickyAllowShadowTilt = true,
+  highlightOpacity,
+  onUpsertBookmark,
+  onRemoveBookmark,
+  readAloudOpen = false,
+  onOpenReadAloud,
+  onCloseReadAloud,
   historyEntries = [],
   textEditHistory = [],
   canUndo = false,
@@ -391,6 +415,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const [highlightedChangeId, setHighlightedChangeId] = useState<string | null>(
     null
   );
+  const [readAloudSelectionQueue, setReadAloudSelectionQueue] = useState<{
+    text: string;
+    nonce: number;
+  } | null>(null);
   const highlightFlashTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -1585,6 +1613,43 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
   }, [setZoomCustom]);
 
+  const resolvedBookmarkItems = useMemo(
+    () => reconcileBookmarkItems(tab.bookmarks, tab.bookmarkItems),
+    [tab.bookmarks, tab.bookmarkItems]
+  );
+
+  const bookmarkByPage = useMemo(() => {
+    const map = new Map<number, NotebookBookmark>();
+    for (const bm of resolvedBookmarkItems) {
+      map.set(bm.pageNumber, bm);
+    }
+    return map;
+  }, [resolvedBookmarkItems]);
+
+  const extractPlainTextForReadAloud = useCallback(
+    async (pageNum: number): Promise<string> => {
+      if (!pdfDoc) return '';
+      const clamped = Math.max(1, Math.min(pdfDoc.numPages, pageNum));
+      const page = await pdfDoc.getPage(clamped);
+      const tc = await page.getTextContent();
+      return (tc.items as Array<{str?: string; hasEOL?: boolean}>)
+        .map((it) => `${it.str ?? ''}${it.hasEOL ? '\n' : ' '}`)
+        .join('')
+        .replace(/[ \t]+/g, ' ')
+        .trim();
+    },
+    [pdfDoc]
+  );
+
+  const handleReadAloudSelection = useCallback(
+    (selectedText: string) => {
+      if (!selectedText.trim()) return;
+      onOpenReadAloud?.();
+      setReadAloudSelectionQueue({text: selectedText, nonce: Date.now()});
+    },
+    [onOpenReadAloud]
+  );
+
   const totalChangesCount = useMemo(
     () =>
       collectWorkingCopyChanges({
@@ -1592,6 +1657,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         notebookStickies: notebookDocState.stickyNotes,
         stylusStrokes,
         bookmarks: tab.bookmarks,
+        bookmarkItems: resolvedBookmarkItems,
         historyEntries,
         textEditHistory,
       }).length,
@@ -1600,6 +1666,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       notebookDocState.stickyNotes,
       stylusStrokes,
       tab.bookmarks,
+      resolvedBookmarkItems,
       historyEntries,
       textEditHistory,
     ]
@@ -1625,7 +1692,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     leftPanel === 'thumbnails'
       ? 'Pages'
       : leftPanel === 'bookmarks'
-        ? 'Bookmarks'
+        ? `Bookmarks (${resolvedBookmarkItems.length})`
         : leftPanel === 'comments'
           ? `Comments (${collectNotesAndComments(tab.annotations, notebookDocState.stickyNotes).length})`
           : leftPanel === 'changes'
@@ -1661,6 +1728,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 aria-label={label}
               >
                 <Icon className="w-4 h-4" />
+                {id === 'bookmarks' && resolvedBookmarkItems.length > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-amber-600 text-white text-[9px] font-mono tabular-nums flex items-center justify-center">
+                    {resolvedBookmarkItems.length > 9 ? '9+' : resolvedBookmarkItems.length}
+                  </span>
+                )}
                 {id === 'comments' && collectNotesAndComments(tab.annotations, notebookDocState.stickyNotes).length > 0 && (
                   <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[#D93025] text-white text-[9px] font-mono tabular-nums flex items-center justify-center">
                     {collectNotesAndComments(tab.annotations, notebookDocState.stickyNotes).length > 9
@@ -1687,7 +1759,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             />
             <aside
               className={`fixed md:static inset-y-0 left-0 z-40 md:z-auto w-72 ${
-                leftPanel === 'changes' || leftPanel === 'comments'
+                leftPanel === 'changes' ||
+                leftPanel === 'comments' ||
+                leftPanel === 'bookmarks'
                   ? 'md:w-72'
                   : 'md:w-56'
               } bg-[#F8FAFC] dark:bg-[#121824] border-r border-[#E2E8F0] dark:border-[#243044] flex flex-col shrink-0 min-h-0 shadow-md md:shadow-none`}
@@ -1751,58 +1825,27 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             )}
 
             {leftPanel === 'bookmarks' && (
-              <div className="flex-1 overflow-y-auto p-3 flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={() => onToggleBookmark(tab.currentPage)}
-                  className="w-full flex items-center justify-center gap-1.5 rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F] py-1.5 px-2.5 text-xs font-medium text-[#141B29] dark:text-slate-100 hover:border-[#D93025] transition-colors cursor-pointer"
-                >
-                  <Bookmark className="w-3.5 h-3.5 text-[#D93025]" />
-                  <span>
-                    {tab.bookmarks.includes(tab.currentPage)
-                      ? `Remove Page ${tab.currentPage}`
-                      : `Bookmark Page ${tab.currentPage}`}
-                  </span>
-                </button>
-
-                {tab.bookmarks.length === 0 ? (
-                  <p className="text-xs text-[#5A6578] dark:text-slate-400 text-center py-6 px-2">
-                    No bookmarks yet. Bookmark pages for quick jumping while reading.
-                  </p>
-                ) : (
-                  <ul className="space-y-1 mt-1">
-                    {tab.bookmarks
-                      .slice()
-                      .sort((a, b) => a - b)
-                      .map((pNum) => (
-                        <li
-                          key={pNum}
-                          className={`flex items-center justify-between rounded px-2.5 py-1.5 text-xs transition-colors ${
-                            tab.currentPage === pNum
-                              ? 'bg-[#D93025]/10 text-[#D93025] font-medium'
-                              : 'hover:bg-white dark:hover:bg-[#18202F] text-[#141B29] dark:text-slate-200'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => goToPage(pNum)}
-                            className="flex-1 text-left cursor-pointer"
-                          >
-                            Page {pNum}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onToggleBookmark(pNum)}
-                            className="p-1 text-[#5A6578] hover:text-[#DC2626] cursor-pointer"
-                            aria-label={`Remove bookmark for page ${pNum}`}
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </li>
-                      ))}
-                  </ul>
-                )}
-              </div>
+              <BookmarksPanel
+                docName={tab.name}
+                currentPage={tab.currentPage}
+                bookmarkItems={resolvedBookmarkItems}
+                onJumpToPage={goToPage}
+                onUpsertBookmark={(input) => {
+                  if (onUpsertBookmark) {
+                    onUpsertBookmark(input);
+                  } else if (!tab.bookmarks.includes(input.pageNumber)) {
+                    onToggleBookmark(input.pageNumber);
+                  }
+                }}
+                onRemoveBookmark={(pageNum) => {
+                  if (onRemoveBookmark) {
+                    onRemoveBookmark(pageNum);
+                  } else {
+                    onToggleBookmark(pageNum);
+                  }
+                }}
+                onNotify={onNotify}
+              />
             )}
 
             {leftPanel === 'comments' && (
@@ -1864,6 +1907,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 notebookStickies={notebookDocState.stickyNotes}
                 stylusStrokes={stylusStrokes}
                 bookmarks={tab.bookmarks}
+                bookmarkItems={resolvedBookmarkItems}
                 historyEntries={historyEntries}
                 textEditHistory={textEditHistory}
                 canUndo={canUndo}
@@ -2360,6 +2404,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       performanceMode={performanceMode}
                       selectionMode={selectionMode}
                       highlightedChangeId={highlightedChangeId}
+                      pageBookmark={bookmarkByPage.get(pNum) ?? null}
+                      onClickBookmarkRibbon={() => onChangeLeftPanel('bookmarks')}
+                      onReadAloudText={handleReadAloudSelection}
                       onNotify={onNotify}
                     />
                   ) : (
@@ -2421,6 +2468,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       stickyShowConnectors={stickyShowConnectors}
                       stickyAllowShadowTilt={stickyAllowShadowTilt}
                       highlightedChangeId={highlightedChangeId}
+                      highlightOpacity={highlightOpacity}
+                      pageBookmark={bookmarkByPage.get(pNum) ?? null}
+                      onClickBookmarkRibbon={() => onChangeLeftPanel('bookmarks')}
+                      onReadAloudText={handleReadAloudSelection}
                       onRecordTextEditHistory={onRecordTextEditHistory}
                       occlusionMode={occlusionMode}
                       occlusionColor={occlusionColor}
@@ -2501,6 +2552,21 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 onTurnOffLaser={onCloseLaser}
               />
             )}
+
+          {/* Step 7: Offline Read Aloud Floating Controller (Web Speech API, ₹0) */}
+          {readAloudOpen && onCloseReadAloud && (
+            <ReadAloudBar
+              open={readAloudOpen}
+              currentPage={tab.currentPage}
+              numPages={tab.numPages}
+              selectedTextQueue={readAloudSelectionQueue}
+              onClearSelectedTextQueue={() => setReadAloudSelectionQueue(null)}
+              getPagePlainText={extractPlainTextForReadAloud}
+              onJumpToPage={goToPage}
+              onClose={onCloseReadAloud}
+              onNotify={onNotify}
+            />
+          )}
           {laserActive && !laserPanelOpen && (
             <button
               type="button"

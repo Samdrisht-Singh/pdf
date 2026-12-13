@@ -55,6 +55,7 @@ import {
 } from '../engines/touchSelectionEngine';
 import type {
   AnnotationTool,
+  NotebookBookmark,
   NotebookCustomTheme,
   NotebookDocState,
   NotebookImageAlign,
@@ -158,6 +159,9 @@ interface NotebookReflowPageProps {
   performanceMode?: boolean;
   selectionMode?: SelectionMode;
   highlightedChangeId?: string | null;
+  pageBookmark?: NotebookBookmark | null;
+  onClickBookmarkRibbon?: () => void;
+  onReadAloudText?: (text: string) => void;
   onRecordTextEditHistory?: (entry: {
     action:
       | 'edit'
@@ -339,6 +343,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   performanceMode = false,
   selectionMode = 'auto',
   highlightedChangeId = null,
+  pageBookmark = null,
+  onClickBookmarkRibbon,
+  onReadAloudText,
   onRecordTextEditHistory,
   onNotify,
 }) => {
@@ -3070,7 +3077,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           style={{left: activeMarkup.x, top: activeMarkup.y}}
           onClick={(e) => e.stopPropagation()}
           onMouseUp={(e) => e.stopPropagation()}
-          className="absolute z-40 rounded-xl border border-slate-300/80 dark:border-slate-600/80 bg-white dark:bg-[#161E2E] shadow-md px-2 py-1.5 flex items-center gap-1.5 ff-popup-enter"
+          className="absolute z-40 rounded-xl border border-slate-300/80 dark:border-slate-600/80 bg-white dark:bg-[#161E2E] shadow-md px-2 py-1.5 flex flex-wrap items-center gap-1.5 max-w-[260px] ff-popup-enter"
         >
           {MARKER_PRESETS.map((preset) => (
             <button
@@ -3088,10 +3095,29 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                   ? 'ring-2 ring-offset-1 ring-[#D93025]'
                   : ''
               }`}
-              title={`Recolor ${preset.label}`}
+              title={`Recolor ${preset.label} (${preset.meaning})`}
               aria-label={`Recolor ${preset.label}`}
             />
           ))}
+          <label
+            className="w-5 h-5 rounded-full border border-dashed border-slate-400 inline-flex items-center justify-center text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-[#D93025] cursor-pointer relative overflow-hidden"
+            title="Pick custom recolour"
+          >
+            +
+            <input
+              type="color"
+              value={activeMarkup.ann.color}
+              onChange={(e) => {
+                const hex = e.target.value;
+                onUpdateAnnotation(activeMarkup.ann.id, {color: hex});
+                setActiveMarkup((prev) =>
+                  prev ? {...prev, ann: {...prev.ann, color: hex}} : null
+                );
+              }}
+              className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
+              aria-label="Custom recolour"
+            />
+          </label>
           {activeMarkup.ann.comment && (
             <span
               className="max-w-[140px] truncate text-[11px] text-slate-600 dark:text-slate-300 px-1 inline-flex items-center gap-1"
@@ -3263,6 +3289,16 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
               setCustomSelection(null);
               setPendingSelection(null);
             }}
+            onReadAloud={
+              onReadAloudText
+                ? () => {
+                    onReadAloudText(pendingSelection.text);
+                    clearBrowserSelection();
+                    setCustomSelection(null);
+                    setPendingSelection(null);
+                  }
+                : undefined
+            }
             onClose={() => {
               clearBrowserSelection();
               setCustomSelection(null);
@@ -3270,6 +3306,27 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             }}
           />
         )}
+
+      {/* Notebook-style Coloured Page-Edge Bookmark Ribbon Tab */}
+      {pageBookmark && (
+        <button
+          type="button"
+          data-bookmark-ribbon="true"
+          onClick={(e) => {
+            e.stopPropagation();
+            onClickBookmarkRibbon?.();
+          }}
+          style={{
+            backgroundColor: pageBookmark.color,
+            clipPath: 'polygon(0 0, 100% 0, 100% 100%, 50% 82%, 0 100%)',
+          }}
+          className="absolute -top-1 right-4 z-20 min-w-[26px] max-w-[140px] h-9 px-2 pb-2 flex items-center justify-center text-[10px] font-semibold text-white shadow-md hover:brightness-110 transition-all cursor-pointer select-none"
+          title={`${pageBookmark.title} (${pageBookmark.category})${pageBookmark.note ? ` — ${pageBookmark.note}` : ''}`}
+          aria-label={`Bookmark ribbon: ${pageBookmark.title}`}
+        >
+          <span className="truncate">{pageBookmark.title}</span>
+        </button>
+      )}
     </div>
   );
 };

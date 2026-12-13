@@ -2404,9 +2404,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   : 'bg-white/[0.84] hover:bg-white dark:bg-[#161E2E]/[0.85] dark:hover:bg-[#161E2E] text-[#141B29] dark:text-slate-100 border-slate-300/80 dark:border-slate-600/80 shadow-[0_8px_24px_rgba(15,23,42,0.14)]'
               }`}
             >
-              <div className="h-11 sm:h-9 px-1.5 flex items-center gap-1">
-                {/* Recolor swatches (Yellow, Green, Pink, Blue) */}
-                <div className="flex items-center gap-1 pr-1.5 border-r border-slate-300/70 dark:border-slate-600/70">
+              <div className="min-h-11 sm:min-h-9 py-1 px-1.5 flex items-center gap-1 max-w-[300px]">
+                {/* Recolor swatches (12 curated presets + custom colour picker) */}
+                <div className="flex flex-wrap items-center gap-1 pr-1.5 border-r border-slate-300/70 dark:border-slate-600/70 max-w-[208px]">
                   {MARKER_PRESETS.map((preset) => {
                     const active =
                       selectedMarkupAnn.color.toLowerCase() ===
@@ -2420,8 +2420,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                             color: preset.hex,
                           })
                         }
-                        className="w-7 h-7 sm:w-5 sm:h-5 rounded-full inline-flex items-center justify-center hover:scale-110 transition-transform cursor-pointer"
-                        title={`Recolor ${preset.label}`}
+                        className="w-6 h-6 sm:w-5 sm:h-5 rounded-full inline-flex items-center justify-center hover:scale-110 transition-transform cursor-pointer"
+                        title={`Recolor ${preset.label} (${preset.meaning})`}
                         aria-label={`Recolor ${preset.label}`}
                       >
                         <span
@@ -2437,6 +2437,23 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       </button>
                     );
                   })}
+                  <label
+                    className="w-5 h-5 rounded-full border border-dashed border-slate-400 dark:border-slate-500 inline-flex items-center justify-center text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:border-[#D93025] cursor-pointer relative overflow-hidden"
+                    title="Pick custom recolour"
+                  >
+                    +
+                    <input
+                      type="color"
+                      value={selectedMarkupAnn.color}
+                      onChange={(e) =>
+                        onUpdateAnnotation(selectedMarkupAnn.id, {
+                          color: e.target.value,
+                        })
+                      }
+                      className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
+                      aria-label="Custom recolour"
+                    />
+                  </label>
                 </div>
 
                 <button

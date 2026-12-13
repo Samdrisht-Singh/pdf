@@ -35,6 +35,7 @@ import {
 import {MARKER_PRESETS} from '../engines/textSelectionGeometry';
 import type {
   HistoryEntry,
+  NotebookBookmark,
   NotebookStickyNote,
   PdfAnnotation,
   StylusStroke,
@@ -50,6 +51,7 @@ interface ChangesPanelProps {
   notebookStickies: NotebookStickyNote[];
   stylusStrokes: StylusStroke[];
   bookmarks: number[];
+  bookmarkItems?: NotebookBookmark[];
   historyEntries?: HistoryEntry[];
   textEditHistory?: TextEditHistoryEntry[];
   canUndo?: boolean;
@@ -114,6 +116,7 @@ export const ChangesPanel: React.FC<ChangesPanelProps> = ({
   notebookStickies,
   stylusStrokes,
   bookmarks,
+  bookmarkItems,
   historyEntries,
   textEditHistory,
   canUndo,
@@ -184,6 +187,7 @@ export const ChangesPanel: React.FC<ChangesPanelProps> = ({
         notebookStickies,
         stylusStrokes,
         bookmarks,
+        bookmarkItems,
         historyEntries,
         textEditHistory,
         docName,
@@ -194,6 +198,7 @@ export const ChangesPanel: React.FC<ChangesPanelProps> = ({
       notebookStickies,
       stylusStrokes,
       bookmarks,
+      bookmarkItems,
       historyEntries,
       textEditHistory,
       docName,

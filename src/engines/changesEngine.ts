@@ -1,6 +1,8 @@
 import {PDFDocument, StandardFonts, rgb} from '@cantoo/pdf-lib';
+import {resolveHighlighterMeaning} from './highlighterPaletteEngine';
 import type {
   HistoryEntry,
+  NotebookBookmark,
   NotebookStickyNote,
   PdfAnnotation,
   StylusStroke,
@@ -110,6 +112,7 @@ export interface CollectChangesInput {
   notebookStickies: NotebookStickyNote[];
   stylusStrokes: StylusStroke[];
   bookmarks: number[];
+  bookmarkItems?: NotebookBookmark[];
   historyEntries?: HistoryEntry[];
   textEditHistory?: TextEditHistoryEntry[];
   docName?: string;
@@ -121,29 +124,41 @@ const COLOR_NAME_MAP: Record<string, string> = {
   '#fef08a': 'Yellow',
   '#facc15': 'Yellow',
   '#fde047': 'Yellow',
-  '#86efac': 'Green',
-  '#dcfce7': 'Green',
-  '#4ade80': 'Green',
-  '#22c55e': 'Green',
-  '#f9a8d4': 'Pink',
-  '#fce7f3': 'Pink',
-  '#f472b6': 'Pink',
-  '#ec4899': 'Pink',
-  '#93c5fd': 'Blue',
-  '#7dd3fc': 'Blue',
-  '#dbeafe': 'Blue',
-  '#3b82f6': 'Blue',
-  '#fdba74': 'Orange',
-  '#ffedd5': 'Orange',
-  '#d8b4fe': 'Purple',
-  '#ede9fe': 'Purple',
-  '#d93025': 'Red',
-  '#dc2626': 'Red',
+  '#86efac': 'Mint Green',
+  '#dcfce7': 'Mint Green',
+  '#4ade80': 'Mint Green',
+  '#22c55e': 'Mint Green',
+  '#f9a8d4': 'Soft Pink',
+  '#fce7f3': 'Soft Pink',
+  '#f472b6': 'Soft Pink',
+  '#ec4899': 'Soft Pink',
+  '#93c5fd': 'Sky Blue',
+  '#7dd3fc': 'Sky Blue',
+  '#dbeafe': 'Sky Blue',
+  '#3b82f6': 'Sky Blue',
+  '#fcd34d': 'Warm Gold',
+  '#fdba74': 'Peach Orange',
+  '#ffedd5': 'Peach Orange',
+  '#ddd6fe': 'Lavender',
+  '#d8b4fe': 'Lavender',
+  '#ede9fe': 'Lavender',
+  '#fca5a5': 'Coral Red',
+  '#99f6e4': 'Aqua Teal',
+  '#bef264': 'Fresh Lime',
+  '#c7d2fe': 'Periwinkle',
+  '#cbd5e1': 'Warm Grey',
+  '#d93025': 'Crimson Red',
+  '#dc2626': 'Crimson Red',
 };
 
 export function labelForColorHex(hex: string): string {
   const norm = (hex || '').trim().toLowerCase();
-  return COLOR_NAME_MAP[norm] ?? (norm ? norm.toUpperCase() : 'Default');
+  if (!norm) return 'Default';
+  const resolved = resolveHighlighterMeaning(norm);
+  if (resolved.label && !resolved.label.startsWith('#')) {
+    return resolved.label;
+  }
+  return COLOR_NAME_MAP[norm] ?? norm.toUpperCase();
 }
 
 function truncateText(text: string, maxLen = 78): string {
@@ -389,18 +404,31 @@ export function collectWorkingCopyChanges(
   }
 
   // Bookmarks & Flags
-  for (const bmPage of input.bookmarks) {
+  const bmByPage = new Map<number, NotebookBookmark>();
+  for (const bm of input.bookmarkItems ?? []) {
+    bmByPage.set(bm.pageNumber, bm);
+  }
+  const allBmPages = Array.from(
+    new Set([...input.bookmarks, ...(input.bookmarkItems ?? []).map((b) => b.pageNumber)])
+  ).sort((a, b) => a - b);
+  for (const bmPage of allBmPages) {
+    const rich = bmByPage.get(bmPage);
     const id = `bookmark-p${bmPage}`;
     items.push({
       id,
       section: 'bookmarksFlags',
       pageNumber: bmPage,
-      preview: `Bookmarked page ${bmPage}`,
-      color: '#D93025',
+      title: rich?.title || `Page ${bmPage}`,
+      preview: rich?.note
+        ? `${rich.title} — ${truncateText(rich.note, 52)}`
+        : rich?.title && rich.title !== `Page ${bmPage}`
+          ? `${rich.title} (${rich.category})`
+          : `Bookmarked page ${bmPage}`,
+      color: rich?.color || '#D93025',
       iconKind: 'bookmark',
-      createdAt: 0,
-      updatedAt: 0,
-      important: imp.has(id),
+      createdAt: rich?.createdAt ?? 0,
+      updatedAt: rich?.updatedAt ?? 0,
+      important: Boolean(rich?.starred) || imp.has(id),
       sourceKind: 'bookmark',
       sourceId: String(bmPage),
     });

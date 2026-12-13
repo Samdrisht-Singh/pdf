@@ -40,6 +40,7 @@ import {
 } from '../engines/touchSelectionEngine';
 import type {
   AnnotationTool,
+  NotebookBookmark,
   NotebookPaperStyle,
   PdfAnnotation,
   ReadingFilter,
@@ -118,6 +119,10 @@ interface PdfPageCanvasProps {
   stickyShowConnectors?: boolean;
   stickyAllowShadowTilt?: boolean;
   highlightedChangeId?: string | null;
+  highlightOpacity?: number;
+  pageBookmark?: NotebookBookmark | null;
+  onClickBookmarkRibbon?: () => void;
+  onReadAloudText?: (text: string) => void;
   notebookMode?: boolean;
   notebookPaper?: NotebookPaperStyle;
   onAddSelectionToNotes?: (selectedText: string, pageNumber: number) => void;
@@ -236,6 +241,10 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   stickyShowConnectors = true,
   stickyAllowShadowTilt = true,
   highlightedChangeId = null,
+  highlightOpacity,
+  pageBookmark = null,
+  onClickBookmarkRibbon,
+  onReadAloudText,
   notebookMode = false,
   notebookPaper = 'ruled',
   onAddSelectionToNotes,
@@ -730,11 +739,12 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         selectedText: sel.text,
         comment: comment?.trim() || undefined,
         color: colorHex,
+        opacity: tool === 'highlight' ? highlightOpacity : undefined,
         strokeWidth: tool === 'highlight' ? 1 : Math.max(1.8, strokeWidth),
         createdAt: Date.now(),
       });
     },
-    [onAddAnnotation, pageNumber, size.h, size.w, strokeWidth]
+    [highlightOpacity, onAddAnnotation, pageNumber, size.h, size.w, strokeWidth]
   );
 
   const clearBrowserSelection = () => {
@@ -1655,7 +1665,13 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
                       key={idx}
                       d={buildSoftQuadSvgPath(q.points, 3.2)}
                       fill={ann.color}
-                      fillOpacity={readingFilter === 'dark' ? 0.44 : 0.62}
+                      fillOpacity={
+                        typeof ann.opacity === 'number'
+                          ? Math.max(0.2, Math.min(0.85, ann.opacity))
+                          : readingFilter === 'dark'
+                            ? 0.44
+                            : 0.62
+                      }
                     />
                   ))}
                 </g>
@@ -2035,12 +2051,43 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
                 }
               : undefined
           }
+          onReadAloud={
+            onReadAloudText
+              ? () => {
+                  onReadAloudText(pendingSelection.text);
+                  clearBrowserSelection();
+                  setCustomSelection(null);
+                  setPendingSelection(null);
+                }
+              : undefined
+          }
           onClose={() => {
             clearBrowserSelection();
             setCustomSelection(null);
             setPendingSelection(null);
           }}
         />
+      )}
+
+      {/* Notebook-style Coloured Page-Edge Bookmark Ribbon Tab */}
+      {pageBookmark && (
+        <button
+          type="button"
+          data-bookmark-ribbon="true"
+          onClick={(e) => {
+            e.stopPropagation();
+            onClickBookmarkRibbon?.();
+          }}
+          style={{
+            backgroundColor: pageBookmark.color,
+            clipPath: 'polygon(0 0, 100% 0, 100% 100%, 50% 82%, 0 100%)',
+          }}
+          className="absolute -top-1 right-4 z-20 min-w-[26px] max-w-[140px] h-9 px-2 pb-2 flex items-center justify-center text-[10px] font-semibold text-white shadow-md hover:brightness-110 transition-all cursor-pointer select-none"
+          title={`${pageBookmark.title} (${pageBookmark.category})${pageBookmark.note ? ` — ${pageBookmark.note}` : ''}`}
+          aria-label={`Bookmark ribbon: ${pageBookmark.title}`}
+        >
+          <span className="truncate">{pageBookmark.title}</span>
+        </button>
       )}
 
       {error && (

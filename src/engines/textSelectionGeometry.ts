@@ -1,21 +1,45 @@
 export interface MarkerPreset {
-  id: 'yellow' | 'green' | 'pink' | 'blue';
+  id:
+    | 'yellow'
+    | 'green'
+    | 'pink'
+    | 'blue'
+    | 'amber'
+    | 'orange'
+    | 'lavender'
+    | 'coral'
+    | 'teal'
+    | 'lime'
+    | 'periwinkle'
+    | 'grey';
   label: string;
   hex: string;
   ringHex: string;
+  meaning: string;
 }
 
 /**
- * Curated notebook highlighter marker palette.
+ * Curated 12-colour notebook highlighter marker palette.
  * Designed to look crisp and luminous with CSS mix-blend-mode: multiply
  * and PDF /BM /Multiply appearance streams while keeping text razor-sharp.
+ * Indices 0..3 preserve the classic 4 quick-access swatches.
  */
 export const MARKER_PRESETS: MarkerPreset[] = [
-  {id: 'yellow', label: 'Yellow', hex: '#FDE047', ringHex: '#CA8A04'},
-  {id: 'green', label: 'Green', hex: '#86EFAC', ringHex: '#16A34A'},
-  {id: 'pink', label: 'Pink', hex: '#F9A8D4', ringHex: '#DB2777'},
-  {id: 'blue', label: 'Blue', hex: '#93C5FD', ringHex: '#2563EB'},
+  {id: 'yellow', label: 'Yellow', hex: '#FDE047', ringHex: '#CA8A04', meaning: 'Key Idea'},
+  {id: 'green', label: 'Mint Green', hex: '#86EFAC', ringHex: '#16A34A', meaning: 'Formula / Definition'},
+  {id: 'pink', label: 'Soft Pink', hex: '#F9A8D4', ringHex: '#DB2777', meaning: 'Exam / Important'},
+  {id: 'blue', label: 'Sky Blue', hex: '#93C5FD', ringHex: '#2563EB', meaning: 'Example / Date'},
+  {id: 'amber', label: 'Warm Gold', hex: '#FCD34D', ringHex: '#D97706', meaning: 'Concept'},
+  {id: 'orange', label: 'Peach Orange', hex: '#FDBA74', ringHex: '#EA580C', meaning: 'Doubt / Review'},
+  {id: 'lavender', label: 'Lavender', hex: '#DDD6FE', ringHex: '#7C3AED', meaning: 'Quote / Vocab'},
+  {id: 'coral', label: 'Coral Red', hex: '#FCA5A5', ringHex: '#DC2626', meaning: 'Warning / Trap'},
+  {id: 'teal', label: 'Aqua Teal', hex: '#99F6E4', ringHex: '#0D9488', meaning: 'Diagram / Fact'},
+  {id: 'lime', label: 'Fresh Lime', hex: '#BEF264', ringHex: '#65A30D', meaning: 'Summary'},
+  {id: 'periwinkle', label: 'Periwinkle', hex: '#C7D2FE', ringHex: '#4F46E5', meaning: 'Reference'},
+  {id: 'grey', label: 'Warm Grey', hex: '#CBD5E1', ringHex: '#475569', meaning: 'Context / Note'},
 ];
+
+export const PRIMARY_MARKER_PRESETS: MarkerPreset[] = MARKER_PRESETS.slice(0, 4);
 
 export const DEFAULT_MARKER_HEX = MARKER_PRESETS[0].hex;
 

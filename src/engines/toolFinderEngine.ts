@@ -355,6 +355,17 @@ export const TOOL_FINDER_REGISTRY: ToolFinderItem[] = [
     requiresPdf: true,
   },
   {
+    id: 'tool-read-aloud',
+    name: 'Read Aloud (Offline Voice)',
+    description: 'Listen to any PDF page or selected text using local device voices.',
+    explain: 'Reads pages sentence-by-sentence offline via your device speech engine with speed, pitch, voice picker & sleep timer.',
+    location: 'Reader → More → Read Aloud',
+    category: 'Reading',
+    keywords: ['read aloud', 'tts', 'speak', 'voice', 'audio', 'listen', 'bolkar padho', 'sunao', 'awaz', 'padhna'],
+    requiresPdf: true,
+    popular: true,
+  },
+  {
     id: 'tool-split-screen',
     name: 'Split-Screen Second PDF',
     description: 'Open a second PDF side-by-side for comparison or reference.',

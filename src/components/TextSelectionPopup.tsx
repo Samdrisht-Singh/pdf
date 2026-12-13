@@ -8,15 +8,19 @@ import {
   MessageSquarePlus,
   MoreHorizontal,
   Pencil,
+  Plus,
   Strikethrough,
   Underline,
+  Volume2,
   X,
 } from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
+import {loadHighlighterSettings} from '../engines/highlighterPaletteEngine';
 import {
   computeSelectionPopupPosition,
   DEFAULT_MARKER_HEX,
   MARKER_PRESETS,
+  PRIMARY_MARKER_PRESETS,
 } from '../engines/textSelectionGeometry';
 import {
   classifySelectionInput,
@@ -70,6 +74,7 @@ interface TextSelectionPopupProps {
   }) => void;
   onAddToNotes?: () => void;
   onMakeQuestion?: () => void;
+  onReadAloud?: () => void;
   onClose: () => void;
 }
 
@@ -91,12 +96,15 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
   onEditText,
   onAddToNotes,
   onMakeQuestion,
+  onReadAloud,
   onClose,
 }) => {
   const popupRef = useRef<HTMLDivElement | null>(null);
   const [panel, setPanel] = useState<
     'bar' | 'colors' | 'more' | 'comment' | 'editText'
   >('bar');
+  const [showAllColors, setShowAllColors] = useState(false);
+  const hlSettings = loadHighlighterSettings();
   const [commentValue, setCommentValue] = useState('');
   const [commentColor, setCommentColor] = useState(
     defaultHighlightColor || DEFAULT_MARKER_HEX
@@ -204,10 +212,13 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
       return useTouchLayout ? {w: 224, h: 44} : {w: 176, h: 36};
     }
     if (panel === 'colors') {
-      return useTouchLayout ? {w: 224, h: 44} : {w: 184, h: 36};
+      if (showAllColors) {
+        return {w: 248, h: 112};
+      }
+      return useTouchLayout ? {w: 256, h: 44} : {w: 212, h: 36};
     }
     if (panel === 'more') {
-      return {w: 196, h: 198};
+      return {w: 196, h: onReadAloud ? 232 : 198};
     }
     if (panel === 'comment') {
       return {w: 268, h: 152};
@@ -329,44 +340,113 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
         </div>
       )}
 
-      {/* Highlight color dots — revealed only after tapping Highlight */}
+      {/* Highlight color dots — 4 primary + expandable 12 curated presets & custom picker */}
       {panel === 'colors' && (
-        <div className={`${barHeightClass} px-1.5 flex items-center gap-1.5`}>
-          {MARKER_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              onClick={() => onHighlight(preset.hex)}
-              className={`${
-                useTouchLayout ? 'w-8 h-8' : 'w-6 h-6'
-              } rounded-full inline-flex items-center justify-center hover:scale-110 active:scale-95 transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93025]`}
-              title={`Highlight ${preset.label}`}
-              aria-label={`Highlight ${preset.label}`}
-            >
-              <span
-                className={`${
-                  useTouchLayout ? 'w-5 h-5' : 'w-4 h-4'
-                } rounded-full border border-black/20 shadow-xs`}
-                style={{backgroundColor: preset.hex}}
+        <div className={showAllColors ? 'w-[248px] p-2 space-y-1.5' : `${barHeightClass} px-1.5 flex items-center gap-1`}>
+          {!showAllColors ? (
+            <>
+              {PRIMARY_MARKER_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => onHighlight(preset.hex)}
+                  className={`${
+                    useTouchLayout ? 'w-8 h-8' : 'w-6 h-6'
+                  } rounded-full inline-flex items-center justify-center hover:scale-110 active:scale-95 transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93025]`}
+                  title={`${preset.label} — ${hlSettings.customMeanings[preset.id] || preset.meaning}`}
+                  aria-label={`Highlight ${preset.label}`}
+                >
+                  <span
+                    className={`${
+                      useTouchLayout ? 'w-5 h-5' : 'w-4 h-4'
+                    } rounded-full border border-black/20 shadow-xs`}
+                    style={{backgroundColor: preset.hex}}
+                  />
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setShowAllColors(true)}
+                className={iconBtnClass}
+                title="More highlighter colours (12 presets + custom)"
+                aria-label="More highlighter colours"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+              <div
+                className={`h-4 w-px ${
+                  darkSurface
+                    ? 'bg-slate-600/70'
+                    : 'bg-slate-300/80 dark:bg-slate-600/70'
+                }`}
               />
-            </button>
-          ))}
-          <div
-            className={`h-4 w-px ${
-              darkSurface
-                ? 'bg-slate-600/70'
-                : 'bg-slate-300/80 dark:bg-slate-600/70'
-            }`}
-          />
-          <button
-            type="button"
-            onClick={() => setPanel('bar')}
-            className={iconBtnClass}
-            title="Back"
-            aria-label="Back to actions"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+              <button
+                type="button"
+                onClick={() => setPanel('bar')}
+                className={iconBtnClass}
+                title="Back"
+                aria-label="Back to actions"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between">
+                <span className="text-[10.5px] font-semibold">Highlight Colour</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAllColors(false);
+                    setPanel('bar');
+                  }}
+                  className="p-0.5 rounded text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                  aria-label="Close colour grid"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-6 gap-1.5">
+                {MARKER_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => onHighlight(preset.hex)}
+                    className="h-6 rounded-md border border-black/20 hover:scale-105 transition-transform cursor-pointer"
+                    style={{backgroundColor: preset.hex}}
+                    title={`${preset.label} — ${hlSettings.customMeanings[preset.id] || preset.meaning}`}
+                    aria-label={`Highlight ${preset.label}`}
+                  />
+                ))}
+              </div>
+              <div className="flex items-center gap-1.5 pt-1 border-t border-slate-200/70 dark:border-slate-700/70">
+                {hlSettings.customSwatches.slice(0, 4).map((sw) => (
+                  <button
+                    key={sw.id}
+                    type="button"
+                    onClick={() => onHighlight(sw.hex)}
+                    className="w-5 h-5 rounded-full border border-black/20 hover:scale-110 transition-transform cursor-pointer shrink-0"
+                    style={{backgroundColor: sw.hex}}
+                    title={sw.label}
+                    aria-label={`Highlight ${sw.label}`}
+                  />
+                ))}
+                <label
+                  className="ml-auto inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-300 dark:border-slate-600 text-[10.5px] font-medium cursor-pointer hover:border-[#D93025]"
+                  title="Pick any custom highlight colour"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Custom</span>
+                  <input
+                    type="color"
+                    defaultValue={defaultHighlightColor || DEFAULT_MARKER_HEX}
+                    onChange={(e) => onHighlight(e.target.value)}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -391,6 +471,16 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
             >
               <HelpCircle className="w-3.5 h-3.5 shrink-0 text-[#D93025]" />
               <span>Make question</span>
+            </button>
+          )}
+          {onReadAloud && (
+            <button
+              type="button"
+              onClick={onReadAloud}
+              className="w-full h-9 sm:h-8 px-2.5 rounded-lg flex items-center gap-2 text-xs font-medium hover:bg-slate-900/[0.06] dark:hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <Volume2 className="w-3.5 h-3.5 shrink-0 text-[#D93025]" />
+              <span>Read aloud</span>
             </button>
           )}
           <button

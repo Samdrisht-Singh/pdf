@@ -65,6 +65,7 @@ import {
   Underline,
   Undo2,
   Unlock,
+  Volume2,
   WifiOff,
   Wrench,
   X,
@@ -113,10 +114,23 @@ import {
 import {TemplateStudioModal} from './components/TemplateStudioModal';
 import {TextEditStudioBar} from './components/TextEditStudioBar';
 import {ToolFinderModal} from './components/ToolFinderModal';
+import {HighlighterPalettePopover} from './components/HighlighterPalettePopover';
 import {ToolsStudio, type ToolsSubMode} from './components/ToolsStudio';
 import {WorkingCopyBar} from './components/WorkingCopyBar';
 import {SyncSettingsModal} from './components/SyncSettingsModal';
 import {resetAllFloatingPanelPositions} from './components/FloatingPanel';
+import {
+  intensityToOpacity,
+  loadHighlighterSettings,
+  recordRecentHighlighterHex,
+  type HighlighterPaletteSettings,
+} from './engines/highlighterPaletteEngine';
+import {
+  extractBookmarkPageNumbers,
+  reconcileBookmarkItems,
+  removeNotebookBookmark,
+  upsertNotebookBookmark,
+} from './engines/notebookBookmarksEngine';
 import {
   clearCrashRecoverySnapshot,
   readCrashRecoverySnapshot,
@@ -227,7 +241,7 @@ import {
 } from './engines/templatesEngine';
 import {
   DEFAULT_MARKER_HEX,
-  MARKER_PRESETS,
+  PRIMARY_MARKER_PRESETS,
 } from './engines/textSelectionGeometry';
 import {
   addHistoryEntry,
@@ -265,6 +279,7 @@ import {useOnlineStatus} from './hooks/useOnlineStatus';
 import type {
   AnnotationTool,
   AppPreferences,
+  BookmarkCategory,
   DocumentTab,
   HistoryEntry,
   LaserPointerSettings,
@@ -408,6 +423,10 @@ export default function App() {
   // P2 Annotation, Edit & Fill/Sign state
   const [activeTool, setActiveTool] = useState<AnnotationTool>('select');
   const [activeColor, setActiveColor] = useState(DEFAULT_MARKER_HEX);
+  const [highlighterSettings, setHighlighterSettings] =
+    useState<HighlighterPaletteSettings>(() => loadHighlighterSettings());
+  const [highlighterPaletteOpen, setHighlighterPaletteOpen] = useState(false);
+  const [readAloudOpen, setReadAloudOpen] = useState(false);
   const lastHighlightColorRef = useRef<string>(DEFAULT_MARKER_HEX);
   const [strokeWidth, setStrokeWidth] = useState(2.5);
   const [fontSize, setFontSize] = useState(13);
@@ -725,6 +744,10 @@ export default function App() {
           viewMode: 'continuous',
           readingFilter: 'normal',
           bookmarks: resolved.activeCopy.studyProgress?.bookmarks ?? [],
+          bookmarkItems: reconcileBookmarkItems(
+            resolved.activeCopy.studyProgress?.bookmarks ?? [],
+            resolved.activeCopy.studyProgress?.bookmarkItems
+          ),
           annotations: resolved.activeCopy.annotations ?? [],
           undoStack: [],
           redoStack: [],
@@ -1538,6 +1561,7 @@ export default function App() {
         setDoubtPopoverOpen((v) => !v);
       } else if (e.key === 'Escape') {
         setToolFinderOpen(false);
+        setHighlighterPaletteOpen(false);
         setInsertMenuOpen(false);
         setFilesDrawerOpen(false);
         setOrganizerModal('none');
@@ -1809,11 +1833,50 @@ export default function App() {
 
   const toggleBookmark = (pageNumber: number) => {
     if (!activeTab) return;
+    const currentItems = reconcileBookmarkItems(
+      activeTab.bookmarks,
+      activeTab.bookmarkItems
+    );
     const exists = activeTab.bookmarks.includes(pageNumber);
+    const nextItems = exists
+      ? removeNotebookBookmark(currentItems, pageNumber)
+      : upsertNotebookBookmark(currentItems, {pageNumber});
     updateActiveTab({
-      bookmarks: exists
-        ? activeTab.bookmarks.filter((b) => b !== pageNumber)
-        : [...activeTab.bookmarks, pageNumber].sort((a, b) => a - b),
+      bookmarks: extractBookmarkPageNumbers(nextItems),
+      bookmarkItems: nextItems,
+    });
+  };
+
+  const handleUpsertBookmark = (input: {
+    pageNumber: number;
+    title: string;
+    color: string;
+    category: BookmarkCategory;
+    note?: string;
+    starred?: boolean;
+  }) => {
+    if (!activeTab) return;
+    const currentItems = reconcileBookmarkItems(
+      activeTab.bookmarks,
+      activeTab.bookmarkItems
+    );
+    const nextItems = upsertNotebookBookmark(currentItems, input);
+    updateActiveTab({
+      bookmarks: extractBookmarkPageNumbers(nextItems),
+      bookmarkItems: nextItems,
+    });
+  };
+
+  const handleRemoveBookmark = (pageNumber: number) => {
+    if (!activeTab) return;
+    const currentItems = reconcileBookmarkItems(
+      activeTab.bookmarks,
+      activeTab.bookmarkItems
+    );
+    const nextItems = removeNotebookBookmark(currentItems, pageNumber);
+    updateActiveTab({
+      bookmarks: extractBookmarkPageNumbers(nextItems),
+      bookmarkItems: nextItems,
     });
   };
 
@@ -2790,6 +2853,10 @@ export default function App() {
         studyProgress: {
           lastPage: pageNow,
           bookmarks: activeTab.bookmarks,
+          bookmarkItems: reconcileBookmarkItems(
+            activeTab.bookmarks,
+            activeTab.bookmarkItems
+          ),
           pagesVisited: Array.from(
             new Set([...(prevCopy?.studyProgress?.pagesVisited ?? [1]), pageNow])
           ),
@@ -5138,10 +5205,10 @@ export default function App() {
                     }
                   />
 
-                  {/* Inline notebook marker colors ONLY when Highlight tool is active */}
+                  {/* Inline notebook marker colors (4 quick + expandable 12-colour/custom palette) */}
                   {activeTool === 'highlight' && (
-                    <div className="flex items-center gap-1 px-1.5 py-1 mx-0.5 rounded-lg bg-[#F1F5F9] dark:bg-[#0F141E] border border-[#E2E8F0] dark:border-[#243044] shrink-0">
-                      {MARKER_PRESETS.map((preset) => {
+                    <div className="relative flex items-center gap-1 px-1.5 py-1 mx-0.5 rounded-lg bg-[#F1F5F9] dark:bg-[#0F141E] border border-[#E2E8F0] dark:border-[#243044] shrink-0">
+                      {PRIMARY_MARKER_PRESETS.map((preset) => {
                         const selected =
                           activeColor.toLowerCase() === preset.hex.toLowerCase();
                         return (
@@ -5151,6 +5218,9 @@ export default function App() {
                             onClick={() => {
                               lastHighlightColorRef.current = preset.hex;
                               setActiveColor(preset.hex);
+                              setHighlighterSettings((prev) =>
+                                recordRecentHighlighterHex(prev, preset.hex)
+                              );
                             }}
                             style={{backgroundColor: preset.hex}}
                             className={`w-4 h-4 rounded-full border border-black/20 transition-transform cursor-pointer ${
@@ -5158,11 +5228,42 @@ export default function App() {
                                 ? 'ring-2 ring-offset-1 ring-[#D93025] dark:ring-offset-[#0F141E] scale-110'
                                 : 'hover:scale-110'
                             }`}
-                            title={`${preset.label} marker`}
+                            title={`${preset.label} — ${highlighterSettings.customMeanings[preset.id] || preset.meaning}`}
                             aria-label={`${preset.label} marker`}
                           />
                         );
                       })}
+                      <button
+                        type="button"
+                        onClick={() => setHighlighterPaletteOpen((v) => !v)}
+                        data-more-highlighter-colors="true"
+                        className={`w-4 h-4 rounded-full border text-[10px] font-bold inline-flex items-center justify-center transition-colors cursor-pointer ${
+                          highlighterPaletteOpen
+                            ? 'border-[#D93025] bg-[#D93025] text-white'
+                            : 'border-slate-400 dark:border-slate-500 text-slate-600 dark:text-slate-300 hover:border-[#D93025]'
+                        }`}
+                        title="More highlighter colours (12 presets, custom colour & intensity)"
+                        aria-label="More highlighter colours"
+                      >
+                        +
+                      </button>
+                      {highlighterPaletteOpen && (
+                        <div className="fixed top-20 left-4 sm:left-auto z-50">
+                          <HighlighterPalettePopover
+                            activeColor={activeColor}
+                            settings={highlighterSettings}
+                            onSelectColor={(hex) => {
+                              lastHighlightColorRef.current = hex;
+                              setActiveColor(hex);
+                              setHighlighterSettings((prev) =>
+                                recordRecentHighlighterHex(prev, hex)
+                              );
+                            }}
+                            onUpdateSettings={setHighlighterSettings}
+                            onClose={() => setHighlighterPaletteOpen(false)}
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -6108,6 +6209,17 @@ export default function App() {
                                   }}
                                 />
                               )}
+                            {activeTab && (
+                              <DropdownItem
+                                icon={Volume2}
+                                label={readAloudOpen ? 'Close Read Aloud' : 'Read Aloud (Offline)'}
+                                active={readAloudOpen}
+                                onClick={() => {
+                                  setReadAloudOpen((v) => !v);
+                                  setMoreMenuOpen(false);
+                                }}
+                              />
+                            )}
 
                             {/* Page Organizer overflow actions */}
                             {toolbarLayout.overflowIds.includes('page:merge') && (
@@ -6918,6 +7030,12 @@ export default function App() {
             stickyStartCollapsed={preferences.stickyStartCollapsed ?? true}
             stickyShowConnectors={preferences.stickyShowConnectors ?? true}
             stickyAllowShadowTilt={preferences.stickyAllowShadowTilt ?? true}
+            highlightOpacity={intensityToOpacity(highlighterSettings.intensity)}
+            onUpsertBookmark={handleUpsertBookmark}
+            onRemoveBookmark={handleRemoveBookmark}
+            readAloudOpen={readAloudOpen}
+            onOpenReadAloud={() => setReadAloudOpen(true)}
+            onCloseReadAloud={() => setReadAloudOpen(false)}
             historyEntries={sessionHistoryEntries}
             textEditHistory={textEditHistory}
             canUndo={activeTab.undoStack.length > 0}
@@ -7623,6 +7741,12 @@ export default function App() {
               if (activeTab) {
                 ensureReader();
                 setFocusMode((v) => !v);
+              }
+              break;
+            case 'tool-read-aloud':
+              if (activeTab) {
+                ensureReader();
+                setReadAloudOpen((v) => !v);
               }
               break;
             case 'tool-split-screen':

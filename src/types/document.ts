@@ -469,6 +469,8 @@ export interface PdfAnnotation {
   y2?: number;
   points?: NormalizedPoint[]; // used by ink tool
   color: string; // hex
+  /** Optional highlight/markup intensity opacity (0.2..0.85, default ~0.42) */
+  opacity?: number;
   strokeWidth: number;
   fontSize?: number;
   text?: string;
@@ -508,6 +510,27 @@ export interface SearchMatch {
   snippet: string;
 }
 
+export type BookmarkCategory =
+  | 'important'
+  | 'revise'
+  | 'formula'
+  | 'doubt'
+  | 'exam'
+  | 'chapter'
+  | 'custom';
+
+export interface NotebookBookmark {
+  id: string;
+  pageNumber: number;
+  title: string;
+  color: string;
+  category: BookmarkCategory;
+  note?: string;
+  starred?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface DocumentTab {
   id: string;
   vaultFileId?: string;
@@ -520,6 +543,8 @@ export interface DocumentTab {
   viewMode: ViewMode;
   readingFilter: ReadingFilter;
   bookmarks: number[]; // 1-based page numbers
+  /** Rich notebook-style bookmark tabs (ribbon colour, title, category, note) */
+  bookmarkItems?: NotebookBookmark[];
   annotations: PdfAnnotation[];
   undoStack: PdfAnnotation[][];
   redoStack: PdfAnnotation[][];
@@ -683,6 +708,8 @@ export interface OriginalPdfRecord {
 export interface WorkingCopyStudyProgress {
   lastPage: number;
   bookmarks: number[];
+  /** Rich notebook-style bookmark tabs synced alongside legacy page numbers */
+  bookmarkItems?: NotebookBookmark[];
   pagesVisited: number[];
   totalStudySeconds: number;
   /** Extensible per-copy study state (sprints, doubts, occlusion, gatekeeper) */
