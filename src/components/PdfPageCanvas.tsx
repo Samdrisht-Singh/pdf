@@ -117,6 +117,7 @@ interface PdfPageCanvasProps {
   stickyStartCollapsed?: boolean;
   stickyShowConnectors?: boolean;
   stickyAllowShadowTilt?: boolean;
+  highlightedChangeId?: string | null;
   notebookMode?: boolean;
   notebookPaper?: NotebookPaperStyle;
   onAddSelectionToNotes?: (selectedText: string, pageNumber: number) => void;
@@ -234,6 +235,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   stickyStartCollapsed = true,
   stickyShowConnectors = true,
   stickyAllowShadowTilt = true,
+  highlightedChangeId = null,
   notebookMode = false,
   notebookPaper = 'ruled',
   onAddSelectionToNotes,
@@ -1774,6 +1776,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         stickyStartCollapsed={stickyStartCollapsed}
         stickyShowConnectors={stickyShowConnectors}
         stickyAllowShadowTilt={stickyAllowShadowTilt}
+        highlightedChangeId={highlightedChangeId}
         onRecordTextEditHistory={onRecordTextEditHistory}
       />
 

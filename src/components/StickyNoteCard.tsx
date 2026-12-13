@@ -15,11 +15,11 @@ import {
   List,
   Mic,
   Minimize2,
+  Palette,
   PenTool,
   Pin,
   PinOff,
   RotateCcw,
-  Sparkles,
   Square,
   StickyNote,
   Tag,
@@ -74,6 +74,7 @@ export interface StickyNoteCardData {
   inkStrokes?: StickyInkStroke[];
   attachmentImage?: string;
   attachmentAudio?: string;
+  stickyFontSize?: 'sm' | 'md' | 'lg';
   createdAt: number;
   updatedAt?: number;
 }
@@ -86,6 +87,7 @@ interface StickyNoteCardProps {
   readingFilter: ReadingFilter;
   interactive: boolean;
   isCommentCard?: boolean;
+  highlighted?: boolean;
   defaultShowConnector?: boolean;
   defaultAllowShadowTilt?: boolean;
   onUpdate: (patch: Partial<StickyNoteCardData>) => void;
@@ -125,6 +127,7 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
   readingFilter,
   interactive,
   isCommentCard = false,
+  highlighted = false,
   defaultShowConnector = true,
   defaultAllowShadowTilt = true,
   onUpdate,
@@ -487,7 +490,7 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
               : 'rounded-lg'
           } ${showShadow ? 'shadow-[0_10px_28px_rgba(15,23,42,0.18)]' : 'shadow-xs'} ${
             interactive ? 'pointer-events-auto' : 'pointer-events-none'
-          }`}
+          } ${highlighted ? 'ff-change-flash' : ''}`}
         >
           {/* Tape-on-top decorative strip */}
           {paperStyle === 'tape' && (
@@ -649,12 +652,53 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
             <button
               type="button"
               onClick={() => setShowStyleMenu((v) => !v)}
-              className="ml-auto px-1 py-0.5 rounded hover:bg-black/10 inline-flex items-center gap-0.5 cursor-pointer"
-              title="Paper style, type, templates & options"
+              className={`ml-auto px-1.5 py-0.5 rounded inline-flex items-center gap-1 font-semibold cursor-pointer ${
+                showStyleMenu
+                  ? 'bg-[#D93025] text-white'
+                  : 'bg-black/[0.07] hover:bg-black/15'
+              }`}
+              title="Customize note colour, paper style, type, font size & templates"
             >
-              <Sparkles className="w-3 h-3" />
+              <Palette className="w-3 h-3" />
+              <span>Customize</span>
               <ChevronDown className="w-2.5 h-2.5" />
             </button>
+          </div>
+
+          {/* Direct 1-click Colour Swatches + Custom Colour Picker always visible on card */}
+          <div className="flex items-center gap-1 px-2 py-1 border-b border-black/10 dark:border-white/10">
+            {STICKY_COLOR_PRESETS.slice(0, 7).map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => onUpdate({color: c.bg, updatedAt: Date.now()})}
+                style={{backgroundColor: c.bg}}
+                className={`w-3.5 h-3.5 rounded-full border border-black/25 transition-transform hover:scale-110 cursor-pointer shrink-0 ${
+                  note.color.toLowerCase() === c.bg.toLowerCase()
+                    ? 'ring-2 ring-offset-1 ring-[#D93025]'
+                    : ''
+                }`}
+                title={`Change colour: ${c.label}`}
+                aria-label={`Change colour to ${c.label}`}
+              />
+            ))}
+            <label
+              className="w-4 h-4 rounded-full border border-dashed border-black/35 flex items-center justify-center cursor-pointer overflow-hidden shrink-0 ml-0.5"
+              title="Pick any custom sticky note colour"
+              aria-label="Custom sticky note colour"
+            >
+              <input
+                type="color"
+                value={/^#[0-9a-f]{6}$/i.test(note.color) ? note.color : '#FEF08A'}
+                onChange={(e) =>
+                  onUpdate({color: e.target.value, updatedAt: Date.now()})
+                }
+                className="w-6 h-6 -m-1 cursor-pointer border-0 bg-transparent"
+              />
+            </label>
+            <span className="ml-auto text-[9px] opacity-60 capitalize truncate">
+              {paperStyle}
+            </span>
           </div>
 
           {/* Page link helper */}
@@ -686,12 +730,12 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
             </div>
           )}
 
-          {/* Options drawer (colors, paper styles, note types, templates, pin-every-page, shadow/tilt, flashcard) */}
+          {/* Options drawer (all 10 colors + custom, text color, font size, paper styles, note types, templates, pin-every-page, shadow/tilt, flashcard) */}
           {showStyleMenu && (
             <div className="p-2 border-b border-black/10 bg-black/[0.04] space-y-1.5 text-[10px]">
-              {/* Color swatches */}
+              {/* All 10 Color swatches + custom color wheel */}
               <div className="flex items-center gap-1 flex-wrap">
-                <span className="opacity-70 mr-1">Color:</span>
+                <span className="opacity-70 mr-0.5">Note:</span>
                 {STICKY_COLOR_PRESETS.map((c) => (
                   <button
                     key={c.id}
@@ -706,8 +750,26 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                     title={c.label}
                   />
                 ))}
-                <span className="opacity-70 ml-1.5">Text:</span>
-                {['#1E293B', '#DC2626', '#2563EB', '#15803D', '#F8FAFC'].map(
+                <label
+                  className="px-1.5 py-0.5 rounded border border-black/20 bg-white/60 text-slate-900 inline-flex items-center gap-1 cursor-pointer"
+                  title="Pick any custom sticky background colour"
+                >
+                  <input
+                    type="color"
+                    value={/^#[0-9a-f]{6}$/i.test(note.color) ? note.color : '#FEF08A'}
+                    onChange={(e) =>
+                      onUpdate({color: e.target.value, updatedAt: Date.now()})
+                    }
+                    className="w-3.5 h-3.5 border-0 bg-transparent cursor-pointer"
+                  />
+                  <span>Custom</span>
+                </label>
+              </div>
+
+              {/* Text Ink Color + Font Size */}
+              <div className="flex items-center gap-1 flex-wrap">
+                <span className="opacity-70">Ink:</span>
+                {['#1E293B', '#DC2626', '#2563EB', '#15803D', '#7C3AED', '#F8FAFC'].map(
                   (tc) => (
                     <button
                       key={tc}
@@ -716,11 +778,48 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                         onUpdate({textColor: tc, updatedAt: Date.now()})
                       }
                       style={{backgroundColor: tc}}
-                      className="w-3.5 h-3.5 rounded-xs border border-black/25 cursor-pointer"
+                      className={`w-3.5 h-3.5 rounded-xs border border-black/25 cursor-pointer ${
+                        note.textColor?.toLowerCase() === tc.toLowerCase()
+                          ? 'ring-2 ring-[#D93025]'
+                          : ''
+                      }`}
                       title={`Text ${tc}`}
                     />
                   )
                 )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdate({textColor: undefined, updatedAt: Date.now()})
+                  }
+                  className="px-1 py-0.5 rounded border border-black/15 hover:bg-black/5 cursor-pointer"
+                  title="Auto readable text colour"
+                >
+                  Auto
+                </button>
+                <span className="opacity-70 ml-1">Size:</span>
+                {(
+                  [
+                    {id: 'sm', label: 'A-'},
+                    {id: 'md', label: 'A'},
+                    {id: 'lg', label: 'A+'},
+                  ] as const
+                ).map((sz) => (
+                  <button
+                    key={sz.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdate({stickyFontSize: sz.id, updatedAt: Date.now()})
+                    }
+                    className={`px-1.5 py-0.5 rounded border cursor-pointer ${
+                      (note.stickyFontSize ?? 'md') === sz.id
+                        ? 'border-[#D93025] bg-[#D93025]/15 font-bold'
+                        : 'border-black/15 hover:bg-black/5'
+                    }`}
+                  >
+                    {sz.label}
+                  </button>
+                ))}
               </div>
 
               {/* Paper styles */}
@@ -876,7 +975,13 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                   : 'Write note… (**bold**, *italic*, - [ ] checklist, [[p.2]] link)'
               }
               style={{color: note.textColor || palette.text}}
-              className="w-full flex-1 min-h-[68px] resize-none bg-transparent text-[11.5px] leading-[1.45] focus:outline-none"
+              className={`w-full flex-1 min-h-[68px] resize-none bg-transparent leading-[1.45] focus:outline-none ${
+                note.stickyFontSize === 'sm'
+                  ? 'text-[10.5px]'
+                  : note.stickyFontSize === 'lg'
+                    ? 'text-[13.5px]'
+                    : 'text-[11.5px]'
+              }`}
             />
 
             {/* Clickable page links */}

@@ -157,6 +157,7 @@ interface NotebookReflowPageProps {
   readOnlyOriginal?: boolean;
   performanceMode?: boolean;
   selectionMode?: SelectionMode;
+  highlightedChangeId?: string | null;
   onRecordTextEditHistory?: (entry: {
     action:
       | 'edit'
@@ -337,6 +338,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   readOnlyOriginal = false,
   performanceMode = false,
   selectionMode = 'auto',
+  highlightedChangeId = null,
   onRecordTextEditHistory,
   onNotify,
 }) => {
@@ -3055,6 +3057,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             zoom={1}
             readingFilter={readingFilter}
             interactive={true}
+            highlighted={highlightedChangeId === sticky.id}
             onUpdate={(patch) => handleUpdateSticky(sticky.id, patch)}
             onDelete={() => handleDeleteSticky(sticky.id)}
           />

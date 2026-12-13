@@ -193,8 +193,27 @@
   animation: ff-popup-enter 130ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes ff-change-flash {
+  0% {
+    box-shadow: 0 0 0 0 rgba(217, 48, 37, 0.7), 0 0 0 3px rgba(217, 48, 37, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(217, 48, 37, 0.3), 0 0 0 3px rgba(217, 48, 37, 0.85);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(217, 48, 37, 0), 0 0 0 0 rgba(217, 48, 37, 0);
+  }
+}
+
+.ff-change-flash {
+  animation: ff-change-flash 1.4s ease-out 2;
+  outline: 2px solid #d93025;
+  outline-offset: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .ff-popup-enter {
+  .ff-popup-enter,
+  .ff-change-flash {
     animation: none;
   }
 }

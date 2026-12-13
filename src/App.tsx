@@ -112,9 +112,11 @@ import {
 } from './components/StudyPackModal';
 import {TemplateStudioModal} from './components/TemplateStudioModal';
 import {TextEditStudioBar} from './components/TextEditStudioBar';
+import {ToolFinderModal} from './components/ToolFinderModal';
 import {ToolsStudio, type ToolsSubMode} from './components/ToolsStudio';
 import {WorkingCopyBar} from './components/WorkingCopyBar';
 import {SyncSettingsModal} from './components/SyncSettingsModal';
+import {resetAllFloatingPanelPositions} from './components/FloatingPanel';
 import {
   clearCrashRecoverySnapshot,
   readCrashRecoverySnapshot,
@@ -264,6 +266,7 @@ import type {
   AnnotationTool,
   AppPreferences,
   DocumentTab,
+  HistoryEntry,
   LaserPointerSettings,
   LeftPanelMode,
   NotebookCustomTheme,
@@ -374,6 +377,8 @@ export default function App() {
     useState<ImagesStudioSubMode>('convert');
   const [leftPanel, setLeftPanel] = useState<LeftPanelMode>('thumbnails');
   const [filesDrawerOpen, setFilesDrawerOpen] = useState(false);
+  const [toolFinderOpen, setToolFinderOpen] = useState(false);
+  const [sessionHistoryEntries, setSessionHistoryEntries] = useState<HistoryEntry[]>([]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
@@ -577,13 +582,22 @@ export default function App() {
       sourceSize: number,
       outputSize: number
     ) => {
-      void addHistoryEntry({
+      const entryData = {
         operation,
         sourceName,
         outputName,
         sourceSize,
         outputSize,
-      }).catch(() => {
+      };
+      setSessionHistoryEntries((prev) => [
+        {
+          id: `hist-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          createdAt: Date.now(),
+          ...entryData,
+        },
+        ...prev.slice(0, 99),
+      ]);
+      void addHistoryEntry(entryData).catch(() => {
         // ignore if IndexedDB is unavailable
       });
     },
@@ -1437,6 +1451,12 @@ export default function App() {
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement;
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setToolFinderOpen((v) => !v);
+        return;
+      }
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         if (ribbonTab !== 'page' && ribbonTab !== 'images' && activeTab && !showStartScreen) {
           e.preventDefault();
@@ -1517,6 +1537,7 @@ export default function App() {
         e.preventDefault();
         setDoubtPopoverOpen((v) => !v);
       } else if (e.key === 'Escape') {
+        setToolFinderOpen(false);
         setInsertMenuOpen(false);
         setFilesDrawerOpen(false);
         setOrganizerModal('none');
@@ -4783,6 +4804,20 @@ export default function App() {
             <PWAInstallButton compact />
             <button
               type="button"
+              onClick={() => setToolFinderOpen(true)}
+              data-tool-finder-trigger="true"
+              className="inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+              title="Find a tool (Ctrl+K)"
+              aria-label="Find a tool (Ctrl+K)"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Find a tool</span>
+              <kbd className="hidden xl:inline text-[9px] font-mono px-1 py-0.5 rounded bg-white/10 text-slate-300">
+                Ctrl+K
+              </kbd>
+            </button>
+            <button
+              type="button"
               onClick={() => setStudyPackModalTab(activeTab ? 'export' : 'import')}
               className="inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
               title="Export or Import .folio Offline Study Packs & PWA status"
@@ -4943,6 +4978,16 @@ export default function App() {
                   </button>
                 </>
               )}
+              <button
+                type="button"
+                onClick={() => setToolFinderOpen(true)}
+                data-tool-finder-trigger="true"
+                className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#5A6578] dark:text-slate-300 cursor-pointer"
+                aria-label="Find a tool"
+                title="Find a tool (Ctrl+K)"
+              >
+                <Search className="w-4 h-4" />
+              </button>
               <button
                 type="button"
                 onClick={() => setStudyPackModalTab(activeTab ? 'export' : 'import')}
@@ -6873,6 +6918,26 @@ export default function App() {
             stickyStartCollapsed={preferences.stickyStartCollapsed ?? true}
             stickyShowConnectors={preferences.stickyShowConnectors ?? true}
             stickyAllowShadowTilt={preferences.stickyAllowShadowTilt ?? true}
+            historyEntries={sessionHistoryEntries}
+            textEditHistory={textEditHistory}
+            canUndo={activeTab.undoStack.length > 0}
+            onUndo={handleUndo}
+            onDeleteStylusStroke={(strokeId) => {
+              setStylusHistory((prev) => {
+                const nextStrokes = prev.strokes.filter((s) => s.id !== strokeId);
+                if (activeTab) {
+                  saveDocumentStylusStrokes(
+                    docPositionKey(activeTab.name, activeTab.bytes.byteLength),
+                    nextStrokes
+                  );
+                }
+                return {
+                  strokes: nextStrokes,
+                  undoStack: [...prev.undoStack.slice(-24), prev.strokes],
+                  redoStack: [],
+                };
+              });
+            }}
             selectedTextAnnotationId={selectedTextAnnId}
             onSelectTextAnnotation={setSelectedTextAnnId}
             textEditFormat={textEditFormat}
@@ -7386,6 +7451,208 @@ export default function App() {
         onOpenSampleFormPdf={handleOpenSampleFormPdf}
         onDownloadActivePdf={() => void handleDownloadActivePdf()}
         onNotify={notify}
+      />
+
+      {/* Find a tool (Ctrl+K) — offline fuzzy search across all FolioForge features */}
+      <ToolFinderModal
+        open={toolFinderOpen}
+        hasActivePdf={Boolean(activeTab)}
+        onClose={() => setToolFinderOpen(false)}
+        onRunTool={(toolId) => {
+          const ensureReader = () => {
+            setShowStartScreen(false);
+            if (!['home', 'comment', 'edit', 'fillsign'].includes(ribbonTab)) {
+              setRibbonTab('home');
+            }
+          };
+          switch (toolId) {
+            case 'tool-highlight':
+              ensureReader();
+              setStylusActive(false);
+              setLaserActive(false);
+              setActiveTool('highlight');
+              break;
+            case 'tool-underline':
+              ensureReader();
+              setStylusActive(false);
+              setLaserActive(false);
+              setActiveTool('underline');
+              break;
+            case 'tool-strikethrough':
+              ensureReader();
+              setStylusActive(false);
+              setLaserActive(false);
+              setActiveTool('strikethrough');
+              break;
+            case 'tool-stylus':
+              ensureReader();
+              setLaserActive(false);
+              setActiveTool('select');
+              setStylusActive(true);
+              break;
+            case 'tool-sticky-note':
+              ensureReader();
+              setStylusActive(false);
+              setLaserActive(false);
+              setActiveTool('note');
+              break;
+            case 'tool-shapes':
+              ensureReader();
+              setStylusActive(false);
+              setLaserActive(false);
+              setActiveTool('rect');
+              break;
+            case 'tool-signature':
+              ensureReader();
+              setLeftPanel('signatures');
+              break;
+            case 'tool-edit-text':
+              ensureReader();
+              setStylusActive(false);
+              setLaserActive(false);
+              setActiveTool('text');
+              break;
+            case 'tool-add-text':
+              ensureReader();
+              setStylusActive(false);
+              setLaserActive(false);
+              setActiveTool('text');
+              break;
+            case 'tool-changes-panel':
+              ensureReader();
+              setLeftPanel('changes');
+              break;
+            case 'tool-notes-panel':
+              ensureReader();
+              setLeftPanel('comments');
+              break;
+            case 'tool-undo':
+              handleUndo();
+              break;
+            case 'studio-pages':
+              setShowStartScreen(false);
+              selectStudio('page');
+              break;
+            case 'tool-bookmark':
+              if (activeTab) {
+                ensureReader();
+                toggleBookmark(activeTab.currentPage);
+                setLeftPanel('bookmarks');
+              }
+              break;
+            case 'tool-thumbnails':
+              ensureReader();
+              setLeftPanel('thumbnails');
+              break;
+            case 'studio-convert':
+              setShowStartScreen(false);
+              selectStudio('convert');
+              break;
+            case 'studio-images':
+              setShowStartScreen(false);
+              selectStudio('images');
+              break;
+            case 'studio-ocr':
+              setShowStartScreen(false);
+              selectStudio('ocr');
+              break;
+            case 'tool-study-pack':
+              setStudyPackModalTab(activeTab ? 'export' : 'import');
+              break;
+            case 'tool-study-notes':
+              ensureReader();
+              setNotesOpen(true);
+              break;
+            case 'tool-study-mode':
+              ensureReader();
+              setStudyModeOpen(true);
+              break;
+            case 'tool-templates':
+              setTemplateModalOpen(true);
+              break;
+            case 'tool-exam-power':
+              setExamModalTab('cheatsheet');
+              break;
+            case 'tool-laser':
+              ensureReader();
+              setStylusActive(false);
+              setActiveTool('select');
+              setLaserActive((v) => !v);
+              break;
+            case 'tool-notebook-view':
+              ensureReader();
+              handleToggleNotebookMode();
+              break;
+            case 'tool-dark-mode':
+              toggleThemeQuick();
+              if (activeTab) {
+                updateActiveTab({
+                  readingFilter:
+                    activeTab.readingFilter === 'dark' ? 'normal' : 'dark',
+                });
+              }
+              break;
+            case 'tool-sepia-mode':
+              if (activeTab) {
+                ensureReader();
+                updateActiveTab({
+                  readingFilter:
+                    activeTab.readingFilter === 'sepia' ? 'normal' : 'sepia',
+                });
+              }
+              break;
+            case 'tool-zoom-in':
+              if (activeTab) {
+                ensureReader();
+                updateActiveTab({
+                  fitMode: 'custom',
+                  zoom: Math.min(3.5, Math.round((activeTab.zoom + 0.15) * 100) / 100),
+                });
+              }
+              break;
+            case 'tool-zoom-out':
+              if (activeTab) {
+                ensureReader();
+                updateActiveTab({
+                  fitMode: 'custom',
+                  zoom: Math.max(0.4, Math.round((activeTab.zoom - 0.15) * 100) / 100),
+                });
+              }
+              break;
+            case 'tool-focus-mode':
+              if (activeTab) {
+                ensureReader();
+                setFocusMode((v) => !v);
+              }
+              break;
+            case 'tool-split-screen':
+              if (activeTab) {
+                ensureReader();
+                setSplitScreenOpen(true);
+              }
+              break;
+            case 'settings-sync':
+              setSyncModalOpen(true);
+              break;
+            case 'settings-working-copies':
+              if (activeTab) {
+                setWorkingCopyModal('copies');
+              }
+              break;
+            case 'settings-files-drawer':
+              setFilesDrawerOpen(true);
+              break;
+            case 'settings-reset-panels':
+              resetAllFloatingPanelPositions();
+              notify('success', 'All floating panels reset to default positions');
+              break;
+            case 'tool-open-pdf':
+              openFileInputRef.current?.click();
+              break;
+            default:
+              break;
+          }
+        }}
       />
 
       {/* Toast Notification Stack */}

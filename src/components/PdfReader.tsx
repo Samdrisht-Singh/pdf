@@ -9,6 +9,7 @@ import {
   Eraser,
   FileDown,
   FileText,
+  History,
   ListTree,
   Maximize2,
   MessageSquare,
@@ -59,6 +60,11 @@ import {
 } from '../engines/pdfViewportLayout';
 import {MARKER_PRESETS} from '../engines/textSelectionGeometry';
 import {NotesCommentsPanel} from './NotesCommentsPanel';
+import {ChangesPanel} from './ChangesPanel';
+import {
+  collectWorkingCopyChanges,
+  type ChangeItem,
+} from '../engines/changesEngine';
 import {collectNotesAndComments} from '../engines/stickyNotesEngine';
 import type {
   ImageOcclusionMask,
@@ -67,6 +73,7 @@ import type {
 import type {
   AnnotationTool,
   DocumentTab,
+  HistoryEntry,
   LaserPointerSettings,
   LeftPanelMode,
   NotebookCustomTheme,
@@ -84,6 +91,7 @@ import type {
   StylusSettings,
   StylusStroke,
   TextEditFormatStyle,
+  TextEditHistoryEntry,
   ViewMode,
 } from '../types/document';
 import {downloadPdfBytes, formatBytes} from '../utils/download';
@@ -253,6 +261,11 @@ interface PdfReaderProps {
   stickyStartCollapsed?: boolean;
   stickyShowConnectors?: boolean;
   stickyAllowShadowTilt?: boolean;
+  historyEntries?: HistoryEntry[];
+  textEditHistory?: TextEditHistoryEntry[];
+  canUndo?: boolean;
+  onUndo?: () => void;
+  onDeleteStylusStroke?: (id: string) => void;
   onNotify: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -365,11 +378,28 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   stickyStartCollapsed = true,
   stickyShowConnectors = true,
   stickyAllowShadowTilt = true,
+  historyEntries = [],
+  textEditHistory = [],
+  canUndo = false,
+  onUndo,
+  onDeleteStylusStroke,
   onNotify,
 }) => {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadingDoc, setLoadingDoc] = useState(true);
+  const [highlightedChangeId, setHighlightedChangeId] = useState<string | null>(
+    null
+  );
+  const highlightFlashTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (highlightFlashTimerRef.current !== null) {
+        window.clearTimeout(highlightFlashTimerRef.current);
+      }
+    };
+  }, []);
 
   const [pageInput, setPageInput] = useState(String(tab.currentPage));
   const [basePageSize, setBasePageSize] = useState<PageBaseSize>(DEFAULT_A4_SIZE);
@@ -1555,14 +1585,52 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
   }, [setZoomCustom]);
 
+  const totalChangesCount = useMemo(
+    () =>
+      collectWorkingCopyChanges({
+        annotations: tab.annotations,
+        notebookStickies: notebookDocState.stickyNotes,
+        stylusStrokes,
+        bookmarks: tab.bookmarks,
+        historyEntries,
+        textEditHistory,
+      }).length,
+    [
+      tab.annotations,
+      notebookDocState.stickyNotes,
+      stylusStrokes,
+      tab.bookmarks,
+      historyEntries,
+      textEditHistory,
+    ]
+  );
+
+  const handleJumpToChange = useCallback(
+    (item: ChangeItem) => {
+      if (item.pageNumber >= 1 && item.pageNumber <= tab.numPages) {
+        goToPage(item.pageNumber);
+      }
+      setHighlightedChangeId(item.sourceId);
+      if (highlightFlashTimerRef.current !== null) {
+        window.clearTimeout(highlightFlashTimerRef.current);
+      }
+      highlightFlashTimerRef.current = window.setTimeout(() => {
+        setHighlightedChangeId(null);
+      }, 2800);
+    },
+    [goToPage, tab.numPages]
+  );
+
   const panelTitle =
     leftPanel === 'thumbnails'
       ? 'Pages'
       : leftPanel === 'bookmarks'
         ? 'Bookmarks'
         : leftPanel === 'comments'
-          ? `Comments (${tab.annotations.length})`
-          : 'Signatures';
+          ? `Comments (${collectNotesAndComments(tab.annotations, notebookDocState.stickyNotes).length})`
+          : leftPanel === 'changes'
+            ? `Changes (${totalChangesCount})`
+            : 'Signatures';
 
   return (
     <div className="flex flex-col flex-1 min-h-0 min-w-0 w-full max-w-full overflow-hidden">
@@ -1575,7 +1643,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               [
                 {id: 'thumbnails', icon: FileText, label: 'Pages'},
                 {id: 'bookmarks', icon: Bookmark, label: 'Bookmarks'},
-                {id: 'comments', icon: MessageSquare, label: 'Comments'},
+                {id: 'comments', icon: MessageSquare, label: 'Comments & Notes'},
+                {id: 'changes', icon: History, label: 'Changes'},
                 {id: 'signatures', icon: PenTool, label: 'Signatures'},
               ] as {id: Exclude<LeftPanelMode, 'none'>; icon: typeof FileText; label: string}[]
             ).map(({id, icon: Icon, label}) => (
@@ -1592,9 +1661,16 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 aria-label={label}
               >
                 <Icon className="w-4 h-4" />
-                {id === 'comments' && (collectNotesAndComments(tab.annotations, notebookDocState.stickyNotes).length > 0 || tab.annotations.length > 0) && (
+                {id === 'comments' && collectNotesAndComments(tab.annotations, notebookDocState.stickyNotes).length > 0 && (
                   <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[#D93025] text-white text-[9px] font-mono tabular-nums flex items-center justify-center">
-                    {tab.annotations.length > 9 ? '9+' : tab.annotations.length}
+                    {collectNotesAndComments(tab.annotations, notebookDocState.stickyNotes).length > 9
+                      ? '9+'
+                      : collectNotesAndComments(tab.annotations, notebookDocState.stickyNotes).length}
+                  </span>
+                )}
+                {id === 'changes' && totalChangesCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900 text-[9px] font-mono tabular-nums flex items-center justify-center">
+                    {totalChangesCount > 99 ? '99+' : totalChangesCount}
                   </span>
                 )}
               </button>
@@ -1609,8 +1685,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               onClick={() => onChangeLeftPanel('none')}
               className="md:hidden fixed inset-0 z-30 bg-black/40"
             />
-            <aside className="fixed md:static inset-y-0 left-0 z-40 md:z-auto w-64 md:w-56 bg-[#F8FAFC] dark:bg-[#121824] border-r border-[#E2E8F0] dark:border-[#243044] flex flex-col shrink-0 min-h-0 shadow-md md:shadow-none">
-              <div className="h-10 px-3.5 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between">
+            <aside
+              className={`fixed md:static inset-y-0 left-0 z-40 md:z-auto w-72 ${
+                leftPanel === 'changes' || leftPanel === 'comments'
+                  ? 'md:w-72'
+                  : 'md:w-56'
+              } bg-[#F8FAFC] dark:bg-[#121824] border-r border-[#E2E8F0] dark:border-[#243044] flex flex-col shrink-0 min-h-0 shadow-md md:shadow-none`}
+            >
+              <div className="h-10 px-3.5 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between shrink-0">
                 <span className="text-xs font-semibold text-[#141B29] dark:text-slate-200">
                   {panelTitle}
                 </span>
@@ -1623,6 +1705,31 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
+              </div>
+              {/* Mobile/tablet quick panel switcher */}
+              <div className="md:hidden px-2 py-1.5 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
+                {(
+                  [
+                    {id: 'thumbnails', label: 'Pages'},
+                    {id: 'bookmarks', label: 'Marks'},
+                    {id: 'comments', label: 'Notes'},
+                    {id: 'changes', label: `Changes (${totalChangesCount})`},
+                    {id: 'signatures', label: 'Signs'},
+                  ] as {id: Exclude<LeftPanelMode, 'none'>; label: string}[]
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onChangeLeftPanel(item.id)}
+                    className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                      leftPanel === item.id
+                        ? 'bg-[#D93025] text-white'
+                        : 'text-[#5A6578] dark:text-slate-300 bg-white dark:bg-[#18202F] border border-[#E2E8F0] dark:border-[#243044]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
               </div>
 
             {leftPanel === 'thumbnails' && (
@@ -1744,6 +1851,42 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                     });
                   }
                 }}
+                onNotify={onNotify}
+              />
+            )}
+
+            {leftPanel === 'changes' && (
+              <ChangesPanel
+                docName={tab.name}
+                currentPage={tab.currentPage}
+                numPages={tab.numPages}
+                annotations={tab.annotations}
+                notebookStickies={notebookDocState.stickyNotes}
+                stylusStrokes={stylusStrokes}
+                bookmarks={tab.bookmarks}
+                historyEntries={historyEntries}
+                textEditHistory={textEditHistory}
+                canUndo={canUndo}
+                onUndo={onUndo}
+                onJumpToChange={handleJumpToChange}
+                onUpdateAnnotation={onUpdateAnnotation}
+                onDeleteAnnotation={onDeleteAnnotation}
+                onUpdateNotebookSticky={(id, patch) =>
+                  patchNotebookDocState((prev) => ({
+                    ...prev,
+                    stickyNotes: prev.stickyNotes.map((s) =>
+                      s.id === id ? {...s, ...patch} : s
+                    ),
+                  }))
+                }
+                onDeleteNotebookSticky={(id) =>
+                  patchNotebookDocState((prev) => ({
+                    ...prev,
+                    stickyNotes: prev.stickyNotes.filter((s) => s.id !== id),
+                  }))
+                }
+                onDeleteStylusStroke={onDeleteStylusStroke}
+                onToggleBookmark={onToggleBookmark}
                 onNotify={onNotify}
               />
             )}
@@ -2216,6 +2359,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onRecordTextEditHistory={onRecordTextEditHistory}
                       performanceMode={performanceMode}
                       selectionMode={selectionMode}
+                      highlightedChangeId={highlightedChangeId}
                       onNotify={onNotify}
                     />
                   ) : (
@@ -2276,6 +2420,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       stickyStartCollapsed={stickyStartCollapsed}
                       stickyShowConnectors={stickyShowConnectors}
                       stickyAllowShadowTilt={stickyAllowShadowTilt}
+                      highlightedChangeId={highlightedChangeId}
                       onRecordTextEditHistory={onRecordTextEditHistory}
                       occlusionMode={occlusionMode}
                       occlusionColor={occlusionColor}

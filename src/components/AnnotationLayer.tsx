@@ -92,6 +92,7 @@ interface AnnotationLayerProps {
   stickyStartCollapsed?: boolean;
   stickyShowConnectors?: boolean;
   stickyAllowShadowTilt?: boolean;
+  highlightedChangeId?: string | null;
 }
 
 interface DraftState {
@@ -172,6 +173,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   stickyStartCollapsed = true,
   stickyShowConnectors = true,
   stickyAllowShadowTilt = true,
+  highlightedChangeId = null,
 }) => {
   const layerRef = useRef<HTMLDivElement | null>(null);
   const markupPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -183,6 +185,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     y: number;
     title?: string;
     value: string;
+    color?: string;
   } | null>(null);
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [openCommentCardId, setOpenCommentCardId] = useState<string | null>(null);
@@ -221,7 +224,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   const freshTextEditIdRef = useRef<string | null>(null);
 
   const pageAnns = useMemo(
-    () => annotations.filter((a) => a.pageNumber === pageNumber),
+    () =>
+      annotations.filter(
+        (a) =>
+          a.pageNumber === pageNumber ||
+          (a.tool === 'note' && Boolean(a.pinnedEveryPage))
+      ),
     [annotations, pageNumber]
   );
   const effectiveSelectedId = selectedTextAnnotationId ?? selectedId;
@@ -664,7 +672,16 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     setMultiSelectedIds([]);
 
     if (activeTool === 'note') {
-      setEditingNote({x: pt.x, y: pt.y, title: '', value: ''});
+      const isStickyPreset = STICKY_COLOR_PRESETS.some(
+        (c) => c.bg.toLowerCase() === activeColor.toLowerCase()
+      );
+      setEditingNote({
+        x: pt.x,
+        y: pt.y,
+        title: '',
+        value: '',
+        color: isStickyPreset ? activeColor : STICKY_COLOR_PRESETS[0].bg,
+      });
       return;
     }
 
@@ -896,9 +913,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         editingNote.y,
         existingNotesOnPage
       );
-      const isStickyPreset = STICKY_COLOR_PRESETS.some(
-        (c) => c.bg.toLowerCase() === activeColor.toLowerCase()
-      );
+      const chosenColor =
+        editingNote.color ||
+        (STICKY_COLOR_PRESETS.some(
+          (c) => c.bg.toLowerCase() === activeColor.toLowerCase()
+        )
+          ? activeColor
+          : STICKY_COLOR_PRESETS[0].bg);
       const now = Date.now();
       onAddAnnotation({
         id: makeId(),
@@ -908,12 +929,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         y: marginPos.y,
         w: 0.25,
         h: 0.18,
-        color: isStickyPreset ? activeColor : STICKY_COLOR_PRESETS[0].bg,
+        color: chosenColor,
         strokeWidth: 1,
         fontSize,
         title,
         text,
-        collapsed: stickyStartCollapsed ? false : false,
+        collapsed: false,
         pinnedOpen: true,
         shadow: stickyAllowShadowTilt,
         anchorPoint: {x: editingNote.x, y: editingNote.y},
@@ -1087,26 +1108,27 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
             switch (ann.tool) {
               case 'highlight': {
-                // Only render subtle selection outline + comment badge here (multiply fill is below text layer)
+                // Only render subtle selection outline + comment badge + Changes Panel flash here
                 const quads = getProjectedQuadsForAnnotation(
                   ann,
                   viewport,
                   width,
                   height
                 );
-                if (!isMarkupSel && !ann.comment) return null;
+                const isChangeFlash = highlightedChangeId === ann.id;
+                if (!isMarkupSel && !ann.comment && !isChangeFlash) return null;
                 const lastQuad = quads[quads.length - 1];
                 return (
                   <g key={ann.id} className="pointer-events-none">
-                    {isMarkupSel &&
+                    {(isMarkupSel || isChangeFlash) &&
                       quads.map((q, idx) => (
                         <polygon
                           key={idx}
                           points={q.points.map((p) => `${p[0]},${p[1]}`).join(' ')}
-                          fill="none"
+                          fill={isChangeFlash ? 'rgba(217,48,37,0.14)' : 'none'}
                           stroke="#D93025"
-                          strokeWidth={1.25}
-                          strokeDasharray="3 2"
+                          strokeWidth={isChangeFlash ? 2 : 1.25}
+                          strokeDasharray={isChangeFlash ? undefined : '3 2'}
                         />
                       ))}
                     {ann.comment && lastQuad && (
@@ -1149,15 +1171,15 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                             strokeWidth={Math.max(1.8, ann.strokeWidth)}
                             strokeLinecap="round"
                           />
-                          {isMarkupSel && (
+                          {(isMarkupSel || highlightedChangeId === ann.id) && (
                             <polygon
                               points={q.points
                                 .map((p) => `${p[0]},${p[1]}`)
                                 .join(' ')}
-                              fill="none"
+                              fill={highlightedChangeId === ann.id ? 'rgba(217,48,37,0.12)' : 'none'}
                               stroke="#D93025"
-                              strokeWidth={1}
-                              strokeDasharray="3 2"
+                              strokeWidth={highlightedChangeId === ann.id ? 2 : 1}
+                              strokeDasharray={highlightedChangeId === ann.id ? undefined : '3 2'}
                             />
                           )}
                         </g>
@@ -1671,7 +1693,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                         : isSel
                           ? 'outline outline-1 outline-[#2563EB]/70'
                           : ''
-                  }`}
+                  } ${highlightedChangeId === ann.id ? 'ff-change-flash' : ''}`}
                 >
                   {isInline ? (
                     <>
@@ -1938,7 +1960,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     : isSel
                       ? 'outline outline-1 outline-[#2563EB]/70'
                       : ''
-                }`}
+                } ${highlightedChangeId === ann.id ? 'ff-change-flash' : ''}`}
               >
                 {isInline ? (
                   <textarea
@@ -2084,6 +2106,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   inkStrokes: ann.inkStrokes,
                   attachmentImage: ann.attachmentImage,
                   attachmentAudio: ann.attachmentAudio,
+                  stickyFontSize: ann.stickyFontSize,
                   createdAt: ann.createdAt,
                   updatedAt: ann.updatedAt,
                 }}
@@ -2092,6 +2115,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 zoom={scale}
                 readingFilter={readingFilter}
                 interactive={activeTool === 'select'}
+                highlighted={highlightedChangeId === ann.id}
                 defaultShowConnector={stickyShowConnectors}
                 defaultAllowShadowTilt={stickyAllowShadowTilt}
                 onUpdate={(patch) => onUpdateAnnotation(ann.id, patch)}
@@ -2125,7 +2149,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     : isSel
                       ? 'ring-2 ring-[#D93025]/50'
                       : ''
-                }`}
+                } ${highlightedChangeId === ann.id ? 'ff-change-flash' : ''}`}
               >
                 {ann.stampKind ?? 'APPROVED'}
                 {isSel && multiSelectedIds.length < 2 && (
@@ -2162,7 +2186,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     : isSel
                       ? 'outline outline-1 outline-[#D93025]'
                       : ''
-                }`}
+                } ${highlightedChangeId === ann.id ? 'ff-change-flash' : ''}`}
               >
                 <img
                   src={ann.imageDataUrl}
@@ -2544,6 +2568,36 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           onPointerDown={(e) => e.stopPropagation()}
           className="absolute z-30 pointer-events-auto w-52 rounded-md bg-white dark:bg-[#18202F] border border-amber-500 shadow-lg p-2 space-y-1.5"
         >
+          <div className="flex items-center gap-1 flex-wrap pb-0.5">
+            {STICKY_COLOR_PRESETS.slice(0, 7).map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setEditingNote({...editingNote, color: c.bg})}
+                style={{backgroundColor: c.bg}}
+                className={`w-4 h-4 rounded-full border border-black/25 cursor-pointer ${
+                  (editingNote.color ?? STICKY_COLOR_PRESETS[0].bg).toLowerCase() ===
+                  c.bg.toLowerCase()
+                    ? 'ring-2 ring-offset-1 ring-[#D93025]'
+                    : ''
+                }`}
+                title={c.label}
+              />
+            ))}
+            <label
+              className="w-4 h-4 rounded-full border border-dashed border-slate-400 flex items-center justify-center cursor-pointer overflow-hidden"
+              title="Custom sticky colour"
+            >
+              <input
+                type="color"
+                value={editingNote.color ?? STICKY_COLOR_PRESETS[0].bg}
+                onChange={(e) =>
+                  setEditingNote({...editingNote, color: e.target.value})
+                }
+                className="w-6 h-6 -m-1 cursor-pointer border-0 bg-transparent"
+              />
+            </label>
+          </div>
           <input
             type="text"
             value={editingNote.title ?? ''}

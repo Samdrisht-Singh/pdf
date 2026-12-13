@@ -32,6 +32,16 @@ export const STICKY_COLOR_PRESETS: StickyColorPreset[] = [
     darkText: '#FEF9C3',
   },
   {
+    id: 'amber',
+    label: 'Warm Amber',
+    bg: '#FDE68A',
+    border: '#D97706',
+    darkBg: '#422B12',
+    darkBorder: '#F59E0B',
+    text: '#451A03',
+    darkText: '#FEF3C7',
+  },
+  {
     id: 'mint',
     label: 'Mint Green',
     bg: '#DCFCE7',
@@ -40,6 +50,16 @@ export const STICKY_COLOR_PRESETS: StickyColorPreset[] = [
     darkBorder: '#16A34A',
     text: '#14532D',
     darkText: '#DCFCE7',
+  },
+  {
+    id: 'teal',
+    label: 'Soft Teal',
+    bg: '#CCFBF1',
+    border: '#14B8A6',
+    darkBg: '#133534',
+    darkBorder: '#2DD4BF',
+    text: '#134E4A',
+    darkText: '#CCFBF1',
   },
   {
     id: 'sky',
@@ -62,6 +82,16 @@ export const STICKY_COLOR_PRESETS: StickyColorPreset[] = [
     darkText: '#FCE7F3',
   },
   {
+    id: 'coral',
+    label: 'Coral Red',
+    bg: '#FEE2E2',
+    border: '#EF4444',
+    darkBg: '#3F1818',
+    darkBorder: '#F87171',
+    text: '#7F1D1D',
+    darkText: '#FEE2E2',
+  },
+  {
     id: 'lavender',
     label: 'Lavender',
     bg: '#EDE9FE',
@@ -80,6 +110,16 @@ export const STICKY_COLOR_PRESETS: StickyColorPreset[] = [
     darkBorder: '#EA580C',
     text: '#7C2D12',
     darkText: '#FFEDD5',
+  },
+  {
+    id: 'ivory',
+    label: 'Ivory Paper',
+    bg: '#F8F5EE',
+    border: '#94A3B8',
+    darkBg: '#252A36',
+    darkBorder: '#64748B',
+    text: '#1E293B',
+    darkText: '#F1F5F9',
   },
 ];
 
@@ -138,6 +178,33 @@ export const STICKY_NOTE_TEMPLATES: Record<
   },
 };
 
+function parseHexRgb(hex: string): [number, number, number] | null {
+  const clean = hex.trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3}$/i.test(clean)) {
+    return [
+      parseInt(clean[0] + clean[0], 16),
+      parseInt(clean[1] + clean[1], 16),
+      parseInt(clean[2] + clean[2], 16),
+    ];
+  }
+  if (/^[0-9a-f]{6}$/i.test(clean)) {
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  }
+  return null;
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (v: number) =>
+    Math.max(0, Math.min(255, Math.round(v)))
+      .toString(16)
+      .padStart(2, '0');
+  return `#${clamp(r)}${clamp(g)}${clamp(b)}`;
+}
+
 export function resolveStickyPalette(
   colorHex: string | undefined,
   readingFilter: ReadingFilter
@@ -149,26 +216,53 @@ export function resolveStickyPalette(
       p.darkBg.toLowerCase() === normalized ||
       p.border.toLowerCase() === normalized
   );
-  const preset = match ?? STICKY_COLOR_PRESETS[0];
+  if (match) {
+    if (readingFilter === 'dark') {
+      return {
+        bg: match.darkBg,
+        border: match.darkBorder,
+        text: match.darkText,
+      };
+    }
+    if (readingFilter === 'sepia') {
+      return {
+        bg: match.id === 'yellow' ? '#FAF0CA' : match.bg,
+        border: match.border,
+        text: '#2B2118',
+      };
+    }
+    return {
+      bg: match.bg,
+      border: match.border,
+      text: match.text,
+    };
+  }
+
+  // Support ANY custom hex colour picked by the user with automatic contrast!
+  const rgb = parseHexRgb(normalized);
+  if (rgb) {
+    const [r, g, b] = rgb;
+    if (readingFilter === 'dark') {
+      // Blend toward a deep readable dark card tinted with the user's chosen hue
+      const darkBg = rgbToHex(r * 0.28 + 16, g * 0.28 + 18, b * 0.28 + 24);
+      const darkBorder = rgbToHex(
+        Math.min(255, r * 0.8 + 40),
+        Math.min(255, g * 0.8 + 40),
+        Math.min(255, b * 0.8 + 40)
+      );
+      return {bg: darkBg, border: darkBorder, text: '#F8FAFC'};
+    }
+    const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const border = rgbToHex(r * 0.72, g * 0.72, b * 0.72);
+    const text = luminance > 0.55 ? '#1E293B' : '#F8FAFC';
+    return {bg: rgbToHex(r, g, b), border, text};
+  }
+
+  const preset = STICKY_COLOR_PRESETS[0];
   if (readingFilter === 'dark') {
-    return {
-      bg: preset.darkBg,
-      border: preset.darkBorder,
-      text: preset.darkText,
-    };
+    return {bg: preset.darkBg, border: preset.darkBorder, text: preset.darkText};
   }
-  if (readingFilter === 'sepia') {
-    return {
-      bg: preset.id === 'yellow' ? '#FAF0CA' : preset.bg,
-      border: preset.border,
-      text: '#2B2118',
-    };
-  }
-  return {
-    bg: preset.bg,
-    border: preset.border,
-    text: preset.text,
-  };
+  return {bg: preset.bg, border: preset.border, text: preset.text};
 }
 
 /**

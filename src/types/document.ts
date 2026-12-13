@@ -132,6 +132,8 @@ export interface NotebookStickyNote {
   inkStrokes?: StickyInkStroke[];
   attachmentImage?: string;
   attachmentAudio?: string;
+  stickyFontSize?: 'sm' | 'md' | 'lg';
+  important?: boolean;
   createdAt: number;
   updatedAt?: number;
 }
@@ -377,6 +379,7 @@ export type LeftPanelMode =
   | 'thumbnails'
   | 'bookmarks'
   | 'comments'
+  | 'changes'
   | 'signatures';
 
 export type AnnotationTool =
@@ -491,6 +494,8 @@ export interface PdfAnnotation {
   inkStrokes?: StickyInkStroke[];
   attachmentImage?: string;
   attachmentAudio?: string;
+  stickyFontSize?: 'sm' | 'md' | 'lg';
+  important?: boolean;
   /** Floating/movable/resizable comment card box for markup comments */
   commentBox?: {x: number; y: number; w: number; h: number; collapsed?: boolean; pinnedOpen?: boolean};
   createdAt: number;
