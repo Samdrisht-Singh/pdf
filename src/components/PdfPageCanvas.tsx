@@ -109,6 +109,7 @@ interface PdfPageCanvasProps {
   onAddAnnotation: (ann: PdfAnnotation) => void;
   onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>) => void;
   onDeleteAnnotation: (id: string) => void;
+  onDeleteAnnotations?: (ids: string[]) => void;
   onConsumePendingPlacement?: () => void;
   onGoToOcr?: () => void;
   onSelectTool?: (tool: AnnotationTool) => void;
@@ -225,6 +226,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   onAddAnnotation,
   onUpdateAnnotation,
   onDeleteAnnotation,
+  onDeleteAnnotations,
   onConsumePendingPlacement,
   onGoToOcr,
   onSelectTool,
@@ -469,10 +471,11 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         );
         setViewport(nextViewport);
 
+        const targetDpr = Math.max(2, window.devicePixelRatio || 1);
         const {pixelW, pixelH, effectiveDpr: dpr} = computeSafeCanvasDimensions(
           nextViewport.width,
           nextViewport.height,
-          window.devicePixelRatio || 1,
+          targetDpr,
           performanceMode
         );
 
@@ -483,14 +486,17 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         const offCtx = offscreen.getContext('2d');
         if (!offCtx) return;
 
-        offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        offCtx.setTransform(1, 0, 0, 1, 0, 0);
         offCtx.fillStyle = '#ffffff';
-        offCtx.fillRect(0, 0, nextViewport.width, nextViewport.height);
+        offCtx.fillRect(0, 0, pixelW, pixelH);
+
+        const renderTransform = dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined;
 
         renderTask = page.render({
           canvas: offscreen,
           canvasContext: offCtx,
           viewport: nextViewport,
+          transform: renderTransform,
         });
         await renderTask.promise;
 
@@ -1755,6 +1761,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         onAddAnnotation={onAddAnnotation}
         onUpdateAnnotation={onUpdateAnnotation}
         onDeleteAnnotation={onDeleteAnnotation}
+        onDeleteAnnotations={onDeleteAnnotations}
         onConsumePendingPlacement={onConsumePendingPlacement}
         groupedLines={groupedLines}
         sampleBackgroundColor={sampleBackgroundColor}
@@ -1949,12 +1956,14 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               h: bounds.h * size.h,
             };
             const sampledBg = sampleBackgroundColor(firstRect);
-            const matchedLine = groupedLines.find(
+            const matchedLines = groupedLines.filter(
               (ln) =>
-                Math.abs(ln.normBox.y - bounds.y) < 0.025 &&
-                ln.normBox.x <= bounds.x + bounds.w &&
-                ln.normBox.x + ln.normBox.w >= bounds.x
+                ln.normBox.y + ln.normBox.h >= bounds.y - 0.01 &&
+                ln.normBox.y <= bounds.y + bounds.h + 0.01 &&
+                ln.normBox.x <= bounds.x + bounds.w + 0.02 &&
+                ln.normBox.x + ln.normBox.w >= bounds.x - 0.02
             );
+            const matchedLine = matchedLines[0];
             const newId = makeId();
             onAddAnnotation({
               id: newId,
@@ -1968,6 +1977,10 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               pdfQuads: pendingSelection.pdfQuads,
               selectedText: pendingSelection.text,
               originalLineId: matchedLine?.id,
+              originalLineIds:
+                matchedLines.length > 0
+                  ? matchedLines.map((ln) => ln.id)
+                  : undefined,
               originalText: pendingSelection.text,
               text,
               fontFamily: matchedLine?.fontFamily ?? textEditFormat?.fontFamily ?? 'sans',
@@ -1976,7 +1989,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               fontSize: editSize,
               color,
               textAlign: matchedLine?.textAlign ?? 'left',
-              lineHeight: 1.2,
+              lineHeight: 1.28,
               rotation: matchedLine?.rotation ?? 0,
               coverBgColor: sampledBg,
               strokeWidth: 1,

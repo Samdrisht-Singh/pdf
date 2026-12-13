@@ -5,7 +5,6 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
-  X,
 } from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
 import {
@@ -305,17 +304,6 @@ export const LaserToolbar: React.FC<LaserToolbarProps> = ({
             }}
           />
           <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-        </button>
-
-        {/* Close */}
-        <button
-          type="button"
-          onClick={onClose}
-          title="Turn off Laser Pointer (L or Esc)"
-          aria-label="Turn off Laser Pointer"
-          className="min-h-[38px] min-w-[38px] rounded-xl inline-flex items-center justify-center text-[#5A6578] dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-[#141B29] dark:hover:text-white transition-colors shrink-0 cursor-pointer"
-        >
-          <X className="w-4 h-4" />
         </button>
       </div>
     </div>

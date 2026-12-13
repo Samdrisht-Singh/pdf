@@ -165,7 +165,7 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({
             </div>
             <p className="text-[11px] text-[#5A6578] dark:text-slate-400">
               Your passphrase encrypts all sync data locally with AES-GCM before
-              saving or uploading. It is never uploaded.
+              saving to your .folio file. Nothing is ever uploaded to any server.
             </p>
             <input
               type="password"

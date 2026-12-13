@@ -147,8 +147,8 @@ export const VisualCornellSheet: React.FC<VisualCornellSheetProps> = ({
       title: 'Also',
       text: '',
       color: 'yellow',
-      x: 56,
-      y: Math.min(62, 16 + postIts.length * 10),
+      x: Math.min(24, 6 + (postIts.length % 3) * 6),
+      y: Math.min(58, 16 + postIts.length * 10),
     };
     onPatchNotebook({cornellPostIts: [...postIts, next]});
   };
@@ -570,19 +570,54 @@ export const VisualCornellSheet: React.FC<VisualCornellSheetProps> = ({
             {postIts.map((pi) => {
               const palette =
                 POST_IT_COLORS.find((c) => c.id === pi.color) ?? POST_IT_COLORS[0];
+              const clampedX = Math.max(2, Math.min(28, pi.x));
+              const clampedY = Math.max(8, Math.min(68, pi.y));
               return (
                 <div
                   key={pi.id}
                   style={{
-                    left: `${pi.x}%`,
-                    top: `${pi.y}%`,
+                    left: `${clampedX}%`,
+                    top: `${clampedY}%`,
+                    maxWidth: 'calc(100% - 16px)',
                     backgroundColor: palette.bg,
                     borderColor: palette.border,
                     color: palette.text,
                   }}
-                  className="absolute z-30 w-40 sm:w-44 rounded-sm border shadow-md p-2 rotate-[-1deg]"
+                  className="absolute z-30 w-40 sm:w-44 rounded-sm border shadow-md p-2 rotate-[-0.8deg]"
                 >
-                  <div className="flex items-center justify-between gap-1 mb-1">
+                  <div
+                    onPointerDown={(e) => {
+                      if ((e.target as HTMLElement)?.closest('button, input')) return;
+                      const host = notesBoxRef.current;
+                      if (!host) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const rect = host.getBoundingClientRect();
+                      const startX = e.clientX;
+                      const startY = e.clientY;
+                      const origX = clampedX;
+                      const origY = clampedY;
+                      const onMove = (ev: PointerEvent) => {
+                        const nx = Math.max(
+                          2,
+                          Math.min(28, origX + ((ev.clientX - startX) / Math.max(1, rect.width)) * 100)
+                        );
+                        const ny = Math.max(
+                          8,
+                          Math.min(68, origY + ((ev.clientY - startY) / Math.max(1, rect.height)) * 100)
+                        );
+                        updatePostIt(pi.id, {x: Math.round(nx), y: Math.round(ny)});
+                      };
+                      const onUp = () => {
+                        window.removeEventListener('pointermove', onMove);
+                        window.removeEventListener('pointerup', onUp);
+                      };
+                      window.addEventListener('pointermove', onMove);
+                      window.addEventListener('pointerup', onUp);
+                    }}
+                    title="Drag header to move Post-it"
+                    className="flex items-center justify-between gap-1 mb-1 cursor-move select-none"
+                  >
                     <input
                       type="text"
                       value={pi.title}
@@ -595,7 +630,7 @@ export const VisualCornellSheet: React.FC<VisualCornellSheetProps> = ({
                     <button
                       type="button"
                       onClick={() => deletePostIt(pi.id)}
-                      className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
+                      className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer shrink-0"
                       aria-label="Delete post-it"
                     >
                       <X className="w-3 h-3" />

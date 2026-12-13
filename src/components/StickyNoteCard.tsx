@@ -133,12 +133,17 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
   onLinkFlashcard,
 }) => {
   const rect = getStickyRectForZoom(note, zoom);
-  const left = Math.max(4, Math.min(pageWidth - 40, rect.x * pageWidth));
-  const top = Math.max(4, Math.min(pageHeight - 32, rect.y * pageHeight));
+  const isCollapsed = note.pinnedOpen ? false : Boolean(note.collapsed);
   const cardWidth = Math.max(210, Math.min(pageWidth - 16, rect.w * pageWidth));
   const cardHeight = Math.max(150, Math.min(pageHeight - 24, rect.h * pageHeight));
-
-  const isCollapsed = note.pinnedOpen ? false : Boolean(note.collapsed);
+  const maxLeft = isCollapsed
+    ? Math.max(4, pageWidth - 44)
+    : Math.max(4, pageWidth - cardWidth - 4);
+  const maxTop = isCollapsed
+    ? Math.max(4, pageHeight - 32)
+    : Math.max(4, pageHeight - cardHeight - 4);
+  const left = Math.max(4, Math.min(maxLeft, rect.x * pageWidth));
+  const top = Math.max(4, Math.min(maxTop, rect.y * pageHeight));
   const palette = resolveStickyPalette(note.color, readingFilter);
   const paperStyle: StickyNotePaperStyle = note.paperStyle ?? 'classic';
   const noteType: StickyNoteType = note.noteType ?? 'general';

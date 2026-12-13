@@ -251,6 +251,22 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
     };
   }, [computeInitialRect, defaultHeight]);
 
+  // Sync non-resizable panels when their dynamic defaultWidth changes (e.g. Laser Customise popover)
+  useEffect(() => {
+    if (resizable) return;
+    setRect((prev) => {
+      const bounds = getReservedViewportBounds();
+      const targetW = Math.min(defaultWidth, bounds.maxX - bounds.minX);
+      if (Math.abs(prev.w - targetW) <= 1) return prev;
+      const actualH = panelRef.current?.offsetHeight || prev.h || defaultHeight;
+      const clamped = clampRectToReservedBounds(
+        {x: prev.x, y: prev.y, w: targetW, h: actualH},
+        bounds
+      );
+      return {...prev, x: clamped.x, y: clamped.y, w: clamped.w};
+    });
+  }, [defaultWidth, defaultHeight, resizable]);
+
   // Avoid overlapping selected text if avoidRect is provided
   useEffect(() => {
     if (!avoidRect || isMobile) return;

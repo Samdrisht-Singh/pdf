@@ -454,8 +454,12 @@ export interface PdfAnnotation {
   rotation?: number;
   /** Original grouped PDF line id so user can reset a single line */
   originalLineId?: string;
+  /** All original grouped PDF line ids covered by a multi-line paragraph textEdit */
+  originalLineIds?: string[];
   /** Original line text before cover-and-retype */
   originalText?: string;
+  /** When true on a PDF 'textEdit' block, hides/masks the original PDF text seamlessly until Reset */
+  deleted?: boolean;
   /** Paper cover background hex for textEdit (defaults to #FFFFFF) */
   coverBgColor?: string;
   x2?: number; // used by line tool
@@ -488,7 +492,7 @@ export interface PdfAnnotation {
   attachmentImage?: string;
   attachmentAudio?: string;
   /** Floating/movable/resizable comment card box for markup comments */
-  commentBox?: {x: number; y: number; w: number; h: number; collapsed?: boolean};
+  commentBox?: {x: number; y: number; w: number; h: number; collapsed?: boolean; pinnedOpen?: boolean};
   createdAt: number;
   updatedAt?: number;
 }

@@ -8,7 +8,7 @@ import type {
   WorkingCopyRecord,
 } from '../types/document';
 
-export type SyncBackendKind = 'file' | 'supabase' | 'firebase';
+export type SyncBackendKind = 'file';
 
 export interface SyncDeviceInfo {
   deviceId: string;
@@ -74,12 +74,6 @@ export interface SyncSettingsState {
   includePdfs: boolean;
   lastSyncedAt: number | null;
   devices: SyncDeviceInfo[];
-  supabaseUrl: string;
-  supabaseAnonKey: string;
-  supabaseTable: string;
-  firebaseProjectId: string;
-  firebaseApiKey: string;
-  firebaseDocId: string;
   limitHitReason?: string;
 }
 
@@ -111,17 +105,12 @@ export function loadSyncSettings(): SyncSettingsState {
     includePdfs: false,
     lastSyncedAt: null,
     devices: [],
-    supabaseUrl: '',
-    supabaseAnonKey: '',
-    supabaseTable: 'folio_sync',
-    firebaseProjectId: '',
-    firebaseApiKey: '',
-    firebaseDocId: 'primary',
   };
   try {
     const raw = localStorage.getItem(SYNC_SETTINGS_KEY);
     if (!raw) return defaults;
-    return {...defaults, ...(JSON.parse(raw) as Partial<SyncSettingsState>)};
+    const parsed = JSON.parse(raw) as Partial<SyncSettingsState>;
+    return {...defaults, ...parsed, backend: 'file'};
   } catch {
     return defaults;
   }
@@ -555,119 +544,4 @@ export async function writeEnvelopeToHandle(
   const writable = await handle.createWritable();
   await writable.write(JSON.stringify(envelope));
   await writable.close();
-}
-
-// ============================================================
-// Option B: User's Own Free Supabase / Firebase Spark (₹0)
-// ============================================================
-
-export async function pushToSupabase(
-  settings: SyncSettingsState,
-  envelope: EncryptedSyncEnvelope
-): Promise<void> {
-  if (!settings.supabaseUrl || !settings.supabaseAnonKey) {
-    throw new Error('Supabase URL and anon key are required');
-  }
-  const url = `${settings.supabaseUrl.replace(/\/$/, '')}/rest/v1/${settings.supabaseTable || 'folio_sync'}`;
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      apikey: settings.supabaseAnonKey,
-      Authorization: `Bearer ${settings.supabaseAnonKey}`,
-      'Content-Type': 'application/json',
-      Prefer: 'resolution=merge-duplicates',
-    },
-    body: JSON.stringify({
-      id: 'primary',
-      payload: envelope,
-      updated_at: new Date(envelope.updatedAt).toISOString(),
-    }),
-  });
-  if (res.status === 402 || res.status === 429 || res.status === 403) {
-    throw new Error(`LIMIT_HIT: Supabase limit or pause (${res.status})`);
-  }
-  if (!res.ok) {
-    throw new Error(`Supabase sync failed (${res.status})`);
-  }
-}
-
-export async function pullFromSupabase(
-  settings: SyncSettingsState
-): Promise<EncryptedSyncEnvelope | null> {
-  if (!settings.supabaseUrl || !settings.supabaseAnonKey) {
-    throw new Error('Supabase URL and anon key are required');
-  }
-  const url = `${settings.supabaseUrl.replace(/\/$/, '')}/rest/v1/${settings.supabaseTable || 'folio_sync'}?id=eq.primary&select=payload`;
-  const res = await fetch(url, {
-    headers: {
-      apikey: settings.supabaseAnonKey,
-      Authorization: `Bearer ${settings.supabaseAnonKey}`,
-    },
-  });
-  if (res.status === 402 || res.status === 429 || res.status === 403) {
-    throw new Error(`LIMIT_HIT: Supabase limit or pause (${res.status})`);
-  }
-  if (!res.ok) {
-    throw new Error(`Supabase fetch failed (${res.status})`);
-  }
-  const rows = (await res.json()) as Array<{payload: EncryptedSyncEnvelope}>;
-  return rows[0]?.payload ?? null;
-}
-
-export async function pushToFirebaseSpark(
-  settings: SyncSettingsState,
-  envelope: EncryptedSyncEnvelope
-): Promise<void> {
-  if (!settings.firebaseProjectId || !settings.firebaseApiKey) {
-    throw new Error('Firebase Project ID and Web API Key are required');
-  }
-  const docId = settings.firebaseDocId || 'primary';
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    settings.firebaseProjectId
-  )}/databases/(default)/documents/folio_sync/${encodeURIComponent(
-    docId
-  )}?key=${encodeURIComponent(settings.firebaseApiKey)}`;
-  const res = await fetch(url, {
-    method: 'PATCH',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      fields: {
-        envelopeJson: {stringValue: JSON.stringify(envelope)},
-        updatedAt: {integerValue: String(envelope.updatedAt)},
-      },
-    }),
-  });
-  if (res.status === 402 || res.status === 429 || res.status === 403) {
-    throw new Error(`LIMIT_HIT: Firebase Spark quota reached (${res.status})`);
-  }
-  if (!res.ok) {
-    throw new Error(`Firebase Spark sync failed (${res.status})`);
-  }
-}
-
-export async function pullFromFirebaseSpark(
-  settings: SyncSettingsState
-): Promise<EncryptedSyncEnvelope | null> {
-  if (!settings.firebaseProjectId || !settings.firebaseApiKey) {
-    throw new Error('Firebase Project ID and Web API Key are required');
-  }
-  const docId = settings.firebaseDocId || 'primary';
-  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    settings.firebaseProjectId
-  )}/databases/(default)/documents/folio_sync/${encodeURIComponent(
-    docId
-  )}?key=${encodeURIComponent(settings.firebaseApiKey)}`;
-  const res = await fetch(url);
-  if (res.status === 404) return null;
-  if (res.status === 402 || res.status === 429 || res.status === 403) {
-    throw new Error(`LIMIT_HIT: Firebase Spark quota reached (${res.status})`);
-  }
-  if (!res.ok) {
-    throw new Error(`Firebase Spark fetch failed (${res.status})`);
-  }
-  const data = (await res.json()) as {
-    fields?: {envelopeJson?: {stringValue?: string}};
-  };
-  const json = data.fields?.envelopeJson?.stringValue;
-  return json ? (JSON.parse(json) as EncryptedSyncEnvelope) : null;
 }

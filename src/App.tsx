@@ -129,10 +129,6 @@ import {
   loadSyncSettings,
   mergeSyncPayloads,
   pickSyncFileViaPicker,
-  pullFromFirebaseSpark,
-  pullFromSupabase,
-  pushToFirebaseSpark,
-  pushToSupabase,
   readEnvelopeFromHandle,
   recordSyncVersionHistory,
   saveSyncConflicts,
@@ -2957,10 +2953,6 @@ export default function App() {
       setSyncStatus('paused');
       return;
     }
-    if (!isOnline && syncSettings.backend !== 'file') {
-      setSyncError('Offline — sync will run when back online.');
-      return;
-    }
     if (!syncPassphrase || syncPassphrase.length < 4) {
       setSyncError('Enter your E2E encryption passphrase first.');
       setSyncStatus('error');
@@ -2970,22 +2962,13 @@ export default function App() {
     setSyncError(null);
     try {
       const localPayload = await buildLocalSyncPayload();
-      let remoteEnvelope = null;
-      let fileHandle: FileSystemFileHandle | null = null;
-
-      if (syncSettings.backend === 'file') {
-        fileHandle = await loadSyncFileHandle();
-        if (!fileHandle) {
-          throw new Error(
-            'No .folio sync file linked yet. Pick one or use Export/Import.'
-          );
-        }
-        remoteEnvelope = await readEnvelopeFromHandle(fileHandle);
-      } else if (syncSettings.backend === 'supabase') {
-        remoteEnvelope = await pullFromSupabase(syncSettings);
-      } else if (syncSettings.backend === 'firebase') {
-        remoteEnvelope = await pullFromFirebaseSpark(syncSettings);
+      const fileHandle = await loadSyncFileHandle();
+      if (!fileHandle) {
+        throw new Error(
+          'No .folio sync file linked yet. Pick one or use Export/Import.'
+        );
       }
+      const remoteEnvelope = await readEnvelopeFromHandle(fileHandle);
 
       let finalPayload = localPayload;
       let conflictsFound: SyncConflictItem[] = [];
@@ -3010,13 +2993,7 @@ export default function App() {
         syncSettings.deviceId
       );
 
-      if (syncSettings.backend === 'file' && fileHandle) {
-        await writeEnvelopeToHandle(fileHandle, outEnvelope);
-      } else if (syncSettings.backend === 'supabase') {
-        await pushToSupabase(syncSettings, outEnvelope);
-      } else if (syncSettings.backend === 'firebase') {
-        await pushToFirebaseSpark(syncSettings, outEnvelope);
-      }
+      await writeEnvelopeToHandle(fileHandle, outEnvelope);
 
       const now = Date.now();
       updateSyncSettings({
@@ -3035,13 +3012,7 @@ export default function App() {
       notify('success', 'Sync complete', 'Encrypted & merged per item.');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sync failed';
-      if (msg.startsWith('LIMIT_HIT:')) {
-        updateSyncSettings({paused: true, limitHitReason: msg});
-        setSyncStatus('paused');
-        notify('error', 'Sync paused — free tier limit reached', msg);
-      } else {
-        setSyncStatus('error');
-      }
+      setSyncStatus('error');
       setSyncError(msg);
     }
   }, [

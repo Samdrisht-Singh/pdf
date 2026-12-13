@@ -206,7 +206,8 @@ export const VisualSketchCanvas: React.FC<VisualSketchCanvasProps> = ({
     const onResize = () => repaint();
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentPage.strokes, safeIdx, expanded, currentPage.paper]);
 
   const getNormPt = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -323,17 +324,116 @@ export const VisualSketchCanvas: React.FC<VisualSketchCanvasProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const handleExportPng = () => {
+  const handleExportPng = async () => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    const stage = stageRef.current;
+    if (!canvas || !stage) return;
+    const stageW = Math.max(1, stage.clientWidth);
+    const stageH = Math.max(1, stage.clientHeight);
+    const dpr = canvas.width / stageW;
+
     const out = document.createElement('canvas');
     out.width = canvas.width;
     out.height = canvas.height;
     const ctx = out.getContext('2d');
     if (!ctx) return;
+
+    // 1. Paper background & subtle pattern
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, out.width, out.height);
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    if (currentPage.paper === 'ruled') {
+      ctx.strokeStyle = 'rgba(148,163,184,0.35)';
+      ctx.lineWidth = 1;
+      for (let y = 28; y < stageH; y += 28) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(stageW, y);
+        ctx.stroke();
+      }
+    } else if (currentPage.paper === 'grid') {
+      ctx.strokeStyle = 'rgba(148,163,184,0.25)';
+      ctx.lineWidth = 1;
+      for (let x = 22; x < stageW; x += 22) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, stageH);
+        ctx.stroke();
+      }
+      for (let y = 22; y < stageH; y += 22) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(stageW, y);
+        ctx.stroke();
+      }
+    } else if (currentPage.paper === 'dots') {
+      ctx.fillStyle = 'rgba(100,116,139,0.4)';
+      for (let x = 22; x < stageW; x += 22) {
+        for (let y = 22; y < stageH; y += 22) {
+          ctx.beginPath();
+          ctx.arc(x, y, 1.3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // 2. Placed images
+    for (const imgItem of currentPage.images) {
+      await new Promise<void>((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          const drawW = imgItem.w * stageW;
+          const drawH =
+            img.naturalWidth > 0
+              ? (drawW * img.naturalHeight) / img.naturalWidth
+              : imgItem.h * stageH;
+          ctx.drawImage(
+            img,
+            imgItem.x * stageW,
+            imgItem.y * stageH,
+            drawW,
+            drawH
+          );
+          resolve();
+        };
+        img.onerror = () => resolve();
+        img.src = imgItem.dataUrl;
+      });
+    }
+    ctx.restore();
+
+    // 3. Freehand strokes & shapes
     ctx.drawImage(canvas, 0, 0);
+
+    // 4. Draggable text boxes / bubble titles / diagram labels
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    for (const tb of currentPage.textBoxes) {
+      const tx = tb.x * stageW + 4;
+      const ty = tb.y * stageH + tb.fontSize;
+      const weight =
+        tb.style === 'title' ? '900' : tb.style === 'label' ? '800' : '600';
+      const family =
+        tb.style === 'label'
+          ? 'system-ui, sans-serif'
+          : 'Kalam, cursive, system-ui, sans-serif';
+      ctx.font = `${weight} ${tb.fontSize}px ${family}`;
+      ctx.fillStyle = tb.color;
+      const lines = (tb.text || '').split('\n');
+      lines.forEach((line, idx) => {
+        const display = tb.style === 'label' ? line.toUpperCase() : line;
+        const ly = ty + idx * (tb.fontSize * 1.25);
+        if (tb.style === 'title') {
+          ctx.strokeStyle = 'rgba(20,27,41,0.55)';
+          ctx.lineWidth = 1;
+          ctx.strokeText(display, tx, ly);
+        }
+        ctx.fillText(display, tx, ly);
+      });
+    }
+    ctx.restore();
+
     const url = out.toDataURL('image/png');
     const a = document.createElement('a');
     a.href = url;
