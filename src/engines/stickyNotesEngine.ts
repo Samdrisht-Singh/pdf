@@ -1,0 +1,532 @@
+import {PDFDocument, StandardFonts, rgb} from '@cantoo/pdf-lib';
+import type {
+  NotebookStickyNote,
+  PdfAnnotation,
+  ReadingFilter,
+  StickyNotePaperStyle,
+  StickyNoteTemplate,
+  StickyNoteType,
+  StickyZoomRect,
+} from '../types/document';
+
+export interface StickyColorPreset {
+  id: string;
+  label: string;
+  bg: string;
+  border: string;
+  darkBg: string;
+  darkBorder: string;
+  text: string;
+  darkText: string;
+}
+
+export const STICKY_COLOR_PRESETS: StickyColorPreset[] = [
+  {
+    id: 'yellow',
+    label: 'Classic Yellow',
+    bg: '#FEF08A',
+    border: '#EAB308',
+    darkBg: '#3D3516',
+    darkBorder: '#CA8A04',
+    text: '#1E293B',
+    darkText: '#FEF9C3',
+  },
+  {
+    id: 'mint',
+    label: 'Mint Green',
+    bg: '#DCFCE7',
+    border: '#22C55E',
+    darkBg: '#143322',
+    darkBorder: '#16A34A',
+    text: '#14532D',
+    darkText: '#DCFCE7',
+  },
+  {
+    id: 'sky',
+    label: 'Sky Blue',
+    bg: '#DBEAFE',
+    border: '#3B82F6',
+    darkBg: '#172542',
+    darkBorder: '#3B82F6',
+    text: '#1E3A8A',
+    darkText: '#DBEAFE',
+  },
+  {
+    id: 'rose',
+    label: 'Soft Pink',
+    bg: '#FCE7F3',
+    border: '#EC4899',
+    darkBg: '#3D182C',
+    darkBorder: '#DB2777',
+    text: '#831843',
+    darkText: '#FCE7F3',
+  },
+  {
+    id: 'lavender',
+    label: 'Lavender',
+    bg: '#EDE9FE',
+    border: '#8B5CF6',
+    darkBg: '#271B42',
+    darkBorder: '#7C3AED',
+    text: '#4C1D95',
+    darkText: '#EDE9FE',
+  },
+  {
+    id: 'peach',
+    label: 'Warm Peach',
+    bg: '#FFEDD5',
+    border: '#F97316',
+    darkBg: '#3E2212',
+    darkBorder: '#EA580C',
+    text: '#7C2D12',
+    darkText: '#FFEDD5',
+  },
+];
+
+export const STICKY_PAPER_STYLES: Array<{
+  id: StickyNotePaperStyle;
+  label: string;
+}> = [
+  {id: 'classic', label: 'Classic'},
+  {id: 'lined', label: 'Lined'},
+  {id: 'grid', label: 'Grid'},
+  {id: 'torn', label: 'Torn Edge'},
+  {id: 'tape', label: 'Tape on Top'},
+  {id: 'index', label: 'Index Card'},
+];
+
+export const STICKY_NOTE_TYPES: Array<{
+  id: StickyNoteType;
+  label: string;
+  badgeColor: string;
+}> = [
+  {id: 'general', label: 'Note', badgeColor: '#64748B'},
+  {id: 'important', label: 'Important', badgeColor: '#DC2626'},
+  {id: 'doubt', label: 'Doubt', badgeColor: '#D97706'},
+  {id: 'revise', label: 'Revise', badgeColor: '#2563EB'},
+  {id: 'example', label: 'Example', badgeColor: '#16A34A'},
+  {id: 'exam', label: 'Exam', badgeColor: '#7C3AED'},
+];
+
+export const STICKY_NOTE_TEMPLATES: Record<
+  StickyNoteTemplate,
+  {label: string; title: string; body: string; noteType: StickyNoteType}
+> = {
+  definition: {
+    label: 'Definition',
+    title: 'Definition',
+    body: '**Term:** \n**Meaning:** \n- Key point: ',
+    noteType: 'important',
+  },
+  formula: {
+    label: 'Formula',
+    title: 'Formula',
+    body: '**Formula:** \n**Variables:** \n- Where: ',
+    noteType: 'exam',
+  },
+  qa: {
+    label: 'Q & A',
+    title: 'Q & A',
+    body: '**Q:** \n**A:** \n- [ ] Reviewed',
+    noteType: 'revise',
+  },
+  proscons: {
+    label: 'Pros & Cons',
+    title: 'Pros & Cons',
+    body: '**Pros:**\n- \n**Cons:**\n- ',
+    noteType: 'example',
+  },
+};
+
+export function resolveStickyPalette(
+  colorHex: string | undefined,
+  readingFilter: ReadingFilter
+): {bg: string; border: string; text: string} {
+  const normalized = (colorHex || STICKY_COLOR_PRESETS[0].bg).toLowerCase();
+  const match = STICKY_COLOR_PRESETS.find(
+    (p) =>
+      p.bg.toLowerCase() === normalized ||
+      p.darkBg.toLowerCase() === normalized ||
+      p.border.toLowerCase() === normalized
+  );
+  const preset = match ?? STICKY_COLOR_PRESETS[0];
+  if (readingFilter === 'dark') {
+    return {
+      bg: preset.darkBg,
+      border: preset.darkBorder,
+      text: preset.darkText,
+    };
+  }
+  if (readingFilter === 'sepia') {
+    return {
+      bg: preset.id === 'yellow' ? '#FAF0CA' : preset.bg,
+      border: preset.border,
+      text: '#2B2118',
+    };
+  }
+  return {
+    bg: preset.bg,
+    border: preset.border,
+    text: preset.text,
+  };
+}
+
+/**
+ * Places a new sticky note beside the anchor spot (in the right/left margin)
+ * so it never covers highlighted or page text by default.
+ */
+export function computeMarginStickyPosition(
+  anchorX: number,
+  anchorY: number,
+  existingCountOnPage: number
+): {x: number; y: number} {
+  const offset = (existingCountOnPage % 5) * 0.045;
+  // Prefer right margin if anchor is on left/center, else left margin
+  const x = anchorX <= 0.65 ? 0.72 : 0.03;
+  const y = Math.max(0.04, Math.min(0.84, anchorY + offset));
+  return {x, y};
+}
+
+export function zoomBucketKey(zoom: number): string {
+  const rounded = Math.round(zoom * 100);
+  return `${rounded}`;
+}
+
+export function getStickyRectForZoom(
+  item: {
+    x: number;
+    y: number;
+    w?: number;
+    h?: number;
+    zoomPositions?: Record<string, StickyZoomRect>;
+  },
+  zoom: number
+): {x: number; y: number; w: number; h: number} {
+  const key = zoomBucketKey(zoom);
+  const saved = item.zoomPositions?.[key];
+  return {
+    x: saved?.x ?? item.x,
+    y: saved?.y ?? item.y,
+    w: saved?.w ?? (item.w && item.w > 0.05 ? item.w : 0.24),
+    h: saved?.h ?? (item.h && item.h > 0.05 ? item.h : 0.16),
+  };
+}
+
+export function buildZoomRectPatch(
+  existingZoomPositions: Record<string, StickyZoomRect> | undefined,
+  zoom: number,
+  rect: StickyZoomRect
+): Record<string, StickyZoomRect> {
+  return {
+    ...(existingZoomPositions ?? {}),
+    [zoomBucketKey(zoom)]: rect,
+  };
+}
+
+export interface UnifiedNoteCommentItem {
+  kind: 'pdf-note' | 'pdf-comment' | 'notebook-note';
+  id: string;
+  pageNumber: number;
+  title: string;
+  body: string;
+  selectedText?: string;
+  color: string;
+  noteType: StickyNoteType;
+  tags: string[];
+  resolved: boolean;
+  pinnedEveryPage: boolean;
+  createdAt: number;
+  updatedAt: number;
+  sourceAnnotation?: PdfAnnotation;
+  sourceNotebookNote?: NotebookStickyNote;
+}
+
+export function collectNotesAndComments(
+  annotations: PdfAnnotation[],
+  notebookStickies: NotebookStickyNote[] = []
+): UnifiedNoteCommentItem[] {
+  const items: UnifiedNoteCommentItem[] = [];
+
+  for (const ann of annotations) {
+    if (ann.tool === 'note') {
+      items.push({
+        kind: 'pdf-note',
+        id: ann.id,
+        pageNumber: ann.pageNumber,
+        title: ann.title?.trim() || 'Sticky Note',
+        body: ann.text ?? '',
+        selectedText: ann.selectedText,
+        color: ann.color || '#FEF08A',
+        noteType: ann.noteType || 'general',
+        tags: ann.tags ?? [],
+        resolved: Boolean(ann.resolved),
+        pinnedEveryPage: Boolean(ann.pinnedEveryPage),
+        createdAt: ann.createdAt,
+        updatedAt: ann.updatedAt ?? ann.createdAt,
+        sourceAnnotation: ann,
+      });
+    } else if (ann.comment && ann.comment.trim().length > 0) {
+      items.push({
+        kind: 'pdf-comment',
+        id: ann.id,
+        pageNumber: ann.pageNumber,
+        title: ann.title?.trim() || `Comment (${ann.tool})`,
+        body: ann.comment,
+        selectedText: ann.selectedText,
+        color: ann.color || '#FFE566',
+        noteType: ann.noteType || 'general',
+        tags: ann.tags ?? [],
+        resolved: Boolean(ann.resolved),
+        pinnedEveryPage: false,
+        createdAt: ann.createdAt,
+        updatedAt: ann.updatedAt ?? ann.createdAt,
+        sourceAnnotation: ann,
+      });
+    }
+  }
+
+  for (const sn of notebookStickies) {
+    items.push({
+      kind: 'notebook-note',
+      id: sn.id,
+      pageNumber: sn.pageNumber,
+      title: sn.title?.trim() || 'Notebook Note',
+      body: sn.text ?? '',
+      selectedText: sn.anchorPoint?.textSnippet,
+      color: sn.color || '#FEF08A',
+      noteType: sn.noteType || 'general',
+      tags: sn.tags ?? [],
+      resolved: Boolean(sn.resolved),
+      pinnedEveryPage: Boolean(sn.pinnedEveryPage),
+      createdAt: sn.createdAt,
+      updatedAt: sn.updatedAt ?? sn.createdAt,
+      sourceNotebookNote: sn,
+    });
+  }
+
+  return items;
+}
+
+export interface NotesFilterOptions {
+  search: string;
+  color: string; // 'all' or hex
+  noteType: 'all' | StickyNoteType;
+  pageFilter: 'all' | 'current';
+  currentPage: number;
+  status: 'all' | 'open' | 'resolved';
+  sortBy: 'page' | 'date-desc' | 'date-asc';
+}
+
+export function filterAndSortNotesComments(
+  items: UnifiedNoteCommentItem[],
+  opts: NotesFilterOptions
+): UnifiedNoteCommentItem[] {
+  const q = opts.search.trim().toLowerCase();
+  const filtered = items.filter((item) => {
+    if (opts.pageFilter === 'current' && item.pageNumber !== opts.currentPage) {
+      return false;
+    }
+    if (opts.noteType !== 'all' && item.noteType !== opts.noteType) {
+      return false;
+    }
+    if (opts.status === 'open' && item.resolved) return false;
+    if (opts.status === 'resolved' && !item.resolved) return false;
+    if (
+      opts.color !== 'all' &&
+      item.color.toLowerCase() !== opts.color.toLowerCase()
+    ) {
+      return false;
+    }
+    if (q) {
+      const hay = `${item.title} ${item.body} ${item.selectedText ?? ''} ${item.tags.join(' ')} p.${item.pageNumber}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  return filtered.sort((a, b) => {
+    if (opts.sortBy === 'page') {
+      if (a.pageNumber !== b.pageNumber) return a.pageNumber - b.pageNumber;
+      return b.updatedAt - a.updatedAt;
+    }
+    if (opts.sortBy === 'date-asc') {
+      return a.updatedAt - b.updatedAt;
+    }
+    return b.updatedAt - a.updatedAt;
+  });
+}
+
+export function exportNotesToMarkdown(
+  docName: string,
+  items: UnifiedNoteCommentItem[]
+): string {
+  const lines: string[] = [
+    `# Notes & Comments — ${docName}`,
+    '',
+    `Exported: ${new Date().toLocaleString()} | Total: ${items.length}`,
+    '',
+  ];
+
+  const sorted = [...items].sort((a, b) => a.pageNumber - b.pageNumber);
+  for (const item of sorted) {
+    const status = item.resolved ? '[Resolved]' : '[Open]';
+    const typeLabel =
+      STICKY_NOTE_TYPES.find((t) => t.id === item.noteType)?.label ?? 'Note';
+    lines.push(
+      `## Page ${item.pageNumber} — ${item.title} (${typeLabel}) ${status}`
+    );
+    if (item.tags.length > 0) {
+      lines.push(`Tags: ${item.tags.map((t) => `#${t}`).join(' ')}`);
+    }
+    if (item.selectedText) {
+      lines.push(`> "${item.selectedText}"`);
+    }
+    lines.push('');
+    lines.push(item.body || '_(empty)_');
+    lines.push('');
+    lines.push(
+      `Created: ${new Date(item.createdAt).toLocaleString()} | Edited: ${new Date(item.updatedAt).toLocaleString()}`
+    );
+    lines.push('');
+  }
+  return lines.join('\n');
+}
+
+function asciiSafe(text: string): string {
+  return text.replace(/[^\x20-\x7E\n]/g, (ch) => {
+    if (ch === '—' || ch === '–') return '-';
+    if (ch === '“' || ch === '”') return '"';
+    if (ch === '‘' || ch === '’') return "'";
+    if (ch === '•') return '*';
+    return '?';
+  });
+}
+
+export async function exportNotesToPdf(
+  docName: string,
+  items: UnifiedNoteCommentItem[]
+): Promise<Uint8Array> {
+  const pdf = await PDFDocument.create();
+  const fontRegular = await pdf.embedFont(StandardFonts.Helvetica);
+  const fontBold = await pdf.embedFont(StandardFonts.HelveticaBold);
+
+  const pageWidth = 595.28;
+  const pageHeight = 841.89;
+  const margin = 44;
+  const maxWidth = pageWidth - margin * 2;
+
+  let page = pdf.addPage([pageWidth, pageHeight]);
+  let y = pageHeight - margin;
+
+  const ensureSpace = (needed: number) => {
+    if (y - needed < margin) {
+      page = pdf.addPage([pageWidth, pageHeight]);
+      y = pageHeight - margin;
+    }
+  };
+
+  const wrapLines = (text: string, size: number, bold = false): string[] => {
+    const font = bold ? fontBold : fontRegular;
+    const out: string[] = [];
+    for (const para of asciiSafe(text).split('\n')) {
+      const words = para.split(/\s+/).filter(Boolean);
+      if (words.length === 0) {
+        out.push('');
+        continue;
+      }
+      let cur = words[0];
+      for (let i = 1; i < words.length; i++) {
+        const next = `${cur} ${words[i]}`;
+        if (font.widthOfTextAtSize(next, size) <= maxWidth) {
+          cur = next;
+        } else {
+          out.push(cur);
+          cur = words[i];
+        }
+      }
+      out.push(cur);
+    }
+    return out;
+  };
+
+  page.drawText(asciiSafe(`Notes & Comments: ${docName}`), {
+    x: margin,
+    y,
+    size: 16,
+    font: fontBold,
+    color: rgb(0.08, 0.11, 0.16),
+  });
+  y -= 22;
+  page.drawText(
+    asciiSafe(`Exported ${new Date().toLocaleDateString()} | ${items.length} items`),
+    {
+      x: margin,
+      y,
+      size: 9.5,
+      font: fontRegular,
+      color: rgb(0.38, 0.42, 0.48),
+    }
+  );
+  y -= 20;
+
+  const sorted = [...items].sort((a, b) => a.pageNumber - b.pageNumber);
+  for (const item of sorted) {
+    const status = item.resolved ? '[Resolved]' : '[Open]';
+    const header = `p.${item.pageNumber} | ${item.title} (${item.noteType}) ${status}`;
+    const bodyLines = wrapLines(item.body || '(empty)', 10);
+    const quoteLines = item.selectedText
+      ? wrapLines(`"${item.selectedText}"`, 9)
+      : [];
+
+    ensureSpace(34 + (bodyLines.length + quoteLines.length) * 14);
+
+    page.drawText(asciiSafe(header), {
+      x: margin,
+      y,
+      size: 11,
+      font: fontBold,
+      color: rgb(0.12, 0.16, 0.24),
+    });
+    y -= 15;
+
+    for (const ql of quoteLines) {
+      ensureSpace(14);
+      page.drawText(ql, {
+        x: margin + 8,
+        y,
+        size: 9,
+        font: fontRegular,
+        color: rgb(0.35, 0.4, 0.48),
+      });
+      y -= 13;
+    }
+
+    for (const bl of bodyLines) {
+      ensureSpace(14);
+      page.drawText(bl, {
+        x: margin,
+        y,
+        size: 10,
+        font: fontRegular,
+        color: rgb(0.15, 0.18, 0.24),
+      });
+      y -= 14;
+    }
+
+    if (item.tags.length > 0) {
+      ensureSpace(14);
+      page.drawText(asciiSafe(`Tags: ${item.tags.join(', ')}`), {
+        x: margin,
+        y,
+        size: 8.5,
+        font: fontRegular,
+        color: rgb(0.4, 0.45, 0.52),
+      });
+      y -= 13;
+    }
+
+    y -= 8;
+  }
+
+  return pdf.save();
+}

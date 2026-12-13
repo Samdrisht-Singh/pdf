@@ -1,8 +1,9 @@
+import {VisualCornellSheet} from './VisualCornellSheet';
+import {VisualSketchCanvas} from './VisualSketchCanvas';
 import {
   Bold,
   BookOpen,
   Check,
-  ChevronRight,
   Download,
   Eye,
   EyeOff,
@@ -19,6 +20,8 @@ import {
   Type,
   Upload,
   X,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {computeScaledFigureBox} from '../engines/pdfReflowEngine';
@@ -67,6 +70,7 @@ interface StudyNotesPanelProps {
 
 const TEMPLATES: {id: StudyNoteTemplate; label: string}[] = [
   {id: 'cornell', label: 'Cornell'},
+  {id: 'sketch', label: 'Visual Sketch'},
   {id: 'blank', label: 'Blank'},
   {id: 'outline', label: 'Outline'},
   {id: 'qa', label: 'Q&A'},
@@ -104,6 +108,24 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [notesCollapsed, setNotesCollapsed] = useState(false);
+  const [expandedCanvas, setExpandedCanvas] = useState(false);
+  const [panelWidthPx, setPanelWidthPx] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('ff_notes_panel_width_v1'));
+      return saved >= 220 && saved <= 640 ? saved : 380;
+    } catch {
+      return 380;
+    }
+  });
+  const [viewportW, setViewportW] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  );
+  useEffect(() => {
+    const onResize = () => setViewportW(window.innerWidth);
+    window.addEventListener('resize', onResize, {passive: true});
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
   const [exportingPdf, setExportingPdf] = useState(false);
 
   const activeFieldRef = useRef<ActiveFieldTarget | null>(null);
@@ -444,10 +466,70 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
 
   return (
     <aside
+      data-study-notes-panel="true"
       aria-label="Study Notes"
-      style={{'--nb-unit': `${unitPx}px`} as React.CSSProperties}
-      className="fixed inset-0 z-40 md:static md:inset-auto md:z-10 w-full md:w-[390px] xl:w-[440px] shrink-0 flex flex-col border-l border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 select-text"
+      style={{
+        '--nb-unit': `${unitPx}px`,
+        ...(viewportW >= 768
+          ? {
+              width: notesCollapsed
+                ? '36px'
+                : `${Math.max(220, Math.min(panelWidthPx, Math.floor(viewportW * 0.45)))}px`,
+              maxWidth: '45vw',
+            }
+          : {}),
+      } as React.CSSProperties}
+      className="fixed inset-0 z-40 md:static md:inset-auto md:z-10 w-full min-w-0 shrink-0 flex flex-col relative border-l border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 select-text overflow-hidden"
     >
+      {/* Desktop resize handle (left edge) */}
+      {!notesCollapsed && viewportW >= 768 && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize notes panel"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            const startX = e.clientX;
+            const startW = Math.max(220, Math.min(panelWidthPx, Math.floor(viewportW * 0.45)));
+            const onMove = (ev: PointerEvent) => {
+              const maxW = Math.max(220, Math.floor(window.innerWidth * 0.45));
+              const nextW = Math.max(220, Math.min(maxW, startW + (startX - ev.clientX)));
+              setPanelWidthPx(nextW);
+              try {
+                localStorage.setItem('ff_notes_panel_width_v1', String(nextW));
+              } catch {}
+            };
+            const onUp = () => {
+              window.removeEventListener('pointermove', onMove);
+              window.removeEventListener('pointerup', onUp);
+            };
+            window.addEventListener('pointermove', onMove);
+            window.addEventListener('pointerup', onUp);
+          }}
+          className="hidden md:block absolute left-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-[#D93025]/40 z-20"
+          title="Drag to resize notes panel (max 45%)"
+        />
+      )}
+      {notesCollapsed && viewportW >= 768 ? (
+        <div className="flex-1 flex flex-col items-center py-3 gap-2">
+          <button
+            type="button"
+            onClick={() => setNotesCollapsed(false)}
+            className="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-[#D93025] cursor-pointer"
+            title="Expand Notes Panel"
+            aria-label="Expand Notes Panel"
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </button>
+          <span
+            style={{writingMode: 'vertical-rl'}}
+            className="text-[10px] font-semibold tracking-wider uppercase text-slate-500 rotate-180 select-none"
+          >
+            Notes
+          </span>
+        </div>
+      ) : (
+        <>
       <input
         ref={restoreInputRef}
         type="file"
@@ -502,7 +584,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-0.5 min-w-0">
           <button
             type="button"
             onClick={() => setRevisionMode((v) => !v)}
@@ -708,7 +790,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
       )}
 
       {/* Template Switcher + Formatting Bar */}
-      <div className="px-3 py-1.5 border-b border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#111723] flex items-center justify-between gap-2 shrink-0 select-none overflow-x-auto no-scrollbar">
+      <div className="px-2.5 py-1.5 border-b border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#111723] flex flex-wrap items-center justify-between gap-1.5 shrink-0 select-none min-w-0">
         <div className="flex items-center gap-0.5 shrink-0">
           {TEMPLATES.map((t) => (
             <button
@@ -861,6 +943,24 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
             </div>
           )}
 
+          {activeNotebook.template === 'cornell' && !revisionMode ? (
+            <VisualCornellSheet
+              notebook={activeNotebook}
+              currentPage={currentPage}
+              expanded={expandedCanvas}
+              onToggleExpand={() => setExpandedCanvas((v) => !v)}
+              onPatchNotebook={patchNotebook}
+              onJumpToPage={handleJump}
+            />
+          ) : activeNotebook.template === 'sketch' ? (
+            <VisualSketchCanvas
+              notebook={activeNotebook}
+              expanded={expandedCanvas}
+              onToggleExpand={() => setExpandedCanvas((v) => !v)}
+              onPatchNotebook={patchNotebook}
+            />
+          ) : (
+            <>
           {/* Column Headings for Cornell / Two-Column */}
           {isTwoCol && !revisionMode && (
             <div className="grid grid-cols-12 gap-2 text-[10px] font-semibold uppercase tracking-wider text-[#D93025]/85 dark:text-red-400/90">
@@ -1054,7 +1154,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
 
                   {/* Template-specific fields — ALL locked to shared --nb-unit line grid */}
                   {isTwoCol ? (
-                    <div className="grid grid-cols-12 gap-2 items-start">
+                    <div className="grid grid-cols-12 gap-2 items-start min-w-0">
                       <div className="col-span-5 pr-1">
                         {previewMode ? (
                           <div
@@ -1356,10 +1456,16 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
               <span>Add entry (linked to Page {currentPage})</span>
             </button>
           )}
+            </>
+          )}
         </div>
       </div>
 
       {/* Bottom Cornell Summary Section — locked to the exact same --nb-unit line grid */}
+      {!(
+        (activeNotebook.template === 'cornell' && !revisionMode) ||
+        activeNotebook.template === 'sketch'
+      ) && (
       <div
         className={`shrink-0 border-t-2 border-[#D93025]/35 dark:border-red-400/30 px-3.5 py-2 ${
           notebookMode
@@ -1429,6 +1535,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
           />
         )}
       </div>
+      )}
 
       {/* Subtle footer status on desktop */}
       <div className="hidden md:flex h-7 px-3 border-t border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#151C28] items-center justify-between text-[10px] text-[#64748B] dark:text-slate-400 shrink-0 select-none">
@@ -1441,6 +1548,8 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
           <span>Offline autosave</span>
         </span>
       </div>
+        </>
+      )}
     </aside>
   );
 };

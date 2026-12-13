@@ -114,6 +114,37 @@ import {TemplateStudioModal} from './components/TemplateStudioModal';
 import {TextEditStudioBar} from './components/TextEditStudioBar';
 import {ToolsStudio, type ToolsSubMode} from './components/ToolsStudio';
 import {WorkingCopyBar} from './components/WorkingCopyBar';
+import {SyncSettingsModal} from './components/SyncSettingsModal';
+import {
+  clearCrashRecoverySnapshot,
+  readCrashRecoverySnapshot,
+  writeCrashRecoverySnapshot,
+} from './engines/autosaveRecovery';
+import {
+  decryptSyncPayload,
+  encryptSyncPayload,
+  forgetThisDevice,
+  loadSyncConflicts,
+  loadSyncFileHandle,
+  loadSyncSettings,
+  mergeSyncPayloads,
+  pickSyncFileViaPicker,
+  pullFromFirebaseSpark,
+  pullFromSupabase,
+  pushToFirebaseSpark,
+  pushToSupabase,
+  readEnvelopeFromHandle,
+  recordSyncVersionHistory,
+  saveSyncConflicts,
+  saveSyncSettings,
+  workingCopyToSyncBundle,
+  writeEnvelopeToHandle,
+  type SyncConflictItem,
+  type SyncPayload,
+  type SyncSettingsState,
+} from './engines/syncEngine';
+import {listAllWorkingCopies} from './engines/workingCopyDb';
+import {downloadBytes} from './utils/download';
 import {WorkingCopyModal} from './components/WorkingCopyModal';
 import {
   loadDocumentSnips,
@@ -376,6 +407,7 @@ export default function App() {
   // P2 Annotation, Edit & Fill/Sign state
   const [activeTool, setActiveTool] = useState<AnnotationTool>('select');
   const [activeColor, setActiveColor] = useState(DEFAULT_MARKER_HEX);
+  const lastHighlightColorRef = useRef<string>(DEFAULT_MARKER_HEX);
   const [strokeWidth, setStrokeWidth] = useState(2.5);
   const [fontSize, setFontSize] = useState(13);
   const [activeStamp, setActiveStamp] = useState<StampKind>('APPROVED');
@@ -483,6 +515,22 @@ export default function App() {
     'none' | 'copies' | 'snapshots' | 'export'
   >('none');
   const [workingCopySavedAt, setWorkingCopySavedAt] = useState<number | null>(null);
+  const [autosaveStatus, setAutosaveStatus] = useState<
+    'idle' | 'saving' | 'saved' | 'error'
+  >('idle');
+  const flushAutosaveRef = useRef<(() => void) | null>(null);
+  const [syncSettings, setSyncSettings] = useState<SyncSettingsState>(() =>
+    loadSyncSettings()
+  );
+  const [syncPassphrase, setSyncPassphrase] = useState('');
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<
+    'idle' | 'syncing' | 'error' | 'paused' | 'conflict'
+  >('idle');
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncConflicts, setSyncConflicts] = useState<SyncConflictItem[]>(() =>
+    loadSyncConflicts()
+  );
   const [storageQuotaStatus, setStorageQuotaStatus] =
     useState<StorageQuotaStatus | null>(null);
   const [notebookStateRev, setNotebookStateRev] = useState(0);
@@ -963,37 +1011,6 @@ export default function App() {
                 undoStack: [...t.undoStack.slice(-24), t.annotations],
                 redoStack: [],
                 annotations: t.annotations.filter((a) => a.id !== id),
-                isDirty: true,
-              }
-            : t
-        )
-      );
-    },
-    [activeTabId, tabs]
-  );
-
-  const handleDeleteAnnotations = useCallback(
-    (ids: string[]) => {
-      if (!activeTabId || ids.length === 0) return;
-      const cur = tabs.find((t) => t.id === activeTabId);
-      if (cur?.copyViewMode === 'original') return;
-      const idSet = new Set(ids);
-      setTabs((prev) =>
-        prev.map((t) =>
-          t.id === activeTabId
-            ? {
-                ...t,
-                undoStack: [...t.undoStack.slice(-24), t.annotations],
-                redoStack: [],
-                annotations: t.annotations.flatMap((a) => {
-                  if (!idSet.has(a.id)) return [a];
-                  // Original PDF text blocks stay in state as seamless background masks until Reset
-                  if (a.tool === 'textEdit') {
-                    return [{...a, deleted: true, text: ''}];
-                  }
-                  // Newly added custom text boxes and all other overlays are removed completely
-                  return [];
-                }),
                 isDirty: true,
               }
             : t
@@ -2690,14 +2707,27 @@ export default function App() {
     const copyId = activeTab.activeCopyId;
     const docKey = docPositionKey(activeTab.name, activeTab.bytes.byteLength);
     let idleHandle: number | null = null;
-    const delayMs = preferences.performanceMode ? 1800 : 1100;
+    const delayMs = preferences.performanceMode ? 1050 : 850;
     const win = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: {timeout?: number}) => number;
       cancelIdleCallback?: (id: number) => void;
     };
 
+    // Write fast rolling crash-recovery buffer synchronously in idle time
+    const nbNow = notebookDocStateRef.current ?? loadNotebookDocState(docKey);
+    writeCrashRecoverySnapshot({
+      copyId,
+      docKey,
+      savedAt: workingCopySavedAt ?? 0,
+      dirtyAt: Date.now(),
+      annotationsJson: JSON.stringify(activeTab.annotations),
+      stylusStrokesJson: JSON.stringify(stylusHistory.strokes),
+      notebookDocStateJson: JSON.stringify(nbNow),
+    });
+
     const runSave = () => {
       idleHandle = null;
+      setAutosaveStatus('saving');
       const nbState =
         notebookDocStateRef.current ?? loadNotebookDocState(docKey);
       const docNotes = studyNotebooks.filter((n) => n.docKey === docKey);
@@ -2728,19 +2758,23 @@ export default function App() {
           if (!saved) return;
           activeWorkingCopyRef.current = saved;
           setWorkingCopySavedAt(saved.updatedAt);
+          setAutosaveStatus('saved');
+          clearCrashRecoverySnapshot(copyId);
           if (!persistRequestedRef.current) {
             persistRequestedRef.current = true;
             await requestPersistentStorage();
           }
         })
         .catch(() => {
-          // Ignore transient quota errors; storage status banner alerts user
+          setAutosaveStatus('error');
         });
     };
 
+    flushAutosaveRef.current = runSave;
+
     const timer = window.setTimeout(() => {
       if (typeof win.requestIdleCallback === 'function') {
-        idleHandle = win.requestIdleCallback(runSave, {timeout: 2000});
+        idleHandle = win.requestIdleCallback(runSave, {timeout: 1500});
       } else {
         runSave();
       }
@@ -2769,9 +2803,336 @@ export default function App() {
     preferences.performanceMode,
   ]);
 
+
+  // Flush autosave on tab close, blur, visibility hidden, and low battery
+  useEffect(() => {
+    const flushNow = () => {
+      flushAutosaveRef.current?.();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    };
+    window.addEventListener('beforeunload', flushNow);
+    window.addEventListener('pagehide', flushNow);
+    window.addEventListener('blur', flushNow);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    let batteryRef: {
+      level: number;
+      charging: boolean;
+      addEventListener: (ev: string, fn: () => void) => void;
+      removeEventListener: (ev: string, fn: () => void) => void;
+    } | null = null;
+    const onBatteryChange = () => {
+      if (batteryRef && !batteryRef.charging && batteryRef.level <= 0.15) {
+        flushNow();
+      }
+    };
+    const nav = navigator as Navigator & {
+      getBattery?: () => Promise<typeof batteryRef>;
+    };
+    if (typeof nav.getBattery === 'function') {
+      void nav
+        .getBattery()
+        .then((bat) => {
+          if (!bat) return;
+          batteryRef = bat;
+          bat.addEventListener('levelchange', onBatteryChange);
+          bat.addEventListener('dischargingtimechange', onBatteryChange);
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      window.removeEventListener('beforeunload', flushNow);
+      window.removeEventListener('pagehide', flushNow);
+      window.removeEventListener('blur', flushNow);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (batteryRef) {
+        batteryRef.removeEventListener('levelchange', onBatteryChange);
+        batteryRef.removeEventListener('dischargingtimechange', onBatteryChange);
+      }
+    };
+  }, []);
+
+  // Cross-Device Sync helpers (₹0, offline-first, E2E encrypted)
+  const updateSyncSettings = useCallback((patch: Partial<SyncSettingsState>) => {
+    setSyncSettings((prev) => {
+      const next = {...prev, ...patch};
+      saveSyncSettings(next);
+      return next;
+    });
+  }, []);
+
+  const buildLocalSyncPayload = useCallback(async (): Promise<SyncPayload> => {
+    const copies = await listAllWorkingCopies();
+    const now = Date.now();
+    const thisDevice = {
+      deviceId: syncSettings.deviceId,
+      deviceName: syncSettings.deviceName,
+      lastSeenAt: now,
+      platform: navigator.platform || 'web',
+    };
+    const devices = [
+      thisDevice,
+      ...syncSettings.devices.filter((d) => d.deviceId !== syncSettings.deviceId),
+    ];
+    return {
+      schemaVersion: 1,
+      updatedAt: now,
+      devices,
+      workingCopies: copies.map((c) =>
+        workingCopyToSyncBundle(c, syncSettings.includePdfs)
+      ),
+      customTemplates: customTemplates as unknown as SyncPayload['customTemplates'],
+      preferences,
+    };
+  }, [
+    customTemplates,
+    preferences,
+    syncSettings.deviceId,
+    syncSettings.deviceName,
+    syncSettings.devices,
+    syncSettings.includePdfs,
+  ]);
+
+  const applyMergedSyncPayload = useCallback(
+    async (merged: SyncPayload) => {
+      for (const bundle of merged.workingCopies) {
+        await saveWorkingCopyPatch(bundle.id, {
+          annotations: bundle.annotations,
+          stylusStrokes: bundle.stylusStrokes,
+          studyNotebooks: bundle.studyNotebooks,
+        });
+      }
+      if (activeTab?.activeCopyId) {
+        const activeBundle = merged.workingCopies.find(
+          (b) => b.id === activeTab.activeCopyId
+        );
+        if (activeBundle) {
+          updateActiveTab({
+            annotations: activeBundle.annotations,
+            bookmarks: activeBundle.bookmarks,
+          });
+        }
+      }
+      recordSyncVersionHistory(merged);
+    },
+    [activeTab?.activeCopyId, updateActiveTab]
+  );
+
+  const handleSyncNow = useCallback(async () => {
+    if (syncSettings.paused) {
+      setSyncStatus('paused');
+      return;
+    }
+    if (!isOnline && syncSettings.backend !== 'file') {
+      setSyncError('Offline — sync will run when back online.');
+      return;
+    }
+    if (!syncPassphrase || syncPassphrase.length < 4) {
+      setSyncError('Enter your E2E encryption passphrase first.');
+      setSyncStatus('error');
+      return;
+    }
+    setSyncStatus('syncing');
+    setSyncError(null);
+    try {
+      const localPayload = await buildLocalSyncPayload();
+      let remoteEnvelope = null;
+      let fileHandle: FileSystemFileHandle | null = null;
+
+      if (syncSettings.backend === 'file') {
+        fileHandle = await loadSyncFileHandle();
+        if (!fileHandle) {
+          throw new Error(
+            'No .folio sync file linked yet. Pick one or use Export/Import.'
+          );
+        }
+        remoteEnvelope = await readEnvelopeFromHandle(fileHandle);
+      } else if (syncSettings.backend === 'supabase') {
+        remoteEnvelope = await pullFromSupabase(syncSettings);
+      } else if (syncSettings.backend === 'firebase') {
+        remoteEnvelope = await pullFromFirebaseSpark(syncSettings);
+      }
+
+      let finalPayload = localPayload;
+      let conflictsFound: SyncConflictItem[] = [];
+      if (remoteEnvelope) {
+        const remotePayload = await decryptSyncPayload(
+          remoteEnvelope,
+          syncPassphrase
+        );
+        const res = mergeSyncPayloads(
+          localPayload,
+          remotePayload,
+          syncSettings.lastSyncedAt
+        );
+        finalPayload = res.merged;
+        conflictsFound = res.conflicts;
+      }
+
+      await applyMergedSyncPayload(finalPayload);
+      const outEnvelope = await encryptSyncPayload(
+        finalPayload,
+        syncPassphrase,
+        syncSettings.deviceId
+      );
+
+      if (syncSettings.backend === 'file' && fileHandle) {
+        await writeEnvelopeToHandle(fileHandle, outEnvelope);
+      } else if (syncSettings.backend === 'supabase') {
+        await pushToSupabase(syncSettings, outEnvelope);
+      } else if (syncSettings.backend === 'firebase') {
+        await pushToFirebaseSpark(syncSettings, outEnvelope);
+      }
+
+      const now = Date.now();
+      updateSyncSettings({
+        lastSyncedAt: now,
+        devices: finalPayload.devices,
+        limitHitReason: undefined,
+      });
+      if (conflictsFound.length > 0) {
+        const nextConflicts = [...syncConflicts, ...conflictsFound];
+        setSyncConflicts(nextConflicts);
+        saveSyncConflicts(nextConflicts);
+        setSyncStatus('conflict');
+      } else {
+        setSyncStatus('idle');
+      }
+      notify('success', 'Sync complete', 'Encrypted & merged per item.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Sync failed';
+      if (msg.startsWith('LIMIT_HIT:')) {
+        updateSyncSettings({paused: true, limitHitReason: msg});
+        setSyncStatus('paused');
+        notify('error', 'Sync paused — free tier limit reached', msg);
+      } else {
+        setSyncStatus('error');
+      }
+      setSyncError(msg);
+    }
+  }, [
+    applyMergedSyncPayload,
+    buildLocalSyncPayload,
+    isOnline,
+    notify,
+    syncConflicts,
+    syncPassphrase,
+    syncSettings,
+    updateSyncSettings,
+  ]);
+
+  const handlePickSyncFile = useCallback(async () => {
+    try {
+      await pickSyncFileViaPicker();
+      updateSyncSettings({backend: 'file', enabled: true});
+      notify('success', 'Linked .folio sync file');
+    } catch {
+      // User cancelled picker
+    }
+  }, [notify, updateSyncSettings]);
+
+  const handleExportSyncFile = useCallback(async () => {
+    if (!syncPassphrase || syncPassphrase.length < 4) {
+      setSyncError('Enter a passphrase (min 4 chars) to encrypt .folio file.');
+      return;
+    }
+    try {
+      const payload = await buildLocalSyncPayload();
+      const env = await encryptSyncPayload(
+        payload,
+        syncPassphrase,
+        syncSettings.deviceId
+      );
+      const bytes = new TextEncoder().encode(JSON.stringify(env));
+      downloadBytes(bytes, 'folioforge-sync.folio', 'application/json');
+      updateSyncSettings({lastSyncedAt: Date.now()});
+      notify('success', 'Exported encrypted .folio sync file');
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : 'Export failed');
+    }
+  }, [
+    buildLocalSyncPayload,
+    notify,
+    syncPassphrase,
+    syncSettings.deviceId,
+    updateSyncSettings,
+  ]);
+
+  const handleImportSyncFile = useCallback(
+    async (file: File) => {
+      if (!syncPassphrase || syncPassphrase.length < 4) {
+        setSyncError('Enter your passphrase to decrypt the .folio file.');
+        return;
+      }
+      try {
+        const text = await file.text();
+        const env = JSON.parse(text);
+        const remote = await decryptSyncPayload(env, syncPassphrase);
+        const local = await buildLocalSyncPayload();
+        const {merged, conflicts} = mergeSyncPayloads(
+          local,
+          remote,
+          syncSettings.lastSyncedAt
+        );
+        await applyMergedSyncPayload(merged);
+        if (conflicts.length > 0) {
+          const nextConflicts = [...syncConflicts, ...conflicts];
+          setSyncConflicts(nextConflicts);
+          saveSyncConflicts(nextConflicts);
+        }
+        updateSyncSettings({lastSyncedAt: Date.now(), devices: merged.devices});
+        notify('success', 'Imported & merged .folio sync file');
+      } catch (err) {
+        setSyncError(err instanceof Error ? err.message : 'Import failed');
+      }
+    },
+    [
+      applyMergedSyncPayload,
+      buildLocalSyncPayload,
+      notify,
+      syncConflicts,
+      syncPassphrase,
+      syncSettings.lastSyncedAt,
+      updateSyncSettings,
+    ]
+  );
+
+  const handleResolveConflict = useCallback(
+    (conflictId: string, _choice: 'local' | 'remote' | 'both') => {
+      const next = syncConflicts.filter((c) => c.id !== conflictId);
+      setSyncConflicts(next);
+      saveSyncConflicts(next);
+      if (next.length === 0) setSyncStatus('idle');
+    },
+    [syncConflicts]
+  );
+
+  const handleForgetDevice = useCallback(() => {
+    forgetThisDevice();
+    setSyncSettings(loadSyncSettings());
+    setSyncConflicts([]);
+    setSyncPassphrase('');
+    notify('info', 'Forgot this device from sync');
+  }, [notify]);
+
   const applyWorkingCopyToActiveTab = useCallback(
     async (copy: WorkingCopyRecord, toastTitle?: string) => {
       if (!activeTab) return;
+      const recovery = readCrashRecoverySnapshot(copy.id, copy.updatedAt);
+      if (recovery) {
+        try {
+          const recAnns = JSON.parse(recovery.annotationsJson);
+          if (Array.isArray(recAnns)) {
+            copy = {...copy, annotations: recAnns};
+            clearCrashRecoverySnapshot(copy.id);
+          }
+        } catch {
+          // ignore malformed recovery
+        }
+      }
       const workingBytes = copy.mutatedPdfBytes
         ? copy.mutatedPdfBytes.slice()
         : (activeTab.originalBytes ?? activeTab.bytes).slice();
@@ -4324,7 +4685,7 @@ export default function App() {
 
       {/* TOP DOCUMENT TAB STRIP (Desktop/Tablet, hidden in Focus Mode) */}
       {!focusMode && (
-        <header className="hidden md:flex h-9 bg-[#141C2B] dark:bg-[#0A0E16] text-white items-center justify-between gap-3 px-2.5 shrink-0 select-none">
+        <header data-locked-top-bar="true" className="hidden md:flex h-9 bg-[#141C2B] dark:bg-[#0A0E16] text-white items-center justify-between gap-3 px-2.5 shrink-0 select-none">
           <div className="flex items-center gap-2 min-w-0 flex-1 h-full">
             <button
               type="button"
@@ -4725,7 +5086,7 @@ export default function App() {
                     onClick={() =>
                       activeTool === 'highlight'
                         ? setActiveTool('select')
-                        : pickTool('highlight', DEFAULT_MARKER_HEX)
+                        : pickTool('highlight', lastHighlightColorRef.current)
                     }
                   />
 
@@ -4739,7 +5100,10 @@ export default function App() {
                           <button
                             key={preset.id}
                             type="button"
-                            onClick={() => setActiveColor(preset.hex)}
+                            onClick={() => {
+                              lastHighlightColorRef.current = preset.hex;
+                              setActiveColor(preset.hex);
+                            }}
                             style={{backgroundColor: preset.hex}}
                             className={`w-4 h-4 rounded-full border border-black/20 transition-transform cursor-pointer ${
                               selected
@@ -5431,9 +5795,15 @@ export default function App() {
                     onClick={(e) => {
                       if (!moreMenuOpen) {
                         const rect = e.currentTarget.getBoundingClientRect();
+                        const menuW = Math.min(288, window.innerWidth - 16);
+                        const idealRight = Math.max(8, window.innerWidth - rect.right);
+                        const clampedRight = Math.min(
+                          idealRight,
+                          Math.max(8, window.innerWidth - menuW - 8)
+                        );
                         setMoreMenuPos({
-                          top: rect.bottom + 6,
-                          right: Math.max(8, window.innerWidth - rect.right),
+                          top: Math.min(rect.bottom + 6, Math.max(48, window.innerHeight - 160)),
+                          right: clampedRight,
                         });
                       }
                       setInsertMenuOpen(false);
@@ -5459,8 +5829,10 @@ export default function App() {
                       style={{
                         top: `${moreMenuPos.top}px`,
                         right: `${moreMenuPos.right}px`,
+                        maxWidth: 'calc(100vw - 16px)',
+                        maxHeight: `calc(100vh - ${moreMenuPos.top + 48}px)`,
                       }}
-                      className="fixed z-50 w-72 max-h-[75vh] overflow-y-auto rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-2 text-xs ff-popup-enter space-y-2"
+                      className="fixed z-50 w-72 overflow-y-auto rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-2 text-xs ff-popup-enter space-y-2"
                     >
                       {/* Overflowed Reader & Page Tools */}
                       {toolbarLayout.overflowIds.some(
@@ -6402,7 +6774,6 @@ export default function App() {
             onAddAnnotation={handleAddAnnotation}
             onUpdateAnnotation={handleUpdateAnnotation}
             onDeleteAnnotation={handleDeleteAnnotation}
-            onDeleteAnnotations={handleDeleteAnnotations}
             onConsumePendingPlacement={() => {
               setPendingImageDataUrl(null);
               setActiveTool('select');
@@ -6495,6 +6866,9 @@ export default function App() {
             readOnlyOriginal={isViewingOriginal}
             performanceMode={Boolean(preferences.performanceMode)}
             selectionMode={preferences.selectionMode ?? 'auto'}
+            stickyStartCollapsed={preferences.stickyStartCollapsed ?? true}
+            stickyShowConnectors={preferences.stickyShowConnectors ?? true}
+            stickyAllowShadowTilt={preferences.stickyAllowShadowTilt ?? true}
             selectedTextAnnotationId={selectedTextAnnId}
             onSelectTextAnnotation={setSelectedTextAnnId}
             textEditFormat={textEditFormat}
@@ -6548,6 +6922,19 @@ export default function App() {
                 onExportNotebookPdf={handleExportNotebookStyledPdf}
                 onExportJsonBackup={() => void handleExportJsonBackup(false)}
                 onOpenStudyPack={(t = 'export') => setStudyPackModalTab(t)}
+                autosaveStatus={autosaveStatus}
+                onRetryAutosave={() => flushAutosaveRef.current?.()}
+                syncStatusLabel={
+                  !isOnline
+                    ? 'Offline'
+                    : syncStatus === 'syncing'
+                      ? 'Syncing…'
+                      : syncSettings.lastSyncedAt
+                        ? 'Synced'
+                        : 'Sync'
+                }
+                syncConflictCount={syncConflicts.length}
+                onOpenSyncSettings={() => setSyncModalOpen(true)}
               />
             }
             rightPanel={

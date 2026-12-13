@@ -1,6 +1,5 @@
 import {PDFDocument, PageSizes, StandardFonts, rgb, type PDFFont, type PDFPage} from '@cantoo/pdf-lib';
 import * as fontkit from 'fontkit';
-import {resolveAppAssetUrl} from '../utils/assetUrl';
 import type {
   NotebookPaperStyle,
   StudyNoteEntry,
@@ -492,6 +491,7 @@ function isValidNotebookShape(v: unknown): v is StudyNotebook {
 
 const TEMPLATE_LABELS: Record<StudyNoteTemplate, string> = {
   cornell: 'Cornell Notes',
+      sketch: 'Visual Sketch Notes',
   blank: 'Blank Notes',
   outline: 'Outline',
   qa: 'Q&A Revision',
@@ -617,9 +617,10 @@ async function tryEmbedUnicodeFont(
   try {
     let fontBytes = devanagariFontBytes;
     if (!fontBytes && typeof window !== 'undefined' && typeof fetch === 'function') {
-      const resp = await fetch(
-        resolveAppAssetUrl('fonts/noto-sans-devanagari-regular.woff')
-      );
+      const base = window.location?.href
+        ? new URL('./', window.location.href).href
+        : './';
+      const resp = await fetch(`${base}fonts/noto-sans-devanagari-regular.woff`);
       if (resp.ok) {
         fontBytes = new Uint8Array(await resp.arrayBuffer());
       }

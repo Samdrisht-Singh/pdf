@@ -1,3 +1,4 @@
+import {resetAllFloatingPanelPositions} from './FloatingPanel';
 import {
   BookOpen,
   Check,
@@ -1072,6 +1073,25 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                   </div>
                 </div>
 
+                {/* Reset Floating Panel Positions */}
+                <div className="rounded-lg border border-[#DDE2EA] dark:border-[#283347] p-3.5 bg-[#F8FAFC] dark:bg-[#111723]">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold">Floating panels &amp; dialogs</div>
+                      <p className="text-[11px] text-[#5A6578] dark:text-slate-400">
+                        Restore default positions and sizes for all movable floating toolbars and pop-overs on this device.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => resetAllFloatingPanelPositions()}
+                      className="px-3 py-1.5 rounded-md text-xs font-semibold border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F] hover:border-[#D93025] text-[#141B29] dark:text-slate-100 cursor-pointer shrink-0"
+                    >
+                      Reset all panel positions
+                    </button>
+                  </div>
+                </div>
+
                 {/* Performance Mode */}
                 <div className="rounded-lg border border-[#DDE2EA] dark:border-[#283347] p-3.5 bg-[#F8FAFC] dark:bg-[#111723]">
                   <div className="flex items-center justify-between gap-3">
@@ -1163,6 +1183,42 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                         </button>
                       );
                     })}
+                  </div>
+                  {/* Sticky Notes Preferences */}
+                  <div className="pt-3 border-t border-[#DDE2EA] dark:border-[#283347] space-y-2">
+                    <div className="text-xs font-semibold text-[#141B29] dark:text-slate-100">
+                      Sticky Notes &amp; Comments
+                    </div>
+                    <label className="flex items-center justify-between gap-2 text-xs text-[#5A6578] dark:text-slate-300 cursor-pointer">
+                      <span>Start sticky notes collapsed as margin tabs</span>
+                      <input
+                        type="checkbox"
+                        checked={preferences.stickyStartCollapsed ?? true}
+                        onChange={(e) =>
+                          onUpdatePreferences({stickyStartCollapsed: e.target.checked})
+                        }
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 text-xs text-[#5A6578] dark:text-slate-300 cursor-pointer">
+                      <span>Show connector lines to anchored text</span>
+                      <input
+                        type="checkbox"
+                        checked={preferences.stickyShowConnectors ?? true}
+                        onChange={(e) =>
+                          onUpdatePreferences({stickyShowConnectors: e.target.checked})
+                        }
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 text-xs text-[#5A6578] dark:text-slate-300 cursor-pointer">
+                      <span>Allow soft shadow &amp; slight tilt on sticky notes</span>
+                      <input
+                        type="checkbox"
+                        checked={preferences.stickyAllowShadowTilt ?? true}
+                        onChange={(e) =>
+                          onUpdatePreferences({stickyAllowShadowTilt: e.target.checked})
+                        }
+                      />
+                    </label>
                   </div>
                 </div>
 

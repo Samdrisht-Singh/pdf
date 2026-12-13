@@ -1,3 +1,4 @@
+import {FloatingPanel} from './FloatingPanel';
 import {
   ChevronDown,
   ChevronUp,
@@ -105,8 +106,17 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
 
   if (collapsed) {
     return (
+      <FloatingPanel
+        panelId="stylus-options"
+        title="Stylus & Pen"
+        defaultWidth={240}
+        defaultHeight={88}
+        defaultPosition={{x: 24, y: 128}}
+        onClose={onClose}
+        collapsible={false}
+      >
       <div
-        className="fixed md:absolute bottom-16 md:bottom-4 left-1/2 -translate-x-1/2 z-35 flex items-center gap-1.5 rounded-xl bg-white/92 dark:bg-[#161E2E]/92 backdrop-blur-md border border-[#DDE2EA] dark:border-[#2A364B] shadow-lg px-2.5 py-1.5 ff-popup-enter"
+        className="flex items-center gap-1.5 px-2.5 py-1.5"
         role="toolbar"
         aria-label="Stylus Doodle (collapsed)"
       >
@@ -140,13 +150,22 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
           <X className="w-4 h-4" />
         </button>
       </div>
+      </FloatingPanel>
     );
   }
 
   return (
+    <FloatingPanel
+      panelId="stylus-options"
+      title="Stylus & Pen"
+      defaultWidth={480}
+      defaultHeight={180}
+      defaultPosition={{x: 24, y: 128}}
+      onClose={onClose}
+    >
     <div
       onPointerDown={(e) => e.stopPropagation()}
-      className="fixed md:absolute bottom-16 md:bottom-4 left-1/2 -translate-x-1/2 z-35 max-w-[calc(100vw-16px)] rounded-2xl bg-white/94 dark:bg-[#161E2E]/94 backdrop-blur-md border border-[#DDE2EA] dark:border-[#2A364B] shadow-[0_10px_30px_rgba(15,23,42,0.16)] px-2.5 py-2 flex flex-col gap-1.5 select-none ff-popup-enter"
+      className="px-2.5 py-2 flex flex-col gap-1.5 select-none"
       role="toolbar"
       aria-label="Stylus Doodle tools"
     >
@@ -363,5 +382,6 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
         </div>
       </div>
     </div>
+    </FloatingPanel>
   );
 };

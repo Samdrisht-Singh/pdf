@@ -10,6 +10,7 @@ import {
   FileText,
   History,
   Package,
+  Cloud,
   ShieldCheck,
 } from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
@@ -33,6 +34,11 @@ interface WorkingCopyBarProps {
   onExportNotebookPdf: () => void;
   onExportJsonBackup: () => void;
   onOpenStudyPack?: (tab?: 'export' | 'import' | 'offline') => void;
+  autosaveStatus?: 'idle' | 'saving' | 'saved' | 'error';
+  onRetryAutosave?: () => void;
+  syncStatusLabel?: string;
+  syncConflictCount?: number;
+  onOpenSyncSettings?: () => void;
 }
 
 export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
@@ -49,6 +55,11 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
   onExportNotebookPdf,
   onExportJsonBackup,
   onOpenStudyPack,
+  autosaveStatus = 'idle',
+  onRetryAutosave,
+  syncStatusLabel,
+  syncConflictCount = 0,
+  onOpenSyncSettings,
 }) => {
   const [exportOpen, setExportOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -64,12 +75,17 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
     return () => window.removeEventListener('pointerdown', onDown);
   }, [exportOpen]);
 
-  const savedLabel = lastSavedAt
-    ? `Saved ${new Date(lastSavedAt).toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-      })}`
-    : 'Autosave ready';
+  const savedLabel =
+    autosaveStatus === 'saving'
+      ? 'Saving…'
+      : autosaveStatus === 'error'
+        ? 'Not saved, retry'
+        : lastSavedAt
+          ? `Saved at ${new Date(lastSavedAt).toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+            })}`
+          : 'Autosave ready';
 
   return (
     <div
@@ -133,6 +149,14 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
           <span aria-hidden="true">·</span>
           {viewMode === 'original' ? (
             <span>Read-only original</span>
+          ) : autosaveStatus === 'error' && onRetryAutosave ? (
+            <button
+              type="button"
+              onClick={onRetryAutosave}
+              className="text-[#DC2626] font-medium hover:underline cursor-pointer"
+            >
+              {savedLabel}
+            </button>
           ) : (
             <span>{savedLabel}</span>
           )}
@@ -164,6 +188,26 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
             <AlertTriangle className="w-3 h-3 shrink-0" />
             <span className="hidden sm:inline">
               Storage {Math.round(storageStatus.usageRatio * 100)}%
+            </span>
+          </button>
+        )}
+
+        {onOpenSyncSettings && (
+          <button
+            type="button"
+            onClick={onOpenSyncSettings}
+            className={`h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              syncConflictCount > 0
+                ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'
+                : 'text-[#475569] dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+            }`}
+            title="Cross-device sync & encryption settings"
+          >
+            <Cloud className="w-3 h-3 shrink-0" />
+            <span className="hidden md:inline">
+              {syncConflictCount > 0
+                ? `${syncConflictCount} conflict`
+                : syncStatusLabel || 'Sync'}
             </span>
           </button>
         )}

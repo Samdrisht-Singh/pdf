@@ -1,3 +1,4 @@
+import {FloatingPanel} from './FloatingPanel';
 import {
   AlignJustify,
   CircleDot,
@@ -18,6 +19,7 @@ interface LaserToolbarProps {
   onPatchSettings: (patch: Partial<LaserPointerSettings>) => void;
   onResetSettings: () => void;
   onClose: () => void;
+  onTurnOffLaser?: () => void;
 }
 
 const MODE_OPTIONS: Array<{
@@ -55,6 +57,7 @@ export const LaserToolbar: React.FC<LaserToolbarProps> = ({
   onPatchSettings,
   onResetSettings,
   onClose,
+  onTurnOffLaser,
 }) => {
   const [customiseOpen, setCustomiseOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -71,10 +74,30 @@ export const LaserToolbar: React.FC<LaserToolbarProps> = ({
   }, [customiseOpen]);
 
   return (
+    <FloatingPanel
+      panelId="laser-settings"
+      title="Laser Pointer"
+      defaultWidth={340}
+      defaultHeight={customiseOpen ? 390 : 108}
+      defaultPosition={{x: 24, y: 128}}
+      onClose={onClose}
+      headerExtra={
+        onTurnOffLaser ? (
+          <button
+            type="button"
+            onClick={onTurnOffLaser}
+            className="px-1.5 py-0.5 rounded text-[10px] font-semibold text-[#D93025] hover:bg-[#D93025]/10 cursor-pointer"
+            title="Turn off laser pointer"
+          >
+            Off
+          </button>
+        ) : undefined
+      }
+    >
     <div
       ref={rootRef}
       data-laser-toolbar="true"
-      className="fixed bottom-16 md:bottom-12 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-2 max-w-[calc(100vw-16px)] select-none"
+      className="p-2 flex flex-col items-center gap-2 select-none"
       role="region"
       aria-label="Laser Pointer Controls"
     >
@@ -300,5 +323,6 @@ export const LaserToolbar: React.FC<LaserToolbarProps> = ({
         </button>
       </div>
     </div>
+    </FloatingPanel>
   );
 };

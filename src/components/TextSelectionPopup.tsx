@@ -99,12 +99,11 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
   >('bar');
   const [commentValue, setCommentValue] = useState('');
   const [commentColor, setCommentColor] = useState(
-    MARKER_PRESETS.some(
-      (p) => p.hex.toLowerCase() === defaultHighlightColor.toLowerCase()
-    )
-      ? defaultHighlightColor
-      : DEFAULT_MARKER_HEX
+    defaultHighlightColor || DEFAULT_MARKER_HEX
   );
+  useEffect(() => {
+    if (defaultHighlightColor) setCommentColor(defaultHighlightColor);
+  }, [defaultHighlightColor]);
   const [editTextValue, setEditTextValue] = useState(selectedText);
   const [editBold, setEditBold] = useState(false);
   const [editFontSize, setEditFontSize] = useState(
@@ -271,7 +270,13 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
             title="Highlight"
             aria-label="Highlight"
           >
-            <Highlighter className="w-4 h-4" />
+            <span className="relative inline-flex items-center justify-center">
+              <Highlighter className="w-4 h-4" />
+              <span
+                className="w-2 h-2 rounded-full border border-black/25 -ml-0.5 self-end"
+                style={{backgroundColor: defaultHighlightColor || DEFAULT_MARKER_HEX}}
+              />
+            </span>
           </button>
 
           <button

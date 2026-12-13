@@ -6,6 +6,7 @@ interface CustomSelectionOverlayProps {
   pageWidth: number;
   pageHeight: number;
   containerRef: React.RefObject<HTMLElement | null>;
+  highlightColor?: string;
   onDragHandle: (handle: 'start' | 'end', localX: number, localY: number) => void;
   onDragEnd?: () => void;
 }
@@ -21,6 +22,7 @@ export const CustomSelectionOverlay: React.FC<CustomSelectionOverlayProps> = ({
   pageWidth,
   pageHeight,
   containerRef,
+  highlightColor,
   onDragHandle,
   onDragEnd,
 }) => {
@@ -97,8 +99,10 @@ export const CustomSelectionOverlay: React.FC<CustomSelectionOverlayProps> = ({
             top: r.y * pageHeight,
             width: Math.max(2, r.w * pageWidth),
             height: Math.max(4, r.h * pageHeight),
+            backgroundColor: highlightColor || 'rgba(37, 99, 235, 0.25)',
+            opacity: highlightColor ? 0.45 : undefined,
           }}
-          className="absolute rounded-[2px] bg-[#2563EB]/25 pointer-events-none"
+          className="absolute rounded-[2px] pointer-events-none"
         />
       ))}
 

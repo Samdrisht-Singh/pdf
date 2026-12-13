@@ -69,6 +69,19 @@ import {
   type TextSelectionPopupAnchor,
 } from './TextSelectionPopup';
 
+function hexToSelectionRgba(hex: string, alpha = 0.45): string {
+  const clean = hex.replace('#', '');
+  if (clean.length === 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+  }
+  return `rgba(253, 224, 71, ${alpha})`;
+}
+
 interface PdfPageCanvasProps {
   pdfDoc: PDFDocumentProxy;
   pageNumber: number;
@@ -96,10 +109,13 @@ interface PdfPageCanvasProps {
   onAddAnnotation: (ann: PdfAnnotation) => void;
   onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>) => void;
   onDeleteAnnotation: (id: string) => void;
-  onDeleteAnnotations?: (ids: string[]) => void;
   onConsumePendingPlacement?: () => void;
   onGoToOcr?: () => void;
   onSelectTool?: (tool: AnnotationTool) => void;
+  onJumpToPage?: (pageNumber: number) => void;
+  stickyStartCollapsed?: boolean;
+  stickyShowConnectors?: boolean;
+  stickyAllowShadowTilt?: boolean;
   notebookMode?: boolean;
   notebookPaper?: NotebookPaperStyle;
   onAddSelectionToNotes?: (selectedText: string, pageNumber: number) => void;
@@ -209,10 +225,13 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   onAddAnnotation,
   onUpdateAnnotation,
   onDeleteAnnotation,
-  onDeleteAnnotations,
   onConsumePendingPlacement,
   onGoToOcr,
   onSelectTool,
+  onJumpToPage,
+  stickyStartCollapsed = true,
+  stickyShowConnectors = true,
+  stickyAllowShadowTilt = true,
   notebookMode = false,
   notebookPaper = 'ruled',
   onAddSelectionToNotes,
@@ -450,10 +469,10 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         );
         setViewport(nextViewport);
 
-        const {pixelW, pixelH, effectiveDpr: outputScale} = computeSafeCanvasDimensions(
+        const {pixelW, pixelH, effectiveDpr: dpr} = computeSafeCanvasDimensions(
           nextViewport.width,
           nextViewport.height,
-          Math.max(2, window.devicePixelRatio || 1),
+          window.devicePixelRatio || 1,
           performanceMode
         );
 
@@ -464,20 +483,14 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         const offCtx = offscreen.getContext('2d');
         if (!offCtx) return;
 
-        offCtx.setTransform(1, 0, 0, 1, 0, 0);
+        offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
         offCtx.fillStyle = '#ffffff';
-        offCtx.fillRect(0, 0, pixelW, pixelH);
-
-        const renderTransform =
-          outputScale !== 1
-            ? [outputScale, 0, 0, outputScale, 0, 0]
-            : undefined;
+        offCtx.fillRect(0, 0, nextViewport.width, nextViewport.height);
 
         renderTask = page.render({
           canvas: offscreen,
           canvasContext: offCtx,
           viewport: nextViewport,
-          transform: renderTransform,
         });
         await renderTask.promise;
 
@@ -487,7 +500,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           return;
         }
 
-        // Atomic blit onto the visible canvas (keep CSS size strictly at viewport dimensions)
+        // Atomic blit onto the visible canvas
         const canvas = canvasRef.current;
         if (canvas) {
           if (canvas.width !== pixelW) canvas.width = pixelW;
@@ -1696,6 +1709,10 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           data-markup-tool={isTextMarkupTool ? activeTool : undefined}
           style={{
             touchAction: holdHighlightPreview ? 'none' : undefined,
+            ['--ff-highlight-selection-bg' as string]: hexToSelectionRgba(
+              activeColor || DEFAULT_MARKER_HEX,
+              0.45
+            ),
           }}
           onPointerDown={handleCustomLayerPointerDown}
           onPointerMove={handleCustomLayerPointerMove}
@@ -1711,6 +1728,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           pageWidth={size.w}
           pageHeight={size.h}
           containerRef={wrapperRef}
+          highlightColor={isTextMarkupTool ? activeColor : undefined}
           onDragHandle={handleCustomHandleDrag}
         />
       )}
@@ -1737,7 +1755,6 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         onAddAnnotation={onAddAnnotation}
         onUpdateAnnotation={onUpdateAnnotation}
         onDeleteAnnotation={onDeleteAnnotation}
-        onDeleteAnnotations={onDeleteAnnotations}
         onConsumePendingPlacement={onConsumePendingPlacement}
         groupedLines={groupedLines}
         sampleBackgroundColor={sampleBackgroundColor}
@@ -1746,6 +1763,10 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         textEditFormat={textEditFormat}
         formatPainterStyle={formatPainterStyle}
         onApplyFormatPainter={onApplyFormatPainter}
+        onJumpToPage={onJumpToPage}
+        stickyStartCollapsed={stickyStartCollapsed}
+        stickyShowConnectors={stickyShowConnectors}
+        stickyAllowShadowTilt={stickyAllowShadowTilt}
         onRecordTextEditHistory={onRecordTextEditHistory}
       />
 
@@ -1928,14 +1949,12 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               h: bounds.h * size.h,
             };
             const sampledBg = sampleBackgroundColor(firstRect);
-            const matchedLines = groupedLines.filter(
+            const matchedLine = groupedLines.find(
               (ln) =>
-                ln.normBox.y <= bounds.y + bounds.h + 0.01 &&
-                ln.normBox.y + ln.normBox.h >= bounds.y - 0.01 &&
-                ln.normBox.x <= bounds.x + bounds.w + 0.01 &&
-                ln.normBox.x + ln.normBox.w >= bounds.x - 0.01
+                Math.abs(ln.normBox.y - bounds.y) < 0.025 &&
+                ln.normBox.x <= bounds.x + bounds.w &&
+                ln.normBox.x + ln.normBox.w >= bounds.x
             );
-            const matchedLine = matchedLines[0];
             const newId = makeId();
             onAddAnnotation({
               id: newId,
@@ -1949,10 +1968,6 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               pdfQuads: pendingSelection.pdfQuads,
               selectedText: pendingSelection.text,
               originalLineId: matchedLine?.id,
-              originalLineIds:
-                matchedLines.length > 0
-                  ? matchedLines.map((l) => l.id)
-                  : undefined,
               originalText: pendingSelection.text,
               text,
               fontFamily: matchedLine?.fontFamily ?? textEditFormat?.fontFamily ?? 'sans',
@@ -1961,7 +1976,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               fontSize: editSize,
               color,
               textAlign: matchedLine?.textAlign ?? 'left',
-              lineHeight: 1.28,
+              lineHeight: 1.2,
               rotation: matchedLine?.rotation ?? 0,
               coverBgColor: sampledBg,
               strokeWidth: 1,

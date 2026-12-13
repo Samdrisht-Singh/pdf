@@ -68,15 +68,72 @@ export interface NotebookPreset {
   createdAt: number;
 }
 
+export type StickyNotePaperStyle =
+  | 'classic'
+  | 'lined'
+  | 'grid'
+  | 'torn'
+  | 'tape'
+  | 'index';
+
+export type StickyNoteType =
+  | 'general'
+  | 'important'
+  | 'doubt'
+  | 'revise'
+  | 'example'
+  | 'exam';
+
+export type StickyNoteTemplate =
+  | 'definition'
+  | 'formula'
+  | 'qa'
+  | 'proscons';
+
+export interface StickyZoomRect {
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+}
+
+export interface StickyInkStroke {
+  color: string;
+  width: number;
+  points: Array<{x: number; y: number}>;
+}
+
 export interface NotebookStickyNote {
   id: string;
   pageNumber: number;
   /** Normalized 0..1 position inside the notebook sheet */
   x: number;
   y: number;
+  w?: number;
+  h?: number;
+  title?: string;
   text: string;
+  textColor?: string;
   color: string;
+  paperStyle?: StickyNotePaperStyle;
+  noteType?: StickyNoteType;
+  noteTemplate?: StickyNoteTemplate;
+  collapsed?: boolean;
+  pinnedOpen?: boolean;
+  pinnedEveryPage?: boolean;
+  shadow?: boolean;
+  tilt?: boolean;
+  tags?: string[];
+  resolved?: boolean;
+  anchorPoint?: {x: number; y: number; textSnippet?: string};
+  showConnector?: boolean;
+  zoomPositions?: Record<string, StickyZoomRect>;
+  flashcardId?: string;
+  inkStrokes?: StickyInkStroke[];
+  attachmentImage?: string;
+  attachmentAudio?: string;
   createdAt: number;
+  updatedAt?: number;
 }
 
 export interface NotebookInkStroke {
@@ -195,10 +252,66 @@ export interface LaserPointerSettings {
 
 export type StudyNoteTemplate =
   | 'cornell'
+  | 'sketch'
   | 'blank'
   | 'outline'
   | 'qa'
   | 'twocolumn';
+
+export type SketchToolType =
+  | 'pen'
+  | 'highlighter'
+  | 'eraser'
+  | 'shape-arrow'
+  | 'shape-circle'
+  | 'shape-rect'
+  | 'shape-line'
+  | 'text';
+
+export interface SketchStroke {
+  id: string;
+  tool: 'pen' | 'highlighter' | 'shape-arrow' | 'shape-circle' | 'shape-rect' | 'shape-line';
+  color: string;
+  width: number;
+  opacity: number;
+  points: Array<{x: number; y: number}>;
+}
+
+export interface SketchTextBox {
+  id: string;
+  x: number; // normalized 0..1
+  y: number; // normalized 0..1
+  text: string;
+  color: string;
+  style: 'title' | 'label' | 'handwriting';
+  fontSize: number;
+}
+
+export interface SketchImageItem {
+  id: string;
+  x: number; // normalized 0..1
+  y: number; // normalized 0..1
+  w: number; // normalized 0..1
+  h: number; // normalized 0..1
+  dataUrl: string;
+}
+
+export interface SketchPage {
+  id: string;
+  paper: 'blank' | 'ruled' | 'dots' | 'grid';
+  strokes: SketchStroke[];
+  textBoxes: SketchTextBox[];
+  images: SketchImageItem[];
+}
+
+export interface CornellPostIt {
+  id: string;
+  title: string;
+  text: string;
+  color: string;
+  x: number; // percentage 0..80
+  y: number; // percentage 0..80
+}
 
 export type StudyNoteFont = 'handwriting' | 'normal';
 
@@ -240,6 +353,11 @@ export interface StudyNotebook {
   font: StudyNoteFont;
   entries: StudyNoteEntry[];
   summary: string;
+  studentName?: string;
+  cornellPaperStyle?: 'ruled' | 'blank' | 'grid' | 'dots';
+  cornellPostIts?: CornellPostIt[];
+  cornellStrokes?: SketchStroke[];
+  sketchPages?: SketchPage[];
   createdAt: number;
   updatedAt: number;
 }
@@ -336,12 +454,8 @@ export interface PdfAnnotation {
   rotation?: number;
   /** Original grouped PDF line id so user can reset a single line */
   originalLineId?: string;
-  /** All original grouped PDF line ids covered by a multi-line paragraph textEdit */
-  originalLineIds?: string[];
   /** Original line text before cover-and-retype */
   originalText?: string;
-  /** When true on a PDF 'textEdit' block, hides/masks the original PDF text seamlessly until Reset */
-  deleted?: boolean;
   /** Paper cover background hex for textEdit (defaults to #FFFFFF) */
   coverBgColor?: string;
   x2?: number; // used by line tool
@@ -353,7 +467,30 @@ export interface PdfAnnotation {
   text?: string;
   stampKind?: StampKind;
   imageDataUrl?: string; // PNG/JPG data URL for image & signature
+  /** Rich sticky note & comment enhancements */
+  title?: string;
+  textColor?: string;
+  paperStyle?: StickyNotePaperStyle;
+  noteType?: StickyNoteType;
+  noteTemplate?: StickyNoteTemplate;
+  collapsed?: boolean;
+  pinnedOpen?: boolean;
+  pinnedEveryPage?: boolean;
+  shadow?: boolean;
+  tilt?: boolean;
+  tags?: string[];
+  resolved?: boolean;
+  anchorPoint?: {x: number; y: number; textSnippet?: string};
+  showConnector?: boolean;
+  zoomPositions?: Record<string, StickyZoomRect>;
+  flashcardId?: string;
+  inkStrokes?: StickyInkStroke[];
+  attachmentImage?: string;
+  attachmentAudio?: string;
+  /** Floating/movable/resizable comment card box for markup comments */
+  commentBox?: {x: number; y: number; w: number; h: number; collapsed?: boolean};
   createdAt: number;
+  updatedAt?: number;
 }
 
 export interface SearchMatch {
@@ -408,6 +545,10 @@ export interface AppPreferences {
   performanceMode?: boolean;
   /** Text selection popup & native menu handling: 'auto' (default), 'app' (own handles), 'browser' (native menu only) */
   selectionMode?: SelectionMode;
+  /** Step 1: Sticky note defaults (optional, calm, switchable in Settings) */
+  stickyStartCollapsed?: boolean;
+  stickyShowConnectors?: boolean;
+  stickyAllowShadowTilt?: boolean;
 }
 
 export interface ToastMessage {

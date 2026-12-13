@@ -1,0 +1,1084 @@
+import {
+  AlertCircle,
+  BookOpen,
+  Check,
+  CheckSquare,
+  ChevronDown,
+  Eye,
+  FileQuestion,
+  Flame,
+  GraduationCap,
+  HelpCircle,
+  ImagePlus,
+  Layers,
+  Link2,
+  List,
+  Mic,
+  Minimize2,
+  PenTool,
+  Pin,
+  PinOff,
+  RotateCcw,
+  Sparkles,
+  Square,
+  StickyNote,
+  Tag,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react';
+import React, {useEffect, useRef, useState} from 'react';
+import {
+  buildZoomRectPatch,
+  getStickyRectForZoom,
+  resolveStickyPalette,
+  STICKY_COLOR_PRESETS,
+  STICKY_NOTE_TEMPLATES,
+  STICKY_NOTE_TYPES,
+  STICKY_PAPER_STYLES,
+} from '../engines/stickyNotesEngine';
+import type {
+  ReadingFilter,
+  StickyInkStroke,
+  StickyNotePaperStyle,
+  StickyNoteTemplate,
+  StickyNoteType,
+  StickyZoomRect,
+} from '../types/document';
+
+export interface StickyNoteCardData {
+  id: string;
+  pageNumber: number;
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  title?: string;
+  text: string;
+  textColor?: string;
+  color: string;
+  paperStyle?: StickyNotePaperStyle;
+  noteType?: StickyNoteType;
+  noteTemplate?: StickyNoteTemplate;
+  collapsed?: boolean;
+  pinnedOpen?: boolean;
+  pinnedEveryPage?: boolean;
+  shadow?: boolean;
+  tilt?: boolean;
+  tags?: string[];
+  resolved?: boolean;
+  anchorPoint?: {x: number; y: number; textSnippet?: string};
+  showConnector?: boolean;
+  zoomPositions?: Record<string, StickyZoomRect>;
+  flashcardId?: string;
+  inkStrokes?: StickyInkStroke[];
+  attachmentImage?: string;
+  attachmentAudio?: string;
+  createdAt: number;
+  updatedAt?: number;
+}
+
+interface StickyNoteCardProps {
+  note: StickyNoteCardData;
+  pageWidth: number;
+  pageHeight: number;
+  zoom: number;
+  readingFilter: ReadingFilter;
+  interactive: boolean;
+  isCommentCard?: boolean;
+  defaultShowConnector?: boolean;
+  defaultAllowShadowTilt?: boolean;
+  onUpdate: (patch: Partial<StickyNoteCardData>) => void;
+  onDelete: () => void;
+  onJumpToPage?: (pageNumber: number) => void;
+  onLinkFlashcard?: (note: StickyNoteCardData) => void;
+}
+
+function NoteTypeIcon({
+  type,
+  className = 'w-3.5 h-3.5',
+}: {
+  type: StickyNoteType;
+  className?: string;
+}) {
+  switch (type) {
+    case 'important':
+      return <AlertCircle className={className} />;
+    case 'doubt':
+      return <HelpCircle className={className} />;
+    case 'revise':
+      return <RotateCcw className={className} />;
+    case 'example':
+      return <BookOpen className={className} />;
+    case 'exam':
+      return <GraduationCap className={className} />;
+    default:
+      return <StickyNote className={className} />;
+  }
+}
+
+export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
+  note,
+  pageWidth,
+  pageHeight,
+  zoom,
+  readingFilter,
+  interactive,
+  isCommentCard = false,
+  defaultShowConnector = true,
+  defaultAllowShadowTilt = true,
+  onUpdate,
+  onDelete,
+  onJumpToPage,
+  onLinkFlashcard,
+}) => {
+  const rect = getStickyRectForZoom(note, zoom);
+  const left = Math.max(4, Math.min(pageWidth - 40, rect.x * pageWidth));
+  const top = Math.max(4, Math.min(pageHeight - 32, rect.y * pageHeight));
+  const cardWidth = Math.max(210, Math.min(pageWidth - 16, rect.w * pageWidth));
+  const cardHeight = Math.max(150, Math.min(pageHeight - 24, rect.h * pageHeight));
+
+  const isCollapsed = note.pinnedOpen ? false : Boolean(note.collapsed);
+  const palette = resolveStickyPalette(note.color, readingFilter);
+  const paperStyle: StickyNotePaperStyle = note.paperStyle ?? 'classic';
+  const noteType: StickyNoteType = note.noteType ?? 'general';
+  const showShadow = (note.shadow ?? true) && defaultAllowShadowTilt;
+  const showTilt = Boolean(note.tilt) && defaultAllowShadowTilt;
+
+  const [showStyleMenu, setShowStyleMenu] = useState(false);
+  const [showInkPad, setShowInkPad] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [tagInput, setTagInput] = useState('');
+  const [pageLinkInput, setPageLinkInput] = useState('');
+  const [showPageLinkInput, setShowPageLinkInput] = useState(false);
+  const [undoHistory, setUndoHistory] = useState<
+    Array<{title: string; text: string}>
+  >([]);
+
+  const bodyRef = useRef<HTMLTextAreaElement | null>(null);
+  const inkCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const activeStrokeRef = useRef<StickyInkStroke | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+
+  const dragStateRef = useRef<{
+    mode: 'move' | 'resize';
+    startX: number;
+    startY: number;
+    origLeft: number;
+    origTop: number;
+    origW: number;
+    origH: number;
+  } | null>(null);
+
+  const pushUndo = () => {
+    setUndoHistory((prev) => [
+      ...prev.slice(-19),
+      {title: note.title ?? '', text: note.text ?? ''},
+    ]);
+  };
+
+  const handleUndo = () => {
+    if (undoHistory.length === 0) return;
+    const prev = undoHistory[undoHistory.length - 1];
+    setUndoHistory((h) => h.slice(0, -1));
+    onUpdate({
+      title: prev.title,
+      text: prev.text,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const handleDragPointerDown = (
+    mode: 'move' | 'resize',
+    e: React.PointerEvent
+  ) => {
+    if (!interactive) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragStateRef.current = {
+      mode,
+      startX: e.clientX,
+      startY: e.clientY,
+      origLeft: left,
+      origTop: top,
+      origW: cardWidth,
+      origH: cardHeight,
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      const ds = dragStateRef.current;
+      if (!ds) return;
+      const dx = ev.clientX - ds.startX;
+      const dy = ev.clientY - ds.startY;
+      if (ds.mode === 'move') {
+        const nextX = Math.max(
+          0.01,
+          Math.min(0.95, (ds.origLeft + dx) / Math.max(1, pageWidth))
+        );
+        const nextY = Math.max(
+          0.01,
+          Math.min(0.95, (ds.origTop + dy) / Math.max(1, pageHeight))
+        );
+        const nextRect: StickyZoomRect = {
+          x: nextX,
+          y: nextY,
+          w: rect.w,
+          h: rect.h,
+        };
+        onUpdate({
+          x: nextX,
+          y: nextY,
+          zoomPositions: buildZoomRectPatch(note.zoomPositions, zoom, nextRect),
+          updatedAt: Date.now(),
+        });
+      } else {
+        const nextW = Math.max(
+          210 / Math.max(1, pageWidth),
+          Math.min(0.8, (ds.origW + dx) / Math.max(1, pageWidth))
+        );
+        const nextH = Math.max(
+          150 / Math.max(1, pageHeight),
+          Math.min(0.8, (ds.origH + dy) / Math.max(1, pageHeight))
+        );
+        const nextRect: StickyZoomRect = {
+          x: rect.x,
+          y: rect.y,
+          w: nextW,
+          h: nextH,
+        };
+        onUpdate({
+          w: nextW,
+          h: nextH,
+          zoomPositions: buildZoomRectPatch(note.zoomPositions, zoom, nextRect),
+          updatedAt: Date.now(),
+        });
+      }
+    };
+
+    const onUp = () => {
+      dragStateRef.current = null;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  // Render hand-drawn strokes inside mini canvas
+  useEffect(() => {
+    if (!showInkPad && (!note.inkStrokes || note.inkStrokes.length === 0)) {
+      return;
+    }
+    const canvas = inkCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    for (const stroke of note.inkStrokes ?? []) {
+      if (stroke.points.length < 2) continue;
+      ctx.beginPath();
+      ctx.strokeStyle = stroke.color;
+      ctx.lineWidth = stroke.width;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.moveTo(
+        stroke.points[0].x * canvas.width,
+        stroke.points[0].y * canvas.height
+      );
+      for (let i = 1; i < stroke.points.length; i++) {
+        ctx.lineTo(
+          stroke.points[i].x * canvas.width,
+          stroke.points[i].y * canvas.height
+        );
+      }
+      ctx.stroke();
+    }
+  }, [note.inkStrokes, showInkPad]);
+
+  const insertFormatting = (prefix: string, suffix = '') => {
+    const el = bodyRef.current;
+    pushUndo();
+    if (!el) {
+      onUpdate({
+        text: `${note.text}${prefix}${suffix}`,
+        updatedAt: Date.now(),
+      });
+      return;
+    }
+    const start = el.selectionStart ?? note.text.length;
+    const end = el.selectionEnd ?? note.text.length;
+    const selected = note.text.slice(start, end);
+    const next =
+      note.text.slice(0, start) +
+      prefix +
+      (selected || 'text') +
+      suffix +
+      note.text.slice(end);
+    onUpdate({text: next, updatedAt: Date.now()});
+  };
+
+  const toggleVoiceRecord = async () => {
+    if (isRecording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setIsRecording(false);
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+      const rec = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      rec.onstop = () => {
+        const blob = new Blob(audioChunksRef.current, {type: 'audio/webm'});
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          if (typeof reader.result === 'string') {
+            onUpdate({
+              attachmentAudio: reader.result,
+              updatedAt: Date.now(),
+            });
+          }
+        };
+        reader.readAsDataURL(blob);
+        stream.getTracks().forEach((t) => t.stop());
+      };
+      mediaRecorderRef.current = rec;
+      rec.start();
+      setIsRecording(true);
+    } catch {
+      // Microphone permission denied or unavailable
+      setIsRecording(false);
+    }
+  };
+
+  const handleImageAttach = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onUpdate({attachmentImage: reader.result, updatedAt: Date.now()});
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // Extract [[p.N]] page links from note text
+  const pageLinks = Array.from(
+    new Set(
+      Array.from((note.text || '').matchAll(/\[\[p\.(\d+)\]\]/gi)).map((m) =>
+        Number(m[1])
+      )
+    )
+  ).filter((p) => Number.isFinite(p) && p >= 1);
+
+  // Paper pattern CSS background
+  const paperBackgroundStyle: React.CSSProperties = (() => {
+    const base: React.CSSProperties = {
+      backgroundColor: palette.bg,
+      borderColor: palette.border,
+      color: note.textColor || palette.text,
+    };
+    const lineTint =
+      readingFilter === 'dark'
+        ? 'rgba(255,255,255,0.08)'
+        : 'rgba(15,23,42,0.09)';
+    if (paperStyle === 'lined') {
+      base.backgroundImage = `repeating-linear-gradient(transparent, transparent 19px, ${lineTint} 20px)`;
+    } else if (paperStyle === 'grid') {
+      base.backgroundImage = `linear-gradient(${lineTint} 1px, transparent 1px), linear-gradient(90deg, ${lineTint} 1px, transparent 1px)`;
+      base.backgroundSize = '16px 16px';
+    } else if (paperStyle === 'index') {
+      base.backgroundImage = `linear-gradient(transparent 26px, rgba(220,38,38,0.45) 27px, transparent 28px), repeating-linear-gradient(transparent, transparent 19px, ${lineTint} 20px)`;
+    }
+    return base;
+  })();
+
+  const showConnector =
+    Boolean(note.anchorPoint) && (note.showConnector ?? defaultShowConnector);
+
+  const displayTitle =
+    note.title?.trim() || (isCommentCard ? 'Comment' : 'Sticky Note');
+
+  return (
+    <>
+      {/* Optional SVG connector line to anchored text spot */}
+      {showConnector && note.anchorPoint && (
+        <svg
+          className="absolute inset-0 w-full h-full pointer-events-none z-10"
+          aria-hidden="true"
+        >
+          <line
+            x1={note.anchorPoint.x * pageWidth}
+            y1={note.anchorPoint.y * pageHeight}
+            x2={left + (isCollapsed ? 18 : 12)}
+            y2={top + 12}
+            stroke={palette.border}
+            strokeWidth={1.4}
+            strokeDasharray="4 3"
+            opacity={0.75}
+          />
+          <circle
+            cx={note.anchorPoint.x * pageWidth}
+            cy={note.anchorPoint.y * pageHeight}
+            r={3}
+            fill={palette.border}
+          />
+        </svg>
+      )}
+
+      {isCollapsed ? (
+        /* Collapsed state: small coloured tab/pin showing icon + 1-line bold title so text isn't hidden */
+        <div
+          data-sticky-card={note.id}
+          style={{
+            left,
+            top,
+            backgroundColor: palette.bg,
+            borderColor: palette.border,
+            color: palette.text,
+          }}
+          onPointerDown={(e) => handleDragPointerDown('move', e)}
+          onClick={(e) => {
+            e.stopPropagation();
+            onUpdate({collapsed: false, updatedAt: Date.now()});
+          }}
+          className={`absolute z-20 inline-flex items-center gap-1.5 max-w-[175px] px-2 py-1 rounded-full border text-[11px] font-bold select-none transition-transform hover:scale-[1.03] ${
+            showShadow ? 'shadow-md' : 'shadow-xs'
+          } ${interactive ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'} ${
+            note.resolved ? 'opacity-65' : ''
+          }`}
+          title={`${displayTitle} — Click to expand`}
+        >
+          <NoteTypeIcon type={noteType} className="w-3 h-3 shrink-0" />
+          <span className="truncate">{displayTitle}</span>
+          {note.pinnedEveryPage && (
+            <Pin className="w-2.5 h-2.5 shrink-0 opacity-75" />
+          )}
+        </div>
+      ) : (
+        /* Expanded two-part sticky note / comment card */
+        <div
+          data-sticky-card={note.id}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            left,
+            top,
+            width: cardWidth,
+            minHeight: cardHeight,
+            transform: showTilt ? 'rotate(-0.9deg)' : undefined,
+            ...paperBackgroundStyle,
+          }}
+          className={`absolute z-30 flex flex-col border ${
+            paperStyle === 'torn'
+              ? 'rounded-t-md rounded-b-none border-b-2 border-dashed'
+              : 'rounded-lg'
+          } ${showShadow ? 'shadow-[0_10px_28px_rgba(15,23,42,0.18)]' : 'shadow-xs'} ${
+            interactive ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
+        >
+          {/* Tape-on-top decorative strip */}
+          {paperStyle === 'tape' && (
+            <div
+              aria-hidden="true"
+              className="mx-auto -mt-2 mb-0.5 w-14 h-3 rounded-xs bg-amber-100/75 dark:bg-amber-200/30 border border-black/10 pointer-events-none"
+            />
+          )}
+
+          {/* Part 1: Short TITLE row (one line, bold) + drag handle & controls */}
+          <div
+            onPointerDown={(e) => handleDragPointerDown('move', e)}
+            className="flex items-center gap-1 px-2 py-1 border-b border-black/10 dark:border-white/10 cursor-move select-none shrink-0"
+            title="Drag title to move"
+          >
+            <NoteTypeIcon type={noteType} className="w-3.5 h-3.5 shrink-0" />
+            <input
+              type="text"
+              value={note.title ?? ''}
+              placeholder={isCommentCard ? 'Comment title…' : 'Title…'}
+              onPointerDown={(e) => e.stopPropagation()}
+              onFocus={pushUndo}
+              onChange={(e) =>
+                onUpdate({title: e.target.value, updatedAt: Date.now()})
+              }
+              className="flex-1 min-w-0 bg-transparent text-xs font-bold focus:outline-none placeholder:opacity-55 truncate"
+            />
+            <button
+              type="button"
+              onClick={() =>
+                onUpdate({
+                  pinnedOpen: !note.pinnedOpen,
+                  collapsed: false,
+                  updatedAt: Date.now(),
+                })
+              }
+              className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${
+                note.pinnedOpen ? 'text-[#D93025]' : 'opacity-65'
+              }`}
+              title={note.pinnedOpen ? 'Unpin open' : 'Pin open'}
+              aria-label="Pin open"
+            >
+              {note.pinnedOpen ? (
+                <Pin className="w-3 h-3" />
+              ) : (
+                <PinOff className="w-3 h-3" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdate({
+                  collapsed: true,
+                  pinnedOpen: false,
+                  updatedAt: Date.now(),
+                })
+              }
+              className="p-0.5 rounded hover:bg-black/10 opacity-75 cursor-pointer"
+              title="Minimize to tab"
+              aria-label="Minimize note"
+            >
+              <Minimize2 className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={onDelete}
+              className="p-0.5 rounded hover:bg-red-500/20 hover:text-[#DC2626] opacity-75 cursor-pointer"
+              title="Delete"
+              aria-label="Delete note"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          </div>
+
+          {/* Compact rich-text & options bar */}
+          <div className="flex flex-wrap items-center gap-0.5 px-1.5 py-1 border-b border-black/10 dark:border-white/10 text-[10px]">
+            <button
+              type="button"
+              onClick={() => insertFormatting('**', '**')}
+              className="px-1.5 py-0.5 rounded hover:bg-black/10 font-bold cursor-pointer"
+              title="Bold"
+            >
+              B
+            </button>
+            <button
+              type="button"
+              onClick={() => insertFormatting('*', '*')}
+              className="px-1.5 py-0.5 rounded hover:bg-black/10 italic cursor-pointer"
+              title="Italic"
+            >
+              I
+            </button>
+            <button
+              type="button"
+              onClick={() => insertFormatting('\n- ', '')}
+              className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
+              title="Bullet list"
+            >
+              <List className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => insertFormatting('\n- [ ] ', '')}
+              className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
+              title="Checklist item"
+            >
+              <CheckSquare className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPageLinkInput((v) => !v)}
+              className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
+              title="Link to page"
+            >
+              <Link2 className="w-3 h-3" />
+            </button>
+            {undoHistory.length > 0 && (
+              <button
+                type="button"
+                onClick={handleUndo}
+                className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
+                title="Undo edit"
+              >
+                <Undo2 className="w-3 h-3" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowInkPad((v) => !v)}
+              className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${
+                showInkPad ? 'bg-black/15' : ''
+              }`}
+              title="Hand-drawn note pad"
+            >
+              <PenTool className="w-3 h-3" />
+            </button>
+            <label
+              className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
+              title="Attach local image"
+            >
+              <ImagePlus className="w-3 h-3" />
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={handleImageAttach}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={toggleVoiceRecord}
+              className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${
+                isRecording ? 'text-[#DC2626] animate-pulse' : ''
+              }`}
+              title={isRecording ? 'Stop voice clip' : 'Record local voice clip'}
+            >
+              <Mic className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowStyleMenu((v) => !v)}
+              className="ml-auto px-1 py-0.5 rounded hover:bg-black/10 inline-flex items-center gap-0.5 cursor-pointer"
+              title="Paper style, type, templates & options"
+            >
+              <Sparkles className="w-3 h-3" />
+              <ChevronDown className="w-2.5 h-2.5" />
+            </button>
+          </div>
+
+          {/* Page link helper */}
+          {showPageLinkInput && (
+            <div className="flex items-center gap-1 px-2 py-1 bg-black/5 text-[10px]">
+              <span>Link page:</span>
+              <input
+                type="number"
+                min={1}
+                value={pageLinkInput}
+                onChange={(e) => setPageLinkInput(e.target.value)}
+                placeholder="12"
+                className="w-12 px-1 py-0.5 rounded border border-black/20 bg-white/80 text-slate-900"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const p = Number(pageLinkInput);
+                  if (p >= 1) {
+                    insertFormatting(` [[p.${p}]] `, '');
+                    setPageLinkInput('');
+                    setShowPageLinkInput(false);
+                  }
+                }}
+                className="px-1.5 py-0.5 rounded bg-[#D93025] text-white cursor-pointer"
+              >
+                Add
+              </button>
+            </div>
+          )}
+
+          {/* Options drawer (colors, paper styles, note types, templates, pin-every-page, shadow/tilt, flashcard) */}
+          {showStyleMenu && (
+            <div className="p-2 border-b border-black/10 bg-black/[0.04] space-y-1.5 text-[10px]">
+              {/* Color swatches */}
+              <div className="flex items-center gap-1 flex-wrap">
+                <span className="opacity-70 mr-1">Color:</span>
+                {STICKY_COLOR_PRESETS.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => onUpdate({color: c.bg, updatedAt: Date.now()})}
+                    style={{backgroundColor: c.bg}}
+                    className={`w-4 h-4 rounded-full border border-black/25 cursor-pointer ${
+                      note.color.toLowerCase() === c.bg.toLowerCase()
+                        ? 'ring-2 ring-[#D93025]'
+                        : ''
+                    }`}
+                    title={c.label}
+                  />
+                ))}
+                <span className="opacity-70 ml-1.5">Text:</span>
+                {['#1E293B', '#DC2626', '#2563EB', '#15803D', '#F8FAFC'].map(
+                  (tc) => (
+                    <button
+                      key={tc}
+                      type="button"
+                      onClick={() =>
+                        onUpdate({textColor: tc, updatedAt: Date.now()})
+                      }
+                      style={{backgroundColor: tc}}
+                      className="w-3.5 h-3.5 rounded-xs border border-black/25 cursor-pointer"
+                      title={`Text ${tc}`}
+                    />
+                  )
+                )}
+              </div>
+
+              {/* Paper styles */}
+              <div className="flex items-center gap-1 flex-wrap">
+                <span className="opacity-70">Paper:</span>
+                {STICKY_PAPER_STYLES.map((ps) => (
+                  <button
+                    key={ps.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdate({paperStyle: ps.id, updatedAt: Date.now()})
+                    }
+                    className={`px-1.5 py-0.5 rounded border cursor-pointer ${
+                      paperStyle === ps.id
+                        ? 'border-[#D93025] bg-[#D93025]/15 font-semibold'
+                        : 'border-black/15 hover:bg-black/5'
+                    }`}
+                  >
+                    {ps.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Note Types */}
+              <div className="flex items-center gap-1 flex-wrap">
+                <span className="opacity-70">Type:</span>
+                {STICKY_NOTE_TYPES.map((nt) => (
+                  <button
+                    key={nt.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdate({noteType: nt.id, updatedAt: Date.now()})
+                    }
+                    className={`px-1.5 py-0.5 rounded border cursor-pointer ${
+                      noteType === nt.id
+                        ? 'border-[#D93025] bg-[#D93025]/15 font-semibold'
+                        : 'border-black/15 hover:bg-black/5'
+                    }`}
+                  >
+                    {nt.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Templates */}
+              {!isCommentCard && (
+                <div className="flex items-center gap-1 flex-wrap">
+                  <span className="opacity-70">Template:</span>
+                  {(
+                    Object.keys(STICKY_NOTE_TEMPLATES) as StickyNoteTemplate[]
+                  ).map((tk) => (
+                    <button
+                      key={tk}
+                      type="button"
+                      onClick={() => {
+                        pushUndo();
+                        const tpl = STICKY_NOTE_TEMPLATES[tk];
+                        onUpdate({
+                          noteTemplate: tk,
+                          noteType: tpl.noteType,
+                          title: note.title?.trim() ? note.title : tpl.title,
+                          text: note.text?.trim()
+                            ? `${note.text}\n${tpl.body}`
+                            : tpl.body,
+                          updatedAt: Date.now(),
+                        });
+                      }}
+                      className="px-1.5 py-0.5 rounded border border-black/15 hover:bg-black/5 cursor-pointer"
+                    >
+                      {STICKY_NOTE_TEMPLATES[tk].label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Toggles */}
+              <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                <label className="inline-flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={note.shadow ?? true}
+                    onChange={(e) =>
+                      onUpdate({shadow: e.target.checked, updatedAt: Date.now()})
+                    }
+                  />
+                  Shadow
+                </label>
+                <label className="inline-flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(note.tilt)}
+                    onChange={(e) =>
+                      onUpdate({tilt: e.target.checked, updatedAt: Date.now()})
+                    }
+                  />
+                  Tilt
+                </label>
+                {!isCommentCard && (
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(note.pinnedEveryPage)}
+                      onChange={(e) =>
+                        onUpdate({
+                          pinnedEveryPage: e.target.checked,
+                          updatedAt: Date.now(),
+                        })
+                      }
+                    />
+                    Pin to all pages
+                  </label>
+                )}
+                {note.anchorPoint && (
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={note.showConnector ?? defaultShowConnector}
+                      onChange={(e) =>
+                        onUpdate({
+                          showConnector: e.target.checked,
+                          updatedAt: Date.now(),
+                        })
+                      }
+                    />
+                    Connector
+                  </label>
+                )}
+                {onLinkFlashcard && (
+                  <button
+                    type="button"
+                    onClick={() => onLinkFlashcard(note)}
+                    className="px-1.5 py-0.5 rounded bg-[#D93025]/15 text-[#D93025] font-medium cursor-pointer"
+                  >
+                    {note.flashcardId ? 'Flashcard linked' : 'Link flashcard'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Part 2: Larger BODY area */}
+          <div className="flex-1 flex flex-col p-2 gap-1.5 min-h-0">
+            <textarea
+              ref={bodyRef}
+              value={note.text}
+              onFocus={pushUndo}
+              onChange={(e) =>
+                onUpdate({text: e.target.value, updatedAt: Date.now()})
+              }
+              placeholder={
+                isCommentCard
+                  ? 'Write comment…'
+                  : 'Write note… (**bold**, *italic*, - [ ] checklist, [[p.2]] link)'
+              }
+              style={{color: note.textColor || palette.text}}
+              className="w-full flex-1 min-h-[68px] resize-none bg-transparent text-[11.5px] leading-[1.45] focus:outline-none"
+            />
+
+            {/* Clickable page links */}
+            {pageLinks.length > 0 && onJumpToPage && (
+              <div className="flex flex-wrap gap-1">
+                {pageLinks.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => onJumpToPage(p)}
+                    className="px-1.5 py-0.5 rounded bg-black/10 hover:bg-black/20 text-[10px] font-medium cursor-pointer"
+                  >
+                    Jump to p.{p}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Hand-drawn stylus mini-pad */}
+            {(showInkPad || (note.inkStrokes && note.inkStrokes.length > 0)) && (
+              <div className="relative rounded border border-black/15 bg-white/40 dark:bg-black/20 overflow-hidden">
+                <canvas
+                  ref={inkCanvasRef}
+                  width={220}
+                  height={76}
+                  className="w-full h-[76px] touch-none cursor-crosshair block"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    const rectBox = e.currentTarget.getBoundingClientRect();
+                    const pt = {
+                      x: (e.clientX - rectBox.left) / Math.max(1, rectBox.width),
+                      y: (e.clientY - rectBox.top) / Math.max(1, rectBox.height),
+                    };
+                    activeStrokeRef.current = {
+                      color: note.textColor || palette.text,
+                      width: 2,
+                      points: [pt],
+                    };
+                  }}
+                  onPointerMove={(e) => {
+                    if (!activeStrokeRef.current) return;
+                    const rectBox = e.currentTarget.getBoundingClientRect();
+                    const pt = {
+                      x: (e.clientX - rectBox.left) / Math.max(1, rectBox.width),
+                      y: (e.clientY - rectBox.top) / Math.max(1, rectBox.height),
+                    };
+                    activeStrokeRef.current.points.push(pt);
+                    const ctx = e.currentTarget.getContext('2d');
+                    if (ctx) {
+                      const pts = activeStrokeRef.current.points;
+                      const prev = pts[pts.length - 2];
+                      ctx.beginPath();
+                      ctx.strokeStyle = activeStrokeRef.current.color;
+                      ctx.lineWidth = activeStrokeRef.current.width;
+                      ctx.lineCap = 'round';
+                      ctx.moveTo(
+                        prev.x * e.currentTarget.width,
+                        prev.y * e.currentTarget.height
+                      );
+                      ctx.lineTo(
+                        pt.x * e.currentTarget.width,
+                        pt.y * e.currentTarget.height
+                      );
+                      ctx.stroke();
+                    }
+                  }}
+                  onPointerUp={() => {
+                    if (!activeStrokeRef.current) return;
+                    const finished = activeStrokeRef.current;
+                    activeStrokeRef.current = null;
+                    onUpdate({
+                      inkStrokes: [...(note.inkStrokes ?? []), finished],
+                      updatedAt: Date.now(),
+                    });
+                  }}
+                />
+                {note.inkStrokes && note.inkStrokes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdate({inkStrokes: [], updatedAt: Date.now()})
+                    }
+                    className="absolute top-1 right-1 px-1 py-0.5 rounded bg-black/50 text-white text-[9px] cursor-pointer"
+                  >
+                    Clear ink
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Local image attachment */}
+            {note.attachmentImage && (
+              <div className="relative">
+                <img
+                  src={note.attachmentImage}
+                  alt="Note attachment"
+                  className="max-h-24 rounded border border-black/15 object-contain"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdate({attachmentImage: undefined, updatedAt: Date.now()})
+                  }
+                  className="absolute top-1 right-1 p-0.5 rounded-full bg-black/60 text-white cursor-pointer"
+                  aria-label="Remove image"
+                >
+                  <X className="w-2.5 h-2.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Local voice clip attachment */}
+            {note.attachmentAudio && (
+              <div className="flex items-center gap-1">
+                <audio
+                  controls
+                  src={note.attachmentAudio}
+                  className="h-7 flex-1 min-w-0"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdate({attachmentAudio: undefined, updatedAt: Date.now()})
+                  }
+                  className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
+                  aria-label="Remove voice clip"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Footer: tags, resolved checkbox, corner resize handle */}
+          <div className="flex items-center justify-between gap-1 px-2 py-1 border-t border-black/10 dark:border-white/10 text-[10px]">
+            <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto">
+              <Tag className="w-2.5 h-2.5 shrink-0 opacity-60" />
+              {(note.tags ?? []).map((t) => (
+                <span
+                  key={t}
+                  className="inline-flex items-center gap-0.5 px-1 rounded bg-black/10 shrink-0"
+                >
+                  #{t}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdate({
+                        tags: (note.tags ?? []).filter((x) => x !== t),
+                        updatedAt: Date.now(),
+                      })
+                    }
+                    className="cursor-pointer"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+              <input
+                type="text"
+                value={tagInput}
+                onChange={(e) => setTagInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && tagInput.trim()) {
+                    e.preventDefault();
+                    const clean = tagInput.trim().replace(/^#/, '');
+                    const nextTags = Array.from(
+                      new Set([...(note.tags ?? []), clean])
+                    );
+                    onUpdate({tags: nextTags, updatedAt: Date.now()});
+                    setTagInput('');
+                  }
+                }}
+                placeholder="+tag"
+                className="w-12 bg-transparent focus:outline-none placeholder:opacity-50"
+              />
+            </div>
+
+            <label className="inline-flex items-center gap-1 shrink-0 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(note.resolved)}
+                onChange={(e) =>
+                  onUpdate({resolved: e.target.checked, updatedAt: Date.now()})
+                }
+              />
+              <span>Done</span>
+            </label>
+
+            {/* Corner resize handle */}
+            {interactive && (
+              <div
+                onPointerDown={(e) => handleDragPointerDown('resize', e)}
+                className="w-3.5 h-3.5 cursor-nwse-resize shrink-0 flex items-end justify-end opacity-60 hover:opacity-100"
+                title="Drag corner to resize"
+              >
+                <svg width="10" height="10" viewBox="0 0 10 10">
+                  <path
+                    d="M9 1L1 9M9 5L5 9"
+                    stroke="currentColor"
+                    strokeWidth="1.4"
+                  />
+                </svg>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+};

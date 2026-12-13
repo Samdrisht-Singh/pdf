@@ -1,3 +1,4 @@
+import {FloatingPanel} from './FloatingPanel';
 import {
   AlertTriangle,
   AlignJustify,
@@ -81,9 +82,16 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
   const contrast = assessReadabilityContrast(theme.inkColor, theme.paperColor);
 
   return (
+    <FloatingPanel
+      panelId="notebook-customise"
+      title="Customise Notebook"
+      defaultWidth={356}
+      defaultHeight={460}
+      onClose={onClose}
+    >
     <div
       data-notebook-customise-panel="true"
-      className="fixed sm:absolute inset-x-2 bottom-2 sm:inset-x-auto sm:bottom-auto sm:top-12 sm:right-3 z-40 sm:w-[348px] max-h-[78vh] flex flex-col rounded-2xl bg-white/95 dark:bg-[#141B29]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#283347] shadow-2xl text-xs text-[#141B29] dark:text-slate-100 ff-popup-enter overflow-hidden"
+      className="flex flex-col text-xs text-[#141B29] dark:text-slate-100"
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-[#E2E8F0] dark:border-[#243044] shrink-0">
@@ -664,6 +672,7 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
         </span>
       </div>
     </div>
+    </FloatingPanel>
   );
 };
 
@@ -682,9 +691,17 @@ export const NotebookContentsPopover: React.FC<NotebookContentsPopoverProps> = (
   onJumpToEntry,
   onClose,
 }) => (
+  <FloatingPanel
+    panelId="notebook-contents"
+    title={`Contents${entries.length > 0 ? ` · ${entries.length}` : ''}`}
+    defaultWidth={296}
+    defaultHeight={400}
+    defaultPosition={{x: 16, y: 96}}
+    onClose={onClose}
+  >
   <div
     data-notebook-toc-panel="true"
-    className="fixed sm:absolute inset-x-2 bottom-2 sm:inset-x-auto sm:bottom-auto sm:top-12 sm:left-3 z-40 sm:w-72 max-h-[70vh] flex flex-col rounded-2xl bg-white/95 dark:bg-[#141B29]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#283347] shadow-2xl text-xs text-[#141B29] dark:text-slate-100 ff-popup-enter overflow-hidden"
+    className="flex flex-col text-xs text-[#141B29] dark:text-slate-100"
   >
     <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-[#E2E8F0] dark:border-[#243044] shrink-0">
       <div className="flex items-center gap-2">
@@ -757,4 +774,5 @@ export const NotebookContentsPopover: React.FC<NotebookContentsPopoverProps> = (
       )}
     </div>
   </div>
+  </FloatingPanel>
 );

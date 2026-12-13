@@ -1,3 +1,4 @@
+import {StickyNoteCard} from './StickyNoteCard';
 import {
   AlertCircle,
   AlignCenter,
@@ -611,7 +612,10 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   );
 
   const pageStickies = useMemo(
-    () => docState.stickyNotes.filter((s) => s.pageNumber === pageNumber),
+    () =>
+      docState.stickyNotes.filter(
+        (s) => s.pageNumber === pageNumber || Boolean(s.pinnedEveryPage)
+      ),
     [docState.stickyNotes, pageNumber]
   );
 
@@ -3041,99 +3045,19 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           )
         )}
 
-        {/* Movable Sticky Notes Layer */}
+        {/* Movable, Resizable, Collapsible Sticky Notes Layer */}
         {pageStickies.map((sticky) => (
-          <div
+          <StickyNoteCard
             key={sticky.id}
-            data-notebook-sticky={sticky.id}
-            onClick={(e) => e.stopPropagation()}
-            onMouseUp={(e) => e.stopPropagation()}
-            style={{
-              left: `${(sticky.x * 100).toFixed(2)}%`,
-              top: `${(sticky.y * 100).toFixed(2)}%`,
-              backgroundColor: sticky.color,
-              width: '176px',
-            }}
-            className="absolute z-30 rounded-lg border border-black/15 shadow-md text-[#1B2230] flex flex-col overflow-hidden"
-          >
-            <div
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                e.currentTarget.setPointerCapture(e.pointerId);
-                draggingStickyRef.current = {
-                  id: sticky.id,
-                  startClientX: e.clientX,
-                  startClientY: e.clientY,
-                  origX: sticky.x,
-                  origY: sticky.y,
-                };
-              }}
-              onPointerMove={(e) => {
-                const drag = draggingStickyRef.current;
-                const sheet = sheetRef.current;
-                if (!drag || drag.id !== sticky.id || !sheet) return;
-                const rect = sheet.getBoundingClientRect();
-                const dx = (e.clientX - drag.startClientX) / Math.max(1, rect.width);
-                const dy = (e.clientY - drag.startClientY) / Math.max(1, rect.height);
-                handleUpdateSticky(sticky.id, {
-                  x: Math.max(0.02, Math.min(0.76, drag.origX + dx)),
-                  y: Math.max(0.04, Math.min(0.86, drag.origY + dy)),
-                });
-              }}
-              onPointerUp={(e) => {
-                if (draggingStickyRef.current?.id === sticky.id) {
-                  draggingStickyRef.current = null;
-                  try {
-                    e.currentTarget.releasePointerCapture(e.pointerId);
-                  } catch {
-                    // ignore
-                  }
-                }
-              }}
-              className="h-6 px-1.5 flex items-center justify-between gap-1 bg-black/5 cursor-grab active:cursor-grabbing touch-none select-none"
-              title="Drag to move sticky note"
-            >
-              <div className="flex items-center gap-1">
-                <GripHorizontal className="w-3 h-3 opacity-60" />
-                {STICKY_NOTE_COLORS.map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={() => handleUpdateSticky(sticky.id, {color: c.bg})}
-                    style={{backgroundColor: c.bg}}
-                    className={`w-3 h-3 rounded-full border border-black/25 cursor-pointer ${
-                      sticky.color.toLowerCase() === c.bg.toLowerCase()
-                        ? 'ring-1 ring-[#D93025]'
-                        : ''
-                    }`}
-                    title={c.label}
-                    aria-label={`Sticky colour ${c.label}`}
-                  />
-                ))}
-              </div>
-              <button
-                type="button"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={() => handleDeleteSticky(sticky.id)}
-                className="p-0.5 rounded hover:bg-black/10 text-black/60 hover:text-[#DC2626] cursor-pointer"
-                title="Delete sticky note"
-                aria-label="Delete sticky note"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-            <textarea
-              value={sticky.text}
-              onChange={(e) =>
-                handleUpdateSticky(sticky.id, {text: e.target.value})
-              }
-              rows={3}
-              placeholder="Sticky note..."
-              style={{fontFamily: 'var(--font-handwriting)'}}
-              className="w-full bg-transparent px-2 py-1.5 text-xs leading-snug text-[#1B2230] placeholder:text-black/40 focus:outline-none resize-y"
-            />
-          </div>
+            note={sticky}
+            pageWidth={sheetRef.current?.clientWidth || 720}
+            pageHeight={sheetRef.current?.clientHeight || 960}
+            zoom={1}
+            readingFilter={readingFilter}
+            interactive={true}
+            onUpdate={(patch) => handleUpdateSticky(sticky.id, patch)}
+            onDelete={() => handleDeleteSticky(sticky.id)}
+          />
         ))}
       </div>
 

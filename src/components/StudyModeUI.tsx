@@ -1,3 +1,4 @@
+import {FloatingPanel} from './FloatingPanel';
 import {
   Award,
   BookOpenCheck,
@@ -100,9 +101,16 @@ export const SprintInkBar: React.FC<SprintInkBarProps> = ({
 
   return (
     <>
-      {/* Slim top focus bar with draining ink line */}
+      {/* Movable sprint focus timer */}
+      <FloatingPanel
+        panelId="sprint-timer"
+        title={sprint.phase === 'focus' ? 'Focus Sprint' : 'Calm Break'}
+        defaultWidth={480}
+        defaultHeight={98}
+        defaultPosition={{x: 320, y: 96}}
+      >
       <div
-        className="fixed top-2 left-1/2 -translate-x-1/2 z-40 w-[min(94vw,560px)] rounded-xl bg-white/92 dark:bg-[#151C28]/92 backdrop-blur-md border border-[#E2E8F0] dark:border-[#2A364B] shadow-lg overflow-hidden ff-popup-enter"
+        className="overflow-hidden"
         role="status"
         aria-live="off"
       >
@@ -198,6 +206,7 @@ export const SprintInkBar: React.FC<SprintInkBarProps> = ({
           />
         </div>
       </div>
+      </FloatingPanel>
 
       {/* Break Overlay: 1 Cornell Cue + Parked Doubts */}
       {sprint.phase === 'break' && (
@@ -414,7 +423,15 @@ export const DoubtParkingPopover: React.FC<DoubtParkingPopoverProps> = ({
   };
 
   return (
-    <div className="fixed bottom-16 md:bottom-12 right-4 z-50 w-[min(92vw,360px)] rounded-xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#2A364B] shadow-2xl p-3 ff-popup-enter">
+    <FloatingPanel
+      panelId="doubt-parking"
+      title={`Park a Doubt · Page ${currentPage}`}
+      open={open}
+      onClose={onClose}
+      defaultWidth={360}
+      defaultHeight={150}
+    >
+    <div className="p-3">
       <div className="flex items-center justify-between mb-2">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-[#141B29] dark:text-slate-100">
           <HelpCircle className="w-3.5 h-3.5 text-[#D93025]" />
@@ -460,6 +477,7 @@ export const DoubtParkingPopover: React.FC<DoubtParkingPopoverProps> = ({
         your break · Press Enter to save.
       </p>
     </div>
+    </FloatingPanel>
   );
 };
 

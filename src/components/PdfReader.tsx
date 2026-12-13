@@ -58,6 +58,8 @@ import {
   type VisibleWindowRange,
 } from '../engines/pdfViewportLayout';
 import {MARKER_PRESETS} from '../engines/textSelectionGeometry';
+import {NotesCommentsPanel} from './NotesCommentsPanel';
+import {collectNotesAndComments} from '../engines/stickyNotesEngine';
 import type {
   ImageOcclusionMask,
   StudyReviewMeta,
@@ -128,7 +130,6 @@ interface PdfReaderProps {
   onAddAnnotation: (ann: PdfAnnotation) => void;
   onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>) => void;
   onDeleteAnnotation: (id: string) => void;
-  onDeleteAnnotations?: (ids: string[]) => void;
   onConsumePendingPlacement: () => void;
   savedSignatures: SavedSignature[];
   onOpenSignatureModal: () => void;
@@ -248,6 +249,9 @@ interface PdfReaderProps {
   performanceMode?: boolean;
   /** Selection popup & native OS menu handling mode */
   selectionMode?: SelectionMode;
+  stickyStartCollapsed?: boolean;
+  stickyShowConnectors?: boolean;
+  stickyAllowShadowTilt?: boolean;
   onNotify: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -284,7 +288,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onAddAnnotation,
   onUpdateAnnotation,
   onDeleteAnnotation,
-  onDeleteAnnotations,
   onConsumePendingPlacement,
   savedSignatures,
   onOpenSignatureModal,
@@ -357,6 +360,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   includeExportAttribution = false,
   performanceMode = false,
   selectionMode = 'auto',
+  stickyStartCollapsed = true,
+  stickyShowConnectors = true,
+  stickyAllowShadowTilt = true,
   onNotify,
 }) => {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -413,6 +419,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         : EMPTY_NOTEBOOK_DOC_STATE
   );
   const [customiseOpen, setCustomiseOpen] = useState(false);
+  const [laserPanelOpen, setLaserPanelOpen] = useState(true);
+  useEffect(() => { if (laserActive) setLaserPanelOpen(true); }, [laserActive]);
   const [tocOpen, setTocOpen] = useState(false);
   const [notebookDrawMode, setNotebookDrawMode] =
     useState<NotebookDrawMode>('none');
@@ -1377,16 +1385,27 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   // Memoised per-page prop slices so editing page N never re-renders pages M != N
   const annotationsByPage = useMemo(() => {
     const map = new Map<number, PdfAnnotation[]>();
+    const pinnedNotes: PdfAnnotation[] = [];
     for (const ann of tab.annotations) {
-      let arr = map.get(ann.pageNumber);
-      if (!arr) {
-        arr = [];
-        map.set(ann.pageNumber, arr);
+      if (ann.tool === 'note' && ann.pinnedEveryPage) {
+        pinnedNotes.push(ann);
+      } else {
+        let arr = map.get(ann.pageNumber);
+        if (!arr) {
+          arr = [];
+          map.set(ann.pageNumber, arr);
+        }
+        arr.push(ann);
       }
-      arr.push(ann);
+    }
+    if (pinnedNotes.length > 0) {
+      for (let p = 1; p <= tab.numPages; p++) {
+        const arr = map.get(p) ?? [];
+        map.set(p, [...arr, ...pinnedNotes]);
+      }
     }
     return map;
-  }, [tab.annotations]);
+  }, [tab.annotations, tab.numPages]);
 
   const pdfStylusByPage = useMemo(() => {
     const map = new Map<number, StylusStroke[]>();
@@ -1571,7 +1590,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 aria-label={label}
               >
                 <Icon className="w-4 h-4" />
-                {id === 'comments' && tab.annotations.length > 0 && (
+                {id === 'comments' && (collectNotesAndComments(tab.annotations, notebookDocState.stickyNotes).length > 0 || tab.annotations.length > 0) && (
                   <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[#D93025] text-white text-[9px] font-mono tabular-nums flex items-center justify-center">
                     {tab.annotations.length > 9 ? '9+' : tab.annotations.length}
                   </span>
@@ -1678,90 +1697,53 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             )}
 
             {leftPanel === 'comments' && (
-              <div className="flex-1 overflow-y-auto p-3 space-y-2">
-                {tab.annotations.length === 0 ? (
-                  <p className="text-xs text-[#5A6578] dark:text-slate-400 text-center py-6 px-2">
-                    No unbaked annotations yet. Use the Comment, Edit, or Fill &amp; Sign
-                    ribbon tools to mark up pages.
-                  </p>
-                ) : (
-                  tab.annotations.map((ann) => (
-                    <div
-                      key={ann.id}
-                      onClick={() => goToPage(ann.pageNumber)}
-                      className="rounded border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F] p-2 text-xs cursor-pointer hover:border-[#D93025] transition-colors space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span
-                            className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/15"
-                            style={{backgroundColor: ann.color}}
-                          />
-                          <span className="font-medium capitalize text-[#141B29] dark:text-slate-100 truncate">
-                            {ann.stampKind
-                              ? `Stamp · ${ann.stampKind}`
-                              : ann.tool === 'textEdit'
-                                ? 'Edit text'
-                                : ann.tool}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="font-mono text-[10px] text-[#5A6578] dark:text-slate-400">
-                            p.{ann.pageNumber}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onDeleteAnnotation(ann.id);
-                            }}
-                            className="p-0.5 text-[#5A6578] hover:text-[#DC2626] cursor-pointer"
-                            aria-label="Delete annotation"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      </div>
-                      {ann.selectedText && (
-                        <p className="text-[10.5px] text-[#5A6578] dark:text-slate-400 bg-slate-100/80 dark:bg-slate-800/70 rounded-md px-2 py-1 line-clamp-2 italic">
-                          “{ann.selectedText}”
-                        </p>
-                      )}
-                      {(ann.comment || ann.text) && (
-                        <p className="text-[11px] text-[#141B29] dark:text-slate-200 line-clamp-3">
-                          {ann.comment ?? ann.text}
-                        </p>
-                      )}
-                      {(ann.tool === 'highlight' ||
-                        ann.tool === 'underline' ||
-                        ann.tool === 'strikethrough') && (
-                        <div
-                          className="flex items-center gap-1 pt-0.5"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {MARKER_PRESETS.map((preset) => (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              onClick={() =>
-                                onUpdateAnnotation(ann.id, {color: preset.hex})
-                              }
-                              style={{backgroundColor: preset.hex}}
-                              className={`w-3 h-3 rounded-full border border-black/20 cursor-pointer ${
-                                ann.color.toLowerCase() === preset.hex.toLowerCase()
-                                  ? 'ring-1 ring-offset-1 ring-[#D93025]'
-                                  : ''
-                              }`}
-                              title={`Recolor ${preset.label}`}
-                              aria-label={`Recolor ${preset.label}`}
-                            />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  ))
-                )}
-              </div>
+              <NotesCommentsPanel
+                docName={tab.name}
+                currentPage={tab.currentPage}
+                annotations={tab.annotations}
+                notebookStickies={notebookDocState.stickyNotes}
+                onJumpToPage={goToPage}
+                onUpdateAnnotation={onUpdateAnnotation}
+                onDeleteAnnotation={onDeleteAnnotation}
+                onUpdateNotebookSticky={(id, patch) =>
+                  patchNotebookDocState((prev) => ({
+                    ...prev,
+                    stickyNotes: prev.stickyNotes.map((s) =>
+                      s.id === id ? {...s, ...patch} : s
+                    ),
+                  }))
+                }
+                onDeleteNotebookSticky={(id) =>
+                  patchNotebookDocState((prev) => ({
+                    ...prev,
+                    stickyNotes: prev.stickyNotes.filter((s) => s.id !== id),
+                  }))
+                }
+                onCreateStickyNote={() => {
+                  if (notebookMode) {
+                    handleAddStickyNote();
+                  } else {
+                    onAddAnnotation({
+                      id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      pageNumber: tab.currentPage,
+                      tool: 'note',
+                      x: 0.72,
+                      y: 0.12,
+                      w: 0.25,
+                      h: 0.18,
+                      title: 'New Note',
+                      text: '',
+                      color: '#FEF08A',
+                      strokeWidth: 1,
+                      collapsed: false,
+                      pinnedOpen: true,
+                      createdAt: Date.now(),
+                      updatedAt: Date.now(),
+                    });
+                  }
+                }}
+                onNotify={onNotify}
+              />
             )}
 
             {leftPanel === 'signatures' && (
@@ -2264,7 +2246,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onAddAnnotation={onAddAnnotation}
                       onUpdateAnnotation={onUpdateAnnotation}
                       onDeleteAnnotation={onDeleteAnnotation}
-                      onDeleteAnnotations={onDeleteAnnotations}
                       onConsumePendingPlacement={onConsumePendingPlacement}
                       onGoToOcr={onGoToOcr}
                       onSelectTool={onSelectTool}
@@ -2288,6 +2269,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       formatPainterStyle={formatPainterStyle}
                       onApplyFormatPainter={onApplyFormatPainter}
                       onGroupedLinesReady={onGroupedLinesReady}
+                      onJumpToPage={goToPage}
+                      stickyStartCollapsed={stickyStartCollapsed}
+                      stickyShowConnectors={stickyShowConnectors}
+                      stickyAllowShadowTilt={stickyAllowShadowTilt}
                       onRecordTextEditHistory={onRecordTextEditHistory}
                       occlusionMode={occlusionMode}
                       occlusionColor={occlusionColor}
@@ -2355,6 +2340,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
           {/* Calm Floating Laser Pointer Toolbar (Shortcut: L) */}
           {laserActive &&
+            laserPanelOpen &&
             laserSettings &&
             onPatchLaserSettings &&
             onResetLaserSettings &&
@@ -2363,9 +2349,20 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 settings={laserSettings}
                 onPatchSettings={onPatchLaserSettings}
                 onResetSettings={onResetLaserSettings}
-                onClose={onCloseLaser}
+                onClose={() => setLaserPanelOpen(false)}
+                onTurnOffLaser={onCloseLaser}
               />
             )}
+          {laserActive && !laserPanelOpen && (
+            <button
+              type="button"
+              onClick={() => setLaserPanelOpen(true)}
+              className="fixed bottom-14 left-4 z-35 px-2.5 py-1 rounded-full bg-white/90 dark:bg-[#151C28]/90 border border-[#DDE2EA] dark:border-[#283347] shadow text-[11px] font-medium text-[#D93025] cursor-pointer"
+              title="Reopen Laser Pointer controls (laser stays active)"
+            >
+              Laser Active · Controls
+            </button>
+          )}
         </div>
 
         {/* Right-Side Study Notes Panel (docked beside PDF on desktop; full-screen sheet on phones) */}
@@ -2374,7 +2371,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
       {/* Desktop Bottom Status, View & Zoom Bar (Hidden on mobile where bottom toolbar sits, and hidden in Focus mode) */}
       {!focusMode && (
-        <footer className="hidden md:flex h-9 bg-white dark:bg-[#151C28] border-t border-[#E2E8F0] dark:border-[#243044] px-3.5 items-center justify-between gap-4 text-xs text-[#5A6578] dark:text-slate-400 shrink-0 select-none">
+        <footer data-locked-bottom-bar="true" className="hidden md:flex h-9 bg-white dark:bg-[#151C28] border-t border-[#E2E8F0] dark:border-[#243044] px-2.5 lg:px-3.5 items-center justify-between gap-2 lg:gap-4 text-xs text-[#5A6578] dark:text-slate-400 shrink-0 select-none min-w-0 overflow-x-auto no-scrollbar">
         <div className="flex items-center gap-1">
           <button
             type="button"

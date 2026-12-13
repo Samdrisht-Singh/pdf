@@ -121,7 +121,7 @@
 }
 
 .ff-text-layer[data-markup-tool="highlight"] ::selection {
-  background: rgba(253, 224, 71, 0.42);
+  background: var(--ff-highlight-selection-bg, rgba(253, 224, 71, 0.42));
   color: transparent;
 }
 
@@ -496,3 +496,8 @@
 
 
 
+
+html, body, #root {
+  max-width: 100vw;
+  overflow-x: hidden;
+}
