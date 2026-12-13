@@ -16,6 +16,7 @@ import {
   type PDFPage,
 } from '@cantoo/pdf-lib';
 import * as fontkit from 'fontkit';
+import {resolveAppAssetUrl} from '../utils/assetUrl';
 import type {
   FormFieldDescriptor,
   PdfAnnotation,
@@ -378,8 +379,9 @@ async function tryEmbedDevanagariFont(
   try {
     let fontBytes = devanagariFontBytes;
     if (!fontBytes && typeof window !== 'undefined' && typeof fetch === 'function') {
-      const base = window.location?.href ? new URL('./', window.location.href).href : './';
-      const resp = await fetch(`${base}fonts/noto-sans-devanagari-regular.woff`);
+      const resp = await fetch(
+        resolveAppAssetUrl('fonts/noto-sans-devanagari-regular.woff')
+      );
       if (resp.ok) {
         fontBytes = new Uint8Array(await resp.arrayBuffer());
       }
@@ -549,15 +551,15 @@ export async function bakeAnnotationsToPdf(
       case 'textEdit': {
         const quads = resolvePdfQuads();
         const coverColor = hexToRgb(ann.coverBgColor ?? '#FFFFFF');
-        // 1. Cover original text visually with tight background-matched patches per line quad
-        //    (tight 0.6pt margin prevents overlapping adjacent images/figures)
+        // 1. Cover original text visually with background-matched patches per line quad
+        //    (1.2pt bleed ensures ascenders/descenders never ghost underneath)
         for (const q of quads) {
           const xs = [q[0], q[2], q[4], q[6]];
           const ys = [q[1], q[3], q[5], q[7]];
-          const minX = Math.min(...xs) - 0.6;
-          const maxX = Math.max(...xs) + 0.6;
-          const minY = Math.min(...ys) - 0.6;
-          const maxY = Math.max(...ys) + 0.6;
+          const minX = Math.min(...xs) - 1.2;
+          const maxX = Math.max(...xs) + 1.2;
+          const minY = Math.min(...ys) - 1.2;
+          const maxY = Math.max(...ys) + 1.2;
           page.drawRectangle({
             x: minX,
             y: minY,
@@ -574,8 +576,12 @@ export async function bakeAnnotationsToPdf(
           const [tlX, tlY, trX, trY, blX, blY] = first;
           const edgeDx = trX - tlX;
           const edgeDy = trY - tlY;
-          const quadWidth = Math.max(24, Math.hypot(edgeDx, edgeDy));
+          const firstQuadWidth = Math.max(24, Math.hypot(edgeDx, edgeDy));
           const quadHeight = Math.max(8, Math.hypot(tlX - blX, tlY - blY));
+          // Use the full paragraph/box width (max across all quads and ann.w) so lines don't wrap prematurely
+          const allQuadXs = quads.flatMap((q) => [q[0], q[2], q[4], q[6]]);
+          const unionQuadW = Math.max(...allQuadXs) - Math.min(...allQuadXs);
+          const blockWidth = Math.max(firstQuadWidth, unionQuadW, rectW);
           const baseAngleDeg = (Math.atan2(edgeDy, edgeDx) * 180) / Math.PI;
           const angleDeg =
             typeof ann.rotation === 'number' && Math.abs(ann.rotation) > 0.2
@@ -593,10 +599,10 @@ export async function bakeAnnotationsToPdf(
               ? replacement.replace(/[^\x20-\x7E\n]/g, '?')
               : replacement;
 
-          const lhMult = Math.max(1.0, Math.min(2.2, ann.lineHeight ?? 1.24));
+          const lhMult = Math.max(1.0, Math.min(2.2, ann.lineHeight ?? 1.28));
           const lines = wrapLines(
             safeText,
-            Math.max(8, Math.floor(quadWidth / (size * 0.52)))
+            Math.max(8, Math.floor(blockWidth / (size * 0.52)))
           );
           const downLen = Math.hypot(blX - tlX, blY - tlY) || 1;
           const downUx = (blX - tlX) / downLen;
@@ -604,6 +610,21 @@ export async function bakeAnnotationsToPdf(
           const rightLen = Math.hypot(edgeDx, edgeDy) || 1;
           const rightUx = edgeDx / rightLen;
           const rightUy = edgeDy / rightLen;
+
+          const originX = Math.abs(angleDeg) < 0.5 ? Math.min(tlX, rectX) : tlX;
+          const originY = tlY;
+
+          // Draw a solid cover backdrop behind the entire wrapped replacement block
+          if (Math.abs(angleDeg) < 0.5) {
+            const totalTextH = Math.max(rectH, lines.length * size * lhMult + 2);
+            page.drawRectangle({
+              x: originX - 1.2,
+              y: originY - totalTextH - 1.2,
+              width: blockWidth + 2.4,
+              height: totalTextH + 2.4,
+              color: coverColor,
+            });
+          }
 
           const hasHl =
             ann.highlightBgColor && ann.highlightBgColor !== 'transparent';
@@ -619,13 +640,13 @@ export async function bakeAnnotationsToPdf(
             }
             let alignShift = 0;
             if (ann.textAlign === 'center') {
-              alignShift = Math.max(0, (quadWidth - textW) / 2);
+              alignShift = Math.max(0, (blockWidth - textW) / 2);
             } else if (ann.textAlign === 'right') {
-              alignShift = Math.max(0, quadWidth - textW);
+              alignShift = Math.max(0, blockWidth - textW);
             }
 
-            const drawX = tlX + downUx * offsetDown + rightUx * alignShift;
-            const drawY = tlY + downUy * offsetDown + rightUy * alignShift;
+            const drawX = originX + downUx * offsetDown + rightUx * alignShift;
+            const drawY = originY + downUy * offsetDown + rightUy * alignShift;
 
             if (hlRgb) {
               page.drawRectangle({

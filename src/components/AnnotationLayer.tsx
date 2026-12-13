@@ -9,11 +9,16 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {
+  computeNonOverlappingTextOffsets,
   DEFAULT_TEXT_EDIT_FORMAT,
+  estimateWrappedTextHeight,
   getCssFontFamily,
+  groupLinesIntoParagraphBlocks,
+  type GroupedPdfTextBlock,
   type GroupedPdfTextLine,
+  type TextBlockLayoutInput,
 } from '../engines/pdfTextEditEngine';
 import {
   computeSelectionPopupPosition,
@@ -198,8 +203,174 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     centerY: number;
   } | null>(null);
 
-  const pageAnns = annotations.filter((a) => a.pageNumber === pageNumber);
+  const [measuredTextHeights, setMeasuredTextHeights] = useState<
+    Record<string, number>
+  >({});
+  const textBlockNodeMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const inlineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const pageAnns = useMemo(
+    () => annotations.filter((a) => a.pageNumber === pageNumber),
+    [annotations, pageNumber]
+  );
   const effectiveSelectedId = selectedTextAnnotationId ?? selectedId;
+
+  const paragraphBlocks = useMemo(() => {
+    if (groupedLines.length === 0) return [];
+    const sample = groupedLines.find(
+      (l) => l.normBox.w > 0.001 && l.normBox.h > 0.001
+    );
+    const ptW = sample
+      ? sample.box.w / sample.normBox.w
+      : width / Math.max(0.01, scale);
+    const ptH = sample
+      ? sample.box.h / sample.normBox.h
+      : height / Math.max(0.01, scale);
+    return groupLinesIntoParagraphBlocks(groupedLines, ptW, ptH);
+  }, [groupedLines, width, height, scale]);
+
+  // Keep active inline textarea auto-sized so wrapped lines never clip or scroll
+  useLayoutEffect(() => {
+    const ta = inlineTextareaRef.current;
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.max(20, ta.scrollHeight)}px`;
+  }, [inlineEditId, inlineEditDraft, scale, width, height]);
+
+  // Measure rendered text overlay heights so lower blocks shift down without overlap
+  useLayoutEffect(() => {
+    const next: Record<string, number> = {};
+    for (const ann of pageAnns) {
+      if (ann.tool !== 'textEdit' && ann.tool !== 'text') continue;
+      const el = textBlockNodeMapRef.current.get(ann.id);
+      if (!el) continue;
+      const measured = Math.ceil(el.getBoundingClientRect().height);
+      if (measured > 0) {
+        next[ann.id] = measured;
+      }
+    }
+    setMeasuredTextHeights((prev) => {
+      const prevKeys = Object.keys(prev);
+      const nextKeys = Object.keys(next);
+      if (prevKeys.length !== nextKeys.length) return next;
+      for (const k of nextKeys) {
+        if (Math.abs((prev[k] ?? 0) - next[k]) >= 1) return next;
+      }
+      return prev;
+    });
+  }, [pageAnns, width, height, scale, inlineEditId, inlineEditDraft]);
+
+  const textBlockOffsets = useMemo(() => {
+    const inputs: TextBlockLayoutInput[] = [];
+    for (const ann of pageAnns) {
+      if (ann.tool !== 'textEdit' && ann.tool !== 'text') continue;
+      const isInline = inlineEditId === ann.id;
+      const activeText = isInline ? inlineEditDraft : ann.text ?? '';
+      const resolvedLineHeight =
+        ann.lineHeight ?? DEFAULT_TEXT_EDIT_FORMAT.lineHeight;
+
+      if (ann.tool === 'textEdit') {
+        const quads = getProjectedQuadsForAnnotation(
+          ann,
+          viewport,
+          width,
+          height
+        );
+        const first = quads[0];
+        if (!first) continue;
+        const baseLeft = ann.x !== undefined ? ann.x * width : first.box.x;
+        const baseTop = ann.y !== undefined ? ann.y * height : first.box.y;
+        const quadsMaxRight = quads.reduce(
+          (acc, q) => Math.max(acc, q.box.x + q.box.w),
+          first.box.x + first.box.w
+        );
+        const quadsMinLeft = quads.reduce(
+          (acc, q) => Math.min(acc, q.box.x),
+          first.box.x
+        );
+        const quadsMaxBottom = quads.reduce(
+          (acc, q) => Math.max(acc, q.box.y + q.box.h),
+          first.box.y + first.box.h
+        );
+        const quadsMinTop = quads.reduce(
+          (acc, q) => Math.min(acc, q.box.y),
+          first.box.y
+        );
+        const computedPxSize = Math.max(
+          8,
+          (ann.fontSize ?? 12) * Math.max(0.4, scale)
+        );
+        const rawW = Math.max(quadsMaxRight - quadsMinLeft, ann.w * width, 40);
+        const containerW = Math.min(
+          Math.max(rawW + 8, 80),
+          Math.max(80, width - baseLeft - 6)
+        );
+        const minBoxH = Math.max(
+          quadsMaxBottom - quadsMinTop,
+          ann.h * height,
+          computedPxSize * resolvedLineHeight + 2
+        );
+        const estimatedH = estimateWrappedTextHeight({
+          text: activeText,
+          containerWidthPx: containerW,
+          fontSizePx: computedPxSize,
+          lineHeight: resolvedLineHeight,
+          minHeightPx: minBoxH,
+          paddingYPx: 4,
+        });
+        const finalH = isInline
+          ? Math.max(estimatedH, measuredTextHeights[ann.id] ?? 0)
+          : measuredTextHeights[ann.id] ?? estimatedH;
+        inputs.push({
+          id: ann.id,
+          left: baseLeft,
+          top: baseTop,
+          width: containerW,
+          height: finalH,
+        });
+      } else {
+        const baseLeft = ann.x * width;
+        const baseTop = ann.y * height;
+        const computedPxSize = Math.max(
+          9,
+          (ann.fontSize ?? 13) * Math.max(0.45, scale)
+        );
+        const containerW = Math.min(
+          Math.max(96, ann.w * width),
+          Math.max(96, width - baseLeft - 6)
+        );
+        const minBoxH = Math.max(24, ann.h * height);
+        const estimatedH = estimateWrappedTextHeight({
+          text: activeText,
+          containerWidthPx: containerW,
+          fontSizePx: computedPxSize,
+          lineHeight: resolvedLineHeight,
+          minHeightPx: minBoxH,
+          paddingYPx: 4,
+        });
+        const finalH = isInline
+          ? Math.max(estimatedH, measuredTextHeights[ann.id] ?? 0)
+          : measuredTextHeights[ann.id] ?? estimatedH;
+        inputs.push({
+          id: ann.id,
+          left: baseLeft,
+          top: baseTop,
+          width: containerW,
+          height: finalH,
+        });
+      }
+    }
+    return computeNonOverlappingTextOffsets(inputs, 4);
+  }, [
+    pageAnns,
+    viewport,
+    width,
+    height,
+    scale,
+    inlineEditId,
+    inlineEditDraft,
+    measuredTextHeights,
+  ]);
 
   const selectBox = (id: string | null, isTextBox = false) => {
     setSelectedId(id);
@@ -567,16 +738,16 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     setEditingNote(null);
   };
 
-  const handleClickGroupedLine = (
+  const handleClickParagraphBlock = (
     e: React.MouseEvent,
-    line: GroupedPdfTextLine
+    block: GroupedPdfTextBlock
   ) => {
     e.stopPropagation();
     const cssBox = {
-      x: line.normBox.x * width,
-      y: line.normBox.y * height,
-      w: line.normBox.w * width,
-      h: line.normBox.h * height,
+      x: block.normBox.x * width,
+      y: block.normBox.y * height,
+      w: block.normBox.w * width,
+      h: block.normBox.h * height,
     };
     const sampledBg = sampleBackgroundColor
       ? sampleBackgroundColor(cssBox)
@@ -586,32 +757,33 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       id: newId,
       pageNumber,
       tool: 'textEdit',
-      x: line.normBox.x,
-      y: line.normBox.y,
-      w: line.normBox.w,
-      h: line.normBox.h,
-      rects: [line.normBox],
-      pdfQuads: [line.pdfQuad],
-      selectedText: line.text,
-      originalLineId: line.id,
-      originalText: line.text,
-      text: line.text,
-      fontFamily: line.fontFamily,
-      fontSize: line.fontSize,
-      isBold: line.isBold,
-      isItalic: line.isItalic,
-      color: line.color,
-      textAlign: line.textAlign,
-      lineHeight: 1.2,
+      x: block.normBox.x,
+      y: block.normBox.y,
+      w: block.normBox.w,
+      h: block.normBox.h,
+      rects: block.lineNormRects,
+      pdfQuads: block.pdfQuads,
+      selectedText: block.text,
+      originalLineId: block.lineIds[0],
+      originalLineIds: block.lineIds,
+      originalText: block.text,
+      text: block.text,
+      fontFamily: block.fontFamily,
+      fontSize: block.fontSize,
+      isBold: block.isBold,
+      isItalic: block.isItalic,
+      color: block.color,
+      textAlign: block.textAlign,
+      lineHeight: block.lineHeight,
       letterSpacing: 0,
-      rotation: line.rotation,
+      rotation: block.rotation,
       coverBgColor: sampledBg,
       strokeWidth: 1,
       createdAt: Date.now(),
     });
     selectBox(newId, true);
     setInlineEditId(newId);
-    setInlineEditDraft(line.text);
+    setInlineEditDraft(block.text);
   };
 
   const selectedMarkupAnn = selectedMarkupId
@@ -986,36 +1158,43 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         </svg>
       )}
 
-      {/* Clickable Baseline-Grouped PDF Lines when Text Edit tool is active */}
+      {/* Clickable Paragraph-Grouped PDF Blocks when Text Edit tool is active */}
       {!hideAnnotations &&
         activeTool === 'text' &&
-        groupedLines.length > 0 &&
+        paragraphBlocks.length > 0 &&
         (() => {
-          const coveredIds = new Set(
-            pageAnns
-              .map((a) => a.originalLineId)
-              .filter((id): id is string => Boolean(id))
-          );
-          return groupedLines.map((line) => {
-            if (coveredIds.has(line.id)) return null;
+          const coveredIds = new Set<string>();
+          for (const a of pageAnns) {
+            if (a.originalLineId) coveredIds.add(a.originalLineId);
+            if (a.originalLineIds) {
+              for (const lid of a.originalLineIds) coveredIds.add(lid);
+            }
+          }
+          return paragraphBlocks.map((block) => {
+            if (block.lineIds.some((lid) => coveredIds.has(lid))) return null;
             return (
               <button
-                key={line.id}
+                key={block.id}
                 type="button"
-                data-grouped-line-id={line.id}
+                data-grouped-line-id={block.lineIds[0]}
+                data-paragraph-block-id={block.id}
                 onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => handleClickGroupedLine(e, line)}
+                onClick={(e) => handleClickParagraphBlock(e, block)}
                 style={{
-                  left: line.normBox.x * width,
-                  top: line.normBox.y * height,
-                  width: Math.max(12, line.normBox.w * width),
-                  height: Math.max(10, line.normBox.h * height),
+                  left: block.normBox.x * width,
+                  top: block.normBox.y * height,
+                  width: Math.max(12, block.normBox.w * width),
+                  height: Math.max(10, block.normBox.h * height),
                   transform:
-                    line.rotation && Math.abs(line.rotation) > 0.5
-                      ? `rotate(${line.rotation}deg)`
+                    block.rotation && Math.abs(block.rotation) > 0.5
+                      ? `rotate(${block.rotation}deg)`
                       : undefined,
                 }}
-                title="Click to edit this line in place"
+                title={
+                  block.lines.length > 1
+                    ? 'Click to edit this paragraph in place'
+                    : 'Click to edit this line in place'
+                }
                 className="absolute pointer-events-auto rounded-[2px] border border-transparent hover:border-[#D93025]/70 hover:bg-[#D93025]/[0.06] transition-colors cursor-text"
               />
             );
@@ -1063,34 +1242,71 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             );
             const first = quads[0];
             if (!first) return null;
+            const resolvedLineHeight =
+              ann.lineHeight ?? DEFAULT_TEXT_EDIT_FORMAT.lineHeight;
             const computedPxSize = Math.max(
               8,
               (ann.fontSize ?? 12) * Math.max(0.4, scale)
             );
             const coverBg = ann.coverBgColor ?? '#FFFFFF';
+            const hasHighlightBg =
+              Boolean(ann.highlightBgColor) &&
+              ann.highlightBgColor !== 'transparent';
+            const containerBg = hasHighlightBg ? ann.highlightBgColor! : coverBg;
             const isInline = inlineEditId === ann.id;
-            const boxW = Math.max(first.box.w, w, 40);
-            const boxH = Math.max(first.box.h, h, computedPxSize * 1.25);
-            const textStyle: React.CSSProperties = {
+            const baseLeft = ann.x !== undefined ? left : first.box.x;
+            const baseTop = ann.y !== undefined ? top : first.box.y;
+            const pushDownY = textBlockOffsets[ann.id] ?? 0;
+            const quadsMaxRight = quads.reduce(
+              (acc, q) => Math.max(acc, q.box.x + q.box.w),
+              first.box.x + first.box.w
+            );
+            const quadsMinLeft = quads.reduce(
+              (acc, q) => Math.min(acc, q.box.x),
+              first.box.x
+            );
+            const quadsMaxBottom = quads.reduce(
+              (acc, q) => Math.max(acc, q.box.y + q.box.h),
+              first.box.y + first.box.h
+            );
+            const quadsMinTop = quads.reduce(
+              (acc, q) => Math.min(acc, q.box.y),
+              first.box.y
+            );
+            const rawBoxW = Math.max(quadsMaxRight - quadsMinLeft, w, 40);
+            const containerW = Math.min(
+              Math.max(rawBoxW + 8, 80),
+              Math.max(80, width - baseLeft - 6)
+            );
+            const boxH = Math.max(
+              quadsMaxBottom - quadsMinTop,
+              h,
+              computedPxSize * resolvedLineHeight + 2
+            );
+            const sharedTypography: React.CSSProperties = {
               fontFamily: getCssFontFamily(ann.fontFamily),
               color: ann.color,
               fontSize: computedPxSize,
               fontWeight: ann.isBold ? 700 : 400,
               fontStyle: ann.isItalic ? 'italic' : 'normal',
               textDecorationLine: ann.isUnderline ? 'underline' : 'none',
-              backgroundColor:
-                ann.highlightBgColor && ann.highlightBgColor !== 'transparent'
-                  ? ann.highlightBgColor
-                  : 'transparent',
               textAlign: ann.textAlign ?? 'left',
-              lineHeight: ann.lineHeight ?? 1.2,
-              letterSpacing:
-                ann.letterSpacing ? `${ann.letterSpacing}px` : undefined,
+              lineHeight: resolvedLineHeight,
+              letterSpacing: ann.letterSpacing
+                ? `${ann.letterSpacing}px`
+                : undefined,
+              whiteSpace: 'pre-wrap',
+              overflowWrap: 'break-word',
+              wordWrap: 'break-word',
+              wordBreak: 'normal',
+              boxSizing: 'border-box',
+              padding: '1px 2px',
+              margin: 0,
             };
 
             return (
               <React.Fragment key={ann.id}>
-                {/* Tight background-matched cover patches (never overlap adjacent images) */}
+                {/* Opaque background-matched cover patches completely masking original PDF glyphs */}
                 {quads.map((q, idx) => (
                   <div
                     key={`${ann.id}-cover-${idx}`}
@@ -1104,11 +1320,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       selectBox(ann.id, true);
                     }}
                     style={{
-                      left: q.box.x - 0.5,
-                      top: q.box.y - 0.5,
-                      width: q.box.w + 1,
-                      height: q.box.h + 1,
+                      left: q.box.x - 1.5,
+                      top: q.box.y - 1.5,
+                      width: q.box.w + 3,
+                      height: q.box.h + 3,
                       backgroundColor: coverBg,
+                      zIndex: 2,
                     }}
                     className={`absolute rounded-[1px] ${
                       canInteractText
@@ -1118,8 +1335,15 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   />
                 ))}
 
-                {/* Editable & Movable/Resizable/Rotatable Replacement Text */}
+                {/* Editable & Movable/Resizable/Rotatable Replacement Text with Solid Masking */}
                 <div
+                  ref={(node) => {
+                    if (node) {
+                      textBlockNodeMapRef.current.set(ann.id, node);
+                    } else {
+                      textBlockNodeMapRef.current.delete(ann.id);
+                    }
+                  }}
                   data-text-annotation-id={ann.id}
                   onPointerDown={startDrag}
                   onDoubleClick={(e) => {
@@ -1130,20 +1354,20 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     setInlineEditDraft(ann.text ?? '');
                   }}
                   style={{
-                    left: ann.x !== undefined ? left : first.box.x,
-                    top: ann.y !== undefined ? top : first.box.y,
-                    width: isSel || isInline ? Math.max(80, boxW) : undefined,
-                    minWidth: Math.max(40, boxW),
-                    maxWidth: Math.max(80, width - left - 6),
+                    left: baseLeft,
+                    top: baseTop + pushDownY,
+                    width: containerW,
                     minHeight: boxH,
+                    backgroundColor: containerBg,
+                    zIndex: isInline ? 18 : isSel ? 14 : 6,
                     transform:
                       ann.rotation && Math.abs(ann.rotation) > 0.2
                         ? `rotate(${ann.rotation}deg)`
                         : undefined,
                     transformOrigin: 'center center',
-                    ...textStyle,
+                    boxSizing: 'border-box',
                   }}
-                  className={`absolute whitespace-pre-wrap rounded-[2px] ${
+                  className={`absolute rounded-[2px] ${
                     canInteractText
                       ? formatPainterStyle
                         ? 'pointer-events-auto cursor-crosshair'
@@ -1153,8 +1377,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 >
                   {isInline ? (
                     <textarea
+                      ref={inlineTextareaRef}
                       autoFocus
-                      rows={Math.max(1, (inlineEditDraft || '').split('\n').length)}
+                      rows={1}
                       value={inlineEditDraft}
                       onPointerDown={(e) => e.stopPropagation()}
                       onChange={(e) => setInlineEditDraft(e.target.value)}
@@ -1169,14 +1394,28 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                         }
                       }}
                       style={{
-                        ...textStyle,
+                        ...sharedTypography,
+                        backgroundColor: containerBg,
+                        width: '100%',
+                        minHeight: boxH,
+                        border: 0,
+                        outline: 'none',
+                        resize: 'none',
+                        overflow: 'hidden',
+                        display: 'block',
+                      }}
+                      className="block w-full focus:outline-none"
+                    />
+                  ) : (
+                    <div
+                      style={{
+                        ...sharedTypography,
                         width: '100%',
                         minHeight: boxH,
                       }}
-                      className="block w-full bg-white/95 dark:bg-[#141B29]/95 focus:outline-none resize-both px-0.5"
-                    />
-                  ) : (
-                    <span>{ann.text}</span>
+                    >
+                      {ann.text}
+                    </div>
                   )}
 
                   {isSel && !isInline && (
@@ -1184,7 +1423,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       {/* Floating mini action bar (Edit, Reset Line, Delete) */}
                       <div
                         onPointerDown={(e) => e.stopPropagation()}
-                        className="absolute -top-8 left-0 flex items-center gap-1 bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] rounded-md shadow px-1 py-0.5 text-[10px] font-sans font-normal not-italic no-underline text-[#141B29] dark:text-slate-100 whitespace-nowrap"
+                        className="absolute -top-8 left-0 z-20 flex items-center gap-1 bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] rounded-md shadow px-1 py-0.5 text-[10px] font-sans font-normal not-italic no-underline text-[#141B29] dark:text-slate-100 whitespace-nowrap"
                       >
                         <button
                           type="button"
@@ -1214,7 +1453,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                             selectBox(null, false);
                           }}
                           className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                          title="Reset line back to original PDF text"
+                          title="Reset block back to original PDF text"
                         >
                           <RotateCcw className="w-2.5 h-2.5" />
                           <span>Reset</span>
@@ -1278,32 +1517,55 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
           if (ann.tool === 'text') {
             const isInline = inlineEditId === ann.id;
+            const resolvedLineHeight =
+              ann.lineHeight ?? DEFAULT_TEXT_EDIT_FORMAT.lineHeight;
             const computedPxSize = Math.max(
               9,
               (ann.fontSize ?? 13) * Math.max(0.45, scale)
             );
-            const textStyle: React.CSSProperties = {
+            const pushDownY = textBlockOffsets[ann.id] ?? 0;
+            const containerW = Math.min(
+              Math.max(96, w),
+              Math.max(96, width - left - 6)
+            );
+            const minBoxH = Math.max(24, h);
+            const boxBg =
+              ann.highlightBgColor && ann.highlightBgColor !== 'transparent'
+                ? ann.highlightBgColor
+                : isSel || isInline
+                  ? 'rgba(255,255,255,0.92)'
+                  : 'transparent';
+            const sharedTypography: React.CSSProperties = {
               fontFamily: getCssFontFamily(ann.fontFamily),
               color: ann.color,
               fontSize: computedPxSize,
               fontWeight: ann.isBold ? 700 : 400,
               fontStyle: ann.isItalic ? 'italic' : 'normal',
               textDecorationLine: ann.isUnderline ? 'underline' : 'none',
-              backgroundColor:
-                ann.highlightBgColor && ann.highlightBgColor !== 'transparent'
-                  ? ann.highlightBgColor
-                  : isSel
-                    ? 'rgba(255,255,255,0.78)'
-                    : 'transparent',
               textAlign: ann.textAlign ?? 'left',
-              lineHeight: ann.lineHeight ?? 1.28,
-              letterSpacing:
-                ann.letterSpacing ? `${ann.letterSpacing}px` : undefined,
+              lineHeight: resolvedLineHeight,
+              letterSpacing: ann.letterSpacing
+                ? `${ann.letterSpacing}px`
+                : undefined,
+              whiteSpace: 'pre-wrap',
+              overflowWrap: 'break-word',
+              wordWrap: 'break-word',
+              wordBreak: 'normal',
+              boxSizing: 'border-box',
+              padding: '2px 6px',
+              margin: 0,
             };
 
             return (
               <div
                 key={ann.id}
+                ref={(node) => {
+                  if (node) {
+                    textBlockNodeMapRef.current.set(ann.id, node);
+                  } else {
+                    textBlockNodeMapRef.current.delete(ann.id);
+                  }
+                }}
                 data-text-annotation-id={ann.id}
                 onPointerDown={startDrag}
                 onDoubleClick={(e) => {
@@ -1315,17 +1577,19 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 }}
                 style={{
                   left,
-                  top,
-                  width: Math.max(96, w),
-                  minHeight: Math.max(24, h),
+                  top: top + pushDownY,
+                  width: containerW,
+                  minHeight: minBoxH,
+                  backgroundColor: boxBg,
+                  zIndex: isInline ? 18 : isSel ? 14 : 6,
                   transform:
                     ann.rotation && Math.abs(ann.rotation) > 0.2
                       ? `rotate(${ann.rotation}deg)`
                       : undefined,
                   transformOrigin: 'center center',
-                  ...textStyle,
+                  boxSizing: 'border-box',
                 }}
-                className={`absolute whitespace-pre-wrap px-1.5 py-0.5 rounded-xs ${
+                className={`absolute rounded-xs ${
                   canInteractText
                     ? formatPainterStyle
                       ? 'pointer-events-auto cursor-crosshair'
@@ -1335,8 +1599,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               >
                 {isInline ? (
                   <textarea
+                    ref={inlineTextareaRef}
                     autoFocus
-                    rows={Math.max(2, (inlineEditDraft || '').split('\n').length)}
+                    rows={1}
                     value={inlineEditDraft}
                     onPointerDown={(e) => e.stopPropagation()}
                     onChange={(e) => setInlineEditDraft(e.target.value)}
@@ -1350,11 +1615,29 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                         commitInlineTextBoxEdit(ann);
                       }
                     }}
-                    style={{...textStyle, width: '100%'}}
-                    className="block w-full bg-white/95 dark:bg-[#141B29]/95 focus:outline-none resize-none"
+                    style={{
+                      ...sharedTypography,
+                      backgroundColor: boxBg,
+                      width: '100%',
+                      minHeight: minBoxH,
+                      border: 0,
+                      outline: 'none',
+                      resize: 'none',
+                      overflow: 'hidden',
+                      display: 'block',
+                    }}
+                    className="block w-full focus:outline-none"
                   />
                 ) : (
-                  <span>{ann.text}</span>
+                  <div
+                    style={{
+                      ...sharedTypography,
+                      width: '100%',
+                      minHeight: minBoxH,
+                    }}
+                  >
+                    {ann.text}
+                  </div>
                 )}
 
                 {isSel && !isInline && (

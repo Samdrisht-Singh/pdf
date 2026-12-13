@@ -1,6 +1,7 @@
 import {PDFDocument, StandardFonts, type PDFFont} from '@cantoo/pdf-lib';
 import * as fontkit from 'fontkit';
 import {createWorker, OEM, type Block} from 'tesseract.js';
+import {resolveAppAssetUrl} from '../utils/assetUrl';
 import {destroyPdfDocument, loadPdfDocument} from './pdfjsLoader';
 
 export type OcrLanguage = 'eng' | 'hin' | 'eng+hin';
@@ -53,15 +54,11 @@ const DEVANAGARI_RE = /[\u0900-\u097F]/;
 let cachedDevanagariFontBytes: Uint8Array | null = null;
 
 export function getLocalOcrAssetPaths(): LocalOcrAssetPaths {
-  const base =
-    typeof window !== 'undefined' && window.location?.href
-      ? new URL('./', window.location.href).href
-      : './';
   return {
-    workerPath: `${base}tesseract/worker.min.js`,
-    corePath: `${base}tesseract/core`,
-    langPath: `${base}tesseract/lang`,
-    devanagariFontUrl: `${base}fonts/noto-sans-devanagari-regular.woff`,
+    workerPath: resolveAppAssetUrl('tesseract/worker.min.js'),
+    corePath: resolveAppAssetUrl('tesseract/core'),
+    langPath: resolveAppAssetUrl('tesseract/lang'),
+    devanagariFontUrl: resolveAppAssetUrl('fonts/noto-sans-devanagari-regular.woff'),
   };
 }
 

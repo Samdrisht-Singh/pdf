@@ -1,5 +1,6 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import type {PDFDocumentLoadingTask, PDFDocumentProxy} from 'pdfjs-dist';
+import {resolveAppAssetUrl} from '../utils/assetUrl';
 
 let workerConfigured = false;
 const docTasks = new WeakMap<PDFDocumentProxy, PDFDocumentLoadingTask>();
@@ -9,13 +10,9 @@ export function ensurePdfjsWorkerConfigured(): {
   cMapUrl: string;
   standardFontDataUrl: string;
 } {
-  const base =
-    typeof document !== 'undefined' && document.baseURI
-      ? document.baseURI
-      : 'http://localhost/';
-  const workerSrc = new URL('pdfjs/pdf.worker.min.mjs', base).toString();
-  const cMapUrl = new URL('pdfjs/cmaps/', base).toString();
-  const standardFontDataUrl = new URL('pdfjs/standard_fonts/', base).toString();
+  const workerSrc = resolveAppAssetUrl('pdfjs/pdf.worker.min.mjs');
+  const cMapUrl = resolveAppAssetUrl('pdfjs/cmaps/');
+  const standardFontDataUrl = resolveAppAssetUrl('pdfjs/standard_fonts/');
 
   if (!workerConfigured) {
     pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc;

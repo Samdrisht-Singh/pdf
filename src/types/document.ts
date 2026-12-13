@@ -336,6 +336,8 @@ export interface PdfAnnotation {
   rotation?: number;
   /** Original grouped PDF line id so user can reset a single line */
   originalLineId?: string;
+  /** All original grouped PDF line ids covered by a multi-line paragraph textEdit */
+  originalLineIds?: string[];
   /** Original line text before cover-and-retype */
   originalText?: string;
   /** Paper cover background hex for textEdit (defaults to #FFFFFF) */

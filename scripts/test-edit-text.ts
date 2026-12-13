@@ -7,10 +7,14 @@ import {bakeAnnotationsToPdf} from '../src/engines/pdfAnnotateEngine';
 import type {ReflowPageData} from '../src/engines/pdfReflowEngine';
 import {
   applyFormatToAnnotationPatch,
+  computeNonOverlappingTextOffsets,
+  estimateWrappedTextHeight,
   extractFormatFromAnnotation,
   extractGroupedLinesFromPdfPage,
   findAndReplaceTextEdits,
+  groupLinesIntoParagraphBlocks,
   groupPdfTextItemsIntoLines,
+  inferFontFamily,
   TEXT_EDIT_FONTS,
   type PdfImageBox,
   type RawPdfTextItem,
@@ -459,7 +463,186 @@ async function runTests() {
     }
   );
 
-  console.log(`\nStep 2 Edit Text tests: ${passed}/7 PASSED`);
+  await check(
+    '8. inferFontFamily classifies PDF.js "sans-serif" as sans (never misclassified as serif)',
+    () => {
+      assert.equal(inferFontFamily('g_d0_f1 sans-serif', 'Hello world'), 'sans');
+      assert.equal(inferFontFamily('Helvetica sans-serif', 'Body copy'), 'sans');
+      assert.equal(inferFontFamily('ArialMT sans-serif', 'Body copy'), 'sans');
+      assert.equal(inferFontFamily('g_d0_f2 serif', 'Classic book'), 'serif');
+      assert.equal(inferFontFamily('TimesNewRomanPSMT serif', 'Classic book'), 'serif');
+      assert.equal(inferFontFamily('Times-Roman sans-serif', 'Classic book'), 'serif');
+      assert.equal(inferFontFamily('CourierNewPSMT monospace', 'const x = 1;'), 'mono');
+      assert.equal(inferFontFamily('g_d0_f1 sans-serif', 'नमस्ते भारत'), 'devanagari');
+    }
+  );
+
+  await check(
+    '9. groupLinesIntoParagraphBlocks merges consecutive paragraph lines while separating headings, gaps, bullets, and columns',
+    () => {
+      const items: RawPdfTextItem[] = [
+        // Bold heading at top
+        {
+          str: 'Chapter 1: Mechanics',
+          transform: [16, 0, 0, 16, 50, 760],
+          width: 180,
+          height: 16,
+          fontName: 'Helvetica-Bold sans-serif',
+        },
+        // Paragraph 1 (3 closely spaced body lines in left column)
+        {
+          str: 'Force equals mass times acceleration in',
+          transform: [12, 0, 0, 12, 50, 730],
+          width: 220,
+          height: 12,
+          fontName: 'Helvetica sans-serif',
+        },
+        {
+          str: 'classical Newtonian mechanics across all',
+          transform: [12, 0, 0, 12, 50, 714],
+          width: 220,
+          height: 12,
+          fontName: 'Helvetica sans-serif',
+        },
+        {
+          str: 'inertial frames of reference.',
+          transform: [12, 0, 0, 12, 50, 698],
+          width: 145,
+          height: 12,
+          fontName: 'Helvetica sans-serif',
+        },
+        // Paragraph 2 after wider vertical gap
+        {
+          str: 'Energy is conserved in closed systems.',
+          transform: [12, 0, 0, 12, 50, 660],
+          width: 210,
+          height: 12,
+          fontName: 'Helvetica sans-serif',
+        },
+        // Bullet item immediately below
+        {
+          str: '• First bullet point wraps onto',
+          transform: [12, 0, 0, 12, 50, 644],
+          width: 190,
+          height: 12,
+          fontName: 'Helvetica sans-serif',
+        },
+        {
+          str: 'the continuation line cleanly.',
+          transform: [12, 0, 0, 12, 58, 628],
+          width: 170,
+          height: 12,
+          fontName: 'Helvetica sans-serif',
+        },
+        // Independent right-hand column line at same Y as paragraph 1
+        {
+          str: 'Sidebar note text',
+          transform: [12, 0, 0, 12, 360, 730],
+          width: 120,
+          height: 12,
+          fontName: 'Helvetica sans-serif',
+        },
+      ];
+
+      const lines = groupPdfTextItemsIntoLines(items, 595, 842, 1);
+      const blocks = groupLinesIntoParagraphBlocks(lines, 595, 842);
+
+      // Expected 5 blocks: Heading, Paragraph 1 (3 lines), Sidebar, Paragraph 2 (1 line), Bullet (2 lines)
+      assert.equal(blocks.length, 5);
+
+      const para1 = blocks.find((b) => b.text.startsWith('Force equals mass'));
+      assert.ok(para1, 'Paragraph 1 block should exist');
+      assert.equal(para1.lines.length, 3);
+      assert.equal(para1.pdfQuads.length, 3);
+      assert.equal(para1.fontFamily, 'sans');
+      assert.equal(
+        para1.text,
+        'Force equals mass times acceleration in classical Newtonian mechanics across all inertial frames of reference.'
+      );
+      assert.ok(
+        para1.lineHeight >= 1.2 && para1.lineHeight <= 1.5,
+        `Paragraph lineHeight should reflect actual spacing, got ${para1.lineHeight}`
+      );
+
+      const bullet = blocks.find((b) => b.text.startsWith('• First bullet'));
+      assert.ok(bullet, 'Bullet block should exist');
+      assert.equal(bullet.lines.length, 2);
+      assert.equal(
+        bullet.text,
+        '• First bullet point wraps onto the continuation line cleanly.'
+      );
+    }
+  );
+
+  await check(
+    '10. computeNonOverlappingTextOffsets shifts lower blocks down when upper edited text grows taller',
+    () => {
+      const expandedH = estimateWrappedTextHeight({
+        text: 'This edited paragraph has grown much longer and wraps cleanly across multiple lines inside the column container without clipping.',
+        containerWidthPx: 180,
+        fontSizePx: 14,
+        lineHeight: 1.28,
+        minHeightPx: 20,
+      });
+      assert.ok(expandedH >= 70, `Expected wrapped height >= 70px, got ${expandedH}`);
+
+      const offsets = computeNonOverlappingTextOffsets(
+        [
+          {id: 'top-left', left: 40, top: 100, width: 180, height: expandedH},
+          {id: 'below-left', left: 40, top: 124, width: 180, height: 24},
+          {id: 'bottom-left', left: 40, top: 152, width: 180, height: 24},
+          {id: 'right-col', left: 320, top: 124, width: 160, height: 24},
+        ],
+        4
+      );
+
+      assert.equal(offsets['top-left'], 0);
+      assert.equal(
+        offsets['right-col'],
+        0,
+        'Independent right column must not shift'
+      );
+      const belowTop = 124 + offsets['below-left'];
+      assert.ok(
+        belowTop >= 100 + expandedH + 4,
+        `Lower block top (${belowTop}) must clear expanded upper block bottom (${100 + expandedH})`
+      );
+      const bottomTop = 152 + offsets['bottom-left'];
+      assert.ok(
+        bottomTop >= belowTop + 24 + 4,
+        `Third block top (${bottomTop}) must cascade below second block (${belowTop + 24})`
+      );
+    }
+  );
+
+  await check(
+    '11. AnnotationLayer enforces opaque textEdit masking and unified display/edit typography',
+    () => {
+      const src = fs.readFileSync('src/components/AnnotationLayer.tsx', 'utf8');
+      assert.ok(
+        src.includes('const containerBg = hasHighlightBg ? ann.highlightBgColor! : coverBg;'),
+        'textEdit container must use solid opaque coverBg to eliminate ghosting'
+      );
+      assert.ok(
+        src.includes("overflowWrap: 'break-word'"),
+        'textEdit/text blocks must set overflowWrap: break-word'
+      );
+      assert.ok(
+        src.includes("whiteSpace: 'pre-wrap'"),
+        'textEdit/text blocks must set whiteSpace: pre-wrap'
+      );
+      assert.ok(
+        src.includes('computeNonOverlappingTextOffsets'),
+        'AnnotationLayer must compute non-overlapping Y offsets for text blocks'
+      );
+      assert.ok(
+        src.includes('groupLinesIntoParagraphBlocks'),
+        'AnnotationLayer must group adjacent PDF lines into editable paragraph blocks'
+      );
+    }
+  );
+
+  console.log(`\nStep 2 Edit Text tests: ${passed}/11 PASSED`);
 }
 
 runTests().catch((err) => {

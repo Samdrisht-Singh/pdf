@@ -1919,12 +1919,14 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               h: bounds.h * size.h,
             };
             const sampledBg = sampleBackgroundColor(firstRect);
-            const matchedLine = groupedLines.find(
+            const matchedLines = groupedLines.filter(
               (ln) =>
-                Math.abs(ln.normBox.y - bounds.y) < 0.025 &&
-                ln.normBox.x <= bounds.x + bounds.w &&
-                ln.normBox.x + ln.normBox.w >= bounds.x
+                ln.normBox.y <= bounds.y + bounds.h + 0.01 &&
+                ln.normBox.y + ln.normBox.h >= bounds.y - 0.01 &&
+                ln.normBox.x <= bounds.x + bounds.w + 0.01 &&
+                ln.normBox.x + ln.normBox.w >= bounds.x - 0.01
             );
+            const matchedLine = matchedLines[0];
             const newId = makeId();
             onAddAnnotation({
               id: newId,
@@ -1938,6 +1940,10 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               pdfQuads: pendingSelection.pdfQuads,
               selectedText: pendingSelection.text,
               originalLineId: matchedLine?.id,
+              originalLineIds:
+                matchedLines.length > 0
+                  ? matchedLines.map((l) => l.id)
+                  : undefined,
               originalText: pendingSelection.text,
               text,
               fontFamily: matchedLine?.fontFamily ?? textEditFormat?.fontFamily ?? 'sans',
@@ -1946,7 +1952,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               fontSize: editSize,
               color,
               textAlign: matchedLine?.textAlign ?? 'left',
-              lineHeight: 1.2,
+              lineHeight: 1.28,
               rotation: matchedLine?.rotation ?? 0,
               coverBgColor: sampledBg,
               strokeWidth: 1,

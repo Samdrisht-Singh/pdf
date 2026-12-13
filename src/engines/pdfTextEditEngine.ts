@@ -44,6 +44,38 @@ export interface GroupedPdfTextLine {
   itemCount: number;
 }
 
+export interface GroupedPdfTextBlock {
+  id: string;
+  pageNumber: number;
+  lineIds: string[];
+  lines: GroupedPdfTextLine[];
+  text: string;
+  /** Union bounding box of all lines in the paragraph (top-down PDF points) */
+  box: {x: number; y: number; w: number; h: number};
+  /** Normalized 0..1 union bounding box */
+  normBox: NormalizedRect;
+  /** Individual line normalized rects for precise original-text cover masking */
+  lineNormRects: NormalizedRect[];
+  /** Individual line PDF quads for precise masking and PDF export */
+  pdfQuads: number[][];
+  fontSize: number;
+  fontFamily: TextEditFontFamily;
+  isBold: boolean;
+  isItalic: boolean;
+  color: string;
+  textAlign: 'left' | 'center' | 'right';
+  lineHeight: number;
+  rotation: number;
+}
+
+export interface TextBlockLayoutInput {
+  id: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 export const TEXT_EDIT_FONTS: Array<{
   id: TextEditFontFamily;
   label: string;
@@ -133,11 +165,38 @@ export function applyFormatToAnnotationPatch(
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
 
-function inferFontFamily(fontName: string | undefined, text: string): TextEditFontFamily {
+export function inferFontFamily(
+  fontName: string | undefined,
+  text: string
+): TextEditFontFamily {
   if (DEVANAGARI_RE.test(text)) return 'devanagari';
   const f = (fontName ?? '').toLowerCase();
-  if (/courier|mono|consolas|code|fixed/.test(f)) return 'mono';
-  if (/times|serif|georgia|garamond|cambria|palatino|minion/.test(f)) return 'serif';
+  if (/courier|mono|consolas|code|fixed|menlo|inconsolata|jetbrains/.test(f)) {
+    return 'mono';
+  }
+  // Check explicit named sans faces before serif to avoid misclassifying sans fonts
+  if (
+    /helvetica|arial|calibri|verdana|tahoma|inter|roboto|jakarta|gothic|grotesk|trebuchet|segoe|frutiger|futura|avenir|lato|open\s?sans|source\s?sans|noto\s?sans|dejavu\s?sans|liberation\s?sans|nimbus\s?sans/.test(
+      f
+    )
+  ) {
+    return 'sans';
+  }
+  // Check explicit named serif faces before generic CSS fallbacks
+  if (
+    /times|georgia|garamond|cambria|palatino|minion|baskerville|bookman|century|didot|charter|merriweather|liberation\s?serif|nimbus\s?roman/.test(
+      f
+    )
+  ) {
+    return 'serif';
+  }
+  // Check generic CSS "sans-serif" BEFORE "serif" ("sans-serif" contains "serif"!)
+  if (/\bsans[- ]?serif\b|\bsans\b/.test(f)) {
+    return 'sans';
+  }
+  if (/\bserif\b/.test(f)) {
+    return 'serif';
+  }
   return 'sans';
 }
 
@@ -694,10 +753,10 @@ export function sampleCoverBackgroundColor(
   const scaleX = canvas.width / cssWidth;
   const scaleY = canvas.height / cssHeight;
 
-  const x1 = Math.max(0, Math.floor((boxCssPx.x - 2) * scaleX));
-  const y1 = Math.max(0, Math.floor((boxCssPx.y - 2) * scaleY));
-  const x2 = Math.min(canvas.width - 1, Math.ceil((boxCssPx.x + boxCssPx.w + 2) * scaleX));
-  const y2 = Math.min(canvas.height - 1, Math.ceil((boxCssPx.y + boxCssPx.h + 2) * scaleY));
+  const x1 = Math.max(0, Math.floor((boxCssPx.x - 3) * scaleX));
+  const y1 = Math.max(0, Math.floor((boxCssPx.y - 3) * scaleY));
+  const x2 = Math.min(canvas.width - 1, Math.ceil((boxCssPx.x + boxCssPx.w + 3) * scaleX));
+  const y2 = Math.min(canvas.height - 1, Math.ceil((boxCssPx.y + boxCssPx.h + 3) * scaleY));
 
   const samples: Array<[number, number, number]> = [];
   const samplePoint = (px: number, py: number) => {
@@ -709,7 +768,7 @@ export function sampleCoverBackgroundColor(
     }
   };
 
-  const steps = 6;
+  const steps = 8;
   for (let i = 0; i <= steps; i++) {
     const f = i / steps;
     const sx = Math.round(x1 + (x2 - x1) * f);
@@ -726,8 +785,341 @@ export function sampleCoverBackgroundColor(
   const sortedByLuma = [...samples].sort(
     (a, b) => a[0] * 0.299 + a[1] * 0.587 + a[2] * 0.114 - (b[0] * 0.299 + b[1] * 0.587 + b[2] * 0.114)
   );
-  const pick = sortedByLuma[Math.floor(sortedByLuma.length * 0.75)];
+  const pick = sortedByLuma[Math.floor(sortedByLuma.length * 0.78)];
   return rgbFloatsToHex(pick[0], pick[1], pick[2]);
+}
+
+const LIST_ITEM_START_RE =
+  /^(?:[•●▪◦‣–—\-*]\s+|\(?[0-9]{1,3}[.)]\s+|[a-zA-Z][.)]\s+)/;
+
+function joinParagraphLines(lines: GroupedPdfTextLine[]): string {
+  let out = '';
+  for (let i = 0; i < lines.length; i++) {
+    const part = lines[i].text.trim();
+    if (!part) continue;
+    if (!out) {
+      out = part;
+      continue;
+    }
+    if (out.endsWith('\u00AD')) {
+      out = out.slice(0, -1) + part;
+    } else if (out.endsWith(' ')) {
+      out += part;
+    } else {
+      out += ` ${part}`;
+    }
+  }
+  return out;
+}
+
+function hasImageBetweenLines(
+  prev: GroupedPdfTextLine,
+  next: GroupedPdfTextLine,
+  imageBoxes: PdfImageBox[]
+): boolean {
+  if (imageBoxes.length === 0) return false;
+  const bandTop = prev.box.y + prev.box.h;
+  const bandBottom = next.box.y;
+  const colLeft = Math.min(prev.box.x, next.box.x);
+  const colRight = Math.max(prev.box.x + prev.box.w, next.box.x + next.box.w);
+  for (const img of imageBoxes) {
+    const overlapX = Math.min(colRight, img.x + img.w) - Math.max(colLeft, img.x);
+    if (overlapX <= 4) continue;
+    const imgBottom = img.y + img.h;
+    if (img.y < bandBottom && imgBottom > bandTop) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Groups vertically adjacent GroupedPdfTextLine items belonging to the same paragraph
+ * into a single editable block so multi-line text wraps and reflows naturally without
+ * colliding with lines below it.
+ */
+export function groupLinesIntoParagraphBlocks(
+  lines: GroupedPdfTextLine[],
+  pageWidth: number,
+  pageHeight: number,
+  imageBoxes: PdfImageBox[] = []
+): GroupedPdfTextBlock[] {
+  if (lines.length === 0) return [];
+  const safeW = Math.max(1, pageWidth);
+  const safeH = Math.max(1, pageHeight);
+
+  const sorted = [...lines].sort((a, b) => {
+    if (Math.abs(a.box.y - b.box.y) > 2) return a.box.y - b.box.y;
+    return a.box.x - b.box.x;
+  });
+
+  interface MutableBlock {
+    lines: GroupedPdfTextLine[];
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    maxLineW: number;
+    stepSum: number;
+    stepCount: number;
+  }
+
+  const blocks: MutableBlock[] = [];
+
+  for (const ln of sorted) {
+    const lnRight = ln.box.x + ln.box.w;
+    const lnCenterX = ln.box.x + ln.box.w / 2;
+    const startsListItem = LIST_ITEM_START_RE.test(ln.text.trim());
+
+    let bestBlock: MutableBlock | null = null;
+    let bestScore = Infinity;
+
+    if (!startsListItem && Math.abs(ln.rotation) <= 5) {
+      for (let i = blocks.length - 1; i >= 0; i--) {
+        const blk = blocks[i];
+        const prev = blk.lines[blk.lines.length - 1];
+        if (prev.pageNumber !== ln.pageNumber) continue;
+        if (Math.abs(prev.rotation) > 5 || Math.abs(ln.rotation - prev.rotation) > 2.5) {
+          continue;
+        }
+
+        // Typography compatibility (keep headings / bold labels separate from body)
+        const maxFontDiff = Math.max(1.8, prev.fontSize * 0.15);
+        if (Math.abs(ln.fontSize - prev.fontSize) > maxFontDiff) continue;
+        if (ln.fontFamily !== prev.fontFamily) continue;
+        if (ln.isBold !== prev.isBold) continue;
+
+        // Vertical adjacency
+        const gapY = ln.box.y - (prev.box.y + prev.box.h);
+        const stepY = ln.box.y + ln.box.h - (prev.box.y + prev.box.h);
+        const maxGap = Math.max(prev.fontSize * 0.9, prev.box.h * 0.78);
+        const maxStep = Math.max(prev.fontSize * 1.95, prev.box.h * 1.8);
+        if (gapY < -prev.box.h * 0.35 || gapY > maxGap || stepY <= 0 || stepY > maxStep) {
+          continue;
+        }
+
+        // Respect paragraph breaks when vertical gap noticeably exceeds block's line spacing
+        if (blk.stepCount > 0) {
+          const avgStep = blk.stepSum / blk.stepCount;
+          if (stepY > avgStep * 1.35 + 2.5) continue;
+        }
+
+        // Respect end-of-paragraph short lines (e.g., last line of previous paragraph)
+        const prevTrim = prev.text.trim();
+        if (
+          blk.lines.length >= 2 &&
+          /[.!?:"”’)]$/.test(prevTrim) &&
+          prev.box.w < blk.maxLineW * 0.74
+        ) {
+          continue;
+        }
+
+        // Horizontal column overlap & alignment
+        const overlapX = Math.min(blk.maxX, lnRight) - Math.max(blk.minX, ln.box.x);
+        const minW = Math.min(blk.maxX - blk.minX, ln.box.w);
+        if (overlapX < Math.min(16, minW * 0.25)) continue;
+
+        const blkCenterX = (blk.minX + blk.maxX) / 2;
+        const leftAligned =
+          Math.abs(ln.box.x - blk.minX) <= Math.max(28, prev.fontSize * 2.4);
+        const centerAligned =
+          prev.textAlign === 'center' &&
+          ln.textAlign === 'center' &&
+          Math.abs(lnCenterX - blkCenterX) <= 24;
+        const rightAligned =
+          prev.textAlign === 'right' &&
+          ln.textAlign === 'right' &&
+          Math.abs(lnRight - blk.maxX) <= 18;
+        if (!leftAligned && !centerAligned && !rightAligned) continue;
+
+        if (hasImageBetweenLines(prev, ln, imageBoxes)) continue;
+
+        const score = Math.abs(gapY) + Math.abs(ln.box.x - blk.minX) * 0.25;
+        if (score < bestScore) {
+          bestScore = score;
+          bestBlock = blk;
+        }
+      }
+    }
+
+    if (bestBlock) {
+      const prev = bestBlock.lines[bestBlock.lines.length - 1];
+      const stepY = ln.box.y + ln.box.h - (prev.box.y + prev.box.h);
+      bestBlock.lines.push(ln);
+      bestBlock.minX = Math.min(bestBlock.minX, ln.box.x);
+      bestBlock.maxX = Math.max(bestBlock.maxX, lnRight);
+      bestBlock.minY = Math.min(bestBlock.minY, ln.box.y);
+      bestBlock.maxY = Math.max(bestBlock.maxY, ln.box.y + ln.box.h);
+      bestBlock.maxLineW = Math.max(bestBlock.maxLineW, ln.box.w);
+      if (stepY > 0) {
+        bestBlock.stepSum += stepY;
+        bestBlock.stepCount += 1;
+      }
+    } else {
+      blocks.push({
+        lines: [ln],
+        minX: ln.box.x,
+        maxX: lnRight,
+        minY: ln.box.y,
+        maxY: ln.box.y + ln.box.h,
+        maxLineW: ln.box.w,
+        stepSum: 0,
+        stepCount: 0,
+      });
+    }
+  }
+
+  return blocks.map((blk, idx) => {
+    const first = blk.lines[0];
+    const boxW = Math.max(6, blk.maxX - blk.minX);
+    const boxH = Math.max(6, blk.maxY - blk.minY);
+
+    let lineHeight = DEFAULT_TEXT_EDIT_FORMAT.lineHeight;
+    if (blk.lines.length >= 2) {
+      const steps: number[] = [];
+      for (let i = 1; i < blk.lines.length; i++) {
+        const prev = blk.lines[i - 1];
+        const cur = blk.lines[i];
+        const step = cur.box.y + cur.box.h - (prev.box.y + prev.box.h);
+        if (step > 0) steps.push(step);
+      }
+      if (steps.length > 0) {
+        steps.sort((a, b) => a - b);
+        const medianStep = steps[Math.floor(steps.length / 2)];
+        const ratio = medianStep / Math.max(6, first.fontSize);
+        lineHeight = Math.round(clamp(ratio, 1.18, 1.65) * 100) / 100;
+      }
+    }
+
+    const text =
+      blk.lines.length === 1 ? first.text : joinParagraphLines(blk.lines);
+
+    return {
+      id: `p${first.pageNumber}-blk-${idx}`,
+      pageNumber: first.pageNumber,
+      lineIds: blk.lines.map((l) => l.id),
+      lines: blk.lines,
+      text,
+      box: {x: blk.minX, y: blk.minY, w: boxW, h: boxH},
+      normBox: {
+        x: clamp(blk.minX / safeW, 0, 1),
+        y: clamp(blk.minY / safeH, 0, 1),
+        w: clamp(boxW / safeW, 0, 1),
+        h: clamp(boxH / safeH, 0, 1),
+      },
+      lineNormRects: blk.lines.map((l) => l.normBox),
+      pdfQuads: blk.lines.map((l) => l.pdfQuad),
+      fontSize: first.fontSize,
+      fontFamily: first.fontFamily,
+      isBold: first.isBold,
+      isItalic: first.isItalic,
+      color: first.color,
+      textAlign: first.textAlign,
+      lineHeight,
+      rotation: first.rotation,
+    };
+  });
+}
+
+/**
+ * Estimates the rendered CSS height of a wrapped multi-line text block
+ * before DOM measurement settles.
+ */
+export function estimateWrappedTextHeight(opts: {
+  text: string;
+  containerWidthPx: number;
+  fontSizePx: number;
+  lineHeight: number;
+  minHeightPx?: number;
+  paddingYPx?: number;
+}): number {
+  const {
+    text,
+    containerWidthPx,
+    fontSizePx,
+    lineHeight,
+    minHeightPx = 16,
+    paddingYPx = 4,
+  } = opts;
+  const safeW = Math.max(24, containerWidthPx - 6);
+  const avgCharPx = Math.max(4, fontSizePx * 0.56);
+  const charsPerLine = Math.max(1, Math.floor(safeW / avgCharPx));
+  const rawLines = (text || '').split('\n');
+  let totalLines = 0;
+  for (const raw of rawLines) {
+    if (!raw.length) {
+      totalLines += 1;
+      continue;
+    }
+    const words = raw.split(/\s+/);
+    let curLen = 0;
+    let wrapped = 1;
+    for (const word of words) {
+      if (!word) continue;
+      if (word.length > charsPerLine) {
+        if (curLen > 0) {
+          wrapped += 1;
+          curLen = 0;
+        }
+        const chunks = Math.ceil(word.length / charsPerLine);
+        wrapped += Math.max(0, chunks - 1);
+        curLen = word.length % charsPerLine || charsPerLine;
+      } else if (curLen === 0) {
+        curLen = word.length;
+      } else if (curLen + 1 + word.length <= charsPerLine) {
+        curLen += 1 + word.length;
+      } else {
+        wrapped += 1;
+        curLen = word.length;
+      }
+    }
+    totalLines += wrapped;
+  }
+  const estimated = Math.ceil(totalLines * fontSizePx * lineHeight + paddingYPx);
+  return Math.max(minHeightPx, estimated);
+}
+
+/**
+ * Computes downward Y-offsets (in CSS px) for text overlay blocks on a page so that
+ * when any edited multi-line block expands taller, subsequent blocks in the same
+ * column dynamically shift down instead of overlapping.
+ */
+export function computeNonOverlappingTextOffsets(
+  blocks: TextBlockLayoutInput[],
+  minGapPx = 4
+): Record<string, number> {
+  const offsets: Record<string, number> = {};
+  if (blocks.length === 0) return offsets;
+
+  const sorted = [...blocks].sort((a, b) => {
+    if (Math.abs(a.top - b.top) > 1) return a.top - b.top;
+    return a.left - b.left;
+  });
+
+  const placed: Array<{left: number; right: number; bottom: number}> = [];
+
+  for (const blk of sorted) {
+    const blkRight = blk.left + Math.max(8, blk.width);
+    let targetTop = blk.top;
+
+    for (const prev of placed) {
+      const horizOverlap =
+        Math.min(blkRight, prev.right) - Math.max(blk.left, prev.left);
+      if (horizOverlap > 4 && prev.bottom + minGapPx > targetTop) {
+        targetTop = prev.bottom + minGapPx;
+      }
+    }
+
+    const offsetY = Math.max(0, targetTop - blk.top);
+    offsets[blk.id] = offsetY;
+    placed.push({
+      left: blk.left,
+      right: blkRight,
+      bottom: targetTop + Math.max(8, blk.height),
+    });
+  }
+
+  return offsets;
 }
 
 /**
@@ -765,6 +1157,9 @@ export function findAndReplaceTextEdits(opts: {
 
   const updatedExisting = annotations.map((ann) => {
     if (ann.originalLineId) coveredLineIds.add(ann.originalLineId);
+    if (ann.originalLineIds) {
+      for (const lid of ann.originalLineIds) coveredLineIds.add(lid);
+    }
     if (ann.tool !== 'text' && ann.tool !== 'textEdit') return ann;
     if (pageFilter !== undefined && ann.pageNumber !== pageFilter) return ann;
     const cur = ann.text ?? '';
@@ -797,6 +1192,7 @@ export function findAndReplaceTextEdits(opts: {
       pdfQuads: [line.pdfQuad],
       selectedText: line.text,
       originalLineId: line.id,
+      originalLineIds: [line.id],
       originalText: line.text,
       text: line.text.replace(re, replacement),
       fontFamily: line.fontFamily,
@@ -805,6 +1201,7 @@ export function findAndReplaceTextEdits(opts: {
       isItalic: line.isItalic,
       color: line.color,
       textAlign: line.textAlign,
+      lineHeight: DEFAULT_TEXT_EDIT_FORMAT.lineHeight,
       rotation: line.rotation,
       coverBgColor: '#FFFFFF',
       strokeWidth: 1,

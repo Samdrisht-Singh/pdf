@@ -5,11 +5,39 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+function normalizeBasePath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === './' || trimmed === '.') return './';
+  if (trimmed === '/') return '/';
+  const withoutSlashes = trimmed.replace(/^\/+|\/+$/g, '');
+  return withoutSlashes ? `/${withoutSlashes}/` : '/';
+}
+
+function resolveBasePath(): string {
+  const explicit = process.env.VITE_BASE_PATH ?? process.env.BASE_PATH;
+  if (explicit && explicit.trim().length > 0) {
+    return normalizeBasePath(explicit);
+  }
+  // Auto-detect GitHub Pages subpath when built in GitHub Actions
+  if (process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_REPOSITORY) {
+    const [owner = '', repo = ''] = process.env.GITHUB_REPOSITORY.split('/');
+    if (repo) {
+      if (repo.toLowerCase() === `${owner.toLowerCase()}.github.io`) {
+        return '/';
+      }
+      return `/${repo}/`;
+    }
+  }
+  // Relative default so local dev, preview, and generic static folders work out of the box
+  return './';
+}
+
 export default defineConfig(() => {
+  const base = resolveBasePath();
+  const pwaAssetPrefix = base === './' ? '' : base;
+
   return {
-    // Relative base so the static dist/ bundle deploys identically on GitHub Pages
-    // subpaths, Cloudflare Pages, or root origins with zero backend server.
-    base: './',
+    base,
     plugins: [
       react(),
       tailwindcss(),
@@ -23,7 +51,7 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         manifest: {
-          id: './',
+          id: base,
           name: 'FolioForge — Offline PDF Studio',
           short_name: 'FolioForge',
           description:
@@ -31,12 +59,12 @@ export default defineConfig(() => {
           theme_color: '#162032',
           background_color: '#ECEEF2',
           display: 'standalone',
-          start_url: './',
-          scope: './',
+          start_url: base,
+          scope: base,
           categories: ['education', 'productivity', 'utilities'],
           file_handlers: [
             {
-              action: './',
+              action: base,
               accept: {
                 'application/pdf': ['.pdf'],
                 'application/x-folioforge-studypack': ['.folio'],
@@ -45,19 +73,19 @@ export default defineConfig(() => {
           ],
           icons: [
             {
-              src: 'pwa-192x192.png',
+              src: `${pwaAssetPrefix}pwa-192x192.png`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: 'pwa-512x512.png',
+              src: `${pwaAssetPrefix}pwa-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: 'pwa-maskable-512x512.png',
+              src: `${pwaAssetPrefix}pwa-maskable-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -71,8 +99,8 @@ export default defineConfig(() => {
           globPatterns: [
             '**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,bcmap,pfb,ttf,otf,wasm,gz}',
           ],
-          globIgnores: ['assets/aistudio/**'],
-          navigateFallback: 'index.html',
+          globIgnores: ['assets/aistudio/**', '404.html'],
+          navigateFallback: base === './' ? 'index.html' : `${base}index.html`,
           // Raise cache ceiling to 12 MiB so large worker/WASM/model files are never skipped.
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           cleanupOutdatedCaches: true,

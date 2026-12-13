@@ -7,7 +7,7 @@ import './index.css';
 // can cause continuous reload loops on laptops, phones, and tablets).
 if ('serviceWorker' in navigator) {
   if (import.meta.env.PROD) {
-    registerSW({immediate: false});
+    registerSW({immediate: true});
   } else {
     void navigator.serviceWorker
       .getRegistrations()
