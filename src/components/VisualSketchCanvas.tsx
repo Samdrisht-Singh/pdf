@@ -3,6 +3,7 @@ import {
   Circle,
   Download,
   Eraser,
+  FileDown,
   Highlighter,
   ImagePlus,
   Maximize2,
@@ -32,6 +33,8 @@ interface VisualSketchCanvasProps {
   expanded: boolean;
   onToggleExpand: () => void;
   onPatchNotebook: (patch: Partial<StudyNotebook>) => void;
+  onExportAsNewPdf?: () => void;
+  exportingPdf?: boolean;
 }
 
 const COLOR_DOTS = [
@@ -148,6 +151,8 @@ export const VisualSketchCanvas: React.FC<VisualSketchCanvasProps> = ({
   expanded,
   onToggleExpand,
   onPatchNotebook,
+  onExportAsNewPdf,
+  exportingPdf = false,
 }) => {
   const pages: SketchPage[] =
     notebook.sketchPages && notebook.sketchPages.length > 0
@@ -510,6 +515,18 @@ export const VisualSketchCanvas: React.FC<VisualSketchCanvasProps> = ({
             <Plus className="w-3 h-3" />
             Page
           </button>
+          {onExportAsNewPdf && (
+            <button
+              type="button"
+              disabled={exportingPdf}
+              onClick={onExportAsNewPdf}
+              className="px-1.5 py-0.5 rounded bg-[#D93025] hover:bg-[#B91C1C] text-[10.5px] font-semibold inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
+              title="Export current Visual Sketch notes as a standalone PDF and open in a new tab"
+            >
+              <FileDown className="w-3 h-3" />
+              {exportingPdf ? '…' : 'PDF'}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleExportPng}

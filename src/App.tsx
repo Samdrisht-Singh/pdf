@@ -5,6 +5,7 @@ import {
   Bookmark,
   BookOpen,
   BookOpenCheck,
+  BookPlus,
   BrainCircuit,
   Check,
   CheckCircle2,
@@ -24,7 +25,9 @@ import {
   FilePlus2,
   FileText,
   Focus,
+  Folder,
   FolderOpen,
+  FolderPlus,
   Hash,
   Highlighter,
   Home,
@@ -45,6 +48,7 @@ import {
   Package,
   PanelLeft,
   PanelTop,
+  Pencil,
   PenLine,
   PenTool,
   Plus,
@@ -121,7 +125,28 @@ import {HighlighterPalettePopover} from './components/HighlighterPalettePopover'
 import {ToolsStudio, type ToolsSubMode} from './components/ToolsStudio';
 import {WorkingCopyBar} from './components/WorkingCopyBar';
 import {SyncSettingsModal} from './components/SyncSettingsModal';
+import {NewNotebookPdfModal} from './components/NewNotebookPdfModal';
 import {resetAllFloatingPanelPositions} from './components/FloatingPanel';
+import {
+  appendTemplatePageToPdf,
+  createNotebookPdf,
+  type NotebookOrientation,
+  type NotebookPageSize,
+  type NotebookPdfConfig,
+  type NotebookPdfTemplateId,
+} from './engines/notebookPdfCreatorEngine';
+import {
+  deleteRecentDocument,
+  formatRelativeDateTime,
+  getRecentDocumentByHash,
+  listRecentDocuments,
+  loadSessionSnapshot,
+  saveSessionSnapshot,
+  saveSessionSnapshotSync,
+  upsertRecentDocument,
+  type PersistedTabEntry,
+  type RecentDocumentRecord,
+} from './engines/sessionRestoreEngine';
 import {
   intensityToOpacity,
   loadHighlighterSettings,
@@ -182,7 +207,10 @@ import {
 } from './engines/syncEngine';
 import {listAllWorkingCopies} from './engines/workingCopyDb';
 import {downloadBytes} from './utils/download';
-import {WorkingCopyModal} from './components/WorkingCopyModal';
+import {
+  WorkingCopyModal,
+  type WorkingCopyModalTab,
+} from './components/WorkingCopyModal';
 import {
   loadDocumentSnips,
   saveDocumentSnips,
@@ -269,18 +297,39 @@ import {
   PRIMARY_MARKER_PRESETS,
 } from './engines/textSelectionGeometry';
 import {
+  buildSafetyBackupFolioJson,
+  getSafetyVaultCheckpointById,
+  getSafetyVaultStats,
+  listSafetyVaultCheckpoints,
+  loadAutoMirrorSettings,
+  needsBackupReminder,
+  recordSafetyVaultCheckpoint,
+  saveAutoMirrorSettings,
+  writeRollingMirrorBackup,
+  type SafetyVaultCheckpoint,
+  type SafetyVaultReason,
+} from './engines/safetyVaultDb';
+import {
   addHistoryEntry,
   bulkPutStudyNotesToDb,
+  createFolder,
+  deleteFolder,
   deleteSignature,
   deleteStudyNoteFromDb,
+  FOLDER_COLOR_PRESETS,
+  listFolders,
   listSignatures,
   listStudyNotesFromDb,
   listVaultFiles,
+  moveVaultFiles,
+  registerPdfInVault,
+  renameFolder,
   saveSignature,
   saveStudyNoteToDb,
   saveVaultFile,
 } from './engines/vaultDb';
 import {
+  computePayloadItemCounts,
   createEmptyStudyProgress,
   createWorkingCopy,
   createWorkingCopySnapshot,
@@ -289,6 +338,7 @@ import {
   duplicateWorkingCopy,
   ensureImmutableOriginalPdf,
   exportWorkingCopiesBackupJson,
+  extractSnapshotPayload,
   getOriginalPdfByHash,
   getWorkingCopyStorageStatus,
   importWorkingCopiesBackupJson,
@@ -315,6 +365,7 @@ import type {
   NotebookPreset,
   PageSizeKey,
   PdfAnnotation,
+  ReadingFilter,
   RibbonTab,
   SavedSignature,
   StampKind,
@@ -328,11 +379,14 @@ import type {
   TextEditHistoryEntry,
   ToastMessage,
   VaultFile,
+  VaultFolder,
+  ViewMode,
   WorkingCopyRecord,
   WorkingCopySnapshot,
+  WorkingCopySnapshotPayload,
   WorkingCopyViewMode,
 } from './types/document';
-import {downloadPdfBytes, formatBytes} from './utils/download';
+import {downloadBlob, downloadPdfBytes, formatBytes} from './utils/download';
 import {
   DEFAULT_NOTEBOOK_THEME,
   EMPTY_NOTEBOOK_DOC_STATE,
@@ -437,6 +491,29 @@ export default function App() {
     typeof window !== 'undefined' ? window.innerWidth : 1280
   );
   const [dragHover, setDragHover] = useState(false);
+
+  // v1.0 Persistent Session Restore, Recent Documents & New Notebook PDF Creator
+  const [recentDocs, setRecentDocs] = useState<RecentDocumentRecord[]>([]);
+  const [notebookModalMode, setNotebookModalMode] = useState<'none' | 'create' | 'append'>('none');
+  const [newTabMenuOpen, setNewTabMenuOpen] = useState(false);
+  const newTabMenuRef = useRef<HTMLDivElement | null>(null);
+  const sessionRestoredRef = useRef(false);
+  const tabScrollMapRef = useRef<
+    Record<string, {pageNumber: number; scrollTop: number; scrollOffsetRatio: number}>
+  >({});
+  const getLiveScrollPositionRef = useRef<
+    | (() => {
+        tabId: string;
+        pageNumber: number;
+        scrollTop: number;
+        scrollOffsetRatio: number;
+      } | null)
+    | null
+  >(null);
+  const lastOpenedMapRef = useRef<Record<string, number>>({});
+  const lastModifiedMapRef = useRef<Record<string, number>>({});
+  const activeTabIdRef = useRef<string | null>(activeTabId);
+  activeTabIdRef.current = activeTabId;
 
   // P1 Page Organizer state
   const [selectedPages, setSelectedPages] = useState<number[]>([]);
@@ -581,14 +658,25 @@ export default function App() {
   // Working Copies & Persistence (IndexedDB + SHA-256 immutable originals)
   const [workingCopies, setWorkingCopies] = useState<WorkingCopyRecord[]>([]);
   const [workingSnapshots, setWorkingSnapshots] = useState<WorkingCopySnapshot[]>([]);
+  const [safetyCheckpoints, setSafetyCheckpoints] = useState<SafetyVaultCheckpoint[]>([]);
+  const [showBackupReminder, setShowBackupReminder] = useState(false);
   const [workingCopyModal, setWorkingCopyModal] = useState<
-    'none' | 'copies' | 'snapshots' | 'export'
+    'none' | WorkingCopyModalTab
   >('none');
   const [workingCopySavedAt, setWorkingCopySavedAt] = useState<number | null>(null);
   const [autosaveStatus, setAutosaveStatus] = useState<
     'idle' | 'saving' | 'saved' | 'error'
   >('idle');
   const flushAutosaveRef = useRef<(() => void) | null>(null);
+  const captureSafetyVaultRef = useRef<
+    ((reason: SafetyVaultReason, label?: string) => Promise<SafetyVaultCheckpoint | null>) | null
+  >(null);
+  const preRestoreUndoRef = useRef<{
+    copyId: string;
+    payload: WorkingCopySnapshotPayload;
+  } | null>(null);
+  const [vaultLibraryFiles, setVaultLibraryFiles] = useState<VaultFile[]>([]);
+  const [vaultLibraryFolders, setVaultLibraryFolders] = useState<VaultFolder[]>([]);
   const [syncSettings, setSyncSettings] = useState<SyncSettingsState>(() =>
     loadSyncSettings()
   );
@@ -632,13 +720,46 @@ export default function App() {
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
 
+  const refreshVaultLibrary = useCallback(async () => {
+    try {
+      const [fList, fldList] = await Promise.all([
+        listVaultFiles(),
+        listFolders(),
+      ]);
+      setVaultLibraryFiles(fList);
+      setVaultLibraryFolders(fldList);
+    } catch {
+      // ignore if IndexedDB unavailable
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshVaultLibrary();
+  }, [refreshVaultLibrary]);
+
   const notify = useCallback(
-    (kind: 'success' | 'error' | 'info', title: string, detail?: string) => {
+    (
+      kind: 'success' | 'error' | 'info',
+      title: string,
+      detail?: string,
+      opts?: {actionLabel?: string; onAction?: () => void; durationMs?: number}
+    ) => {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      setToasts((prev) => [...prev.slice(-3), {id, kind, title, detail}]);
+      setToasts((prev) => [
+        ...prev.slice(-3),
+        {
+          id,
+          kind,
+          title,
+          detail,
+          actionLabel: opts?.actionLabel,
+          onAction: opts?.onAction,
+          durationMs: opts?.durationMs,
+        },
+      ]);
       setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, 4200);
+      }, opts?.durationMs ?? 4200);
     },
     []
   );
@@ -739,7 +860,19 @@ export default function App() {
       name: string,
       bytes: Uint8Array,
       markDirty = false,
-      vaultFileId?: string
+      vaultFileId?: string,
+      restoreOpts?: {
+        isNotebookPdf?: boolean;
+        initialPage?: number;
+        initialScrollTop?: number;
+        initialScrollOffsetRatio?: number;
+        initialZoom?: number;
+        initialFitMode?: 'custom' | 'width' | 'page';
+        initialViewMode?: ViewMode;
+        initialReadingFilter?: ReadingFilter;
+        activeCopyId?: string;
+        notebookMode?: boolean;
+      }
     ) => {
       const check = validatePdfBytes(bytes);
       if (!check.valid) {
@@ -749,27 +882,52 @@ export default function App() {
       try {
         const immutableInput = bytes.slice();
         const resolved = await resolveWorkingCopyForPdf(immutableInput, name);
-        const workingBytes = resolved.activeCopy.mutatedPdfBytes
-          ? resolved.activeCopy.mutatedPdfBytes.slice()
+        const targetCopy =
+          (restoreOpts?.activeCopyId
+            ? resolved.allCopies.find((c) => c.id === restoreOpts.activeCopyId)
+            : null) ?? resolved.activeCopy;
+        const workingBytes = targetCopy.mutatedPdfBytes
+          ? targetCopy.mutatedPdfBytes.slice()
           : resolved.originalBytes.slice();
         const numPages = await getPdfPageCount(workingBytes);
         const posKey = docPositionKey(name, workingBytes.byteLength);
+        const recentMatch = await getRecentDocumentByHash(resolved.contentHash);
         const savedPage =
-          resolved.matchedExisting && resolved.activeCopy.studyProgress?.lastPage
-            ? resolved.activeCopy.studyProgress.lastPage
-            : (preferences.lastPositions[posKey] ?? 1);
+          restoreOpts?.initialPage ??
+          recentMatch?.lastPage ??
+          (resolved.matchedExisting && targetCopy.studyProgress?.lastPage
+            ? targetCopy.studyProgress.lastPage
+            : (preferences.lastPositions[posKey] ?? 1));
         const startPage = Math.max(1, Math.min(numPages, savedPage));
+        const startScrollTop =
+          restoreOpts?.initialScrollTop ?? recentMatch?.scrollTop ?? 0;
+        const startScrollRatio =
+          restoreOpts?.initialScrollOffsetRatio ??
+          recentMatch?.scrollOffsetRatio ??
+          0;
+        const startZoom = restoreOpts?.initialZoom ?? recentMatch?.zoom ?? 1.0;
+        const startFitMode =
+          restoreOpts?.initialFitMode ?? recentMatch?.fitMode ?? 'width';
+        const startViewMode =
+          restoreOpts?.initialViewMode ?? recentMatch?.viewMode ?? 'continuous';
+        const startFilter =
+          restoreOpts?.initialReadingFilter ??
+          recentMatch?.readingFilter ??
+          'normal';
+        const isNotebookPdf = Boolean(
+          restoreOpts?.isNotebookPdf ?? recentMatch?.isNotebookPdf
+        );
 
         if (resolved.matchedExisting) {
-          saveNotebookDocState(posKey, resolved.activeCopy.notebookDocState);
-          saveDocumentStylusStrokes(posKey, resolved.activeCopy.stylusStrokes);
-          const extraStudy = resolved.activeCopy.studyProgress?.extra?.studyMode as
+          saveNotebookDocState(posKey, targetCopy.notebookDocState);
+          saveDocumentStylusStrokes(posKey, targetCopy.stylusStrokes);
+          const extraStudy = targetCopy.studyProgress?.extra?.studyMode as
             | Partial<DocumentStudyModeState>
             | undefined;
           if (extraStudy) {
             saveDocumentStudyMode(posKey, sanitizeStudyModeState(extraStudy));
           }
-          const extraSnips = resolved.activeCopy.studyProgress?.extra?.snips as
+          const extraSnips = targetCopy.studyProgress?.extra?.snips as
             | ScannedSnipRecord[]
             | undefined;
           if (Array.isArray(extraSnips)) {
@@ -778,53 +936,116 @@ export default function App() {
           setNotebookStateRev((r) => r + 1);
         }
 
+        const now = Date.now();
+        const newTabId = `doc-${now}-${Math.random().toString(36).slice(2, 7)}`;
         const newTab: DocumentTab = {
-          id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          id: newTabId,
           vaultFileId,
           name,
           bytes: workingBytes,
           originalBytes: resolved.originalBytes,
           contentHash: resolved.contentHash,
-          activeCopyId: resolved.activeCopy.id,
+          activeCopyId: targetCopy.id,
           copyViewMode: 'copy',
           numPages,
           currentPage: startPage,
-          zoom: 1.0,
-          fitMode: 'width',
-          viewMode: 'continuous',
-          readingFilter: 'normal',
-          bookmarks: resolved.activeCopy.studyProgress?.bookmarks ?? [],
+          initialScrollTop: startScrollTop,
+          initialScrollOffsetRatio: startScrollRatio,
+          isNotebookPdf,
+          zoom: startZoom,
+          fitMode: startFitMode,
+          viewMode: startViewMode,
+          readingFilter: startFilter,
+          bookmarks: targetCopy.studyProgress?.bookmarks ?? [],
           bookmarkItems: reconcileBookmarkItems(
-            resolved.activeCopy.studyProgress?.bookmarks ?? [],
-            resolved.activeCopy.studyProgress?.bookmarkItems
+            targetCopy.studyProgress?.bookmarks ?? [],
+            targetCopy.studyProgress?.bookmarkItems
           ),
-          annotations: resolved.activeCopy.annotations ?? [],
+          annotations: targetCopy.annotations ?? [],
           undoStack: [],
           redoStack: [],
           hideAnnotations: false,
           isDirty: markDirty,
           version: 1,
         };
+        tabScrollMapRef.current[newTabId] = {
+          pageNumber: startPage,
+          scrollTop: startScrollTop,
+          scrollOffsetRatio: startScrollRatio,
+        };
+        lastOpenedMapRef.current[resolved.contentHash] = now;
+        lastModifiedMapRef.current[resolved.contentHash] =
+          targetCopy.updatedAt || now;
+        if (typeof restoreOpts?.notebookMode === 'boolean') {
+          setPreferences((prev) => ({
+            ...prev,
+            notebookMode: restoreOpts.notebookMode!,
+          }));
+        }
         skipNextCopyAutosaveRef.current = true;
         setTabs((prev) => [...prev, newTab]);
         setActiveTabId(newTab.id);
         setWorkingCopies(resolved.allCopies);
-        setWorkingCopySavedAt(resolved.activeCopy.updatedAt);
-        setTextEditHistory(resolved.activeCopy.textEditHistory ?? []);
+        setWorkingCopySavedAt(targetCopy.updatedAt);
+        setTextEditHistory(targetCopy.textEditHistory ?? []);
         setShowStartScreen(false);
         setSelectedPages([]);
         setRangeInput('');
 
-        if (resolved.matchedExisting) {
+        // Register immediately in vaultDb so Start screen & Files → Library always show this PDF
+        let registeredVaultId = vaultFileId;
+        try {
+          const registered = await registerPdfInVault({
+            name,
+            bytes: workingBytes,
+            contentHash: resolved.contentHash,
+            source: isNotebookPdf ? 'created' : markDirty ? 'created' : 'imported',
+            vaultFileId,
+          });
+          registeredVaultId = registered.id;
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.id === newTabId ? {...t, vaultFileId: registered.id} : t
+            )
+          );
+          void refreshVaultLibrary();
+        } catch {
+          // Non-fatal if IndexedDB vault write fails
+        }
+
+        // Persist in Recent Documents immediately (never auto-evicted)
+        await upsertRecentDocument({
+          contentHash: resolved.contentHash,
+          name,
+          numPages,
+          lastPage: startPage,
+          scrollTop: startScrollTop,
+          scrollOffsetRatio: startScrollRatio,
+          zoom: startZoom,
+          fitMode: startFitMode,
+          viewMode: startViewMode,
+          readingFilter: startFilter,
+          notebookMode:
+            typeof restoreOpts?.notebookMode === 'boolean'
+              ? restoreOpts.notebookMode
+              : preferencesRef.current.notebookMode,
+          activeCopyId: targetCopy.id,
+          vaultFileId: registeredVaultId,
+          isNotebookPdf,
+          lastOpenedAt: now,
+          lastModifiedAt: targetCopy.updatedAt || now,
+        });
+        setRecentDocs(await listRecentDocuments());
+
+        if (resolved.matchedExisting && !restoreOpts?.isNotebookPdf) {
           const editCount =
-            resolved.activeCopy.annotations.length +
-            resolved.activeCopy.stylusStrokes.length;
+            targetCopy.annotations.length + targetCopy.stylusStrokes.length;
           notify(
             'info',
-            `Restored "${resolved.activeCopy.name}"`,
+            `Restored "${targetCopy.name}"`,
             editCount > 0
-              ? `Matched by SHA-256 · ${editCount} saved edit${editCount === 1 ? '' : 's'} loaded.`
-              : 'Matched returning PDF by SHA-256 · original preserved read-only.'
+              ? `Resumed at page ${startPage} · ${editCount} saved edit${editCount === 1 ? '' : 's'} loaded.`
+              : `Resumed at page ${startPage} · original preserved read-only.`
           );
         }
       } catch (err) {
@@ -849,11 +1070,302 @@ export default function App() {
     [notify, preferences.lastPositions]
   );
 
-  // Boot with sample PDF (also backed by an immutable original + working copy)
+  // Build & flush active session snapshot (open tabs, active tab, exact page + scroll + view settings)
+  const buildCurrentSessionTabs = useCallback((): {
+    openTabs: PersistedTabEntry[];
+    activeId: string | null;
+  } => {
+    const live = getLiveScrollPositionRef.current?.();
+    if (live) {
+      tabScrollMapRef.current[live.tabId] = {
+        pageNumber: live.pageNumber,
+        scrollTop: live.scrollTop,
+        scrollOffsetRatio: live.scrollOffsetRatio,
+      };
+    }
+    const now = Date.now();
+    const persistedTabs: PersistedTabEntry[] = tabsRef.current
+      .filter((t) => Boolean(t.contentHash))
+      .map((t) => {
+        const sc = tabScrollMapRef.current[t.id];
+        const hash = t.contentHash!;
+        return {
+          tabId: t.id,
+          contentHash: hash,
+          name: t.name,
+          activeCopyId: t.activeCopyId ?? '',
+          vaultFileId: t.vaultFileId,
+          currentPage: Math.max(
+            1,
+            Math.min(t.numPages || 1, sc?.pageNumber || t.currentPage || 1)
+          ),
+          numPages: Math.max(1, t.numPages || 1),
+          scrollTop: Math.max(0, Math.round(sc?.scrollTop ?? t.initialScrollTop ?? 0)),
+          scrollOffsetRatio: Math.max(
+            0,
+            Math.min(0.99, sc?.scrollOffsetRatio ?? t.initialScrollOffsetRatio ?? 0)
+          ),
+          zoom: t.zoom,
+          fitMode: t.fitMode,
+          viewMode: t.viewMode,
+          readingFilter: t.readingFilter,
+          notebookMode: preferencesRef.current.notebookMode,
+          copyViewMode: t.copyViewMode ?? 'copy',
+          isNotebookPdf: t.isNotebookPdf,
+          lastOpenedAt: lastOpenedMapRef.current[hash] || now,
+          lastModifiedAt: lastModifiedMapRef.current[hash] || now,
+        };
+      });
+    return {
+      openTabs: persistedTabs,
+      activeId: activeTabIdRef.current,
+    };
+  }, []);
+
+  const flushSessionState = useCallback(
+    (syncOnly = false) => {
+      if (!sessionRestoredRef.current) return;
+      const {openTabs, activeId} = buildCurrentSessionTabs();
+      saveSessionSnapshotSync(openTabs, activeId);
+      if (!syncOnly) {
+        void saveSessionSnapshot(openTabs, activeId);
+      }
+      const activePersisted = openTabs.find((t) => t.tabId === activeId);
+      if (activePersisted && !syncOnly) {
+        const entry: RecentDocumentRecord = {
+          contentHash: activePersisted.contentHash,
+          name: activePersisted.name,
+          numPages: activePersisted.numPages,
+          lastPage: activePersisted.currentPage,
+          scrollTop: activePersisted.scrollTop,
+          scrollOffsetRatio: activePersisted.scrollOffsetRatio,
+          zoom: activePersisted.zoom,
+          fitMode: activePersisted.fitMode,
+          viewMode: activePersisted.viewMode,
+          readingFilter: activePersisted.readingFilter,
+          notebookMode: activePersisted.notebookMode,
+          activeCopyId: activePersisted.activeCopyId,
+          vaultFileId: activePersisted.vaultFileId,
+          isNotebookPdf: activePersisted.isNotebookPdf,
+          lastOpenedAt: activePersisted.lastOpenedAt,
+          lastModifiedAt: activePersisted.lastModifiedAt,
+        };
+        void upsertRecentDocument(entry)
+          .then(() => listRecentDocuments())
+          .then((list) => setRecentDocs(list));
+      }
+    },
+    [buildCurrentSessionTabs]
+  );
+
+  // Crash- & close-safe listeners: visibilitychange, pagehide, beforeunload
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushSessionState(true);
+      }
+    };
+    const onPageHide = () => {
+      flushSessionState(true);
+    };
+    const onBeforeUnload = () => {
+      flushSessionState(true);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [flushSessionState]);
+
+  // Keep session snapshot synced whenever open tabs, active tab, page, zoom, view, or edits change
+  useEffect(() => {
+    if (!sessionRestoredRef.current) return;
+    if (activeTab?.contentHash) {
+      lastOpenedMapRef.current[activeTab.contentHash] = Date.now();
+      if (activeTab.isDirty || activeTab.version > 1) {
+        lastModifiedMapRef.current[activeTab.contentHash] = Date.now();
+      }
+    }
+    flushSessionState(false);
+  }, [
+    tabs.length,
+    activeTabId,
+    activeTab?.currentPage,
+    activeTab?.zoom,
+    activeTab?.fitMode,
+    activeTab?.viewMode,
+    activeTab?.readingFilter,
+    activeTab?.copyViewMode,
+    activeTab?.version,
+    activeTab?.annotations.length,
+    preferences.notebookMode,
+    flushSessionState,
+  ]);
+
+  // Handle debounced (~450ms) exact vertical scroll position updates from PdfReader
+  const handleReaderScrollPositionChange = useCallback(
+    (info: {
+      tabId: string;
+      pageNumber: number;
+      scrollTop: number;
+      scrollOffsetRatio: number;
+    }) => {
+      tabScrollMapRef.current[info.tabId] = {
+        pageNumber: info.pageNumber,
+        scrollTop: info.scrollTop,
+        scrollOffsetRatio: info.scrollOffsetRatio,
+      };
+      flushSessionState(false);
+    },
+    [flushSessionState]
+  );
+
+  // Boot: request persistent storage, automatically restore previously open tabs & exact scroll position,
+  // and only open FolioForge-Guide.pdf on first-ever visit (no saved session & no recent documents).
   useEffect(() => {
     let mounted = true;
-    async function bootSample() {
+    async function bootSessionOrSample() {
       try {
+        void requestPersistentStorage();
+        const [savedSession, savedRecents] = await Promise.all([
+          loadSessionSnapshot(),
+          listRecentDocuments(),
+        ]);
+        if (!mounted) return;
+        setRecentDocs(savedRecents);
+
+        if (savedSession && savedSession.openTabs.length > 0) {
+          const restoredTabs: DocumentTab[] = [];
+          let activeAllCopies: WorkingCopyRecord[] = [];
+          let activeUpdatedAt = Date.now();
+          let activeTextHistory: TextEditHistoryEntry[] = [];
+          let activeNotebookModePref: boolean | null = null;
+
+          for (const pt of savedSession.openTabs) {
+            const origRec = await getOriginalPdfByHash(pt.contentHash);
+            if (!origRec) continue;
+            const copies = await listWorkingCopiesForHash(pt.contentHash);
+            let targetCopy =
+              (pt.activeCopyId
+                ? copies.find((c) => c.id === pt.activeCopyId)
+                : null) ?? copies[0];
+            if (!targetCopy) {
+              const resolved = await resolveWorkingCopyForPdf(
+                origRec.bytes,
+                pt.name
+              );
+              targetCopy = resolved.activeCopy;
+            }
+            const workingBytes = targetCopy.mutatedPdfBytes
+              ? targetCopy.mutatedPdfBytes.slice()
+              : origRec.bytes.slice();
+            const numPages = await getPdfPageCount(workingBytes);
+            const safePage = Math.max(1, Math.min(numPages, pt.currentPage || 1));
+            const posKey = docPositionKey(pt.name, workingBytes.byteLength);
+            saveNotebookDocState(posKey, targetCopy.notebookDocState);
+            saveDocumentStylusStrokes(posKey, targetCopy.stylusStrokes);
+            const extraStudy = targetCopy.studyProgress?.extra?.studyMode as
+              | Partial<DocumentStudyModeState>
+              | undefined;
+            if (extraStudy) {
+              saveDocumentStudyMode(posKey, sanitizeStudyModeState(extraStudy));
+            }
+            const extraSnips = targetCopy.studyProgress?.extra?.snips as
+              | ScannedSnipRecord[]
+              | undefined;
+            if (Array.isArray(extraSnips)) {
+              saveDocumentSnips(posKey, extraSnips);
+            }
+
+            const tabObj: DocumentTab = {
+              id: pt.tabId,
+              vaultFileId: pt.vaultFileId,
+              name: pt.name,
+              bytes: workingBytes,
+              originalBytes: origRec.bytes,
+              contentHash: pt.contentHash,
+              activeCopyId: targetCopy.id,
+              copyViewMode: pt.copyViewMode ?? 'copy',
+              numPages,
+              currentPage: safePage,
+              initialScrollTop: pt.scrollTop ?? 0,
+              initialScrollOffsetRatio: pt.scrollOffsetRatio ?? 0,
+              isNotebookPdf: pt.isNotebookPdf,
+              zoom: pt.zoom || 1.0,
+              fitMode: pt.fitMode || 'width',
+              viewMode: pt.viewMode || 'continuous',
+              readingFilter: pt.readingFilter || 'normal',
+              bookmarks: targetCopy.studyProgress?.bookmarks ?? [],
+              bookmarkItems: reconcileBookmarkItems(
+                targetCopy.studyProgress?.bookmarks ?? [],
+                targetCopy.studyProgress?.bookmarkItems
+              ),
+              annotations: targetCopy.annotations ?? [],
+              undoStack: [],
+              redoStack: [],
+              hideAnnotations: false,
+              isDirty: false,
+              version: 1,
+            };
+            restoredTabs.push(tabObj);
+            tabScrollMapRef.current[pt.tabId] = {
+              pageNumber: safePage,
+              scrollTop: pt.scrollTop ?? 0,
+              scrollOffsetRatio: pt.scrollOffsetRatio ?? 0,
+            };
+            lastOpenedMapRef.current[pt.contentHash] = pt.lastOpenedAt || Date.now();
+            lastModifiedMapRef.current[pt.contentHash] =
+              pt.lastModifiedAt || targetCopy.updatedAt || Date.now();
+
+            if (pt.tabId === savedSession.activeTabId) {
+              activeAllCopies = copies.length > 0 ? copies : [targetCopy];
+              activeUpdatedAt = targetCopy.updatedAt;
+              activeTextHistory = targetCopy.textEditHistory ?? [];
+              activeNotebookModePref = Boolean(pt.notebookMode);
+            }
+          }
+
+          if (!mounted) return;
+          if (restoredTabs.length > 0) {
+            const resolvedActive =
+              restoredTabs.find((t) => t.id === savedSession.activeTabId) ??
+              restoredTabs[0];
+            if (activeAllCopies.length === 0 && resolvedActive.contentHash) {
+              activeAllCopies = await listWorkingCopiesForHash(
+                resolvedActive.contentHash
+              );
+            }
+            if (activeNotebookModePref !== null) {
+              setPreferences((prev) => ({
+                ...prev,
+                notebookMode: activeNotebookModePref!,
+              }));
+            }
+            skipNextCopyAutosaveRef.current = true;
+            setTabs(restoredTabs);
+            setActiveTabId(resolvedActive.id);
+            setShowStartScreen(false);
+            setWorkingCopies(activeAllCopies);
+            setWorkingCopySavedAt(activeUpdatedAt);
+            setTextEditHistory(activeTextHistory);
+            sessionRestoredRef.current = true;
+            return;
+          }
+        }
+
+        // If the user explicitly closed all tabs previously but has Recent Documents,
+        // stay calmly on the Start Screen showing their Recent Documents instead of forcing the sample guide.
+        if (savedRecents.length > 0) {
+          setShowStartScreen(true);
+          sessionRestoredRef.current = true;
+          return;
+        }
+
+        // First-ever visit: generate and open the friendly local FolioForge-Guide.pdf
         const sampleBytes = await createSamplePdf();
         if (!mounted) return;
         const resolved = await resolveWorkingCopyForPdf(
@@ -888,6 +1400,11 @@ export default function App() {
             saveDocumentSnips(posKey, extraSnips);
           }
         }
+        const now = Date.now();
+        const startPage = Math.max(
+          1,
+          Math.min(numPages, resolved.activeCopy.studyProgress?.lastPage ?? 1)
+        );
         const initial: DocumentTab = {
           id: 'sample-doc-1',
           name: 'FolioForge-Guide.pdf',
@@ -897,10 +1414,9 @@ export default function App() {
           activeCopyId: resolved.activeCopy.id,
           copyViewMode: 'copy',
           numPages,
-          currentPage: Math.max(
-            1,
-            Math.min(numPages, resolved.activeCopy.studyProgress?.lastPage ?? 1)
-          ),
+          currentPage: startPage,
+          initialScrollTop: 0,
+          initialScrollOffsetRatio: 0,
           zoom: 1.0,
           fitMode: 'width',
           viewMode: 'continuous',
@@ -913,28 +1429,141 @@ export default function App() {
           isDirty: false,
           version: 1,
         };
+        lastOpenedMapRef.current[resolved.contentHash] = now;
+        lastModifiedMapRef.current[resolved.contentHash] =
+          resolved.activeCopy.updatedAt || now;
         skipNextCopyAutosaveRef.current = true;
         setTabs([initial]);
         setActiveTabId(initial.id);
         setWorkingCopies(resolved.allCopies);
         setWorkingCopySavedAt(resolved.activeCopy.updatedAt);
         setTextEditHistory(resolved.activeCopy.textEditHistory ?? []);
+        try {
+          const regSample = await registerPdfInVault({
+            name: initial.name,
+            bytes: workingBytes,
+            contentHash: resolved.contentHash,
+            source: 'imported',
+          });
+          initial.vaultFileId = regSample.id;
+          void refreshVaultLibrary();
+        } catch {
+          // ignore
+        }
+        await upsertRecentDocument({
+          contentHash: resolved.contentHash,
+          name: initial.name,
+          numPages,
+          lastPage: startPage,
+          scrollTop: 0,
+          scrollOffsetRatio: 0,
+          zoom: 1.0,
+          fitMode: 'width',
+          viewMode: 'continuous',
+          readingFilter: 'normal',
+          notebookMode: preferencesRef.current.notebookMode,
+          activeCopyId: resolved.activeCopy.id,
+          vaultFileId: initial.vaultFileId,
+          lastOpenedAt: now,
+          lastModifiedAt: resolved.activeCopy.updatedAt || now,
+        });
+        const recents = await listRecentDocuments();
+        if (mounted) {
+          setRecentDocs(recents);
+          sessionRestoredRef.current = true;
+        }
       } catch (err) {
+        sessionRestoredRef.current = true;
         if (mounted) {
           notify(
             'error',
-            'Sample PDF generation failed',
+            'Session restore failed',
             err instanceof Error ? err.message : String(err)
           );
         }
       }
     }
-    void bootSample();
+    void bootSessionOrSample();
     return () => {
       mounted = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Reopen a document from Recent Documents directly at its saved page, scroll & view state
+  const handleReopenRecentDoc = useCallback(
+    async (entry: RecentDocumentRecord) => {
+      const existing = tabsRef.current.find(
+        (t) => t.contentHash && t.contentHash === entry.contentHash
+      );
+      if (existing) {
+        setActiveTabId(existing.id);
+        setShowStartScreen(false);
+        setRibbonTab('home');
+        return;
+      }
+      const orig = await getOriginalPdfByHash(entry.contentHash);
+      if (!orig) {
+        notify(
+          'error',
+          `Original PDF for "${entry.name}" is no longer in local storage`,
+          'You can re-open the file from your device.'
+        );
+        return;
+      }
+      await openPdfBytesInTab(entry.name, orig.bytes, false, entry.vaultFileId, {
+        isNotebookPdf: entry.isNotebookPdf,
+        initialPage: entry.lastPage,
+        initialScrollTop: entry.scrollTop,
+        initialScrollOffsetRatio: entry.scrollOffsetRatio,
+        initialZoom: entry.zoom,
+        initialFitMode: entry.fitMode,
+        initialViewMode: entry.viewMode,
+        initialReadingFilter: entry.readingFilter,
+        activeCopyId: entry.activeCopyId,
+        notebookMode: entry.notebookMode,
+      });
+      setRibbonTab('home');
+    },
+    [notify, openPdfBytesInTab]
+  );
+
+  // Explicitly delete a document from Recent Documents (never auto-deleted)
+  const handleDeleteRecentDoc = useCallback(
+    async (contentHash: string) => {
+      await deleteRecentDocument(contentHash);
+      setRecentDocs(await listRecentDocuments());
+      notify('info', 'Removed document from Recent Documents');
+    },
+    [notify]
+  );
+
+  // Create a multi-page Notebook PDF from scratch (Ruled, Cornell, Grid, Dot Grid, Sketch, 17 templates)
+  const handleCreateNotebookPdf = useCallback(
+    async (config: NotebookPdfConfig) => {
+      const created = await createNotebookPdf(config);
+      await openPdfBytesInTab(created.fileName, created.bytes, false, undefined, {
+        isNotebookPdf: true,
+        initialPage: 1,
+        initialScrollTop: 0,
+        initialScrollOffsetRatio: 0,
+      });
+      setRibbonTab('home');
+      logHistory(
+        'New Notebook PDF',
+        config.templateId,
+        created.fileName,
+        0,
+        created.bytes.byteLength
+      );
+      notify(
+        'success',
+        `Created "${created.fileName}"`,
+        `${created.pageCount} page${created.pageCount === 1 ? '' : 's'} · saved locally to your workspace.`
+      );
+    },
+    [logHistory, notify, openPdfBytesInTab]
+  );
 
   const updateActiveTab = useCallback(
     (patch: Partial<DocumentTab>) => {
@@ -1002,6 +1631,9 @@ export default function App() {
       if (!activeTabId) return;
       let prevName = 'document.pdf';
       let prevSize = 0;
+      if (clearAnnotations) {
+        void captureSafetyVaultRef.current?.('before-clear-annotations');
+      }
       setTabs((prev) =>
         prev.map((t) => {
           if (t.id !== activeTabId) return t;
@@ -1031,6 +1663,48 @@ export default function App() {
       );
     },
     [activeTabId, logHistory, notify]
+  );
+
+  // Append or insert 1–20 pages of any paper style / study template into the active PDF
+  const handleAppendTemplatePages = useCallback(
+    async (options: {
+      templateId: NotebookPdfTemplateId;
+      pageSize?: NotebookPageSize;
+      orientation: NotebookOrientation;
+      count: number;
+      insertPosition: 'after-current' | 'end';
+    }) => {
+      const cur = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+      if (!cur) return;
+      if (cur.copyViewMode === 'original') {
+        notify('info', 'Viewing read-only Original', 'Switch to "My copy" to add pages.');
+        return;
+      }
+      const res = await appendTemplatePageToPdf(cur.bytes, {
+        templateId: options.templateId,
+        pageSize: options.pageSize,
+        orientation: options.orientation,
+        count: options.count,
+        afterPageNumber:
+          options.insertPosition === 'after-current' ? cur.currentPage : undefined,
+      });
+      replaceActiveTabBytes(
+        res.bytes,
+        res.pageCount,
+        `Added ${options.count} ${options.templateId} page${options.count === 1 ? '' : 's'}`
+      );
+      updateActiveTab({currentPage: res.insertedAtPage});
+      if (cur.activeCopyId) {
+        const now = Date.now();
+        if (cur.contentHash) {
+          lastModifiedMapRef.current[cur.contentHash] = now;
+        }
+        void saveWorkingCopyPatch(cur.activeCopyId, {
+          mutatedPdfBytes: res.bytes.slice(),
+        });
+      }
+    },
+    [notify, replaceActiveTabBytes, updateActiveTab]
   );
 
   // Annotation mutations with full undo/redo stack (blocked in read-only Original view)
@@ -1134,8 +1808,27 @@ export default function App() {
     [activeTabId, tabs]
   );
 
+  const restoreFullPayloadToActiveTabRef = useRef<
+    ((payload: WorkingCopySnapshotPayload, toastMsg?: string) => Promise<void>) | null
+  >(null);
+
   const handleUndo = useCallback(() => {
-    if (!activeTab || activeTab.undoStack.length === 0) return;
+    if (!activeTab) return;
+    // If the most recent action was a Snapshot/Safety Vault restore, Ctrl+Z undoes the ENTIRE restore
+    if (
+      preRestoreUndoRef.current &&
+      preRestoreUndoRef.current.copyId === activeTab.activeCopyId &&
+      activeTab.undoStack.length > 0
+    ) {
+      const savedPre = preRestoreUndoRef.current;
+      preRestoreUndoRef.current = null;
+      void restoreFullPayloadToActiveTabRef.current?.(
+        savedPre.payload,
+        'Undid restore — previous state recovered'
+      );
+      return;
+    }
+    if (activeTab.undoStack.length === 0) return;
     const prevAnns = activeTab.undoStack[activeTab.undoStack.length - 1];
     updateActiveTab({
       annotations: prevAnns,
@@ -1439,6 +2132,10 @@ export default function App() {
   }, [notify]);
 
   const closeTab = (id: string) => {
+    if (id === activeTabId) {
+      void captureSafetyVaultRef.current?.('before-tab-close');
+    }
+    delete tabScrollMapRef.current[id];
     setTabs((prev) => {
       const idx = prev.findIndex((t) => t.id === id);
       const next = prev.filter((t) => t.id !== id);
@@ -1450,6 +2147,28 @@ export default function App() {
     });
     setSelectedPages([]);
   };
+
+  // Close + New Tab dropdown on outside click / Escape
+  useEffect(() => {
+    if (!newTabMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        newTabMenuRef.current &&
+        !newTabMenuRef.current.contains(e.target as Node)
+      ) {
+        setNewTabMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNewTabMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [newTabMenuOpen]);
 
   // Close Insert & Edit dropdown on outside pointerdown
   useEffect(() => {
@@ -2793,15 +3512,25 @@ export default function App() {
     async (contentHash?: string, copyId?: string) => {
       try {
         if (contentHash) {
-          const copies = await listWorkingCopiesForHash(contentHash);
+          const [copies, checkpoints] = await Promise.all([
+            listWorkingCopiesForHash(contentHash),
+            listSafetyVaultCheckpoints(contentHash),
+          ]);
           setWorkingCopies(copies);
+          setSafetyCheckpoints(checkpoints);
         }
         if (copyId) {
           const snaps = await listSnapshotsForCopy(copyId);
           setWorkingSnapshots(snaps);
         }
-        const status = await getWorkingCopyStorageStatus();
+        const [status, svStats] = await Promise.all([
+          getWorkingCopyStorageStatus(),
+          getSafetyVaultStats(),
+        ]);
         setStorageQuotaStatus(status);
+        setShowBackupReminder(
+          needsBackupReminder(loadAutoMirrorSettings(), svStats)
+        );
       } catch {
         // Ignore storage query issues
       }
@@ -2999,10 +3728,11 @@ export default function App() {
   ]);
 
 
-  // Flush autosave on tab close, blur, visibility hidden, and low battery
+  // Flush autosave + Safety Vault checkpoint on tab close, blur, visibility hidden, and low battery
   useEffect(() => {
     const flushNow = () => {
       flushAutosaveRef.current?.();
+      void captureSafetyVaultRef.current?.('pagehide');
     };
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') flushNow();
@@ -3288,19 +4018,119 @@ export default function App() {
     notify('info', 'Forgot this device from sync');
   }, [notify]);
 
+  const buildLiveWorkingCopyPayload = useCallback((): WorkingCopySnapshotPayload | null => {
+    if (!activeTab) return null;
+    const docKey = docPositionKey(activeTab.name, activeTab.bytes.byteLength);
+    const nbState = notebookDocStateRef.current ?? loadNotebookDocState(docKey);
+    const docNotes = studyNotebooks.filter((n) => n.docKey === docKey);
+    const prevCopy = activeWorkingCopyRef.current;
+    const pageNow = activePageForAutosaveRef.current;
+    return extractSnapshotPayload({
+      annotations: activeTab.annotations,
+      stylusStrokes: stylusHistory.strokes,
+      notebookDocState: nbState,
+      notebookTheme: activeNotebookTheme,
+      studyNotebooks: docNotes,
+      studyProgress: {
+        lastPage: pageNow,
+        bookmarks: activeTab.bookmarks,
+        bookmarkItems: reconcileBookmarkItems(
+          activeTab.bookmarks,
+          activeTab.bookmarkItems
+        ),
+        pagesVisited: Array.from(
+          new Set([...(prevCopy?.studyProgress?.pagesVisited ?? [1]), pageNow])
+        ),
+        totalStudySeconds: prevCopy?.studyProgress?.totalStudySeconds ?? 0,
+        extra: {
+          ...(prevCopy?.studyProgress?.extra ?? {}),
+          studyMode: studyState,
+          snips: docSnips,
+        },
+      },
+      textEditHistory,
+    });
+  }, [
+    activeTab,
+    stylusHistory.strokes,
+    activeNotebookTheme,
+    studyNotebooks,
+    studyState,
+    docSnips,
+    textEditHistory,
+  ]);
+
+  const currentLiveCounts = useMemo(() => {
+    const payload = buildLiveWorkingCopyPayload();
+    return computePayloadItemCounts(payload);
+    // notebookStateRev ensures live notebook edits/notes refresh counts immediately
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [buildLiveWorkingCopyPayload, notebookStateRev]);
+
+  const captureSafetyCheckpoint = useCallback(
+    async (
+      reason: SafetyVaultReason,
+      label?: string
+    ): Promise<SafetyVaultCheckpoint | null> => {
+      if (!activeTab?.contentHash || !activeTab.activeCopyId) return null;
+      const livePayload = buildLiveWorkingCopyPayload();
+      if (!livePayload) return null;
+      const cp = await recordSafetyVaultCheckpoint({
+        contentHash: activeTab.contentHash,
+        copyId: activeTab.activeCopyId,
+        fileName: activeTab.name,
+        copyName: activeWorkingCopyRef.current?.name ?? 'My Copy',
+        reason,
+        label,
+        payload: livePayload,
+      });
+      if (cp) {
+        const list = await listSafetyVaultCheckpoints(activeTab.contentHash);
+        setSafetyCheckpoints(list);
+        // Mirror to local folder in background if enabled by user
+        void writeRollingMirrorBackup(cp);
+      }
+      return cp;
+    },
+    [activeTab, buildLiveWorkingCopyPayload]
+  );
+
+  captureSafetyVaultRef.current = captureSafetyCheckpoint;
+
+  // Periodic Safety Vault checkpoint every 90s when real edits exist
+  useEffect(() => {
+    if (!activeTab?.contentHash || !activeTab.activeCopyId) return;
+    const interval = window.setInterval(() => {
+      void captureSafetyVaultRef.current?.('periodic');
+    }, 90_000);
+    return () => window.clearInterval(interval);
+  }, [activeTab?.contentHash, activeTab?.activeCopyId]);
+
   const applyWorkingCopyToActiveTab = useCallback(
-    async (copy: WorkingCopyRecord, toastTitle?: string) => {
+    async (
+      copy: WorkingCopyRecord,
+      toastTitle?: string,
+      opts?: {
+        skipCrashRecovery?: boolean;
+        preserveUndoPayload?: WorkingCopySnapshotPayload | null;
+        toastOpts?: {actionLabel?: string; onAction?: () => void; durationMs?: number};
+      }
+    ) => {
       if (!activeTab) return;
-      const recovery = readCrashRecoverySnapshot(copy.id, copy.updatedAt);
-      if (recovery) {
-        try {
-          const recAnns = JSON.parse(recovery.annotationsJson);
-          if (Array.isArray(recAnns)) {
-            copy = {...copy, annotations: recAnns};
-            clearCrashRecoverySnapshot(copy.id);
+      if (opts?.skipCrashRecovery) {
+        clearCrashRecoverySnapshot(copy.id);
+      } else {
+        const recovery = readCrashRecoverySnapshot(copy.id, copy.updatedAt);
+        if (recovery) {
+          try {
+            const recAnns = JSON.parse(recovery.annotationsJson);
+            if (Array.isArray(recAnns)) {
+              copy = {...copy, annotations: recAnns};
+              clearCrashRecoverySnapshot(copy.id);
+            }
+          } catch {
+            // ignore malformed recovery
           }
-        } catch {
-          // ignore malformed recovery
         }
       }
       const workingBytes = copy.mutatedPdfBytes
@@ -3329,7 +4159,9 @@ export default function App() {
       }
       setStylusHistory({
         strokes: copy.stylusStrokes,
-        undoStack: [],
+        undoStack: opts?.preserveUndoPayload
+          ? [opts.preserveUndoPayload.stylusStrokes]
+          : [],
         redoStack: [],
       });
       setTextEditHistory(copy.textEditHistory ?? []);
@@ -3344,6 +4176,18 @@ export default function App() {
         });
       }
 
+      const nextUndoStack = opts?.preserveUndoPayload
+        ? [...activeTab.undoStack.slice(-24), opts.preserveUndoPayload.annotations]
+        : [];
+      if (opts?.preserveUndoPayload) {
+        preRestoreUndoRef.current = {
+          copyId: copy.id,
+          payload: opts.preserveUndoPayload,
+        };
+      } else {
+        preRestoreUndoRef.current = null;
+      }
+
       skipNextCopyAutosaveRef.current = true;
       updateActiveTab({
         activeCopyId: copy.id,
@@ -3355,16 +4199,34 @@ export default function App() {
           Math.min(numPages, copy.studyProgress?.lastPage ?? activeTab.currentPage)
         ),
         bookmarks: copy.studyProgress?.bookmarks ?? [],
+        bookmarkItems: reconcileBookmarkItems(
+          copy.studyProgress?.bookmarks ?? [],
+          copy.studyProgress?.bookmarkItems
+        ),
         annotations: copy.annotations ?? [],
-        undoStack: [],
+        undoStack: nextUndoStack,
         redoStack: [],
         version: activeTab.version + 1,
       });
       await refreshWorkingCopyMeta(copy.contentHash, copy.id);
-      if (toastTitle) notify('success', toastTitle);
+      if (toastTitle) {
+        notify('success', toastTitle, undefined, opts?.toastOpts);
+      }
     },
     [activeTab, notify, refreshWorkingCopyMeta, updateActiveTab]
   );
+
+  restoreFullPayloadToActiveTabRef.current = async (
+    payload: WorkingCopySnapshotPayload,
+    toastMsg?: string
+  ) => {
+    if (!activeTab?.activeCopyId) return;
+    const saved = await saveWorkingCopyPatch(activeTab.activeCopyId, payload);
+    if (!saved) return;
+    await applyWorkingCopyToActiveTab(saved, toastMsg, {
+      skipCrashRecovery: true,
+    });
+  };
 
   // Step 6: 17 Templates Studio handlers
   const handleSaveTemplateInstance = useCallback(
@@ -3885,6 +4747,7 @@ export default function App() {
         notify('info', `No Notebook text edits on Page ${pageNum}`);
         return;
       }
+      void captureSafetyCheckpoint('before-reset-page', `Before Reset Page ${pageNum}`);
       const nextEdits = {...(curState.notebookTextEdits ?? {})};
       for (const k of existingKeys) delete nextEdits[k];
       const nextState: NotebookDocState = {
@@ -3911,6 +4774,7 @@ export default function App() {
       notify('info', `No text edits on Page ${pageNum}`);
       return;
     }
+    void captureSafetyCheckpoint('before-reset-page', `Before Reset Page ${pageNum}`);
     setTabs((prev) =>
       prev.map((t) =>
         t.id === activeTab.id
@@ -3989,6 +4853,8 @@ export default function App() {
   const handleDeleteWorkingCopy = useCallback(
     async (copyId: string) => {
       if (!activeTab?.contentHash || workingCopies.length <= 1) return;
+      // Record Safety Vault checkpoint BEFORE deleting working copy
+      await captureSafetyCheckpoint('before-delete-copy');
       await deleteWorkingCopy(copyId);
       const remaining = await listWorkingCopiesForHash(activeTab.contentHash);
       setWorkingCopies(remaining);
@@ -4005,6 +4871,7 @@ export default function App() {
     [
       activeTab,
       workingCopies.length,
+      captureSafetyCheckpoint,
       applyWorkingCopyToActiveTab,
       refreshWorkingCopyMeta,
       notify,
@@ -4014,17 +4881,10 @@ export default function App() {
   const handleCreateSnapshot = useCallback(
     async (label = '') => {
       if (!activeTab?.activeCopyId) return;
-      // Flush latest state before snapshotting
-      const docKey = docPositionKey(activeTab.name, activeTab.bytes.byteLength);
-      await saveWorkingCopyPatch(activeTab.activeCopyId, {
-        annotations: activeTab.annotations,
-        stylusStrokes: stylusHistory.strokes,
-        notebookDocState:
-          notebookDocStateRef.current ?? loadNotebookDocState(docKey),
-        notebookTheme: activeNotebookTheme,
-        studyNotebooks: studyNotebooks.filter((n) => n.docKey === docKey),
-        textEditHistory,
-      });
+      const livePayload = buildLiveWorkingCopyPayload();
+      if (livePayload) {
+        await saveWorkingCopyPatch(activeTab.activeCopyId, livePayload);
+      }
       const snap = await createWorkingCopySnapshot(
         activeTab.activeCopyId,
         label || undefined
@@ -4035,10 +4895,7 @@ export default function App() {
     },
     [
       activeTab,
-      stylusHistory.strokes,
-      activeNotebookTheme,
-      studyNotebooks,
-      textEditHistory,
+      buildLiveWorkingCopyPayload,
       refreshWorkingCopyMeta,
       notify,
     ]
@@ -4046,15 +4903,140 @@ export default function App() {
 
   const handleRestoreSnapshot = useCallback(
     async (snapshotId: string) => {
-      const restored = await restoreWorkingCopySnapshot(snapshotId);
+      if (!activeTab?.activeCopyId) return;
+      // 1. Capture live state BEFORE restoring
+      const preRestorePayload = buildLiveWorkingCopyPayload();
+      // 2. Flush live state to IndexedDB + record isolated Safety Vault checkpoint BEFORE restore
+      if (preRestorePayload) {
+        await saveWorkingCopyPatch(activeTab.activeCopyId, preRestorePayload);
+      }
+      await captureSafetyCheckpoint('before-restore');
+      // 3. Restore snapshot (creates accurate auto-backup first)
+      const restored = await restoreWorkingCopySnapshot(
+        snapshotId,
+        preRestorePayload ?? undefined
+      );
       if (!restored) return;
+      // 4. Apply restored state while pushing pre-restore state onto undoStack + 15s Undo toast
       await applyWorkingCopyToActiveTab(
         restored,
-        'Snapshot restored (auto-backup created)'
+        'Snapshot restored (auto-backup & Safety Vault saved)',
+        {
+          skipCrashRecovery: true,
+          preserveUndoPayload: preRestorePayload,
+          toastOpts: preRestorePayload
+            ? {
+                actionLabel: 'Undo Restore',
+                durationMs: 15_000,
+                onAction: () => {
+                  preRestoreUndoRef.current = null;
+                  void restoreFullPayloadToActiveTabRef.current?.(
+                    preRestorePayload,
+                    'Restored previous live state'
+                  );
+                },
+              }
+            : undefined,
+        }
       );
     },
-    [applyWorkingCopyToActiveTab]
+    [
+      activeTab,
+      buildLiveWorkingCopyPayload,
+      captureSafetyCheckpoint,
+      applyWorkingCopyToActiveTab,
+    ]
   );
+
+  const handleRecoverSafetyCheckpoint = useCallback(
+    async (checkpointId: string) => {
+      if (!activeTab?.activeCopyId) return;
+      const cp = await getSafetyVaultCheckpointById(checkpointId);
+      if (!cp) return;
+      const preRecoverPayload = buildLiveWorkingCopyPayload();
+      if (preRecoverPayload) {
+        await saveWorkingCopyPatch(activeTab.activeCopyId, preRecoverPayload);
+      }
+      await captureSafetyCheckpoint('before-restore', 'Before Vault Recovery');
+      const saved = await saveWorkingCopyPatch(
+        activeTab.activeCopyId,
+        extractSnapshotPayload(cp.payload)
+      );
+      if (!saved) return;
+      await applyWorkingCopyToActiveTab(
+        saved,
+        'Recovered from Safety Vault',
+        {
+          skipCrashRecovery: true,
+          preserveUndoPayload: preRecoverPayload,
+          toastOpts: preRecoverPayload
+            ? {
+                actionLabel: 'Undo Recovery',
+                durationMs: 15_000,
+                onAction: () => {
+                  preRestoreUndoRef.current = null;
+                  void restoreFullPayloadToActiveTabRef.current?.(
+                    preRecoverPayload,
+                    'Undid Safety Vault recovery'
+                  );
+                },
+              }
+            : undefined,
+        }
+      );
+    },
+    [
+      activeTab,
+      buildLiveWorkingCopyPayload,
+      captureSafetyCheckpoint,
+      applyWorkingCopyToActiveTab,
+    ]
+  );
+
+  const handleBackupSafetyVaultNow = useCallback(async () => {
+    try {
+      const cp = activeTab
+        ? await captureSafetyCheckpoint('manual', 'Manual Backup')
+        : null;
+      if (cp) {
+        const mirrored = await writeRollingMirrorBackup(cp);
+        if (mirrored) {
+          saveAutoMirrorSettings({lastBackupReminderAt: Date.now()});
+          setShowBackupReminder(false);
+          notify(
+            'success',
+            'Backed up to local folder',
+            `Saved ${mirrored.writtenFileName}`
+          );
+          return;
+        }
+        const json = buildSafetyBackupFolioJson(cp);
+        const blob = new Blob([json], {type: 'application/json'});
+        const slug = (activeTab?.name ?? 'document').replace(/\.pdf$/i, '');
+        downloadBlob(blob, `${slug}-safety-backup.folio`);
+        saveAutoMirrorSettings({lastBackupReminderAt: Date.now()});
+        setShowBackupReminder(false);
+        notify('success', 'Downloaded .folio safety backup');
+        return;
+      }
+      // Fallback: backup all working copies JSON if no edits on active tab
+      const json = await exportWorkingCopiesBackupJson();
+      const blob = new Blob([json], {type: 'application/json'});
+      downloadBlob(
+        blob,
+        `folioforge-backup-${new Date().toISOString().slice(0, 10)}.folio`
+      );
+      saveAutoMirrorSettings({lastBackupReminderAt: Date.now()});
+      setShowBackupReminder(false);
+      notify('success', 'Downloaded .folio safety backup');
+    } catch (err) {
+      notify(
+        'error',
+        'Backup failed',
+        err instanceof Error ? err.message : undefined
+      );
+    }
+  }, [activeTab, captureSafetyCheckpoint, notify]);
 
   const handleDeleteSnapshot = useCallback(
     async (snapshotId: string) => {
@@ -4929,15 +5911,44 @@ export default function App() {
                 );
               })}
 
-              <button
-                type="button"
-                onClick={() => openFileInputRef.current?.click()}
-                className="h-6 w-6 mb-0.5 flex items-center justify-center rounded text-slate-300 hover:bg-white/15 hover:text-white transition-colors shrink-0 cursor-pointer"
-                title="Open PDF in New Tab"
-                aria-label="Open PDF in New Tab"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
+              <div ref={newTabMenuRef} className="relative shrink-0 mb-0.5">
+                <button
+                  type="button"
+                  onClick={() => setNewTabMenuOpen((v) => !v)}
+                  className="h-6 w-6 flex items-center justify-center rounded text-slate-300 hover:bg-white/15 hover:text-white transition-colors shrink-0 cursor-pointer"
+                  title="Open PDF or Create New Notebook PDF"
+                  aria-label="Open PDF or Create New Notebook PDF"
+                  aria-expanded={newTabMenuOpen}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+                {newTabMenuOpen && (
+                  <div className="fixed z-50 mt-1 w-48 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1 text-xs text-[#141B29] dark:text-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewTabMenuOpen(false);
+                        setNotebookModalMode('create');
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] text-left font-semibold text-[#D93025] cursor-pointer"
+                    >
+                      <BookPlus className="w-3.5 h-3.5 shrink-0" />
+                      <span>New Notebook PDF</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewTabMenuOpen(false);
+                        openFileInputRef.current?.click();
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] text-left cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 text-[#475569] dark:text-slate-300 shrink-0" />
+                      <span>Open Local PDF</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -6303,6 +7314,24 @@ export default function App() {
                               )}
                             {activeTab && (
                               <DropdownItem
+                                icon={FilePlus2}
+                                label="+ Add Page (Template)"
+                                onClick={() => {
+                                  setNotebookModalMode('append');
+                                  setMoreMenuOpen(false);
+                                }}
+                              />
+                            )}
+                            <DropdownItem
+                              icon={BookPlus}
+                              label="New Notebook PDF"
+                              onClick={() => {
+                                setNotebookModalMode('create');
+                                setMoreMenuOpen(false);
+                              }}
+                            />
+                            {activeTab && (
+                              <DropdownItem
                                 icon={Volume2}
                                 label={readAloudOpen ? 'Close Read Aloud' : 'Read Aloud (Offline)'}
                                 active={readAloudOpen}
@@ -6863,8 +7892,43 @@ export default function App() {
           <StartScreen
             hasOpenDocument={Boolean(activeTab)}
             activeDocumentName={activeTab?.name}
+            recentDocs={recentDocs}
+            vaultFiles={vaultLibraryFiles}
+            vaultFolders={vaultLibraryFolders}
+            onReopenRecent={(entry) => void handleReopenRecentDoc(entry)}
+            onDeleteRecent={(hash) => void handleDeleteRecentDoc(hash)}
+            onOpenVaultFile={(file) => {
+              void openPdfBytesInTab(file.name, file.bytes, false, file.id);
+              setRibbonTab('home');
+            }}
+            onCreateFolder={async (name, color) => {
+              const created = await createFolder(name, color);
+              await refreshVaultLibrary();
+              notify('success', `Created folder "${created.name}"`);
+            }}
+            onRenameFolder={async (id, name, color) => {
+              await renameFolder(id, name, color);
+              await refreshVaultLibrary();
+              notify('success', `Renamed folder to "${name}"`);
+            }}
+            onDeleteFolder={async (id, name) => {
+              await deleteFolder(id);
+              await refreshVaultLibrary();
+              notify('info', `Deleted folder "${name}"`, 'All PDFs moved safely back to All Files.');
+            }}
+            onMoveVaultFiles={async (ids, folderId) => {
+              const moved = await moveVaultFiles(ids, folderId);
+              await refreshVaultLibrary();
+              if (moved > 0) {
+                const dest = folderId
+                  ? vaultLibraryFolders.find((f) => f.id === folderId)?.name ?? 'folder'
+                  : 'All Files';
+                notify('success', `Moved ${moved} file${moved === 1 ? '' : 's'} to ${dest}`);
+              }
+            }}
             onResumeDocument={() => setShowStartScreen(false)}
             onOpenFiles={() => openFileInputRef.current?.click()}
+            onOpenNewNotebook={() => setNotebookModalMode('create')}
             onCreateBlank={() =>
               void handleCreateBlankPdf(preferences.defaultPageSize, 1)
             }
@@ -7021,8 +8085,43 @@ export default function App() {
         ) : !activeTab ? (
           <StartScreen
             hasOpenDocument={false}
+            recentDocs={recentDocs}
+            vaultFiles={vaultLibraryFiles}
+            vaultFolders={vaultLibraryFolders}
+            onReopenRecent={(entry) => void handleReopenRecentDoc(entry)}
+            onDeleteRecent={(hash) => void handleDeleteRecentDoc(hash)}
+            onOpenVaultFile={(file) => {
+              void openPdfBytesInTab(file.name, file.bytes, false, file.id);
+              setRibbonTab('home');
+            }}
+            onCreateFolder={async (name, color) => {
+              const created = await createFolder(name, color);
+              await refreshVaultLibrary();
+              notify('success', `Created folder "${created.name}"`);
+            }}
+            onRenameFolder={async (id, name, color) => {
+              await renameFolder(id, name, color);
+              await refreshVaultLibrary();
+              notify('success', `Renamed folder to "${name}"`);
+            }}
+            onDeleteFolder={async (id, name) => {
+              await deleteFolder(id);
+              await refreshVaultLibrary();
+              notify('info', `Deleted folder "${name}"`, 'All PDFs moved safely back to All Files.');
+            }}
+            onMoveVaultFiles={async (ids, folderId) => {
+              const moved = await moveVaultFiles(ids, folderId);
+              await refreshVaultLibrary();
+              if (moved > 0) {
+                const dest = folderId
+                  ? vaultLibraryFolders.find((f) => f.id === folderId)?.name ?? 'folder'
+                  : 'All Files';
+                notify('success', `Moved ${moved} file${moved === 1 ? '' : 's'} to ${dest}`);
+              }
+            }}
             onResumeDocument={() => setShowStartScreen(false)}
             onOpenFiles={() => openFileInputRef.current?.click()}
+            onOpenNewNotebook={() => setNotebookModalMode('create')}
             onCreateBlank={() =>
               void handleCreateBlankPdf(preferences.defaultPageSize, 1)
             }
@@ -7131,7 +8230,9 @@ export default function App() {
             onPreviewStylusStrokes={handlePreviewStylusStrokes}
             onUndoStylus={handleUndoStylus}
             onRedoStylus={handleRedoStylus}
-            onInsertBlankPageAfterCurrent={handleInsertBlankPageAfterCurrent}
+            onInsertBlankPageAfterCurrent={() => setNotebookModalMode('append')}
+            onScrollPositionChange={handleReaderScrollPositionChange}
+            getLiveScrollPositionRef={getLiveScrollPositionRef}
             notebookStateRevision={notebookStateRev}
             onNotebookDocStateChange={(next) => {
               notebookDocStateRef.current = next;
@@ -7314,6 +8415,13 @@ export default function App() {
                     if (typeof window !== 'undefined' && window.innerWidth < 768) {
                       setNotesOpen(false);
                     }
+                  }}
+                  onOpenExportedPdfTab={async (bytes, fileName) => {
+                    await openPdfBytesInTab(fileName, bytes, false, undefined, {
+                      isNotebookPdf: true,
+                      initialPage: 1,
+                    });
+                    setRibbonTab('home');
                   }}
                   onNotify={notify}
                 />
@@ -7656,7 +8764,7 @@ export default function App() {
         />
       )}
 
-      {/* Working Copies, Version History & Export Modal */}
+      {/* Working Copies, Version History & Safety Vault Modal */}
       {activeTab && workingCopyModal !== 'none' && (
         <WorkingCopyModal
           initialTab={workingCopyModal}
@@ -7665,6 +8773,9 @@ export default function App() {
           activeCopyId={activeTab.activeCopyId ?? null}
           copies={workingCopies}
           snapshots={workingSnapshots}
+          currentCounts={currentLiveCounts}
+          safetyCheckpoints={safetyCheckpoints}
+          showBackupReminder={showBackupReminder}
           storageStatus={storageQuotaStatus}
           onClose={() => setWorkingCopyModal('none')}
           onSwitchCopy={(id) => void handleSwitchWorkingCopy(id)}
@@ -7675,6 +8786,23 @@ export default function App() {
           onCreateSnapshot={(label) => void handleCreateSnapshot(label)}
           onRestoreSnapshot={(id) => void handleRestoreSnapshot(id)}
           onDeleteSnapshot={(id) => void handleDeleteSnapshot(id)}
+          onRecoverSafetyCheckpoint={(id) => void handleRecoverSafetyCheckpoint(id)}
+          onManualSafetyCheckpoint={() => {
+            void captureSafetyCheckpoint('manual', 'Manual Vault Backup').then(
+              (cp) => {
+                if (cp) {
+                  notify('success', 'Saved Safety Vault checkpoint');
+                } else {
+                  notify(
+                    'info',
+                    'Nothing new to checkpoint',
+                    'Make an edit first or latest state is already in the Safety Vault.'
+                  );
+                }
+              }
+            );
+          }}
+          onBackupNow={() => void handleBackupSafetyVaultNow()}
           onExportEditedPdf={() => void handleExportEditedPdf()}
           onExportOriginalPdf={handleExportOriginalPdf}
           onExportNotebookPdf={handleExportNotebookStyledPdf}
@@ -7730,7 +8858,29 @@ export default function App() {
         onOpenSamplePdf={handleOpenSamplePdf}
         onOpenSampleFormPdf={handleOpenSampleFormPdf}
         onDownloadActivePdf={() => void handleDownloadActivePdf()}
+        recentDocs={recentDocs}
+        onReopenRecentDoc={handleReopenRecentDoc}
+        onDeleteRecentDoc={handleDeleteRecentDoc}
+        onOpenNewNotebookModal={() => setNotebookModalMode('create')}
+        onVaultChanged={() => void refreshVaultLibrary()}
+        onBackupSafetyVaultNow={handleBackupSafetyVaultNow}
+        onSafetyVaultDeleted={() => {
+          setSafetyCheckpoints([]);
+          setShowBackupReminder(false);
+        }}
         onNotify={notify}
+      />
+
+      {/* v1.0 Create New Notebook PDF / + Add Template Page Modal */}
+      <NewNotebookPdfModal
+        open={notebookModalMode !== 'none'}
+        mode={notebookModalMode === 'append' ? 'append' : 'create'}
+        defaultPageSize={preferences.defaultPageSize}
+        currentPage={activeTab?.currentPage}
+        totalPages={activeTab?.numPages}
+        onClose={() => setNotebookModalMode('none')}
+        onCreateNotebookPdf={handleCreateNotebookPdf}
+        onAppendPages={handleAppendTemplatePages}
       />
 
       {/* Find a tool (Ctrl+K) — offline fuzzy search across all FolioForge features */}
@@ -7959,6 +9109,14 @@ export default function App() {
             case 'tool-open-pdf':
               openFileInputRef.current?.click();
               break;
+            case 'tool-new-notebook-pdf':
+              setNotebookModalMode('create');
+              break;
+            case 'tool-add-template-page':
+              if (activeTab) {
+                setNotebookModalMode('append');
+              }
+              break;
             default:
               break;
           }
@@ -7993,6 +9151,19 @@ export default function App() {
                   <div className="text-[11px] text-[#64748B] dark:text-slate-400 mt-0.5">
                     {t.detail}
                   </div>
+                )}
+                {t.actionLabel && t.onAction && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      t.onAction?.();
+                      setToasts((prev) => prev.filter((item) => item.id !== t.id));
+                    }}
+                    className="mt-1.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#D93025] hover:bg-[#B9261C] text-white text-[11px] font-semibold cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>{t.actionLabel}</span>
+                  </button>
                 )}
               </div>
               <button
@@ -8087,8 +9258,19 @@ const ToolbarDivider: React.FC = () => (
 const StartScreen: React.FC<{
   hasOpenDocument: boolean;
   activeDocumentName?: string;
+  recentDocs: RecentDocumentRecord[];
+  vaultFiles: VaultFile[];
+  vaultFolders: VaultFolder[];
+  onReopenRecent: (entry: RecentDocumentRecord) => void;
+  onDeleteRecent: (contentHash: string) => void;
+  onOpenVaultFile: (file: VaultFile) => void;
+  onCreateFolder: (name: string, color?: string) => Promise<void>;
+  onRenameFolder: (id: string, name: string, color?: string) => Promise<void>;
+  onDeleteFolder: (id: string, name: string) => Promise<void>;
+  onMoveVaultFiles: (ids: string[], folderId: string | null) => Promise<void>;
   onResumeDocument: () => void;
   onOpenFiles: () => void;
+  onOpenNewNotebook: () => void;
   onCreateBlank: () => void;
   onOpenSample: () => void;
   onOpenSampleForm: () => void;
@@ -8097,102 +9279,598 @@ const StartScreen: React.FC<{
 }> = ({
   hasOpenDocument,
   activeDocumentName,
+  recentDocs,
+  vaultFiles,
+  vaultFolders,
+  onReopenRecent,
+  onDeleteRecent,
+  onOpenVaultFile,
+  onCreateFolder,
+  onRenameFolder,
+  onDeleteFolder,
+  onMoveVaultFiles,
   onResumeDocument,
   onOpenFiles,
+  onOpenNewNotebook,
   onCreateBlank,
   onOpenSample,
   onOpenSampleForm,
   onOpenLibrary,
   onGoStudio,
-}) => (
-  <div className="flex-1 overflow-auto flex items-center justify-center px-5 py-10">
-    <div className="w-full max-w-xl rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-[0_8px_30px_rgba(15,23,42,0.06)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.45)] p-7 sm:p-10 space-y-7">
-      {/* Editorial Brand Header */}
-      <div className="space-y-2">
-        <div className="flex items-center gap-2.5">
-          <img src="./icon.svg" alt="FolioForge" className="w-7 h-7 rounded-md" />
-          <span
-            className="text-lg font-bold tracking-tight text-[#141B29] dark:text-white"
+}) => {
+  const [activeFolderId, setActiveFolderId] = useState<'all' | string>('all');
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [newFolderColor, setNewFolderColor] = useState<string>(
+    FOLDER_COLOR_PRESETS[0].hex
+  );
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+  const [renameFolderDraft, setRenameFolderDraft] = useState('');
+  const [renameFolderColor, setRenameFolderColor] = useState<string>(
+    FOLDER_COLOR_PRESETS[0].hex
+  );
+  const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
+  const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
+
+  const pdfVaultFiles = useMemo(
+    () => vaultFiles.filter((f) => f.extension === 'pdf'),
+    [vaultFiles]
+  );
+
+  const folderCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const f of pdfVaultFiles) {
+      if (f.folderId) map.set(f.folderId, (map.get(f.folderId) ?? 0) + 1);
+    }
+    return map;
+  }, [pdfVaultFiles]);
+
+  const visibleFolderFiles = useMemo(() => {
+    if (activeFolderId === 'all') return pdfVaultFiles;
+    return pdfVaultFiles.filter((f) => f.folderId === activeFolderId);
+  }, [pdfVaultFiles, activeFolderId]);
+
+  const toggleSelectFile = (id: string) => {
+    setSelectedFileIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  return (
+    <div className="flex-1 overflow-auto flex items-start justify-center px-4 sm:px-5 py-6 sm:py-8">
+      <div className="w-full max-w-2xl rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-[0_8px_30px_rgba(15,23,42,0.06)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.45)] p-6 sm:p-9 space-y-6">
+        {/* Editorial Brand Header */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <img src="./icon.svg" alt="FolioForge" className="w-7 h-7 rounded-md" />
+              <span
+                className="text-lg font-bold tracking-tight text-[#141B29] dark:text-white"
+                style={{fontFamily: 'var(--font-display)'}}
+              >
+                FolioForge
+              </span>
+            </div>
+            <span
+              data-testid="start-screen-version-badge"
+              className="px-2 py-0.5 rounded-md border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] font-mono text-[11px] font-semibold text-[#475569] dark:text-slate-300"
+            >
+              FolioForge v1.0
+            </span>
+          </div>
+          <h1
+            className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#141B29] dark:text-white leading-snug"
             style={{fontFamily: 'var(--font-display)'}}
           >
-            FolioForge
-          </span>
+            Read, highlight, and write notebooks locally.
+          </h1>
+          <p className="text-sm text-[#64748B] dark:text-slate-400">
+            Drop any PDF into this window or start a fresh Notebook PDF. Files stay on your device and work 100% offline.
+          </p>
         </div>
-        <h1
-          className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#141B29] dark:text-white leading-snug"
-          style={{fontFamily: 'var(--font-display)'}}
-        >
-          Read, highlight, and edit PDFs locally.
-        </h1>
-        <p className="text-sm text-[#64748B] dark:text-slate-400">
-          Drop any PDF into this window. Files stay on your device and work offline.
-        </p>
-      </div>
 
-      {/* Primary Crimson Action + Quiet Resume / Library */}
-      <div className="flex flex-wrap items-center gap-3">
-        <button
-          type="button"
-          onClick={onOpenFiles}
-          className="h-10 px-5 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white text-sm font-semibold inline-flex items-center gap-2 shadow-xs transition-colors cursor-pointer"
-        >
-          <FolderOpen className="w-4 h-4" />
-          <span>Open Local PDF</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenLibrary}
-          className="h-10 px-4 rounded-lg border border-[#E2E8F0] dark:border-[#243044] hover:border-[#94A3B8] dark:hover:border-slate-500 text-sm font-medium text-[#141B29] dark:text-slate-200 inline-flex items-center gap-2 transition-colors cursor-pointer"
-        >
-          <Save className="w-4 h-4 text-[#64748B] dark:text-slate-400" />
-          <span>File Library</span>
-        </button>
-
-        {hasOpenDocument && activeDocumentName && (
+        {/* Primary Actions */}
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
-            onClick={onResumeDocument}
-            className="h-10 px-3.5 rounded-lg text-sm font-medium text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] inline-flex items-center gap-1.5 transition-colors cursor-pointer max-w-full"
+            onClick={onOpenFiles}
+            className="h-10 px-4.5 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white text-sm font-semibold inline-flex items-center gap-2 shadow-xs transition-colors cursor-pointer"
           >
-            <BookOpen className="w-4 h-4 shrink-0" />
-            <span className="truncate max-w-[180px]">Resume {activeDocumentName}</span>
+            <FolderOpen className="w-4 h-4" />
+            <span>Open Local PDF</span>
           </button>
-        )}
-      </div>
 
-      {/* Clean Hairline Divider + Quiet Secondary Quick Actions */}
-      <div className="pt-5 border-t border-[#E2E8F0] dark:border-[#243044] space-y-3">
-        <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-          Quick start &amp; tools
-        </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-          {(
-            [
-              {label: 'Blank PDF', icon: FilePlus, action: onCreateBlank},
-              {label: 'Sample Guide', icon: FileText, action: onOpenSample},
-              {label: 'Sample Form', icon: FileCheck2, action: onOpenSampleForm},
-              {label: 'Images & PDF', icon: FileImage, action: () => onGoStudio('images')},
-              {label: 'Offline OCR', icon: ScanText, action: () => onGoStudio('ocr')},
-              {label: 'Scan Paper', icon: ScanLine, action: () => onGoStudio('scan')},
-            ] as {
-              label: string;
-              icon: React.ComponentType<{className?: string}>;
-              action: () => void;
-            }[]
-          ).map(({label, icon: Icon, action}) => (
+          <button
+            type="button"
+            onClick={onOpenNewNotebook}
+            className="h-10 px-4 rounded-lg border border-[#D93025]/50 bg-[#D93025]/[0.06] hover:bg-[#D93025]/[0.12] text-sm font-semibold text-[#D93025] inline-flex items-center gap-2 transition-colors cursor-pointer"
+          >
+            <BookPlus className="w-4 h-4" />
+            <span>New Notebook PDF</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setNewFolderOpen((v) => !v)}
+            className="h-10 px-3.5 rounded-lg border border-[#E2E8F0] dark:border-[#243044] hover:border-[#D93025] text-sm font-medium text-[#141B29] dark:text-slate-200 inline-flex items-center gap-2 transition-colors cursor-pointer"
+          >
+            <FolderPlus className="w-4 h-4 text-[#D93025]" />
+            <span>+ New Folder</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenLibrary}
+            className="h-10 px-3.5 rounded-lg border border-[#E2E8F0] dark:border-[#243044] hover:border-[#94A3B8] dark:hover:border-slate-500 text-sm font-medium text-[#141B29] dark:text-slate-200 inline-flex items-center gap-2 transition-colors cursor-pointer"
+          >
+            <Save className="w-4 h-4 text-[#64748B] dark:text-slate-400" />
+            <span>File Library</span>
+          </button>
+
+          {hasOpenDocument && activeDocumentName && (
             <button
-              key={label}
               type="button"
-              onClick={action}
-              className="h-10 px-3 rounded-lg flex items-center gap-2 text-xs font-medium text-[#334155] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] transition-colors cursor-pointer text-left"
+              onClick={onResumeDocument}
+              className="h-10 px-3.5 rounded-lg text-sm font-medium text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] inline-flex items-center gap-1.5 transition-colors cursor-pointer max-w-full"
             >
-              <Icon className="w-4 h-4 text-[#64748B] dark:text-slate-400 shrink-0" />
-              <span className="truncate">{label}</span>
+              <BookOpen className="w-4 h-4 shrink-0" />
+              <span className="truncate max-w-[180px]">Resume {activeDocumentName}</span>
             </button>
-          ))}
+          )}
+        </div>
+
+        {/* Inline + New Folder Form on Start Screen */}
+        {newFolderOpen && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!newFolderName.trim()) return;
+              await onCreateFolder(newFolderName.trim(), newFolderColor);
+              setNewFolderName('');
+              setNewFolderOpen(false);
+            }}
+            className="rounded-xl border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] p-3 flex flex-wrap items-center gap-2.5"
+          >
+            <input
+              autoFocus
+              type="text"
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              placeholder="Folder name (e.g. Physics, Sem 4, Exam Prep)…"
+              className="flex-1 min-w-[160px] rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#D93025]"
+            />
+            <div className="flex items-center gap-1" aria-label="Folder colour">
+              {FOLDER_COLOR_PRESETS.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setNewFolderColor(c.hex)}
+                  title={c.label}
+                  aria-label={`Folder colour ${c.label}`}
+                  className={`w-5 h-5 rounded-full cursor-pointer transition-transform ${
+                    newFolderColor === c.hex
+                      ? 'ring-2 ring-offset-1 ring-[#141B29] dark:ring-white scale-110'
+                      : 'opacity-75 hover:opacity-100'
+                  }`}
+                  style={{backgroundColor: c.hex}}
+                />
+              ))}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="submit"
+                className="px-3 py-1.5 rounded-md bg-[#D93025] hover:bg-[#B9261C] text-white text-xs font-semibold cursor-pointer"
+              >
+                Create
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewFolderOpen(false)}
+                className="px-2.5 py-1.5 rounded-md border border-[#DDE2EA] dark:border-[#283347] text-xs cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Folders & Library Organizer on Start Screen */}
+        {(vaultFolders.length > 0 || pdfVaultFiles.length > 0) && (
+          <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#243044] space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                Folders &amp; Local Library ({pdfVaultFiles.length})
+              </div>
+              <button
+                type="button"
+                onClick={() => setNewFolderOpen(true)}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#D93025] hover:underline cursor-pointer"
+              >
+                <FolderPlus className="w-3 h-3" />
+                <span>+ New Folder</span>
+              </button>
+            </div>
+
+            {/* Folder Chips (with colour, file count badges, rename, delete & drag-drop) */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setActiveFolderId('all')}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOverFolderId('all');
+                }}
+                onDragLeave={() => setDragOverFolderId(null)}
+                onDrop={async (e) => {
+                  e.preventDefault();
+                  setDragOverFolderId(null);
+                  const raw = e.dataTransfer.getData('text/folioforge-file-ids');
+                  const ids = raw ? raw.split(',').filter(Boolean) : [];
+                  if (ids.length > 0) await onMoveVaultFiles(ids, null);
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                  dragOverFolderId === 'all'
+                    ? 'ring-2 ring-[#D93025] bg-[#D93025]/10 text-[#D93025]'
+                    : activeFolderId === 'all'
+                      ? 'bg-[#162032] dark:bg-slate-700 text-white'
+                      : 'border border-[#E2E8F0] dark:border-[#243044] text-[#475569] dark:text-slate-300 hover:bg-[#F8FAFC] dark:hover:bg-[#1A2232]'
+                }`}
+              >
+                <span>All Files</span>
+                <span className="font-mono text-[10px] opacity-80">
+                  ({pdfVaultFiles.length})
+                </span>
+              </button>
+
+              {vaultFolders.map((fld) => {
+                const count = folderCounts.get(fld.id) ?? 0;
+                const isEditing = renamingFolderId === fld.id;
+                const isDropTarget = dragOverFolderId === fld.id;
+
+                if (isEditing) {
+                  return (
+                    <form
+                      key={fld.id}
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (renameFolderDraft.trim()) {
+                          await onRenameFolder(
+                            fld.id,
+                            renameFolderDraft.trim(),
+                            renameFolderColor
+                          );
+                        }
+                        setRenamingFolderId(null);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#D93025] bg-white dark:bg-[#0F141E] px-1.5 py-0.5"
+                    >
+                      <input
+                        autoFocus
+                        type="text"
+                        value={renameFolderDraft}
+                        onChange={(e) => setRenameFolderDraft(e.target.value)}
+                        className="w-24 bg-transparent text-xs focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        className="px-1.5 py-0.5 rounded bg-[#D93025] text-white text-[10px] font-semibold cursor-pointer"
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRenamingFolderId(null)}
+                        className="p-0.5 text-[#5A6578] cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </form>
+                  );
+                }
+
+                return (
+                  <div
+                    key={fld.id}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragOverFolderId(fld.id);
+                    }}
+                    onDragLeave={() => setDragOverFolderId(null)}
+                    onDrop={async (e) => {
+                      e.preventDefault();
+                      setDragOverFolderId(null);
+                      const raw = e.dataTransfer.getData('text/folioforge-file-ids');
+                      const ids = raw ? raw.split(',').filter(Boolean) : [];
+                      if (ids.length > 0) await onMoveVaultFiles(ids, fld.id);
+                    }}
+                    className={`inline-flex items-center rounded-md border transition-colors ${
+                      isDropTarget
+                        ? 'border-[#D93025] ring-2 ring-[#D93025]/40 bg-[#D93025]/10'
+                        : activeFolderId === fld.id
+                          ? 'border-[#D93025] bg-[#D93025] text-white'
+                          : 'border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] text-[#141B29] dark:text-slate-200'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setActiveFolderId(fld.id)}
+                      className="inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium cursor-pointer"
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{
+                          backgroundColor:
+                            activeFolderId === fld.id
+                              ? '#FFFFFF'
+                              : fld.color || '#D93025',
+                        }}
+                      />
+                      <Folder className="w-3 h-3 shrink-0" />
+                      <span>{fld.name}</span>
+                      <span className="font-mono text-[10px] opacity-80">
+                        ({count})
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenamingFolderId(fld.id);
+                        setRenameFolderDraft(fld.name);
+                        setRenameFolderColor(
+                          fld.color || FOLDER_COLOR_PRESETS[0].hex
+                        );
+                      }}
+                      className={`p-1 cursor-pointer ${
+                        activeFolderId === fld.id
+                          ? 'text-white/80 hover:text-white'
+                          : 'text-[#64748B] hover:text-[#141B29] dark:hover:text-white'
+                      }`}
+                      title={`Rename folder ${fld.name}`}
+                      aria-label={`Rename folder ${fld.name}`}
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onDeleteFolder(fld.id, fld.name);
+                        if (activeFolderId === fld.id) setActiveFolderId('all');
+                      }}
+                      className={`pr-1.5 pl-0.5 py-1 cursor-pointer ${
+                        activeFolderId === fld.id
+                          ? 'text-white/80 hover:text-white'
+                          : 'text-[#64748B] hover:text-[#DC2626]'
+                      }`}
+                      title={`Delete folder ${fld.name} (PDFs stay in All Files)`}
+                      aria-label={`Delete folder ${fld.name}`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Bulk Move Bar when files selected on Start Screen */}
+            {selectedFileIds.length > 0 && (
+              <div className="rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-mono text-[11px] font-semibold">
+                  {selectedFileIds.length} selected
+                </span>
+                <div className="flex items-center gap-2">
+                  <select
+                    defaultValue=""
+                    onChange={async (e) => {
+                      const val = e.target.value;
+                      if (!val) return;
+                      await onMoveVaultFiles(
+                        selectedFileIds,
+                        val === '__all__' ? null : val
+                      );
+                      setSelectedFileIds([]);
+                      e.target.value = '';
+                    }}
+                    aria-label="Bulk move selected files to folder"
+                    className="rounded border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] px-2 py-1 text-[11px] cursor-pointer"
+                  >
+                    <option value="" disabled>
+                      Move selected to…
+                    </option>
+                    <option value="__all__">All Files</option>
+                    {vaultFolders.map((fld) => (
+                      <option key={fld.id} value={fld.id}>
+                        {fld.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFileIds([])}
+                    className="text-[11px] text-[#64748B] hover:underline cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Filtered Folder Files */}
+            {visibleFolderFiles.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-[#E2E8F0] dark:border-[#243044] py-4 text-center text-xs text-[#64748B] dark:text-slate-400">
+                No PDFs in this folder yet. Drag any PDF card onto a folder chip or use its Move menu.
+              </div>
+            ) : (
+              <div className="max-h-48 overflow-y-auto rounded-xl border border-[#E2E8F0] dark:border-[#243044] divide-y divide-[#E2E8F0] dark:divide-[#243044]">
+                {visibleFolderFiles.slice(0, 12).map((file) => {
+                  const isChecked = selectedFileIds.includes(file.id);
+                  return (
+                    <div
+                      key={file.id}
+                      draggable
+                      onDragStart={(e) => {
+                        const dragIds = isChecked ? selectedFileIds : [file.id];
+                        e.dataTransfer.setData(
+                          'text/folioforge-file-ids',
+                          dragIds.join(',')
+                        );
+                        e.dataTransfer.effectAllowed = 'move';
+                      }}
+                      className="px-3 py-2 flex items-center gap-2 hover:bg-[#F8FAFC] dark:hover:bg-[#1A2232] transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleSelectFile(file.id)}
+                        className={`w-3.5 h-3.5 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
+                          isChecked
+                            ? 'bg-[#D93025] border-[#D93025] text-white'
+                            : 'border-[#94A3B8]'
+                        }`}
+                        aria-label={`Select ${file.name}`}
+                      >
+                        {isChecked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenVaultFile(file)}
+                        className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5 text-[#D93025] shrink-0" />
+                        <span className="text-xs font-medium truncate text-[#141B29] dark:text-slate-100">
+                          {file.name}
+                        </span>
+                        <span className="text-[10.5px] font-mono text-[#64748B] dark:text-slate-400 shrink-0">
+                          {formatBytes(file.size)}
+                        </span>
+                      </button>
+                      <select
+                        value={file.folderId ?? ''}
+                        onChange={(e) =>
+                          void onMoveVaultFiles([file.id], e.target.value || null)
+                        }
+                        aria-label={`Move ${file.name} to folder`}
+                        title="Move to folder"
+                        className="rounded border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#0F141E] px-1.5 py-0.5 text-[10.5px] max-w-[110px] cursor-pointer shrink-0"
+                      >
+                        <option value="">All Files</option>
+                        {vaultFolders.map((fld) => (
+                          <option key={fld.id} value={fld.id}>
+                            {fld.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Recent Documents (Microsoft Word-style) */}
+        {recentDocs.length > 0 && (
+          <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#243044] space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                Recent Documents ({recentDocs.length})
+              </div>
+              <span className="text-[11px] text-[#64748B] dark:text-slate-400">
+                Saved locally · resumes exact page &amp; scroll spot
+              </span>
+            </div>
+            <div className="max-h-56 overflow-y-auto rounded-xl border border-[#E2E8F0] dark:border-[#243044] divide-y divide-[#E2E8F0] dark:divide-[#243044]">
+              {recentDocs.slice(0, 12).map((doc) => (
+                <div
+                  key={doc.contentHash}
+                  className="px-3 py-2 flex items-center justify-between gap-2.5 hover:bg-[#F8FAFC] dark:hover:bg-[#1A2232] transition-colors"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onReopenRecent(doc)}
+                    className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+                  >
+                    <div className="w-7 h-7 rounded-md bg-[#D93025]/10 text-[#D93025] flex items-center justify-center shrink-0">
+                      {doc.isNotebookPdf ? (
+                        <BookOpen className="w-3.5 h-3.5" />
+                      ) : (
+                        <FileText className="w-3.5 h-3.5" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-semibold truncate text-[#141B29] dark:text-slate-100">
+                          {doc.name}
+                        </span>
+                        {doc.isNotebookPdf && (
+                          <span className="px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[9.5px] font-semibold shrink-0">
+                            Notebook
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[#64748B] dark:text-slate-400 flex flex-wrap items-center gap-x-2">
+                        <span className="font-mono tabular-nums font-medium text-[#334155] dark:text-slate-300">
+                          Page {Math.max(1, doc.lastPage)} of {Math.max(1, doc.numPages)}
+                        </span>
+                        <span>·</span>
+                        <span>Opened {formatRelativeDateTime(doc.lastOpenedAt)}</span>
+                        <span>·</span>
+                        <span>Edited {formatRelativeDateTime(doc.lastModifiedAt)}</span>
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteRecent(doc.contentHash)}
+                    className="p-1.5 rounded-md text-[#64748B] hover:text-[#DC2626] hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer shrink-0"
+                    title={`Remove "${doc.name}" from Recent Documents`}
+                    aria-label={`Delete ${doc.name}`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Clean Hairline Divider + Quiet Secondary Quick Actions */}
+        <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#243044] space-y-3">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+            Quick start &amp; tools
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            {(
+              [
+                {label: 'Blank PDF', icon: FilePlus, action: onCreateBlank},
+                {label: 'Sample Guide', icon: FileText, action: onOpenSample},
+                {label: 'Sample Form', icon: FileCheck2, action: onOpenSampleForm},
+                {label: 'Images & PDF', icon: FileImage, action: () => onGoStudio('images')},
+                {label: 'Offline OCR', icon: ScanText, action: () => onGoStudio('ocr')},
+                {label: 'Scan Paper', icon: ScanLine, action: () => onGoStudio('scan')},
+              ] as {
+                label: string;
+                icon: React.ComponentType<{className?: string}>;
+                action: () => void;
+              }[]
+            ).map(({label, icon: Icon, action}) => (
+              <button
+                key={label}
+                type="button"
+                onClick={action}
+                className="h-10 px-3 rounded-lg flex items-center gap-2 text-xs font-medium text-[#334155] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] transition-colors cursor-pointer text-left"
+              >
+                <Icon className="w-4 h-4 text-[#64748B] dark:text-slate-400 shrink-0" />
+                <span className="truncate">{label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Calm Start Screen Footer */}
+        <div className="pt-3 border-t border-[#E2E8F0] dark:border-[#243044] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B] dark:text-slate-400">
+          <span>FolioForge v1.0 · 100% local, offline-first &amp; open-source</span>
+          <span>Zero cloud · Zero accounts</span>
         </div>
       </div>
     </div>
-  </div>
-);
+  );
+};

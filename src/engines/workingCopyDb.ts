@@ -4,6 +4,7 @@ import type {
   NotebookDocState,
   OriginalPdfRecord,
   PdfAnnotation,
+  SnapshotItemCounts,
   StorageQuotaStatus,
   StudyNotebook,
   StylusStroke,
@@ -248,19 +249,95 @@ export function extractSnapshotPayload(
   };
 }
 
+export function computePayloadItemCounts(
+  payload: Partial<WorkingCopySnapshotPayload> | null | undefined
+): SnapshotItemCounts {
+  const annotations = payload?.annotations ?? [];
+  const stylusStrokes = payload?.stylusStrokes ?? [];
+  const nb = payload?.notebookDocState;
+  const studyNotebooks = payload?.studyNotebooks ?? [];
+  const textEditHistory = payload?.textEditHistory ?? [];
+
+  const pdfAnnotations = annotations.length;
+  const highlights = annotations.filter(
+    (a) => a.tool === 'highlight' || a.tool === 'underline' || a.tool === 'strikethrough'
+  ).length;
+  const pdfTextEdits = annotations.filter(
+    (a) => a.tool === 'textEdit' || a.tool === 'text'
+  ).length;
+  const notebookInlineEdits = Object.values(nb?.notebookTextEdits ?? {}).filter(
+    (v) => typeof v === 'string' && v.trim().length > 0
+  ).length;
+  const inlineTextEdits =
+    pdfTextEdits +
+    notebookInlineEdits +
+    (pdfTextEdits === 0 && notebookInlineEdits === 0
+      ? textEditHistory.filter(
+          (h) => h.action !== 'reset-line' && h.action !== 'reset-page'
+        ).length
+      : 0);
+
+  const notebookInkCount = (nb?.inkStrokes ?? []).length;
+  const totalStylus = stylusStrokes.length + notebookInkCount;
+
+  const pdfNoteAnnotations = annotations.filter((a) => a.tool === 'note').length;
+  const nbStickyCount = (nb?.stickyNotes ?? []).length;
+  const stickyNotes = nbStickyCount + pdfNoteAnnotations;
+
+  const marginNotes = Object.values(nb?.marginNotes ?? {}).filter(
+    (v) => typeof v === 'string' && v.trim().length > 0
+  ).length;
+
+  const cornellCues =
+    Object.values(nb?.cornellCues ?? {}).filter(
+      (v) => typeof v === 'string' && v.trim().length > 0
+    ).length +
+    Object.values(nb?.cornellSummaries ?? {}).filter(
+      (v) => typeof v === 'string' && v.trim().length > 0
+    ).length;
+
+  const studyNotebookItems = studyNotebooks.reduce((sum, snb) => {
+    const entries = snb.entries?.length ?? 0;
+    const postIts = snb.cornellPostIts?.length ?? 0;
+    const cornellInk = snb.cornellStrokes?.length ?? 0;
+    const sketchContent = (snb.sketchPages ?? []).reduce(
+      (s, p) => s + p.strokes.length + p.textBoxes.length + p.images.length,
+      0
+    );
+    const hasSummary = snb.summary?.trim().length ? 1 : 0;
+    const itemSum = entries + postIts + cornellInk + sketchContent + hasSummary;
+    return sum + Math.max(itemSum, 0);
+  }, 0);
+
+  // Non-overlapping summary buckets
+  // markups = PDF annotations (excluding sticky note annotations which are in notes, or all PDF annotations + notebook inline edits)
+  const markups = pdfAnnotations + notebookInlineEdits;
+  const ink = totalStylus;
+  const notes = marginNotes + nbStickyCount + cornellCues + studyNotebookItems;
+  const total =
+    markups +
+    ink +
+    notes +
+    (pdfTextEdits === 0 && notebookInlineEdits === 0 ? inlineTextEdits : 0);
+
+  return {
+    pdfAnnotations,
+    highlights,
+    inlineTextEdits,
+    stylusStrokes: totalStylus,
+    stickyNotes,
+    marginNotes,
+    cornellCues,
+    studyNotebooks: studyNotebookItems,
+    markups,
+    ink,
+    notes,
+    total,
+  };
+}
+
 function countNotesInPayload(payload: WorkingCopySnapshotPayload): number {
-  const marginCount = Object.values(
-    payload.notebookDocState?.marginNotes ?? {}
-  ).filter((v) => v.trim().length > 0).length;
-  const stickyCount = (payload.notebookDocState?.stickyNotes ?? []).length;
-  const cueCount = Object.values(
-    payload.notebookDocState?.cornellCues ?? {}
-  ).filter((v) => v.trim().length > 0).length;
-  const notebookNoteCount = (payload.studyNotebooks ?? []).reduce(
-    (sum, nb) => sum + (nb.entries?.length ?? 0),
-    0
-  );
-  return marginCount + stickyCount + cueCount + notebookNoteCount;
+  return computePayloadItemCounts(payload).notes;
 }
 
 // ============================================================================
@@ -607,6 +684,7 @@ export async function createWorkingCopySnapshot(
 
   const now = Date.now();
   const payload = extractSnapshotPayload(copy);
+  const counts = computePayloadItemCounts(payload);
   const snap: WorkingCopySnapshot = {
     id: `snap-${now}-${Math.random().toString(36).slice(2, 7)}`,
     copyId: copy.id,
@@ -615,9 +693,10 @@ export async function createWorkingCopySnapshot(
       label?.trim() ||
       `Snapshot ${new Date(now).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}`,
     createdAt: now,
-    annotationCount: payload.annotations.length,
-    strokeCount: payload.stylusStrokes.length,
-    noteCount: countNotesInPayload(payload),
+    annotationCount: counts.markups,
+    strokeCount: counts.ink,
+    noteCount: counts.notes,
+    textEditCount: counts.inlineTextEdits,
     payload,
   };
 
@@ -657,23 +736,34 @@ export async function deleteWorkingCopySnapshot(snapshotId: string): Promise<voi
   await db.delete('snapshots', snapshotId);
 }
 
+export async function getWorkingCopySnapshotById(
+  snapshotId: string
+): Promise<WorkingCopySnapshot | null> {
+  if (!hasIndexedDb()) {
+    return memSnapshots.get(snapshotId) ?? null;
+  }
+  const db = await getDb();
+  return (await db.get('snapshots', snapshotId)) ?? null;
+}
+
 /**
- * Restores a snapshot onto its working copy. Automatically saves a safety
- * snapshot of the current state first so restoration is always reversible.
+ * Restores a snapshot onto its working copy. Optionally flushes live state
+ * first, then automatically saves a safety snapshot of the pre-restore state
+ * so restoration is always reversible and never drops live edits.
  */
 export async function restoreWorkingCopySnapshot(
-  snapshotId: string
+  snapshotId: string,
+  liveStateBeforeRestore?: Partial<WorkingCopySnapshotPayload>
 ): Promise<WorkingCopyRecord | null> {
-  let snap: WorkingCopySnapshot | undefined;
-  if (!hasIndexedDb()) {
-    snap = memSnapshots.get(snapshotId);
-  } else {
-    const db = await getDb();
-    snap = await db.get('snapshots', snapshotId);
-  }
+  const snap = await getWorkingCopySnapshotById(snapshotId);
   if (!snap) return null;
 
-  // Automatic pre-restore safety snapshot
+  // Flush live state into the working copy BEFORE creating the auto-backup
+  if (liveStateBeforeRestore) {
+    await saveWorkingCopyPatch(snap.copyId, liveStateBeforeRestore);
+  }
+
+  // Automatic pre-restore safety snapshot capturing live state accurately
   await createWorkingCopySnapshot(
     snap.copyId,
     `Auto-backup before restoring "${snap.label}"`

@@ -1,5 +1,6 @@
 import {
   Eraser,
+  FileDown,
   Maximize2,
   Minimize2,
   PenLine,
@@ -24,6 +25,8 @@ interface VisualCornellSheetProps {
   onToggleExpand: () => void;
   onPatchNotebook: (patch: Partial<StudyNotebook>) => void;
   onJumpToPage: (pageNumber: number) => void;
+  onExportAsNewPdf?: () => void;
+  exportingPdf?: boolean;
 }
 
 const POST_IT_COLORS = [
@@ -71,6 +74,8 @@ export const VisualCornellSheet: React.FC<VisualCornellSheetProps> = ({
   onToggleExpand,
   onPatchNotebook,
   onJumpToPage,
+  onExportAsNewPdf,
+  exportingPdf = false,
 }) => {
   const paperStyle = notebook.cornellPaperStyle ?? 'ruled';
   const postIts = notebook.cornellPostIts ?? [];
@@ -376,6 +381,19 @@ export const VisualCornellSheet: React.FC<VisualCornellSheetProps> = ({
             <StickyNote className="w-3 h-3" />
             + Post-it
           </button>
+
+          {onExportAsNewPdf && (
+            <button
+              type="button"
+              disabled={exportingPdf}
+              onClick={onExportAsNewPdf}
+              className="px-2 py-0.5 rounded-md text-[10.5px] font-semibold border border-[#D93025]/40 bg-[#D93025]/10 text-[#D93025] hover:bg-[#D93025]/15 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              title="Export current Visual Cornell notes as a standalone PDF and open in a new tab"
+            >
+              <FileDown className="w-3 h-3" />
+              {exportingPdf ? 'Exporting…' : 'New PDF'}
+            </button>
+          )}
 
           <button
             type="button"

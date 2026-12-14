@@ -4,6 +4,7 @@ import {
   Camera,
   Check,
   Copy,
+  Download,
   Edit3,
   FileDown,
   FileJson,
@@ -12,26 +13,38 @@ import {
   History,
   Plus,
   RotateCcw,
+  Shield,
   ShieldCheck,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import React, {useRef, useState} from 'react';
+import {
+  formatSafetyReasonLabel,
+  type SafetyVaultCheckpoint,
+} from '../engines/safetyVaultDb';
+import {computePayloadItemCounts} from '../engines/workingCopyDb';
 import type {
+  SnapshotItemCounts,
   StorageQuotaStatus,
   WorkingCopyRecord,
   WorkingCopySnapshot,
 } from '../types/document';
 import {formatBytes} from '../utils/download';
 
+export type WorkingCopyModalTab = 'copies' | 'snapshots' | 'safety' | 'export';
+
 interface WorkingCopyModalProps {
-  initialTab: 'copies' | 'snapshots' | 'export';
+  initialTab: WorkingCopyModalTab;
   fileName: string;
   contentHash: string;
   activeCopyId: string | null;
   copies: WorkingCopyRecord[];
   snapshots: WorkingCopySnapshot[];
+  currentCounts: SnapshotItemCounts;
+  safetyCheckpoints: SafetyVaultCheckpoint[];
+  showBackupReminder?: boolean;
   storageStatus: StorageQuotaStatus | null;
   onClose: () => void;
   onSwitchCopy: (copyId: string) => void;
@@ -42,12 +55,25 @@ interface WorkingCopyModalProps {
   onCreateSnapshot: (label: string) => void;
   onRestoreSnapshot: (snapshotId: string) => void;
   onDeleteSnapshot: (snapshotId: string) => void;
+  onRecoverSafetyCheckpoint: (checkpointId: string) => void;
+  onManualSafetyCheckpoint: () => void;
+  onBackupNow: () => void;
   onExportEditedPdf: () => void;
   onExportOriginalPdf: () => void;
   onExportNotebookPdf: () => void;
   onExportJsonBackup: (allDocs: boolean) => void;
   onImportJsonBackup: (file: File) => void;
   onRequestPersist: () => void;
+}
+
+function formatCountsSummary(counts: SnapshotItemCounts): string {
+  const parts = [
+    `${counts.markups} markup${counts.markups === 1 ? '' : 's'}`,
+    `${counts.inlineTextEdits} edit${counts.inlineTextEdits === 1 ? '' : 's'}`,
+    `${counts.ink} ink`,
+    `${counts.notes} note${counts.notes === 1 ? '' : 's'}`,
+  ];
+  return parts.join(' · ');
 }
 
 export const WorkingCopyModal: React.FC<WorkingCopyModalProps> = ({
@@ -57,6 +83,9 @@ export const WorkingCopyModal: React.FC<WorkingCopyModalProps> = ({
   activeCopyId,
   copies,
   snapshots,
+  currentCounts,
+  safetyCheckpoints,
+  showBackupReminder = false,
   storageStatus,
   onClose,
   onSwitchCopy,
@@ -67,6 +96,9 @@ export const WorkingCopyModal: React.FC<WorkingCopyModalProps> = ({
   onCreateSnapshot,
   onRestoreSnapshot,
   onDeleteSnapshot,
+  onRecoverSafetyCheckpoint,
+  onManualSafetyCheckpoint,
+  onBackupNow,
   onExportEditedPdf,
   onExportOriginalPdf,
   onExportNotebookPdf,
@@ -74,14 +106,20 @@ export const WorkingCopyModal: React.FC<WorkingCopyModalProps> = ({
   onImportJsonBackup,
   onRequestPersist,
 }) => {
-  const [tab, setTab] = useState<'copies' | 'snapshots' | 'export'>(initialTab);
+  const [tab, setTab] = useState<WorkingCopyModalTab>(initialTab);
   const [newCopyName, setNewCopyName] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [snapshotLabel, setSnapshotLabel] = useState('');
+  const [pendingRestoreSnap, setPendingRestoreSnap] =
+    useState<WorkingCopySnapshot | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const shortHash = contentHash ? contentHash.slice(0, 12) : '—';
+
+  const pendingSnapCounts = pendingRestoreSnap
+    ? computePayloadItemCounts(pendingRestoreSnap.payload)
+    : null;
 
   return (
     <div
@@ -92,14 +130,14 @@ export const WorkingCopyModal: React.FC<WorkingCopyModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl max-h-[88vh] flex flex-col rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden text-[#141B29] dark:text-slate-100"
+        className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden text-[#141B29] dark:text-slate-100"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="px-5 py-4 border-b border-[#E2E8F0] dark:border-[#243044] flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-base font-semibold truncate">
-              Working Copies &amp; Persistence
+              Working Copies, History &amp; Safety Vault
             </h2>
             <p className="text-xs text-[#5A6578] dark:text-slate-400 mt-0.5 truncate">
               {fileName} · SHA-256 {shortHash} · Original stays untouched
@@ -116,7 +154,7 @@ export const WorkingCopyModal: React.FC<WorkingCopyModalProps> = ({
         </div>
 
         {/* Segmented Tabs */}
-        <div className="px-5 pt-3 pb-2 border-b border-[#E2E8F0] dark:border-[#243044]">
+        <div className="px-5 pt-3 pb-2 border-b border-[#E2E8F0] dark:border-[#243044] overflow-x-auto no-scrollbar">
           <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80">
             {(
               [
@@ -126,13 +164,21 @@ export const WorkingCopyModal: React.FC<WorkingCopyModalProps> = ({
                   label: `Snapshots (${snapshots.length})`,
                   icon: History,
                 },
+                {
+                  id: 'safety',
+                  label: `Safety Vault (${safetyCheckpoints.length})`,
+                  icon: Shield,
+                },
                 {id: 'export', label: 'Export & Storage', icon: HardDrive},
               ] as const
             ).map(({id, label, icon: Icon}) => (
               <button
                 key={id}
                 type="button"
-                onClick={() => setTab(id)}
+                onClick={() => {
+                  setTab(id);
+                  setPendingRestoreSnap(null);
+                }}
                 className={`h-8 px-3 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
                   tab === id
                     ? 'bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 shadow-xs'
@@ -178,6 +224,9 @@ export const WorkingCopyModal: React.FC<WorkingCopyModalProps> = ({
                 {copies.map((c) => {
                   const isActive = c.id === activeCopyId;
                   const isRenaming = renamingId === c.id;
+                  const cCounts = isActive
+                    ? currentCounts
+                    : computePayloadItemCounts(c);
                   return (
                     <div
                       key={c.id}
@@ -237,8 +286,7 @@ export const WorkingCopyModal: React.FC<WorkingCopyModalProps> = ({
                               )}
                             </div>
                             <div className="text-[11px] text-[#5A6578] dark:text-slate-400 mt-0.5 tabular-nums">
-                              {c.annotations.length} markups ·{' '}
-                              {c.stylusStrokes.length} ink strokes · Updated{' '}
+                              {formatCountsSummary(cCounts)} · Updated{' '}
                               {new Date(c.updatedAt).toLocaleString([], {
                                 month: 'short',
                                 day: 'numeric',
@@ -290,7 +338,7 @@ export const WorkingCopyModal: React.FC<WorkingCopyModalProps> = ({
                             title={
                               copies.length <= 1
                                 ? 'Create another copy before deleting the last one'
-                                : 'Delete copy'
+                                : 'Delete copy (saved to Safety Vault first)'
                             }
                             aria-label={`Delete ${c.name}`}
                           >
@@ -307,6 +355,90 @@ export const WorkingCopyModal: React.FC<WorkingCopyModalProps> = ({
 
           {tab === 'snapshots' && (
             <>
+              {/* Current live state summary */}
+              <div className="rounded-xl border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="font-semibold text-[#141B29] dark:text-slate-200">
+                  Current live copy:
+                </span>
+                <span className="font-mono tabular-nums text-[#5A6578] dark:text-slate-300">
+                  {formatCountsSummary(currentCounts)}
+                </span>
+              </div>
+
+              {/* Restore Confirmation Dialog (Current vs Snapshot counts) */}
+              {pendingRestoreSnap && pendingSnapCounts && (
+                <div
+                  data-testid="restore-confirmation-dialog"
+                  className="rounded-xl border border-amber-300 dark:border-amber-700/70 bg-amber-50/90 dark:bg-amber-950/35 p-4 space-y-3"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="text-xs font-semibold text-[#141B29] dark:text-slate-100">
+                        Confirm Restore: “{pendingRestoreSnap.label}”
+                      </div>
+                      <p className="text-[11px] text-[#475569] dark:text-slate-300">
+                        Your live edits will be flushed to an auto-backup snapshot and Safety Vault checkpoint before restoring. You can also press Ctrl+Z or click “Undo Restore” for 15 seconds.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                    <div className="rounded-lg bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] p-2.5 space-y-1">
+                      <div className="font-semibold text-[#141B29] dark:text-slate-200">
+                        Current live state
+                      </div>
+                      <div className="font-mono tabular-nums text-[#5A6578] dark:text-slate-400">
+                        {currentCounts.markups} markups · {currentCounts.inlineTextEdits} edits
+                      </div>
+                      <div className="font-mono tabular-nums text-[#5A6578] dark:text-slate-400">
+                        {currentCounts.ink} ink · {currentCounts.notes} notes ({currentCounts.total} total)
+                      </div>
+                    </div>
+                    <div className="rounded-lg bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] p-2.5 space-y-1">
+                      <div className="font-semibold text-[#D93025]">
+                        Snapshot to restore
+                      </div>
+                      <div className="font-mono tabular-nums text-[#5A6578] dark:text-slate-400">
+                        {pendingSnapCounts.markups} markups · {pendingSnapCounts.inlineTextEdits} edits
+                      </div>
+                      <div className="font-mono tabular-nums text-[#5A6578] dark:text-slate-400">
+                        {pendingSnapCounts.ink} ink · {pendingSnapCounts.notes} notes ({pendingSnapCounts.total} total)
+                      </div>
+                    </div>
+                  </div>
+
+                  {pendingSnapCounts.total < currentCounts.total && (
+                    <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                      Heads up: this snapshot has {currentCounts.total - pendingSnapCounts.total} fewer item
+                      {currentCounts.total - pendingSnapCounts.total === 1 ? '' : 's'} than your current copy.
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPendingRestoreSnap(null)}
+                      className="h-8 px-3 rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] text-xs font-medium cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetId = pendingRestoreSnap.id;
+                        setPendingRestoreSnap(null);
+                        onRestoreSnapshot(targetId);
+                      }}
+                      className="h-8 px-3.5 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Restore Snapshot</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -338,50 +470,142 @@ export const WorkingCopyModal: React.FC<WorkingCopyModalProps> = ({
                 </div>
               ) : (
                 <div className="divide-y divide-[#E2E8F0] dark:divide-[#243044] border border-[#E2E8F0] dark:border-[#243044] rounded-xl overflow-hidden">
-                  {snapshots.map((s) => (
+                  {snapshots.map((s) => {
+                    const liveCounts = computePayloadItemCounts(s.payload);
+                    return (
+                      <div
+                        key={s.id}
+                        className="p-3 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold truncate">
+                            {s.label}
+                          </div>
+                          <div className="text-[11px] text-[#5A6578] dark:text-slate-400 mt-0.5 tabular-nums">
+                            {new Date(s.createdAt).toLocaleString([], {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}{' '}
+                            · {formatCountsSummary(liveCounts)}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setPendingRestoreSnap(s)}
+                            className="h-7 px-2.5 rounded-lg border border-[#DDE2EA] dark:border-[#283347] hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Restore</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteSnapshot(s.id)}
+                            className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-[#5A6578] hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                            title="Delete snapshot"
+                            aria-label={`Delete snapshot ${s.label}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === 'safety' && (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/25 p-3.5 flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <div className="text-xs space-y-0.5">
+                    <div className="font-semibold text-[#141B29] dark:text-slate-100">
+                      Isolated Append-Only Safety Vault
+                    </div>
+                    <p className="text-[11px] text-[#475569] dark:text-slate-300">
+                      Stored in a separate IndexedDB (<span className="font-mono">folioforge_safety_vault</span>) that autosave, Restore, Reset Page, and copy deletion can never overwrite. Keeps up to 50 rolling non-empty checkpoints per PDF.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onManualSafetyCheckpoint}
+                  className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>Checkpoint Now</span>
+                </button>
+              </div>
+
+              {/* Quiet backup reminder */}
+              <div
+                className={`rounded-xl border p-3 flex flex-wrap items-center justify-between gap-2.5 text-xs ${
+                  showBackupReminder
+                    ? 'border-amber-300 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/25'
+                    : 'border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E]'
+                }`}
+              >
+                <div className="text-[11px] text-[#475569] dark:text-slate-300">
+                  Browser “Clear site data” can wipe local IndexedDB vaults. Export a <span className="font-mono">.folio</span> backup or enable folder auto-mirror in Settings.
+                </div>
+                <button
+                  type="button"
+                  onClick={onBackupNow}
+                  className="h-7 px-2.5 rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] hover:border-[#D93025] text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <Download className="w-3 h-3 text-[#D93025]" />
+                  <span>Back up now</span>
+                </button>
+              </div>
+
+              {safetyCheckpoints.length === 0 ? (
+                <div className="py-10 text-center text-xs text-[#5A6578] dark:text-slate-400">
+                  No Safety Vault checkpoints recorded for this PDF yet. Checkpoints are captured automatically every ~90 seconds when you edit and immediately before any destructive action.
+                </div>
+              ) : (
+                <div className="divide-y divide-[#E2E8F0] dark:divide-[#243044] border border-[#E2E8F0] dark:border-[#243044] rounded-xl overflow-hidden">
+                  {safetyCheckpoints.map((cp) => (
                     <div
-                      key={s.id}
+                      key={cp.id}
                       className="p-3 flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold truncate">
-                          {s.label}
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-xs font-semibold truncate">
+                            {formatSafetyReasonLabel(cp.reason)}
+                          </span>
+                          <span className="text-[10.5px] font-mono text-[#64748B] dark:text-slate-400 shrink-0">
+                            {new Date(cp.createdAt).toLocaleString([], {
+                              month: 'short',
+                              day: 'numeric',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                            })}
+                          </span>
                         </div>
                         <div className="text-[11px] text-[#5A6578] dark:text-slate-400 mt-0.5 tabular-nums">
-                          {new Date(s.createdAt).toLocaleString([], {
-                            month: 'short',
-                            day: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}{' '}
-                          · {s.annotationCount} markups · {s.strokeCount} ink ·{' '}
-                          {s.noteCount} notes
+                          {formatCountsSummary(cp.counts)} · Copy: {cp.copyName}
                         </div>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onRestoreSnapshot(s.id)}
-                          className="h-7 px-2.5 rounded-lg border border-[#DDE2EA] dark:border-[#283347] hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          <span>Restore</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteSnapshot(s.id)}
-                          className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-[#5A6578] hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                          title="Delete snapshot"
-                          aria-label={`Delete snapshot ${s.label}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onRecoverSafetyCheckpoint(cp.id)}
+                        className="h-7 px-2.5 rounded-lg border border-emerald-500/50 bg-emerald-50 dark:bg-emerald-950/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Recover</span>
+                      </button>
                     </div>
                   ))}
                 </div>
               )}
-            </>
+            </div>
           )}
 
           {tab === 'export' && (

@@ -28,7 +28,7 @@ interface WorkingCopyBarProps {
   lastSavedAt: number | null;
   storageStatus: StorageQuotaStatus | null;
   onChangeViewMode: (mode: WorkingCopyViewMode) => void;
-  onOpenManager: (initialTab?: 'copies' | 'snapshots' | 'export') => void;
+  onOpenManager: (initialTab?: 'copies' | 'snapshots' | 'safety' | 'export') => void;
   onQuickSnapshot: () => void;
   onExportEditedPdf: () => void;
   onExportOriginalPdf: () => void;

@@ -323,6 +323,23 @@ interface PdfReaderProps {
   canUndo?: boolean;
   onUndo?: () => void;
   onDeleteStylusStroke?: (id: string) => void;
+  /** Debounced (~450ms) scroll + page position reporting for exact session restore */
+  onScrollPositionChange?: (info: {
+    tabId: string;
+    pageNumber: number;
+    scrollTop: number;
+    scrollOffsetRatio: number;
+  }) => void;
+  /** Synchronous getter for exact live scroll position (used on pagehide/beforeunload/visibilitychange) */
+  getLiveScrollPositionRef?: React.MutableRefObject<
+    | (() => {
+        tabId: string;
+        pageNumber: number;
+        scrollTop: number;
+        scrollOffsetRatio: number;
+      } | null)
+    | null
+  >;
   onNotify: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -466,6 +483,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   canUndo = false,
   onUndo,
   onDeleteStylusStroke,
+  onScrollPositionChange,
+  getLiveScrollPositionRef,
   onNotify,
 }) => {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -504,14 +523,39 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const scrollGuardRef = useRef(new ScrollSyncGuard());
   const scrollAnchorRef = useRef<ScrollAnchor>({
     pageNumber: Math.max(1, tab.currentPage),
-    offsetRatio: 0,
+    offsetRatio:
+      typeof tab.initialScrollOffsetRatio === 'number' &&
+      Number.isFinite(tab.initialScrollOffsetRatio)
+        ? Math.max(0, Math.min(0.99, tab.initialScrollOffsetRatio))
+        : 0,
   });
+  const pendingInitialScrollTopRef = useRef<{
+    tabId: string;
+    scrollTop: number;
+    offsetRatio: number;
+  } | null>(
+    typeof tab.initialScrollTop === 'number' && tab.initialScrollTop > 0
+      ? {
+          tabId: tab.id,
+          scrollTop: tab.initialScrollTop,
+          offsetRatio:
+            typeof tab.initialScrollOffsetRatio === 'number'
+              ? Math.max(0, Math.min(0.99, tab.initialScrollOffsetRatio))
+              : 0,
+        }
+      : null
+  );
   const lastScrollReportedPageRef = useRef<number>(tab.currentPage);
   const currentPageRef = useRef<number>(tab.currentPage);
   currentPageRef.current = tab.currentPage;
+  const tabIdRef = useRef<string>(tab.id);
+  tabIdRef.current = tab.id;
   const onUpdateTabRef = useRef(onUpdateTab);
   onUpdateTabRef.current = onUpdateTab;
+  const onScrollPositionChangeRef = useRef(onScrollPositionChange);
+  onScrollPositionChangeRef.current = onScrollPositionChange;
   const scrollPageDebounceRef = useRef<number | null>(null);
+  const scrollSessionDebounceRef = useRef<number | null>(null);
   const scrollRafRef = useRef<number | null>(null);
   const loadedTabIdRef = useRef<string | null>(null);
 
@@ -828,10 +872,23 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     loadedTabIdRef.current = tab.id;
 
     if (!isSameTabReload) {
+      const initRatio =
+        typeof tab.initialScrollOffsetRatio === 'number' &&
+        Number.isFinite(tab.initialScrollOffsetRatio)
+          ? Math.max(0, Math.min(0.99, tab.initialScrollOffsetRatio))
+          : 0;
       scrollAnchorRef.current = {
         pageNumber: Math.max(1, tab.currentPage),
-        offsetRatio: 0,
+        offsetRatio: initRatio,
       };
+      pendingInitialScrollTopRef.current =
+        typeof tab.initialScrollTop === 'number' && tab.initialScrollTop > 0
+          ? {
+              tabId: tab.id,
+              scrollTop: tab.initialScrollTop,
+              offsetRatio: initRatio,
+            }
+          : null;
       lastScrollReportedPageRef.current = tab.currentPage;
     }
 
@@ -1245,11 +1302,25 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                   : scrollAnchorRef.current.offsetRatio,
             };
         scrollAnchorRef.current = anchor;
-        const targetTop = restoreScrollTopFromAnchor(
+        let targetTop = restoreScrollTopFromAnchor(
           continuousLayout,
           anchor,
           Math.max(containerSize.h, 400)
         );
+        // Honor exact saved scrollTop on first restore of a tab if ratio was 0 or within same page
+        if (
+          pendingInitialScrollTopRef.current &&
+          pendingInitialScrollTopRef.current.tabId === tab.id
+        ) {
+          const pending = pendingInitialScrollTopRef.current;
+          pendingInitialScrollTopRef.current = null;
+          if (pending.offsetRatio <= 0.001 && pending.scrollTop > 0) {
+            targetTop = Math.min(
+              Math.max(0, continuousLayout.totalHeight - Math.max(containerSize.h, 400)),
+              pending.scrollTop
+            );
+          }
+        }
         scrollGuardRef.current.lockForProgrammaticScroll(anchor.pageNumber, 240);
         if (Math.abs(el.scrollTop - targetTop) >= 0.5) {
           el.scrollTop = targetTop;
@@ -1315,10 +1386,49 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         scrollGuardRef.current.lockForProgrammaticScroll(clamped, 300);
         viewportRef.current.scrollTop = targetTop;
         syncWindowRange(targetTop);
+        onScrollPositionChangeRef.current?.({
+          tabId: tabIdRef.current,
+          pageNumber: clamped,
+          scrollTop: targetTop,
+          scrollOffsetRatio: 0,
+        });
+      } else {
+        onScrollPositionChangeRef.current?.({
+          tabId: tabIdRef.current,
+          pageNumber: clamped,
+          scrollTop: viewportRef.current?.scrollTop ?? 0,
+          scrollOffsetRatio: 0,
+        });
       }
     },
     [pdfDoc?.numPages, tab.numPages, tab.viewMode, syncWindowRange]
   );
+
+  // Expose synchronous live scroll position reader for crash-/close-safe session saving
+  useEffect(() => {
+    if (!getLiveScrollPositionRef) return;
+    getLiveScrollPositionRef.current = () => {
+      const container = viewportRef.current;
+      const st = container ? container.scrollTop : scrollTopRef.current;
+      const anchor =
+        tab.viewMode === 'continuous' && container
+          ? captureScrollAnchor(
+              continuousLayoutRef.current,
+              st,
+              Math.max(containerSizeRef.current.h, 400)
+            )
+          : {pageNumber: currentPageRef.current, offsetRatio: 0};
+      return {
+        tabId: tabIdRef.current,
+        pageNumber: Math.max(1, anchor.pageNumber || currentPageRef.current),
+        scrollTop: Math.max(0, Math.round(st)),
+        scrollOffsetRatio: Math.max(0, Math.min(0.99, anchor.offsetRatio)),
+      };
+    };
+    return () => {
+      getLiveScrollPositionRef.current = null;
+    };
+  }, [getLiveScrollPositionRef, tab.viewMode]);
 
   // Sync scroll when an external component (MobileBottomBar, StudyNotes, Doubt Parking, Keyboard) jumps pages
   useEffect(() => {
@@ -1338,7 +1448,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   }, [tab.currentPage, tab.viewMode, pdfDoc, syncWindowRange]);
 
   // Single source of truth for Continuous scroll: native {passive: true} listener +
-  // rAF ref-based virtual window sync (0 re-renders inside same page) + debounced current-page detection
+  // rAF ref-based virtual window sync (0 re-renders inside same page) + debounced current-page & session scroll save
   useEffect(() => {
     const el = viewportRef.current;
     if (!el || tab.viewMode !== 'continuous') return;
@@ -1383,11 +1493,37 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           onUpdateTabRef.current({currentPage: detected});
         }
       }, 150);
+
+      // Debounced (~450ms) exact reading position save for persistent session restore
+      if (scrollSessionDebounceRef.current !== null) {
+        window.clearTimeout(scrollSessionDebounceRef.current);
+      }
+      scrollSessionDebounceRef.current = window.setTimeout(() => {
+        scrollSessionDebounceRef.current = null;
+        const container = viewportRef.current;
+        if (!container) return;
+        const st = container.scrollTop;
+        const anchor = captureScrollAnchor(
+          continuousLayoutRef.current,
+          st,
+          Math.max(containerSizeRef.current.h, 400)
+        );
+        onScrollPositionChangeRef.current?.({
+          tabId: tabIdRef.current,
+          pageNumber: Math.max(1, anchor.pageNumber || currentPageRef.current),
+          scrollTop: Math.max(0, Math.round(st)),
+          scrollOffsetRatio: Math.max(0, Math.min(0.99, anchor.offsetRatio)),
+        });
+      }, 450);
     };
 
     el.addEventListener('scroll', onScrollPassive, {passive: true});
     return () => {
       el.removeEventListener('scroll', onScrollPassive);
+      if (scrollSessionDebounceRef.current !== null) {
+        window.clearTimeout(scrollSessionDebounceRef.current);
+        scrollSessionDebounceRef.current = null;
+      }
     };
   }, [tab.viewMode, syncWindowRange]);
 

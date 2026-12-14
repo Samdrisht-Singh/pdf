@@ -365,7 +365,11 @@ async function run() {
   const srcFiles = walk(path.resolve('src'));
   const externalUrls: string[] = [];
   for (const file of srcFiles) {
-    const content = fs.readFileSync(file, 'utf8');
+    const raw = fs.readFileSync(file, 'utf8');
+    // Strip block comments and standalone // line comments while preserving URLs inside code/strings
+    const content = raw
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/(^|\s)\/\/.*$/gm, '');
     const matches = content.match(/https?:\/\/[^\s'"`)]+/g) ?? [];
     for (const url of matches) {
       if (

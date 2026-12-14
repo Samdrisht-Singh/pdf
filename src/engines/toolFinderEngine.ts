@@ -466,6 +466,27 @@ export const TOOL_FINDER_REGISTRY: ToolFinderItem[] = [
     category: 'Settings',
     keywords: ['open', 'load', 'upload', 'pdf', 'file', 'kholna', 'kholo'],
   },
+  {
+    id: 'tool-new-notebook-pdf',
+    name: 'New Notebook PDF (From Scratch)',
+    description: 'Create a multi-page Ruled, Cornell, Grid, Dot Grid, Sketch or template PDF offline.',
+    explain: 'Generates a crisp vector multi-page PDF locally in your chosen paper style, size, orientation, and optional cover page.',
+    location: 'Start Screen / Files / + Tab Menu',
+    category: 'Pages',
+    keywords: ['new notebook', 'notebook pdf', 'create pdf', 'blank pdf', 'cornell pdf', 'ruled paper', 'grid', 'dot grid', 'copy', 'naya notebook', 'shuru'],
+    popular: true,
+  },
+  {
+    id: 'tool-add-template-page',
+    name: 'Add Page to PDF (+ Any Template)',
+    description: 'Insert or append Ruled, Cornell, Grid, Dot Grid, Blank, or Study Template pages.',
+    explain: 'Appends or inserts 1–20 vector pages of any paper style or study template directly into your active PDF working copy.',
+    location: 'Reader → More → + Add Page',
+    category: 'Pages',
+    keywords: ['add page', 'insert page', 'append page', 'new page', 'template page', 'panna jodo'],
+    requiresPdf: true,
+    popular: true,
+  },
 ];
 
 const USAGE_STORAGE_KEY = 'ff_tool_finder_usage_v1';

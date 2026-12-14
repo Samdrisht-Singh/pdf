@@ -444,6 +444,384 @@ export async function pdfToXlsx(bytes: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(arr);
 }
 
+export interface PptxBodyBlock {
+  kind: 'subheading' | 'bullet' | 'paragraph';
+  text: string;
+}
+
+export interface PptxPaginatedSlidePlan {
+  pageNumber: number;
+  slideIndexInPage: number; // 1-based
+  totalSlidesForPage: number;
+  heading: string | null;
+  headingY: number;
+  headingH: number;
+  bodyY: number;
+  bodyH: number;
+  blocks: PptxBodyBlock[];
+  footer: string;
+}
+
+const PPTX_CONTENT_WIDTH_IN = 8.8;
+const PPTX_HEADING_FONT_PT = 22;
+const PPTX_SUBHEADING_FONT_PT = 15.5;
+const PPTX_BODY_FONT_PT = 13.5;
+const PPTX_HEADING_Y_IN = 0.4;
+const PPTX_MAX_BODY_BOTTOM_IN = 5.05;
+const PPTX_BULLET_RE = /^([•●◦▪▫–—\-*]|\d+[.)]|[a-zA-Z][.)])\s+/;
+
+function estimateWrappedLinesForInches(
+  text: string,
+  fontPt: number,
+  widthIn: number
+): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 1;
+  // Conservative proportional Arial char width (~0.56 * fontSize pt) so text never overflows box height
+  const charsPerLine = Math.max(
+    18,
+    Math.floor((widthIn * 72) / (fontPt * 0.56))
+  );
+  const words = trimmed.split(/\s+/);
+  let lines = 1;
+  let lineLen = 0;
+  for (const word of words) {
+    if (word.length > charsPerLine) {
+      if (lineLen > 0) {
+        lines++;
+        lineLen = 0;
+      }
+      const chunks = Math.ceil(word.length / charsPerLine);
+      lines += Math.max(0, chunks - 1);
+      lineLen = word.length % charsPerLine || charsPerLine;
+      continue;
+    }
+    const nextLen = lineLen === 0 ? word.length : lineLen + 1 + word.length;
+    if (nextLen > charsPerLine) {
+      lines++;
+      lineLen = word.length;
+    } else {
+      lineLen = nextLen;
+    }
+  }
+  return Math.max(1, lines);
+}
+
+function estimateBlockHeightInches(block: PptxBodyBlock): number {
+  if (block.kind === 'subheading') {
+    const lines = estimateWrappedLinesForInches(
+      block.text,
+      PPTX_SUBHEADING_FONT_PT,
+      PPTX_CONTENT_WIDTH_IN
+    );
+    return lines * 0.27 + 0.08;
+  }
+  const width =
+    block.kind === 'bullet' ? PPTX_CONTENT_WIDTH_IN - 0.3 : PPTX_CONTENT_WIDTH_IN;
+  const lines = estimateWrappedLinesForInches(
+    block.text,
+    PPTX_BODY_FONT_PT,
+    width
+  );
+  // 13.5pt body at 1.2x line spacing = 0.225"/line -> 0.235" conservative + 0.055" paraSpaceAfter (4pt)
+  return lines * 0.235 + 0.055;
+}
+
+function splitSentences(text: string): string[] {
+  const matches = text.match(/[^.!?।]+(?:[.!?।]+["')\]”’]*|$)/g);
+  if (!matches) return [text];
+  return matches.map((s) => s.trim()).filter(Boolean);
+}
+
+function splitBlockToFitHeight(
+  block: PptxBodyBlock,
+  maxHeightIn: number
+): {head: PptxBodyBlock | null; tail: PptxBodyBlock | null} {
+  if (estimateBlockHeightInches(block) <= maxHeightIn) {
+    return {head: block, tail: null};
+  }
+
+  // First try splitting on sentence boundaries
+  const sentences = splitSentences(block.text);
+  if (sentences.length > 1) {
+    const headParts: string[] = [];
+    let idx = 0;
+    while (idx < sentences.length) {
+      const candidateText =
+        headParts.length > 0
+          ? `${headParts.join(' ')} ${sentences[idx]}`
+          : sentences[idx];
+      if (
+        estimateBlockHeightInches({...block, text: candidateText}) <= maxHeightIn
+      ) {
+        headParts.push(sentences[idx]);
+        idx++;
+      } else {
+        break;
+      }
+    }
+    if (headParts.length > 0) {
+      const rest = sentences.slice(idx).join(' ').trim();
+      return {
+        head: {...block, text: headParts.join(' ')},
+        tail: rest ? {...block, text: rest} : null,
+      };
+    }
+  }
+
+  // Fallback: split a single oversized sentence at word boundaries (never truncate)
+  const words = block.text.trim().split(/\s+/).filter(Boolean);
+  if (words.length <= 1) {
+    return {head: block, tail: null};
+  }
+  const headWords: string[] = [];
+  let wIdx = 0;
+  while (wIdx < words.length) {
+    const candidateText =
+      headWords.length > 0
+        ? `${headWords.join(' ')} ${words[wIdx]}`
+        : words[wIdx];
+    if (
+      estimateBlockHeightInches({...block, text: candidateText}) <= maxHeightIn
+    ) {
+      headWords.push(words[wIdx]);
+      wIdx++;
+    } else {
+      break;
+    }
+  }
+  if (headWords.length === 0) {
+    return {head: null, tail: block};
+  }
+  const restWords = words.slice(wIdx).join(' ').trim();
+  return {
+    head: {...block, text: headWords.join(' ')},
+    tail: restWords ? {...block, text: restWords} : null,
+  };
+}
+
+/**
+ * Pure pagination planner for a single extracted PDF page into 1..N widescreen
+ * 16:9 PowerPoint slides. Never truncates text and guarantees every content box
+ * stays strictly above the footer (y + h <= 5.05").
+ */
+export function paginatePageForPptx(
+  page: PdfExtractedPage
+): PptxPaginatedSlidePlan[] {
+  if (page.lines.length === 0) {
+    return [
+      {
+        pageNumber: page.pageNumber,
+        slideIndexInPage: 1,
+        totalSlidesForPage: 1,
+        heading: null,
+        headingY: PPTX_HEADING_Y_IN,
+        headingH: 0,
+        bodyY: 2.0,
+        bodyH: 1.0,
+        blocks: [],
+        footer: `Page ${page.pageNumber}`,
+      },
+    ];
+  }
+
+  // Promote first line to slide heading if it is detected as a heading or a concise title
+  let baseHeading: string | null = null;
+  let bodySourceLines = page.lines;
+  const firstLine = page.lines[0];
+  if (
+    firstLine &&
+    (firstLine.isHeading ||
+      (!PPTX_BULLET_RE.test(firstLine.text) &&
+        firstLine.text.length <= 110 &&
+        page.lines.length > 1))
+  ) {
+    baseHeading = firstLine.text.trim();
+    bodySourceLines = page.lines.slice(1);
+  }
+
+  // Convert extracted PDF lines into structured blocks, merging tightly-spaced wrapped body lines
+  const blocks: PptxBodyBlock[] = [];
+  let prevLineY: number | null = null;
+  let prevFontSize = 11;
+
+  for (const line of bodySourceLines) {
+    const trimmed = line.text.trim();
+    if (!trimmed) continue;
+
+    if (line.isHeading) {
+      blocks.push({kind: 'subheading', text: trimmed});
+      prevLineY = line.y;
+      prevFontSize = line.fontSize;
+      continue;
+    }
+
+    if (PPTX_BULLET_RE.test(trimmed)) {
+      const cleaned = trimmed.replace(PPTX_BULLET_RE, '').trim() || trimmed;
+      blocks.push({kind: 'bullet', text: cleaned});
+      prevLineY = line.y;
+      prevFontSize = line.fontSize;
+      continue;
+    }
+
+    const lastBlock = blocks[blocks.length - 1];
+    const verticalGap = prevLineY !== null ? prevLineY - line.y : 999;
+    const isContinuationLine =
+      lastBlock &&
+      (lastBlock.kind === 'paragraph' || lastBlock.kind === 'bullet') &&
+      verticalGap > 0 &&
+      verticalGap <= prevFontSize * 1.55;
+
+    if (isContinuationLine) {
+      lastBlock.text = `${lastBlock.text} ${trimmed}`;
+    } else {
+      blocks.push({kind: 'paragraph', text: trimmed});
+    }
+    prevLineY = line.y;
+    prevFontSize = line.fontSize;
+  }
+
+  // Compute slide vertical budget with conservative continuation heading reservation
+  const sampleHeadingForHeight = baseHeading
+    ? `${baseHeading} (cont. 9/9)`
+    : null;
+  const headingLines = sampleHeadingForHeight
+    ? Math.min(
+        3,
+        estimateWrappedLinesForInches(
+          sampleHeadingForHeight,
+          PPTX_HEADING_FONT_PT,
+          PPTX_CONTENT_WIDTH_IN
+        )
+      )
+    : 0;
+  const headingH = sampleHeadingForHeight
+    ? Number(Math.min(1.05, Math.max(0.48, headingLines * 0.36 + 0.12)).toFixed(3))
+    : 0;
+  const bodyY = sampleHeadingForHeight
+    ? Number((PPTX_HEADING_Y_IN + headingH + 0.12).toFixed(3))
+    : 0.55;
+  const maxBodyH = Number(
+    Math.max(1.5, PPTX_MAX_BODY_BOTTOM_IN - bodyY).toFixed(3)
+  );
+
+  // Pack blocks across slides without truncation
+  const slideBuckets: Array<{blocks: PptxBodyBlock[]; usedH: number}> = [];
+  let currentBlocks: PptxBodyBlock[] = [];
+  let currentH = 0;
+
+  const flushSlide = () => {
+    if (currentBlocks.length > 0) {
+      slideBuckets.push({
+        blocks: currentBlocks,
+        usedH: Number(Math.min(maxBodyH, currentH).toFixed(3)),
+      });
+      currentBlocks = [];
+      currentH = 0;
+    }
+  };
+
+  const queue: PptxBodyBlock[] = [...blocks];
+  let safetyCounter = 0;
+  while (queue.length > 0 && safetyCounter < 10000) {
+    safetyCounter++;
+    const next = queue.shift()!;
+    const h = estimateBlockHeightInches(next);
+
+    if (currentH + h <= maxBodyH) {
+      currentBlocks.push(next);
+      currentH += h;
+      continue;
+    }
+
+    // If current slide already has items and this block fits cleanly on a fresh slide,
+    // move the whole block to the next slide (keeps paragraphs & subheadings intact)
+    if (currentBlocks.length > 0 && h <= maxBodyH) {
+      flushSlide();
+      currentBlocks.push(next);
+      currentH = h;
+      continue;
+    }
+
+    // Otherwise split at sentence (or word) boundary to fill remaining space cleanly
+    const availH =
+      currentBlocks.length > 0 && maxBodyH - currentH < 0.6
+        ? (flushSlide(), maxBodyH)
+        : maxBodyH - currentH;
+
+    const {head, tail} = splitBlockToFitHeight(next, Math.max(0.4, availH));
+    if (head) {
+      currentBlocks.push(head);
+      currentH += estimateBlockHeightInches(head);
+    }
+    flushSlide();
+    if (tail) {
+      queue.unshift(tail);
+    }
+  }
+  flushSlide();
+
+  if (slideBuckets.length === 0) {
+    slideBuckets.push({blocks: [], usedH: 0.5});
+  }
+
+  const totalSlides = slideBuckets.length;
+  const titleBase = baseHeading ?? `Page ${page.pageNumber}`;
+
+  return slideBuckets.map((bucket, idx) => {
+    const k = idx + 1;
+    const slideHeading =
+      totalSlides > 1
+        ? k === 1
+          ? baseHeading ?? titleBase
+          : `${titleBase} (cont. ${k}/${totalSlides})`
+        : baseHeading;
+
+    const actualHeadingLines = slideHeading
+      ? Math.min(
+          3,
+          estimateWrappedLinesForInches(
+            slideHeading,
+            PPTX_HEADING_FONT_PT,
+            PPTX_CONTENT_WIDTH_IN
+          )
+        )
+      : 0;
+    const actualHeadingH = slideHeading
+      ? Number(
+          Math.min(1.05, Math.max(0.48, actualHeadingLines * 0.36 + 0.12)).toFixed(
+            3
+          )
+        )
+      : 0;
+    const actualBodyY = slideHeading
+      ? Number((PPTX_HEADING_Y_IN + actualHeadingH + 0.12).toFixed(3))
+      : 0.55;
+    const actualBodyH = Number(
+      Math.min(
+        PPTX_MAX_BODY_BOTTOM_IN - actualBodyY,
+        Math.max(0.5, bucket.usedH + 0.08)
+      ).toFixed(3)
+    );
+
+    return {
+      pageNumber: page.pageNumber,
+      slideIndexInPage: k,
+      totalSlidesForPage: totalSlides,
+      heading: slideHeading,
+      headingY: PPTX_HEADING_Y_IN,
+      headingH: actualHeadingH,
+      bodyY: actualBodyY,
+      bodyH: actualBodyH,
+      blocks: bucket.blocks,
+      footer:
+        totalSlides > 1
+          ? `Page ${page.pageNumber} · Slide ${k}/${totalSlides}`
+          : `Page ${page.pageNumber}`,
+    };
+  });
+}
+
 export async function pdfToPptx(
   bytes: Uint8Array,
   title = 'Converted Presentation'
@@ -455,62 +833,103 @@ export async function pdfToPptx(
   pptx.title = title;
 
   for (const page of pages) {
-    const slide = pptx.addSlide();
-    slide.background = {color: 'FFFFFF'};
+    const slidePlans = paginatePageForPptx(page);
 
-    const headingLine = page.lines.find((l) => l.isHeading) ?? page.lines[0];
-    const bodyLines = page.lines.filter((l) => l !== headingLine);
+    for (const plan of slidePlans) {
+      const slide = pptx.addSlide();
+      slide.background = {color: 'FFFFFF'};
 
-    if (headingLine) {
-      slide.addText(headingLine.text.slice(0, 140), {
-        x: 0.6,
-        y: 0.45,
-        w: 8.8,
-        h: 0.75,
-        fontSize: 22,
-        bold: true,
-        color: '141B29',
+      if (plan.heading) {
+        slide.addText(plan.heading, {
+          x: 0.6,
+          y: plan.headingY,
+          w: PPTX_CONTENT_WIDTH_IN,
+          h: plan.headingH,
+          fontSize: PPTX_HEADING_FONT_PT,
+          bold: true,
+          color: '141B29',
+          fontFace: 'Arial',
+          valign: 'top',
+        });
+      }
+
+      if (plan.blocks.length > 0) {
+        const textRuns: PptxGenJS.TextProps[] = plan.blocks.map((block, bIdx) => {
+          const isLast = bIdx === plan.blocks.length - 1;
+          if (block.kind === 'subheading') {
+            return {
+              text: block.text,
+              options: {
+                fontSize: PPTX_SUBHEADING_FONT_PT,
+                bold: true,
+                color: '0F172A',
+                fontFace: 'Arial',
+                breakLine: !isLast,
+                paraSpaceBefore: bIdx === 0 ? 0 : 6,
+                paraSpaceAfter: 4,
+              },
+            };
+          }
+          if (block.kind === 'bullet') {
+            return {
+              text: block.text,
+              options: {
+                fontSize: PPTX_BODY_FONT_PT,
+                color: '334155',
+                fontFace: 'Arial',
+                bullet: true,
+                breakLine: !isLast,
+                paraSpaceAfter: 4,
+              },
+            };
+          }
+          return {
+            text: block.text,
+            options: {
+              fontSize: PPTX_BODY_FONT_PT,
+              color: '334155',
+              fontFace: 'Arial',
+              breakLine: !isLast,
+              paraSpaceAfter: 5,
+            },
+          };
+        });
+
+        slide.addText(textRuns, {
+          x: 0.6,
+          y: plan.bodyY,
+          w: PPTX_CONTENT_WIDTH_IN,
+          h: Math.min(plan.bodyH, PPTX_MAX_BODY_BOTTOM_IN - plan.bodyY),
+          valign: 'top',
+          fontFace: 'Arial',
+          lineSpacingMultiple: 1.2,
+        });
+      } else if (!plan.heading) {
+        slide.addText(
+          '(No selectable text found on this PDF page — run Offline OCR for scanned PDFs)',
+          {
+            x: 0.6,
+            y: 2.0,
+            w: PPTX_CONTENT_WIDTH_IN,
+            h: 0.9,
+            fontSize: 13.5,
+            color: '64748B',
+            fontFace: 'Arial',
+          }
+        );
+      }
+
+      slide.addText(plan.footer, {
+        x: 6.4,
+        y: 5.2,
+        w: 3.0,
+        h: 0.3,
+        fontSize: 9.5,
+        color: '94A3B8',
+        align: 'right',
         fontFace: 'Arial',
       });
     }
-
-    const bodyText = bodyLines
-      .map((l) => l.text)
-      .join('\n')
-      .slice(0, 2600);
-
-    if (bodyText) {
-      slide.addText(bodyText, {
-        x: 0.6,
-        y: headingLine ? 1.35 : 0.6,
-        w: 8.8,
-        h: 3.85,
-        fontSize: 12.5,
-        color: '334155',
-        valign: 'top',
-        fontFace: 'Arial',
-        breakLine: true,
-      });
-    } else if (!headingLine) {
-      slide.addText('(No selectable text found on this PDF page — run Offline OCR for scanned PDFs)', {
-        x: 0.6,
-        y: 2.2,
-        w: 8.8,
-        h: 1,
-        fontSize: 13,
-        color: '64748B',
-      });
-    }
-
-    slide.addText(`Page ${page.pageNumber}`, {
-      x: 8.2,
-      y: 5.2,
-      w: 1.4,
-      h: 0.3,
-      fontSize: 9,
-      color: '94A3B8',
-      align: 'right',
-    });
   }
 
   const raw = (await pptx.write({outputType: 'uint8array'})) as Uint8Array;

@@ -559,6 +559,12 @@ export interface DocumentTab {
   activeCopyId?: string;
   /** Active view toggle: 'copy' shows user edits, 'original' shows read-only original */
   copyViewMode?: WorkingCopyViewMode;
+  /** Exact vertical scroll position restored across app restarts */
+  initialScrollTop?: number;
+  /** Exact intra-page vertical scroll offset ratio (0..1) restored across restarts */
+  initialScrollOffsetRatio?: number;
+  /** True when created from scratch via FolioForge New Notebook PDF */
+  isNotebookPdf?: boolean;
 }
 
 export type SelectionMode = 'auto' | 'app' | 'browser';
@@ -590,6 +596,9 @@ export interface ToastMessage {
   kind: 'success' | 'error' | 'info';
   title: string;
   detail?: string;
+  actionLabel?: string;
+  onAction?: () => void;
+  durationMs?: number;
 }
 
 export interface ImageEditOptions {
@@ -612,6 +621,7 @@ export interface ImageEditOptions {
 export interface VaultFolder {
   id: string;
   name: string;
+  color?: string;
   createdAt: number;
 }
 
@@ -624,6 +634,7 @@ export interface VaultFile {
   folderId: string | null;
   isFavorite: boolean;
   source: 'imported' | 'converted' | 'created' | 'edited';
+  contentHash?: string;
   bytes: Uint8Array;
   createdAt: number;
   updatedAt: number;
@@ -737,6 +748,22 @@ export interface WorkingCopyRecord extends WorkingCopySnapshotPayload {
   mutatedPdfBytes?: Uint8Array;
 }
 
+export interface SnapshotItemCounts {
+  pdfAnnotations: number;
+  highlights: number;
+  inlineTextEdits: number;
+  stylusStrokes: number;
+  stickyNotes: number;
+  marginNotes: number;
+  cornellCues: number;
+  studyNotebooks: number;
+  /** Combined summary buckets for compact display */
+  markups: number;
+  ink: number;
+  notes: number;
+  total: number;
+}
+
 export interface WorkingCopySnapshot {
   id: string;
   copyId: string;
@@ -746,6 +773,7 @@ export interface WorkingCopySnapshot {
   annotationCount: number;
   strokeCount: number;
   noteCount: number;
+  textEditCount?: number;
   payload: WorkingCopySnapshotPayload;
 }
 

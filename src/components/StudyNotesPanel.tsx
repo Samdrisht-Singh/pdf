@@ -26,6 +26,10 @@ import {
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {computeScaledFigureBox} from '../engines/pdfReflowEngine';
 import {
+  exportVisualCornellAsStandalonePdf,
+  exportVisualSketchAsStandalonePdf,
+} from '../engines/notebookPdfCreatorEngine';
+import {
   applyInlineFormat,
   createNoteEntry,
   exportNotebookToMarkdown,
@@ -61,6 +65,7 @@ interface StudyNotesPanelProps {
   onDeleteNotebook: (id: string) => void;
   onRestoreBackup: (restored: StudyNotebook[]) => Promise<void>;
   onJumpToPage: (pageNumber: number) => void;
+  onOpenExportedPdfTab?: (bytes: Uint8Array, fileName: string) => Promise<void>;
   onNotify: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -99,6 +104,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
   onDeleteNotebook,
   onRestoreBackup,
   onJumpToPage,
+  onOpenExportedPdfTab,
   onNotify,
 }) => {
   const [revisionMode, setRevisionMode] = useState(false);
@@ -375,21 +381,44 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
     });
   };
 
-  const handleExportPdf = async () => {
+  const handleExportPdf = async (openAsNewTab = false) => {
     setExportingPdf(true);
     try {
-      const pdfBytes = await exportNotebookToPdf(activeNotebook, {
-        paperStyle: notebookPaper,
-        creamPaper: true,
-        lineHeightPx: unitPx,
-      });
+      let pdfBytes: Uint8Array;
+      if (activeNotebook.template === 'cornell') {
+        pdfBytes = await exportVisualCornellAsStandalonePdf(activeNotebook, {
+          pageSize: 'A4',
+        });
+      } else if (activeNotebook.template === 'sketch') {
+        pdfBytes = await exportVisualSketchAsStandalonePdf(activeNotebook, {
+          pageSize: 'A4',
+        });
+      } else {
+        pdfBytes = await exportNotebookToPdf(activeNotebook, {
+          paperStyle: notebookPaper,
+          creamPaper: true,
+          lineHeightPx: unitPx,
+        });
+      }
       const slug = (activeNotebook.title || 'study-notes')
         .toLowerCase()
         .replace(/[^a-z0-9\u0900-\u097f]+/gi, '-')
         .replace(/^-|-$/g, '');
-      downloadPdfBytes(pdfBytes, `${slug || 'study-notes'}-notes.pdf`);
-      setExportMenuOpen(false);
-      onNotify('success', 'Exported study notes as PDF');
+      const fileName = `${slug || 'study-notes'}-notes.pdf`;
+      if (openAsNewTab && onOpenExportedPdfTab) {
+        await onOpenExportedPdfTab(pdfBytes, fileName);
+        downloadPdfBytes(pdfBytes, fileName);
+        setExportMenuOpen(false);
+        onNotify(
+          'success',
+          'Exported notes as New PDF',
+          `Opened "${fileName}" in a new tab & saved locally.`
+        );
+      } else {
+        downloadPdfBytes(pdfBytes, fileName);
+        setExportMenuOpen(false);
+        onNotify('success', 'Exported study notes as PDF');
+      }
     } catch (err) {
       onNotify(
         'error',
@@ -664,11 +693,22 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
                 <button
                   type="button"
                   disabled={exportingPdf}
-                  onClick={() => void handleExportPdf()}
+                  onClick={() => void handleExportPdf(true)}
+                  className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer text-left disabled:opacity-50 font-semibold text-[#D93025]"
+                >
+                  <FileDown className="w-3.5 h-3.5 text-[#D93025] shrink-0" />
+                  <span>
+                    {exportingPdf ? 'Exporting PDF…' : 'Export Notes as New PDF'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  onClick={() => void handleExportPdf(false)}
                   className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer text-left disabled:opacity-50"
                 >
-                  <FileDown className="w-3.5 h-3.5 text-[#D93025]" />
-                  <span>{exportingPdf ? 'Exporting PDF…' : 'Export as PDF'}</span>
+                  <FileDown className="w-3.5 h-3.5 text-[#475569] dark:text-slate-300 shrink-0" />
+                  <span>Download PDF only</span>
                 </button>
                 <button
                   type="button"
@@ -951,6 +991,8 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
               onToggleExpand={() => setExpandedCanvas((v) => !v)}
               onPatchNotebook={patchNotebook}
               onJumpToPage={handleJump}
+              onExportAsNewPdf={() => void handleExportPdf(true)}
+              exportingPdf={exportingPdf}
             />
           ) : activeNotebook.template === 'sketch' ? (
             <VisualSketchCanvas
@@ -958,6 +1000,8 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
               expanded={expandedCanvas}
               onToggleExpand={() => setExpandedCanvas((v) => !v)}
               onPatchNotebook={patchNotebook}
+              onExportAsNewPdf={() => void handleExportPdf(true)}
+              exportingPdf={exportingPdf}
             />
           ) : (
             <>
