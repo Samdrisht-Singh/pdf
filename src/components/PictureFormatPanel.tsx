@@ -1,4 +1,7 @@
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   ArrowDown,
   ArrowUp,
   Crop,
@@ -14,7 +17,7 @@ import {
   Unlock,
   Upload,
 } from 'lucide-react';
-import React, {useRef, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   DEFAULT_IMAGE_FORMAT,
   applyFramePreset,
@@ -75,12 +78,38 @@ export const PictureFormatPanel: React.FC<PictureFormatPanelProps> = ({
 
   const fmt = normalizeImageFormat(annotation.imageFormat);
   const crop = fmt.crop ?? {x: 0, y: 0, w: 1, h: 1};
+  const currentRotation = Math.round(
+    (((fmt.rotation ?? annotation.rotation ?? 0) % 360) + 360) % 360
+  );
+
+  const widthPct = Math.round(annotation.w * 100);
+  const heightPct = Math.round(annotation.h * 100);
+  const [widthDraft, setWidthDraft] = useState(String(widthPct));
+  const [heightDraft, setHeightDraft] = useState(String(heightPct));
+
+  useEffect(() => {
+    setWidthDraft(String(widthPct));
+  }, [widthPct, annotation.id]);
+
+  useEffect(() => {
+    setHeightDraft(String(heightPct));
+  }, [heightPct, annotation.id]);
 
   const patchFmt = (patch: Partial<ImageFormatOptions>) => {
+    const extra: Partial<PdfAnnotation> = {};
+    if (patch.rotation !== undefined) {
+      extra.rotation = patch.rotation;
+    }
     onUpdate({
+      ...extra,
       imageFormat: {...fmt, ...patch},
       updatedAt: Date.now(),
     });
+  };
+
+  const setRotation = (nextDeg: number) => {
+    const norm = Math.round(((nextDeg % 360) + 360) % 360);
+    patchFmt({rotation: norm});
   };
 
   const handleCompress = async () => {
@@ -123,6 +152,7 @@ export const PictureFormatPanel: React.FC<PictureFormatPanelProps> = ({
   const handleResetPicture = () => {
     onUpdate({
       imageDataUrl: annotation.originalImageDataUrl ?? annotation.imageDataUrl,
+      rotation: 0,
       imageFormat: {...DEFAULT_IMAGE_FORMAT},
       updatedAt: Date.now(),
     });
@@ -137,9 +167,6 @@ export const PictureFormatPanel: React.FC<PictureFormatPanelProps> = ({
     );
     patchFmt({crop: nextCrop});
   };
-
-  const widthPct = Math.round(annotation.w * 100);
-  const heightPct = Math.round(annotation.h * 100);
 
   return (
     <FloatingPanel
@@ -352,6 +379,8 @@ export const PictureFormatPanel: React.FC<PictureFormatPanelProps> = ({
                   <input
                     type="text"
                     value={fmt.caption ?? ''}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
                     onChange={(e) => patchFmt({caption: e.target.value})}
                     placeholder="Figure 1: Diagram caption…"
                     className="w-full h-8 px-2.5 rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] text-xs"
@@ -362,6 +391,8 @@ export const PictureFormatPanel: React.FC<PictureFormatPanelProps> = ({
                   <input
                     type="text"
                     value={fmt.altText ?? ''}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
                     onChange={(e) => patchFmt({altText: e.target.value})}
                     placeholder="Describe this picture…"
                     className="w-full h-8 px-2.5 rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] text-xs"
@@ -394,6 +425,46 @@ export const PictureFormatPanel: React.FC<PictureFormatPanelProps> = ({
                 </div>
               </div>
 
+              <div>
+                <div className="text-[11px] font-semibold mb-1.5">Align on Page</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onUpdate({x: 0.05, updatedAt: Date.now()})}
+                    className="py-1.5 px-2 rounded-lg border border-[#DDE2EA] dark:border-[#283347] hover:border-[#D93025] text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <AlignLeft className="w-3 h-3" />
+                    <span>Left</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdate({
+                        x: Math.max(0.02, Math.min(0.95, (1 - annotation.w) / 2)),
+                        updatedAt: Date.now(),
+                      })
+                    }
+                    className="py-1.5 px-2 rounded-lg border border-[#DDE2EA] dark:border-[#283347] hover:border-[#D93025] text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <AlignCenter className="w-3 h-3" />
+                    <span>Center</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdate({
+                        x: Math.max(0.02, 0.95 - annotation.w),
+                        updatedAt: Date.now(),
+                      })
+                    }
+                    className="py-1.5 px-2 rounded-lg border border-[#DDE2EA] dark:border-[#283347] hover:border-[#D93025] text-[11px] font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <AlignRight className="w-3 h-3" />
+                    <span>Right</span>
+                  </button>
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
@@ -418,7 +489,7 @@ export const PictureFormatPanel: React.FC<PictureFormatPanelProps> = ({
                 <div className="grid grid-cols-4 gap-1">
                   <button
                     type="button"
-                    onClick={() => patchFmt({rotation: (fmt.rotation - 90 + 360) % 360})}
+                    onClick={() => setRotation(currentRotation - 90)}
                     className="py-1.5 rounded-lg border border-[#DDE2EA] dark:border-[#283347] hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center justify-center cursor-pointer"
                     title="Rotate 90° left"
                   >
@@ -426,7 +497,7 @@ export const PictureFormatPanel: React.FC<PictureFormatPanelProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => patchFmt({rotation: (fmt.rotation + 90) % 360})}
+                    onClick={() => setRotation(currentRotation + 90)}
                     className="py-1.5 rounded-lg border border-[#DDE2EA] dark:border-[#283347] hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center justify-center cursor-pointer"
                     title="Rotate 90° right"
                   >
@@ -460,15 +531,15 @@ export const PictureFormatPanel: React.FC<PictureFormatPanelProps> = ({
                 <label className="block space-y-1">
                   <div className="flex justify-between text-[11px]">
                     <span className="text-[#5A6578] dark:text-slate-400">Free rotation</span>
-                    <span className="font-mono">{fmt.rotation}°</span>
+                    <span className="font-mono tabular-nums">{currentRotation}°</span>
                   </div>
                   <input
                     type="range"
                     min={0}
                     max={360}
                     step={1}
-                    value={fmt.rotation}
-                    onChange={(e) => patchFmt({rotation: Number(e.target.value)})}
+                    value={currentRotation}
+                    onChange={(e) => setRotation(Number(e.target.value))}
                     className="w-full accent-[#D93025] cursor-pointer"
                   />
                 </label>
@@ -497,13 +568,32 @@ export const PictureFormatPanel: React.FC<PictureFormatPanelProps> = ({
                       type="number"
                       min={5}
                       max={98}
-                      value={widthPct}
+                      value={widthDraft}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => e.stopPropagation()}
                       onChange={(e) => {
+                        const raw = e.target.value;
+                        setWidthDraft(raw);
+                        const num = Number(raw);
+                        if (Number.isFinite(num) && num >= 5 && num <= 98) {
+                          const next = computeAspectLockedDimensions(
+                            annotation.w,
+                            annotation.h,
+                            'w',
+                            num / 100,
+                            fmt.lockAspectRatio
+                          );
+                          onUpdate({w: next.w, h: next.h});
+                        }
+                      }}
+                      onBlur={() => {
+                        const num = Math.max(5, Math.min(98, Number(widthDraft) || widthPct));
+                        setWidthDraft(String(Math.round(num)));
                         const next = computeAspectLockedDimensions(
                           annotation.w,
                           annotation.h,
                           'w',
-                          Number(e.target.value) / 100,
+                          num / 100,
                           fmt.lockAspectRatio
                         );
                         onUpdate({w: next.w, h: next.h});
@@ -517,13 +607,32 @@ export const PictureFormatPanel: React.FC<PictureFormatPanelProps> = ({
                       type="number"
                       min={5}
                       max={98}
-                      value={heightPct}
+                      value={heightDraft}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => e.stopPropagation()}
                       onChange={(e) => {
+                        const raw = e.target.value;
+                        setHeightDraft(raw);
+                        const num = Number(raw);
+                        if (Number.isFinite(num) && num >= 5 && num <= 98) {
+                          const next = computeAspectLockedDimensions(
+                            annotation.w,
+                            annotation.h,
+                            'h',
+                            num / 100,
+                            fmt.lockAspectRatio
+                          );
+                          onUpdate({w: next.w, h: next.h});
+                        }
+                      }}
+                      onBlur={() => {
+                        const num = Math.max(5, Math.min(98, Number(heightDraft) || heightPct));
+                        setHeightDraft(String(Math.round(num)));
                         const next = computeAspectLockedDimensions(
                           annotation.w,
                           annotation.h,
                           'h',
-                          Number(e.target.value) / 100,
+                          num / 100,
                           fmt.lockAspectRatio
                         );
                         onUpdate({w: next.w, h: next.h});

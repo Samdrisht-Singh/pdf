@@ -731,8 +731,15 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           if (fontHeight < 1) continue;
 
           const span = document.createElement('span');
+          const origTopPx = tx[5] - fontHeight * 0.88;
+          span.dataset.origTopPx = String(origTopPx);
           span.style.left = `${tx[4]}px`;
-          span.style.top = `${tx[5] - fontHeight * 0.88}px`;
+          const shiftPx =
+            size.h > 10 && pageReflowShifts.length > 0
+              ? getCumulativeShiftAtY(pageReflowShifts, origTopPx / size.h) *
+                size.h
+              : 0;
+          span.style.top = `${origTopPx + shiftPx}px`;
           span.style.fontSize = `${fontHeight}px`;
           span.style.fontFamily = 'sans-serif';
 
@@ -812,6 +819,24 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       cancelled = true;
     };
   }, [pdfDoc, pageNumber, viewport, scale, searchQuery, activeMatchOnPage]);
+
+  // Keep selectable textLayer spans aligned with shifted PDF canvas bands
+  // (e.g. when an image uses "In line with text" or "Top & bottom" wrap mode)
+  useEffect(() => {
+    const textContainer = textLayerRef.current;
+    if (!textContainer || size.h <= 10) return;
+    const spans = textContainer.children;
+    for (let i = 0; i < spans.length; i++) {
+      const el = spans[i] as HTMLElement;
+      const origTop = Number(el.dataset.origTopPx);
+      if (!Number.isFinite(origTop)) continue;
+      const shiftPx =
+        pageReflowShifts.length > 0
+          ? getCumulativeShiftAtY(pageReflowShifts, origTop / size.h) * size.h
+          : 0;
+      el.style.top = `${origTop + shiftPx}px`;
+    }
+  }, [pageReflowShifts, size.h]);
 
   const makeId = () =>
     `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;

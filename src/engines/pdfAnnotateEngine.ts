@@ -1127,7 +1127,8 @@ export async function bakeAnnotationsToPdf(
           const img = decoded.isPng
             ? await doc.embedPng(decoded.bytes)
             : await doc.embedJpg(decoded.bytes);
-          const rot = imgFmt?.rotation ? -imgFmt.rotation : 0;
+          const resolvedRot = imgFmt?.rotation ?? ann.rotation ?? 0;
+          const rot = resolvedRot ? -resolvedRot : 0;
           page.drawImage(img, {
             x: rectX,
             y: rectY,

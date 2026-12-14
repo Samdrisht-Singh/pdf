@@ -14,13 +14,41 @@ const MIN_SHIFT_DELTA_NORM = 0.0025; // ~2px on an 842px page
 export function computeActivePageShifts(
   pageAnnotations: PdfAnnotation[],
   measuredHeightsPx: Record<string, number>,
-  basePageHeightPx: number
+  basePageHeightPx: number,
+  options?: {includeTextReflow?: boolean}
 ): OriginalPageReflowShift[] {
   if (basePageHeightPx <= 10 || pageAnnotations.length === 0) return [];
+  const includeTextReflow = options?.includeTextReflow ?? true;
 
   const shifts: OriginalPageReflowShift[] = [];
 
   for (const ann of pageAnnotations) {
+    if (ann.deleted) continue;
+
+    // Inline / Top & Bottom images always push lower page content down cleanly
+    if (
+      ann.tool === 'image' &&
+      (ann.imageFormat?.wrapMode === 'inline' ||
+        ann.imageFormat?.wrapMode === 'top-bottom')
+    ) {
+      const measuredPx = measuredHeightsPx[ann.id] ?? 0;
+      const measuredNorm = measuredPx > 0 ? measuredPx / basePageHeightPx : 0;
+      const clearance =
+        ann.imageFormat.wrapMode === 'top-bottom' ? 0.024 : 0.012;
+      const deltaYNorm = Math.max(ann.h, measuredNorm) + clearance;
+      if (deltaYNorm > MIN_SHIFT_DELTA_NORM) {
+        shifts.push({
+          sourceId: ann.id,
+          anchorY: Math.max(0, Math.min(0.98, ann.y)),
+          deltaYNorm: Number(deltaYNorm.toFixed(5)),
+          gapFillColor: ann.coverBgColor || '#FFFFFF',
+        });
+      }
+      continue;
+    }
+
+    if (!includeTextReflow) continue;
+
     if (
       ann.tool !== 'textEdit' &&
       ann.tool !== 'text' &&
@@ -28,7 +56,6 @@ export function computeActivePageShifts(
     ) {
       continue;
     }
-    if (ann.deleted) continue;
 
     const measuredPx = measuredHeightsPx[ann.id];
     if (!measuredPx || measuredPx <= 0) continue;

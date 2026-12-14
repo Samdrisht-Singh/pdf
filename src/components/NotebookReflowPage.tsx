@@ -3447,16 +3447,51 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                 );
               })}
 
-              {/* Normal-flow Notebook Images (Run 3A) */}
+              {/* Normal-flow Notebook Images (Run 3A + Layout/Caption polish) */}
               {(docState.notebookPageImages?.[pageNumber] ?? []).map((imgItem) => {
                 const fmt = normalizeImageFormat(imgItem.format);
                 const cssFilter = buildImageCssFilter(fmt);
                 const frame = getImageFrameStyles(fmt);
+                const align = imgItem.align ?? 'center';
+                const alignClass =
+                  align === 'left'
+                    ? 'items-start'
+                    : align === 'right'
+                      ? 'items-end'
+                      : 'items-center';
+                const tf: string[] = [];
+                if (fmt.rotation) tf.push(`rotate(${fmt.rotation}deg)`);
+                if (fmt.flipH) tf.push('scaleX(-1)');
+                if (fmt.flipV) tf.push('scaleY(-1)');
+                const patchNbImage = (
+                  patch: Partial<{
+                    widthPct: number;
+                    align: 'left' | 'center' | 'right';
+                    format: typeof fmt;
+                  }>
+                ) => {
+                  if (!onPatchDocState) return;
+                  onPatchDocState((prev) => {
+                    const list = (
+                      prev.notebookPageImages?.[pageNumber] ?? []
+                    ).map((it) =>
+                      it.id === imgItem.id ? {...it, ...patch} : it
+                    );
+                    return {
+                      ...prev,
+                      notebookPageImages: {
+                        ...(prev.notebookPageImages ?? {}),
+                        [pageNumber]: list,
+                      },
+                    };
+                  });
+                };
                 return (
                   <figure
                     key={imgItem.id}
                     data-notebook-flow-image="true"
-                    className="group/nbimg relative my-4 flex flex-col items-center"
+                    className={`group/nbimg relative my-4 flex flex-col ${alignClass}`}
+                    onPointerDown={(e) => e.stopPropagation()}
                   >
                     <div
                       style={{
@@ -3467,44 +3502,129 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                         padding: frame.padding,
                         background: frame.backgroundColor,
                         opacity: fmt.opacity,
+                        transform: tf.length > 0 ? tf.join(' ') : undefined,
                         overflow: 'hidden',
                       }}
                     >
                       <img
                         src={imgItem.dataUrl}
                         alt={fmt.altText || 'Inserted image'}
+                        draggable={false}
+                        onDragStart={(e) => e.preventDefault()}
                         style={{
                           filter: cssFilter === 'none' ? undefined : cssFilter,
                         }}
-                        className="w-full h-auto block"
+                        className="w-full h-auto block select-none"
                       />
                     </div>
-                    {fmt.caption && (
-                      <figcaption className="mt-1 text-[11px] italic opacity-75 text-center">
-                        {fmt.caption}
-                      </figcaption>
+                    {!readOnlyOriginal && onPatchDocState ? (
+                      <input
+                        type="text"
+                        value={fmt.caption ?? ''}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          patchNbImage({format: {...fmt, caption: e.target.value}})
+                        }
+                        placeholder="Add caption…"
+                        className="mt-1 w-full max-w-[320px] bg-transparent text-[11px] italic opacity-80 focus:opacity-100 text-center focus:outline-none border-b border-transparent focus:border-[#D93025]"
+                      />
+                    ) : (
+                      fmt.caption && (
+                        <figcaption className="mt-1 text-[11px] italic opacity-75 text-center">
+                          {fmt.caption}
+                        </figcaption>
+                      )
                     )}
                     {!readOnlyOriginal && onPatchDocState && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onPatchDocState((prev) => {
-                            const list = (
-                              prev.notebookPageImages?.[pageNumber] ?? []
-                            ).filter((i) => i.id !== imgItem.id);
-                            const nextMap = {
-                              ...(prev.notebookPageImages ?? {}),
-                            };
-                            if (list.length === 0) delete nextMap[pageNumber];
-                            else nextMap[pageNumber] = list;
-                            return {...prev, notebookPageImages: nextMap};
-                          });
-                        }}
-                        className="absolute top-1.5 right-1.5 opacity-0 group-hover/nbimg:opacity-100 transition-opacity p-1 rounded bg-[#D93025] text-white shadow-xs cursor-pointer"
-                        aria-label="Delete image"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1 rounded-lg border border-black/10 dark:border-white/15 bg-white/90 dark:bg-[#151C28]/90 px-1.5 py-0.5 text-[10px] shadow-xs">
+                        <button
+                          type="button"
+                          onClick={() => patchNbImage({align: 'left'})}
+                          title="Align left"
+                          className={`p-1 rounded cursor-pointer ${align === 'left' ? 'bg-[#D93025]/15 text-[#D93025]' : 'hover:bg-black/5 dark:hover:bg-white/10'}`}
+                        >
+                          <AlignLeft className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => patchNbImage({align: 'center'})}
+                          title="Align center"
+                          className={`p-1 rounded cursor-pointer ${align === 'center' ? 'bg-[#D93025]/15 text-[#D93025]' : 'hover:bg-black/5 dark:hover:bg-white/10'}`}
+                        >
+                          <AlignCenter className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => patchNbImage({align: 'right'})}
+                          title="Align right"
+                          className={`p-1 rounded cursor-pointer ${align === 'right' ? 'bg-[#D93025]/15 text-[#D93025]' : 'hover:bg-black/5 dark:hover:bg-white/10'}`}
+                        >
+                          <AlignRight className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchNbImage({
+                              widthPct: Math.max(20, (imgItem.widthPct ?? 68) - 10),
+                            })
+                          }
+                          title="Smaller"
+                          className="px-1.5 py-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 font-mono cursor-pointer"
+                        >
+                          −
+                        </button>
+                        <span className="font-mono tabular-nums opacity-70">
+                          {Math.round(imgItem.widthPct ?? 68)}%
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchNbImage({
+                              widthPct: Math.min(100, (imgItem.widthPct ?? 68) + 10),
+                            })
+                          }
+                          title="Larger"
+                          className="px-1.5 py-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 font-mono cursor-pointer"
+                        >
+                          +
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchNbImage({
+                              format: {
+                                ...fmt,
+                                rotation: (fmt.rotation + 90) % 360,
+                              },
+                            })
+                          }
+                          title="Rotate 90°"
+                          className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onPatchDocState((prev) => {
+                              const list = (
+                                prev.notebookPageImages?.[pageNumber] ?? []
+                              ).filter((i) => i.id !== imgItem.id);
+                              const nextMap = {
+                                ...(prev.notebookPageImages ?? {}),
+                              };
+                              if (list.length === 0) delete nextMap[pageNumber];
+                              else nextMap[pageNumber] = list;
+                              return {...prev, notebookPageImages: nextMap};
+                            });
+                          }}
+                          className="p-1 rounded text-[#D93025] hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                          aria-label="Delete image"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     )}
                   </figure>
                 );

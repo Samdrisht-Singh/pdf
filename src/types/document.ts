@@ -316,7 +316,13 @@ export interface NotebookDocState {
   /** Normal-flow user images inserted on a Notebook page, keyed by pageNumber */
   notebookPageImages?: Record<
     number,
-    Array<{id: string; dataUrl: string; widthPct?: number; format?: ImageFormatOptions}>
+    Array<{
+      id: string;
+      dataUrl: string;
+      widthPct?: number;
+      align?: 'left' | 'center' | 'right';
+      format?: ImageFormatOptions;
+    }>
   >;
   /** Run 4: Structured slash-command note blocks in normal flow on a Notebook page */
   notebookPageBlocks?: Record<number, NoteBlock[]>;

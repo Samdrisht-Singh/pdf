@@ -13,6 +13,7 @@ import {
 import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {renderChartToSvg} from '../engines/chartEngine';
 import {
+  DEFAULT_IMAGE_FORMAT,
   buildImageCssFilter,
   computeAspectLockedDimensions,
   getImageFrameStyles,
@@ -259,6 +260,31 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     centerY: number;
   } | null>(null);
 
+  // Ephemeral zero-lag preview transform during drag / resize / rotate.
+  // Updated via RAF without calling onUpdateAnnotation until pointerup!
+  const [liveTransform, setLiveTransform] = useState<{
+    id: string;
+    x?: number;
+    y?: number;
+    w?: number;
+    h?: number;
+    rotation?: number;
+    x2?: number;
+    y2?: number;
+  } | null>(null);
+  const liveTransformRef = useRef<{
+    id: string;
+    x?: number;
+    y?: number;
+    w?: number;
+    h?: number;
+    rotation?: number;
+    x2?: number;
+    y2?: number;
+  } | null>(null);
+  const dragRafRef = useRef<number>(0);
+  const isTransforming = Boolean(moving || resizing || rotating);
+
   const [measuredTextHeights, setMeasuredTextHeights] = useState<
     Record<string, number>
   >({});
@@ -337,9 +363,24 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       return prev;
     });
 
-    // Run 2B: Live push-down reflow in Original View (opt-in experimental toggle)
-    if (experimentalOriginalPushDown && height > 20) {
-      const computed = computeActivePageShifts(pageAnns, next, height);
+    // Run 2B + 3A: Always compute shifts for inline/top-bottom images (and for
+    // text/tables when experimentalOriginalPushDown is enabled), and clear cleanly when removed.
+    const hasInlineImage = pageAnns.some(
+      (a) =>
+        !a.deleted &&
+        a.tool === 'image' &&
+        (a.imageFormat?.wrapMode === 'inline' ||
+          a.imageFormat?.wrapMode === 'top-bottom')
+    );
+    if (
+      height > 20 &&
+      (experimentalOriginalPushDown ||
+        hasInlineImage ||
+        lastReportedShiftsRef.current.length > 0)
+    ) {
+      const computed = computeActivePageShifts(pageAnns, next, height, {
+        includeTextReflow: experimentalOriginalPushDown,
+      });
       if (!arePageShiftsEqual(computed, lastReportedShiftsRef.current)) {
         lastReportedShiftsRef.current = computed;
         onPageReflowShiftsChangeRef.current?.(pageNumber, computed);
@@ -871,19 +912,35 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       const pxH = pxW / safeAspect;
       const w = Math.min(0.7, pxW / Math.max(width, 1));
       const h = Math.min(0.5, pxH / Math.max(height, 1));
+      const newId = makeId();
+      const placedX = Math.max(0, Math.min(1 - w, pt.x - w / 2));
+      const placedY = Math.max(0, Math.min(1 - h, pt.y - h / 2));
+      const bgFill = sampleBackgroundColor
+        ? sampleBackgroundColor({
+            x: placedX * width,
+            y: placedY * height,
+            w: w * width,
+            h: h * height,
+          })
+        : '#FFFFFF';
       onAddAnnotation({
-        id: makeId(),
+        id: newId,
         pageNumber,
         tool: activeTool,
-        x: Math.max(0, Math.min(1 - w, pt.x - w / 2)),
-        y: Math.max(0, Math.min(1 - h, pt.y - h / 2)),
+        x: placedX,
+        y: placedY,
         w,
         h,
         color: activeColor,
         strokeWidth: 1,
+        coverBgColor: bgFill,
         imageDataUrl: pendingImageDataUrl,
+        imageFormat: activeTool === 'image' ? {...DEFAULT_IMAGE_FORMAT} : undefined,
         createdAt: Date.now(),
       });
+      if (activeTool === 'image') {
+        selectBox(newId, false, true);
+      }
       onConsumePendingPlacement?.();
       return;
     }
@@ -898,67 +955,194 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     });
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (rotating) {
-      const deg = Math.round(
-        (Math.atan2(e.clientY - rotating.centerY, e.clientX - rotating.centerX) *
-          180) /
-          Math.PI +
-          90
-      );
-      const snapped =
-        Math.abs(deg % 15) <= 2 ? Math.round(deg / 15) * 15 : deg;
-      onUpdateAnnotation(rotating.id, {rotation: snapped});
-      return;
+  // Window-level zero-lag drag/resize/rotate loop: prevents background text selection,
+  // mobile page scroll interruption, and 60fps App-level re-render lag.
+  const pageAnnsRef = useRef(pageAnns);
+  pageAnnsRef.current = pageAnns;
+  const onUpdateAnnotationRef = useRef(onUpdateAnnotation);
+  onUpdateAnnotationRef.current = onUpdateAnnotation;
+
+  useEffect(() => {
+    if (!moving && !resizing && !rotating) return;
+
+    const prevBodyUserSelect = document.body.style.userSelect;
+    const prevWebkitUserSelect = (
+      document.body.style as CSSStyleDeclaration & {webkitUserSelect?: string}
+    ).webkitUserSelect;
+    document.body.style.userSelect = 'none';
+    (
+      document.body.style as CSSStyleDeclaration & {webkitUserSelect?: string}
+    ).webkitUserSelect = 'none';
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // ignore
     }
-    if (resizing) {
-      const dw = (e.clientX - resizing.startClientX) / Math.max(width, 1);
-      const dh = (e.clientY - resizing.startClientY) / Math.max(height, 1);
-      const targetAnn = pageAnns.find((a) => a.id === resizing.id);
-      const nextW = Math.max(0.06, Math.min(0.96, resizing.origW + dw));
-      let nextH = Math.max(0.025, Math.min(0.85, resizing.origH + dh));
-      if (
-        targetAnn?.tool === 'image' &&
-        (targetAnn.imageFormat?.lockAspectRatio ?? true)
-      ) {
-        const locked = computeAspectLockedDimensions(
-          resizing.origW,
-          resizing.origH,
-          'w',
-          nextW,
-          true
-        );
-        nextH = Math.max(0.025, Math.min(0.85, locked.h));
+
+    const preventSelect = (ev: Event) => {
+      ev.preventDefault();
+    };
+    const preventTouchScroll = (ev: TouchEvent) => {
+      if (ev.cancelable) ev.preventDefault();
+    };
+
+    const schedulePreview = (
+      next: {
+        id: string;
+        x?: number;
+        y?: number;
+        w?: number;
+        h?: number;
+        rotation?: number;
+        x2?: number;
+        y2?: number;
       }
-      onUpdateAnnotation(resizing.id, {
-        w: nextW,
-        h: nextH,
-      });
-      return;
-    }
-    if (moving) {
-      const dxPx = e.clientX - moving.startClientX;
-      const dyPx = e.clientY - moving.startClientY;
-      // Require 6px movement before dragging so normal clicks never accidentally nudge text blocks
-      if (!moving.hasDragged && Math.hypot(dxPx, dyPx) < 6) {
+    ) => {
+      liveTransformRef.current = next;
+      if (!dragRafRef.current) {
+        dragRafRef.current = window.requestAnimationFrame(() => {
+          dragRafRef.current = 0;
+          if (liveTransformRef.current) {
+            setLiveTransform({...liveTransformRef.current});
+          }
+        });
+      }
+    };
+
+    let hasCrossedThreshold = Boolean(moving?.hasDragged);
+
+    const onWinMove = (ev: PointerEvent) => {
+      if (ev.cancelable) ev.preventDefault();
+
+      if (rotating) {
+        const deg = Math.round(
+          (Math.atan2(ev.clientY - rotating.centerY, ev.clientX - rotating.centerX) *
+            180) /
+            Math.PI +
+            90
+        );
+        const snapped =
+          Math.abs(deg % 15) <= 2 ? Math.round(deg / 15) * 15 : deg;
+        const normalized = ((snapped % 360) + 360) % 360;
+        schedulePreview({id: rotating.id, rotation: normalized});
         return;
       }
-      if (!moving.hasDragged) {
-        setMoving({...moving, hasDragged: true});
+
+      if (resizing) {
+        const dw = (ev.clientX - resizing.startClientX) / Math.max(width, 1);
+        const dh = (ev.clientY - resizing.startClientY) / Math.max(height, 1);
+        const targetAnn = pageAnnsRef.current.find((a) => a.id === resizing.id);
+        const nextW = Math.max(0.06, Math.min(0.96, resizing.origW + dw));
+        let nextH = Math.max(0.025, Math.min(0.85, resizing.origH + dh));
+        if (
+          targetAnn?.tool === 'image' &&
+          (targetAnn.imageFormat?.lockAspectRatio ?? true)
+        ) {
+          const locked = computeAspectLockedDimensions(
+            resizing.origW,
+            resizing.origH,
+            'w',
+            nextW,
+            true
+          );
+          nextH = Math.max(0.025, Math.min(0.85, locked.h));
+        }
+        schedulePreview({id: resizing.id, w: nextW, h: nextH});
+        return;
       }
-      const dx = dxPx / Math.max(width, 1);
-      const dy = dyPx / Math.max(height, 1);
-      const patch: Partial<PdfAnnotation> = {
-        x: Math.max(0, Math.min(0.96, moving.origX + dx)),
-        y: Math.max(0, Math.min(0.96, moving.origY + dy)),
-      };
-      if (moving.origX2 !== undefined && moving.origY2 !== undefined) {
-        patch.x2 = Math.max(0, Math.min(1, moving.origX2 + dx));
-        patch.y2 = Math.max(0, Math.min(1, moving.origY2 + dy));
+
+      if (moving) {
+        const dxPx = ev.clientX - moving.startClientX;
+        const dyPx = ev.clientY - moving.startClientY;
+        if (!hasCrossedThreshold && Math.hypot(dxPx, dyPx) < 6) {
+          return;
+        }
+        hasCrossedThreshold = true;
+        const targetAnn = pageAnnsRef.current.find((a) => a.id === moving.id);
+        const maxX = Math.max(0, 1 - Math.min(0.92, targetAnn?.w ?? 0.04));
+        const maxY = Math.max(0, 1 - Math.min(0.92, targetAnn?.h ?? 0.04));
+        const dx = dxPx / Math.max(width, 1);
+        const dy = dyPx / Math.max(height, 1);
+        const next: {
+          id: string;
+          x: number;
+          y: number;
+          x2?: number;
+          y2?: number;
+        } = {
+          id: moving.id,
+          x: Math.max(0, Math.min(maxX, moving.origX + dx)),
+          y: Math.max(0, Math.min(maxY, moving.origY + dy)),
+        };
+        if (moving.origX2 !== undefined && moving.origY2 !== undefined) {
+          next.x2 = Math.max(0, Math.min(1, moving.origX2 + dx));
+          next.y2 = Math.max(0, Math.min(1, moving.origY2 + dy));
+        }
+        schedulePreview(next);
       }
-      onUpdateAnnotation(moving.id, patch);
-      return;
-    }
+    };
+
+    const onWinUp = () => {
+      if (dragRafRef.current) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = 0;
+      }
+      const finalT = liveTransformRef.current;
+      liveTransformRef.current = null;
+      setLiveTransform(null);
+      setMoving(null);
+      setResizing(null);
+      setRotating(null);
+
+      if (finalT) {
+        const targetAnn = pageAnnsRef.current.find((a) => a.id === finalT.id);
+        const patch: Partial<PdfAnnotation> = {};
+        if (finalT.x !== undefined) patch.x = finalT.x;
+        if (finalT.y !== undefined) patch.y = finalT.y;
+        if (finalT.w !== undefined) patch.w = finalT.w;
+        if (finalT.h !== undefined) patch.h = finalT.h;
+        if (finalT.x2 !== undefined) patch.x2 = finalT.x2;
+        if (finalT.y2 !== undefined) patch.y2 = finalT.y2;
+        if (finalT.rotation !== undefined) {
+          patch.rotation = finalT.rotation;
+          if (targetAnn?.tool === 'image') {
+            patch.imageFormat = {
+              ...normalizeImageFormat(targetAnn.imageFormat),
+              rotation: finalT.rotation,
+            };
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          onUpdateAnnotationRef.current(finalT.id, patch);
+        }
+      }
+    };
+
+    window.addEventListener('pointermove', onWinMove, {passive: false});
+    window.addEventListener('pointerup', onWinUp);
+    window.addEventListener('pointercancel', onWinUp);
+    window.addEventListener('selectstart', preventSelect);
+    window.addEventListener('touchmove', preventTouchScroll, {passive: false});
+
+    return () => {
+      if (dragRafRef.current) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = 0;
+      }
+      window.removeEventListener('pointermove', onWinMove);
+      window.removeEventListener('pointerup', onWinUp);
+      window.removeEventListener('pointercancel', onWinUp);
+      window.removeEventListener('selectstart', preventSelect);
+      window.removeEventListener('touchmove', preventTouchScroll);
+      document.body.style.userSelect = prevBodyUserSelect;
+      (
+        document.body.style as CSSStyleDeclaration & {webkitUserSelect?: string}
+      ).webkitUserSelect = prevWebkitUserSelect ?? '';
+    };
+  }, [moving, resizing, rotating, width, height]);
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (moving || resizing || rotating) return;
     if (!draft) return;
     const pt = toNormalized(e.clientX, e.clientY);
     if (activeTool === 'ink') {
@@ -973,18 +1157,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   };
 
   const handlePointerUp = () => {
-    if (rotating) {
-      setRotating(null);
-      return;
-    }
-    if (resizing) {
-      setResizing(null);
-      return;
-    }
-    if (moving) {
-      setMoving(null);
-      return;
-    }
+    if (moving || resizing || rotating) return;
     if (!draft || !isDrawingMode) return;
 
     if (activeTool === 'ink') {
@@ -1186,11 +1359,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       className={`absolute inset-0 z-10 ${
-        isDrawingMode
-          ? activeTool === 'text'
-            ? 'pointer-events-auto cursor-default'
-            : 'pointer-events-auto cursor-crosshair touch-none'
-          : 'pointer-events-none'
+        isTransforming
+          ? 'pointer-events-auto select-none touch-none cursor-grabbing'
+          : isDrawingMode
+            ? activeTool === 'text'
+              ? 'pointer-events-auto cursor-default'
+              : 'pointer-events-auto cursor-crosshair touch-none'
+            : 'pointer-events-none'
       }`}
     >
       {/* Floating Bulk Selection Bar for Ctrl+Click Multi-Select */}
@@ -1688,16 +1863,37 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       {/* HTML overlay elements for Cover & Retype (textEdit), Text Boxes, Tables, Notes, Stamps, Images & Signatures */}
       {!hideAnnotations &&
         pageAnns.map((ann) => {
+          const isLiveTarget = liveTransform?.id === ann.id;
+          const effX =
+            isLiveTarget && liveTransform?.x !== undefined
+              ? liveTransform.x
+              : ann.x;
+          const effY =
+            isLiveTarget && liveTransform?.y !== undefined
+              ? liveTransform.y
+              : ann.y;
+          const effW =
+            isLiveTarget && liveTransform?.w !== undefined
+              ? liveTransform.w
+              : ann.w;
+          const effH =
+            isLiveTarget && liveTransform?.h !== undefined
+              ? liveTransform.h
+              : ann.h;
+          const effRot =
+            isLiveTarget && liveTransform?.rotation !== undefined
+              ? liveTransform.rotation
+              : undefined;
           const reflowShiftNorm = getCumulativeShiftAtY(
             pageReflowShifts,
-            ann.y,
+            effY,
             ann.id
           );
           const reflowShiftPx = reflowShiftNorm * height;
-          const left = ann.x * width;
-          const top = ann.y * height + reflowShiftPx;
-          const w = ann.w * width;
-          const h = ann.h * height;
+          const left = effX * width;
+          const top = effY * height + reflowShiftPx;
+          const w = effW * width;
+          const h = effH * height;
           const isInMulti = multiSelectedIds.includes(ann.id);
           const isSel = effectiveSelectedId === ann.id || isInMulti;
           const canInteractText =
@@ -1737,6 +1933,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               setInlineEditId(ann.id);
               setInlineEditDraft(ann.text ?? '');
               return;
+            }
+            // Prevent browser native image drag, text selection, or touch scroll from hijacking the drag
+            e.preventDefault();
+            try {
+              window.getSelection()?.removeAllRanges();
+            } catch {
+              // ignore
             }
             setMoving({
               id: ann.id,
@@ -2550,14 +2753,15 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             const cssFilter = buildImageCssFilter(fmt);
             const frame = getImageFrameStyles(fmt);
             const isImgSelected = isSel || selectedImageId === ann.id;
-            const baseZ =
-              fmt.wrapMode === 'behind'
-                ? 1
-                : fmt.wrapMode === 'in-front'
-                  ? 14
-                  : 8;
+            const isBehindText = fmt.wrapMode === 'behind';
+            const isBeingMoved = moving?.id === ann.id;
+            const baseZ = isBehindText
+              ? 1
+              : fmt.wrapMode === 'in-front'
+                ? 14
+                : 8;
             const zIndex = Math.max(1, baseZ + (ann.zOrder ?? 0));
-            const rotDeg = ann.rotation ?? 0;
+            const rotDeg = effRot ?? (ann.imageFormat?.rotation ?? ann.rotation ?? 0);
             const transformParts: string[] = [];
             if (Math.abs(rotDeg) > 0.2) transformParts.push(`rotate(${rotDeg}deg)`);
             if (fmt.flipH) transformParts.push('scaleX(-1)');
@@ -2576,6 +2780,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   ? `inset(${(crop.y * 100).toFixed(2)}% ${((1 - crop.x - crop.w) * 100).toFixed(2)}% ${((1 - crop.y - crop.h) * 100).toFixed(2)}% ${(crop.x * 100).toFixed(2)}%)`
                   : undefined;
 
+            // Behind-text images let background PDF text stay selectable & readable when unselected;
+            // a small top-left handle chip lets the user re-select or drag the image anytime.
+            const bodyInteractive =
+              activeTool === 'select' && (!isBehindText || isImgSelected);
+
             return (
               <div
                 key={ann.id}
@@ -2589,17 +2798,25 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   }
                 }}
                 data-image-annotation-id={ann.id}
+                data-wrap-mode={fmt.wrapMode}
                 data-multi-selected={isInMulti ? 'true' : undefined}
-                onPointerDown={startDrag}
+                onPointerDown={bodyInteractive ? startDrag : undefined}
+                onDragStart={(e) => e.preventDefault()}
+                onContextMenu={(e) => {
+                  if (isBeingMoved) e.preventDefault();
+                }}
                 style={{
                   left,
                   top,
                   width: w,
-                  zIndex,
+                  zIndex: isBeingMoved ? 35 : zIndex,
+                  willChange: isBeingMoved ? 'left, top' : undefined,
                 }}
-                className={`absolute ${
-                  activeTool === 'select'
-                    ? 'pointer-events-auto cursor-move'
+                className={`absolute select-none touch-none ${
+                  bodyInteractive
+                    ? isBeingMoved
+                      ? 'pointer-events-auto cursor-grabbing'
+                      : 'pointer-events-auto cursor-grab'
                     : 'pointer-events-none'
                 } ${
                   isInMulti
@@ -2609,6 +2826,23 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       : ''
                 } ${highlightedChangeId === ann.id ? 'ff-change-flash' : ''}`}
               >
+                {/* Unobtrusive grab tab when image is Behind Text & unselected so PDF text stays clickable */}
+                {isBehindText && !isImgSelected && activeTool === 'select' && (
+                  <button
+                    type="button"
+                    onPointerDown={startDrag}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      selectBox(ann.id, false, true);
+                    }}
+                    title="Select or move behind-text image"
+                    className="pointer-events-auto absolute -top-5 left-0 z-20 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-medium bg-white/85 dark:bg-[#18202F]/85 text-[#475569] dark:text-slate-300 border border-[#CBD5E1] dark:border-[#334155] shadow-xs hover:border-[#D93025] hover:text-[#D93025] cursor-grab select-none touch-none"
+                  >
+                    <Move className="w-2.5 h-2.5" />
+                    <span>Behind text</span>
+                  </button>
+                )}
+
                 <div
                   style={{
                     width: w,
@@ -2619,6 +2853,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     padding: frame.padding,
                     background: frame.backgroundColor,
                     opacity: fmt.opacity,
+                    mixBlendMode: isBehindText
+                      ? readingFilter === 'dark'
+                        ? 'screen'
+                        : 'multiply'
+                      : undefined,
                     transform:
                       transformParts.length > 0
                         ? transformParts.join(' ')
@@ -2629,6 +2868,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   <img
                     src={ann.imageDataUrl}
                     alt={fmt.altText || ann.tool}
+                    draggable={false}
+                    onDragStart={(e) => e.preventDefault()}
                     style={{
                       filter: cssFilter === 'none' ? undefined : cssFilter,
                       clipPath,
@@ -2645,7 +2886,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   <>
                     <div
                       onPointerDown={(e) => e.stopPropagation()}
-                      className="absolute -top-7 left-0 z-20 flex items-center gap-1 bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] rounded-md shadow px-1 py-0.5 text-[10px] font-sans text-[#141B29] dark:text-slate-100 whitespace-nowrap"
+                      className="pointer-events-auto absolute -top-8 left-0 z-20 flex items-center gap-1 bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] rounded-md shadow px-1 py-0.5 text-[10px] font-sans text-[#141B29] dark:text-slate-100 whitespace-nowrap select-none"
                     >
                       {ann.tool === 'image' && onSelectImageAnnotation && (
                         <button
@@ -2663,6 +2904,26 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       )}
                       <button
                         type="button"
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          const parentRect =
+                            e.currentTarget.parentElement?.parentElement?.getBoundingClientRect();
+                          if (!parentRect) return;
+                          setRotating({
+                            id: ann.id,
+                            centerX: parentRect.left + parentRect.width / 2,
+                            centerY: parentRect.top + parentRect.height / 2,
+                          });
+                        }}
+                        className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-grab touch-none"
+                        title="Drag to rotate picture"
+                        aria-label="Rotate image"
+                      >
+                        <RotateCw className="w-2.5 h-2.5 text-[#475569] dark:text-slate-300" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           deleteSelectedItems([ann.id]);
@@ -2676,6 +2937,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     <div
                       onPointerDown={(e) => {
                         e.stopPropagation();
+                        e.preventDefault();
+                        try {
+                          window.getSelection()?.removeAllRanges();
+                        } catch {
+                          // ignore
+                        }
                         setResizing({
                           id: ann.id,
                           startClientX: e.clientX,
@@ -2685,7 +2952,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                         });
                       }}
                       title="Drag to resize image"
-                      className="absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-xs bg-[#D93025] border border-white cursor-nwse-resize"
+                      className="pointer-events-auto absolute -bottom-2 -right-2 w-4 h-4 rounded-xs bg-[#D93025] border-2 border-white shadow cursor-nwse-resize touch-none"
                     />
                   </>
                 )}

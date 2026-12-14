@@ -4738,6 +4738,7 @@ export default function App() {
         h,
         color: '#141B29',
         strokeWidth: 1,
+        coverBgColor: '#FFFFFF',
         imageDataUrl: dataUrl,
         originalImageDataUrl: dataUrl,
         zOrder: 0,
@@ -9545,16 +9546,36 @@ export default function App() {
           onUpdate={(patch) =>
             handleUpdateAnnotation(selectedImageAnnotation.id, patch)
           }
-          onBringForward={() =>
+          onBringForward={() => {
+            const pageSiblings = (activeTab?.annotations ?? []).filter(
+              (a) =>
+                a.pageNumber === selectedImageAnnotation.pageNumber &&
+                a.id !== selectedImageAnnotation.id
+            );
+            const maxZ = pageSiblings.reduce(
+              (m, a) => Math.max(m, a.zOrder ?? 0),
+              selectedImageAnnotation.zOrder ?? 0
+            );
             handleUpdateAnnotation(selectedImageAnnotation.id, {
-              zOrder: (selectedImageAnnotation.zOrder ?? 0) + 1,
-            })
-          }
-          onSendBackward={() =>
+              zOrder: maxZ + 1,
+            });
+            notify('info', 'Moved picture forward');
+          }}
+          onSendBackward={() => {
+            const pageSiblings = (activeTab?.annotations ?? []).filter(
+              (a) =>
+                a.pageNumber === selectedImageAnnotation.pageNumber &&
+                a.id !== selectedImageAnnotation.id
+            );
+            const minZ = pageSiblings.reduce(
+              (m, a) => Math.min(m, a.zOrder ?? 0),
+              selectedImageAnnotation.zOrder ?? 0
+            );
             handleUpdateAnnotation(selectedImageAnnotation.id, {
-              zOrder: Math.max(-5, (selectedImageAnnotation.zOrder ?? 0) - 1),
-            })
-          }
+              zOrder: Math.max(-10, minZ - 1),
+            });
+            notify('info', 'Sent picture backward');
+          }}
           onDelete={() => {
             handleDeleteAnnotation(selectedImageAnnotation.id);
             setSelectedImageId(null);
