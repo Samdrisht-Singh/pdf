@@ -350,6 +350,7 @@ import {
   restoreWorkingCopySnapshot,
   saveWorkingCopyPatch,
 } from './engines/workingCopyDb';
+import {arePageShiftsEqual} from './engines/pageReflowShiftEngine';
 import {useOnlineStatus} from './hooks/useOnlineStatus';
 import type {
   AnnotationTool,
@@ -363,6 +364,7 @@ import type {
   NotebookDocState,
   NotebookPaperStyle,
   NotebookPreset,
+  OriginalPageReflowShift,
   PageSizeKey,
   PdfAnnotation,
   ReadingFilter,
@@ -962,6 +964,7 @@ export default function App() {
             targetCopy.studyProgress?.bookmarkItems
           ),
           annotations: targetCopy.annotations ?? [],
+          pageReflowShifts: targetCopy.pageReflowShifts,
           undoStack: [],
           redoStack: [],
           hideAnnotations: false,
@@ -1305,6 +1308,7 @@ export default function App() {
                 targetCopy.studyProgress?.bookmarkItems
               ),
               annotations: targetCopy.annotations ?? [],
+              pageReflowShifts: targetCopy.pageReflowShifts,
               undoStack: [],
               redoStack: [],
               hideAnnotations: false,
@@ -1423,6 +1427,7 @@ export default function App() {
           readingFilter: 'normal',
           bookmarks: resolved.activeCopy.studyProgress?.bookmarks ?? [1],
           annotations: resolved.activeCopy.annotations ?? [],
+          pageReflowShifts: resolved.activeCopy.pageReflowShifts,
           undoStack: [],
           redoStack: [],
           hideAnnotations: false,
@@ -1847,16 +1852,48 @@ export default function App() {
     });
   }, [activeTab, updateActiveTab]);
 
+  const handlePageReflowShiftsChange = useCallback(
+    (pageNumber: number, shifts: OriginalPageReflowShift[]) => {
+      if (!activeTabId) return;
+      setTabs((prev) =>
+        prev.map((t) => {
+          if (t.id !== activeTabId || t.copyViewMode === 'original') return t;
+          const existing = t.pageReflowShifts?.[pageNumber];
+          if (arePageShiftsEqual(existing, shifts)) return t;
+          const nextMap: Record<number, OriginalPageReflowShift[]> = {
+            ...(t.pageReflowShifts ?? {}),
+          };
+          if (shifts.length === 0) {
+            delete nextMap[pageNumber];
+          } else {
+            nextMap[pageNumber] = shifts;
+          }
+          return {
+            ...t,
+            pageReflowShifts:
+              Object.keys(nextMap).length > 0 ? nextMap : undefined,
+          };
+        })
+      );
+    },
+    [activeTabId]
+  );
+
   const bakePendingAnnotations = useCallback(
     async (tab: DocumentTab): Promise<Uint8Array> => {
       const pdfStrokes = stylusHistory.strokes.filter(
         (s) => s.surface === 'pdf' && s.points.length > 0
       );
-      if (tab.annotations.length === 0 && pdfStrokes.length === 0) {
+      if (
+        tab.annotations.length === 0 &&
+        pdfStrokes.length === 0 &&
+        (!tab.pageReflowShifts || Object.keys(tab.pageReflowShifts).length === 0)
+      ) {
         return tab.bytes;
       }
       return bakeAnnotationsToPdf(tab.bytes, tab.annotations, {
         stylusStrokes: pdfStrokes,
+        pageReflowShifts: tab.pageReflowShifts,
       });
     },
     [stylusHistory.strokes]
@@ -3504,6 +3541,7 @@ export default function App() {
       ...activeTab,
       bytes: activeTab.originalBytes ?? activeTab.bytes,
       annotations: [],
+      pageReflowShifts: undefined,
       hideAnnotations: true,
     };
   }, [activeTab]);
@@ -3677,6 +3715,7 @@ export default function App() {
           },
         },
         textEditHistory,
+        pageReflowShifts: activeTab.pageReflowShifts,
       })
         .then(async (saved) => {
           if (!saved) return;
@@ -3716,6 +3755,7 @@ export default function App() {
     activeTab?.name,
     activeTab?.bytes.byteLength,
     activeTab?.annotations,
+    activeTab?.pageReflowShifts,
     activeTab?.bookmarks,
     stylusHistory.strokes,
     studyNotebooks,
@@ -4049,6 +4089,7 @@ export default function App() {
         },
       },
       textEditHistory,
+      pageReflowShifts: activeTab.pageReflowShifts,
     });
   }, [
     activeTab,
@@ -4204,6 +4245,7 @@ export default function App() {
           copy.studyProgress?.bookmarkItems
         ),
         annotations: copy.annotations ?? [],
+        pageReflowShifts: copy.pageReflowShifts,
         undoStack: nextUndoStack,
         redoStack: [],
         version: activeTab.version + 1,
@@ -5054,9 +5096,13 @@ export default function App() {
         (s) => s.surface === 'pdf' && s.points.length > 0
       );
       const bakedRaw =
-        activeTab.annotations.length > 0 || pdfStrokes.length > 0
+        activeTab.annotations.length > 0 ||
+        pdfStrokes.length > 0 ||
+        (activeTab.pageReflowShifts &&
+          Object.keys(activeTab.pageReflowShifts).length > 0)
           ? await bakeAnnotationsToPdf(activeTab.bytes, activeTab.annotations, {
               stylusStrokes: pdfStrokes,
+              pageReflowShifts: activeTab.pageReflowShifts,
             })
           : activeTab.bytes;
       const baked = preferences.includeExportAttribution
@@ -8265,6 +8311,15 @@ export default function App() {
             stickyShowConnectors={preferences.stickyShowConnectors ?? true}
             stickyAllowShadowTilt={preferences.stickyAllowShadowTilt ?? true}
             highlightOpacity={intensityToOpacity(highlighterSettings.intensity)}
+            experimentalOriginalPushDown={Boolean(
+              preferences.experimentalOriginalPushDown
+            )}
+            pageReflowShifts={
+              isViewingOriginal ? undefined : activeTab.pageReflowShifts
+            }
+            onPageReflowShiftsChange={
+              isViewingOriginal ? undefined : handlePageReflowShiftsChange
+            }
             onUpsertBookmark={handleUpsertBookmark}
             onRemoveBookmark={handleRemoveBookmark}
             readAloudOpen={readAloudOpen}

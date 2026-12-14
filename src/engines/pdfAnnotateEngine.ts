@@ -10,7 +10,12 @@ import {
   PDFTextField,
   PageSizes,
   StandardFonts,
+  clip,
   degrees,
+  endPath,
+  popGraphicsState,
+  pushGraphicsState,
+  rectangle,
   rgb,
   type PDFFont,
   type PDFPage,
@@ -19,15 +24,21 @@ import * as fontkit from 'fontkit';
 import {resolveAppAssetUrl} from '../utils/assetUrl';
 import type {
   FormFieldDescriptor,
+  OriginalPageReflowShift,
   PdfAnnotation,
   StylusStroke,
 } from '../types/document';
+import {
+  getCumulativeShiftAtY,
+  getTotalPageExpansionNorm,
+} from './pageReflowShiftEngine';
 import {validatePdfBytes} from './pdfEngine';
 import {
   buildVariableWidthOutline,
   scaleStrokeWidthForSurface,
   smoothCanvasPoints,
 } from './stylusInkEngine';
+import {drawVectorTableOnPdfPage} from './tablePasteEngine';
 import {buildPdfQuadPointsAndRect} from './textSelectionGeometry';
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
@@ -447,14 +458,31 @@ function wrapLines(text: string, maxChars: number): string[] {
 export async function bakeAnnotationsToPdf(
   bytes: Uint8Array,
   annotations: PdfAnnotation[],
-  options?: {devanagariFontBytes?: Uint8Array; stylusStrokes?: StylusStroke[]}
+  options?: {
+    devanagariFontBytes?: Uint8Array;
+    stylusStrokes?: StylusStroke[];
+    pageReflowShifts?: Record<number, OriginalPageReflowShift[]>;
+  }
 ): Promise<Uint8Array> {
   const check = validatePdfBytes(bytes);
   if (!check.valid) throw new Error(check.error);
   const pdfStylusStrokes = (options?.stylusStrokes ?? []).filter(
     (s) => s.surface === 'pdf' && s.points.length > 0
   );
-  if (annotations.length === 0 && pdfStylusStrokes.length === 0) return bytes;
+  const pageReflowShifts = options?.pageReflowShifts;
+  const hasActiveReflowShifts = Boolean(
+    pageReflowShifts &&
+      Object.values(pageReflowShifts).some(
+        (list) => getTotalPageExpansionNorm(list) > 0.001
+      )
+  );
+  if (
+    annotations.length === 0 &&
+    pdfStylusStrokes.length === 0 &&
+    !hasActiveReflowShifts
+  ) {
+    return bytes;
+  }
 
   const doc = await PDFDocument.load(bytes);
   const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
@@ -470,11 +498,20 @@ export async function bakeAnnotationsToPdf(
   const fontMono = hasMono ? await doc.embedFont(StandardFonts.Courier) : fontRegular;
   const fontMonoBold = hasMono ? await doc.embedFont(StandardFonts.CourierBold) : fontBold;
 
-  const needsDevanagari = annotations.some(
-    (a) =>
+  const needsDevanagari = annotations.some((a) => {
+    if (
       (a.tool === 'textEdit' || a.tool === 'text' || a.tool === 'note') &&
       (DEVANAGARI_RE.test(a.text ?? '') || a.fontFamily === 'devanagari')
-  );
+    ) {
+      return true;
+    }
+    if (a.tool === 'table' && a.tableData) {
+      return a.tableData.rows.some((row) =>
+        row.some((c) => DEVANAGARI_RE.test(c.text))
+      );
+    }
+    return false;
+  });
   const devanagariFont = needsDevanagari
     ? await tryEmbedDevanagariFont(doc, options?.devanagariFontBytes)
     : null;
@@ -499,29 +536,146 @@ export async function bakeAnnotationsToPdf(
 
   const totalPages = doc.getPageCount();
 
+  // Track original base heights per page before any push-down height expansion
+  const pageBaseMeta = new Map<
+    number,
+    {origW: number; origH: number; newH: number; extraH: number; shifts: OriginalPageReflowShift[]}
+  >();
+
+  if (hasActiveReflowShifts && pageReflowShifts) {
+    const srcDoc = await PDFDocument.load(bytes);
+    for (let pNum = 1; pNum <= totalPages; pNum++) {
+      const rawShifts = pageReflowShifts[pNum];
+      const totalExtraNorm = getTotalPageExpansionNorm(rawShifts);
+      if (!rawShifts || totalExtraNorm <= 0.001) continue;
+
+      const sortedShifts = [...rawShifts].sort((a, b) => a.anchorY - b.anchorY);
+      const srcPage = srcDoc.getPage(pNum - 1);
+      const {width: origW, height: origH} = srcPage.getSize();
+      const extraH = origH * totalExtraNorm;
+      const newH = origH + extraH;
+
+      const [embeddedOrig] = await doc.embedPages([srcPage]);
+      doc.removePage(pNum - 1);
+      const expandedPage = doc.insertPage(pNum - 1, [origW, newH]);
+
+      // Base background fill
+      expandedPage.drawRectangle({
+        x: 0,
+        y: 0,
+        width: origW,
+        height: newH,
+        color: hexToRgb(sortedShifts[0]?.gapFillColor || '#FFFFFF'),
+      });
+
+      // Draw clipped upper/middle/lower bands of the original page shifted cleanly
+      let prevAnchor = 0;
+      let accShift = 0;
+      for (const s of sortedShifts) {
+        const bandTopOrig = prevAnchor;
+        const bandBotOrig = Math.max(bandTopOrig, Math.min(1, s.anchorY));
+        const bandH = (bandBotOrig - bandTopOrig) * origH;
+        if (bandH > 0.5) {
+          const clipBottomY = newH - (bandBotOrig + accShift) * origH;
+          const translateY = extraH - accShift * origH;
+          expandedPage.pushOperators(
+            pushGraphicsState(),
+            rectangle(0, clipBottomY, origW, bandH),
+            clip(),
+            endPath()
+          );
+          expandedPage.drawPage(embeddedOrig, {x: 0, y: translateY});
+          expandedPage.pushOperators(popGraphicsState());
+        }
+        // Fill opened gap cleanly with sampled background color
+        const gapH = s.deltaYNorm * origH;
+        const gapBottomY = newH - (bandBotOrig + accShift + s.deltaYNorm) * origH;
+        if (gapH > 0.5) {
+          expandedPage.drawRectangle({
+            x: 0,
+            y: gapBottomY,
+            width: origW,
+            height: gapH + 1,
+            color: hexToRgb(s.gapFillColor || '#FFFFFF'),
+          });
+        }
+        accShift += s.deltaYNorm;
+        prevAnchor = bandBotOrig;
+      }
+
+      // Draw final lower band below the last shift
+      if (prevAnchor < 0.999) {
+        const tailH = (1 - prevAnchor) * origH;
+        const clipBottomY = newH - (1 + accShift) * origH;
+        const translateY = extraH - accShift * origH;
+        expandedPage.pushOperators(
+          pushGraphicsState(),
+          rectangle(0, Math.max(0, clipBottomY), origW, tailH + 1),
+          clip(),
+          endPath()
+        );
+        expandedPage.drawPage(embeddedOrig, {x: 0, y: translateY});
+        expandedPage.pushOperators(popGraphicsState());
+      }
+
+      pageBaseMeta.set(pNum, {
+        origW,
+        origH,
+        newH,
+        extraH,
+        shifts: sortedShifts,
+      });
+    }
+  }
+
   for (const ann of annotations) {
     if (ann.pageNumber < 1 || ann.pageNumber > totalPages) continue;
     const page = doc.getPage(ann.pageNumber - 1);
     const {width: pageW, height: pageH} = page.getSize();
+    const meta = pageBaseMeta.get(ann.pageNumber);
+    const baseH = meta ? meta.origH : pageH;
+    const shiftNorm = meta
+      ? getCumulativeShiftAtY(meta.shifts, ann.y, ann.id)
+      : 0;
     const color = hexToRgb(ann.color);
 
     const rectX = ann.x * pageW;
     const rectW = Math.max(2, ann.w * pageW);
-    const rectH = Math.max(2, ann.h * pageH);
-    // PDF origin is bottom-left; annotation y is normalized top-left
-    const rectY = pageH - (ann.y + ann.h) * pageH;
+    const rectH = Math.max(2, ann.h * baseH);
+    // PDF origin is bottom-left; annotation y is normalized top-left in base-page units
+    const rectY = pageH - (ann.y + shiftNorm + ann.h) * baseH;
 
     // Resolve line-by-line PDF user-space quads for text-markup / textEdit tools
     const resolvePdfQuads = (): number[][] => {
       if (ann.pdfQuads && ann.pdfQuads.length > 0) {
-        return ann.pdfQuads.filter((q) => q.length >= 8);
+        const rawQuads = ann.pdfQuads.filter((q) => q.length >= 8);
+        if (!meta) return rawQuads;
+        return rawQuads.map((q) => {
+          const avgPdfY = (q[1] + q[3] + q[5] + q[7]) / 4;
+          const origTopNorm = Math.max(0, Math.min(1, 1 - avgPdfY / meta.origH));
+          const qShift = getCumulativeShiftAtY(meta.shifts, origTopNorm, ann.id);
+          const dy = meta.extraH - qShift * meta.origH;
+          return [
+            q[0],
+            q[1] + dy,
+            q[2],
+            q[3] + dy,
+            q[4],
+            q[5] + dy,
+            q[6],
+            q[7] + dy,
+          ];
+        });
       }
       if (ann.rects && ann.rects.length > 0) {
         return ann.rects.map((r) => {
           const rx = r.x * pageW;
           const rw = Math.max(2, r.w * pageW);
-          const rh = Math.max(2, r.h * pageH);
-          const ry = pageH - (r.y + r.h) * pageH;
+          const rh = Math.max(2, r.h * baseH);
+          const rShift = meta
+            ? getCumulativeShiftAtY(meta.shifts, r.y, ann.id)
+            : 0;
+          const ry = pageH - (r.y + rShift + r.h) * baseH;
           return [rx, ry + rh, rx + rw, ry + rh, rx, ry, rx + rw, ry];
         });
       }
@@ -960,6 +1114,28 @@ export async function bakeAnnotationsToPdf(
         });
         break;
       }
+
+      case 'table': {
+        if (!ann.tableData) break;
+        const tableTopY = pageH - (ann.y + shiftNorm) * baseH;
+        const tableWidth = Math.max(120, Math.min(pageW - rectX - 12, rectW));
+        drawVectorTableOnPdfPage({
+          page,
+          table: ann.tableData,
+          x: rectX,
+          topY: tableTopY,
+          width: tableWidth,
+          fontRegular,
+          fontBold,
+          unicodeFont: devanagariFont,
+          fontSize: Math.max(8, Math.min(13, ann.fontSize ?? 9.5)),
+          textColorHex: ann.color || '#141B29',
+          borderColorHex: ann.tableData.borderColor || '#CBD5E1',
+          headerBgHex: ann.tableData.headerBgColor || '#EFF4FB',
+          bodyBgHex: ann.coverBgColor || '#FFFFFF',
+        });
+        break;
+      }
     }
   }
 
@@ -967,7 +1143,23 @@ export async function bakeAnnotationsToPdf(
   for (const stroke of pdfStylusStrokes) {
     if (stroke.pageNumber < 1 || stroke.pageNumber > totalPages) continue;
     const page = doc.getPage(stroke.pageNumber - 1);
-    addStylusStrokeToPdfPage(doc, page, stroke);
+    const meta = pageBaseMeta.get(stroke.pageNumber);
+    if (meta) {
+      const totalScale = meta.newH / meta.origH;
+      const shiftedStroke: StylusStroke = {
+        ...stroke,
+        points: stroke.points.map((pt) => {
+          const sNorm = getCumulativeShiftAtY(meta.shifts, pt.y);
+          return {
+            ...pt,
+            y: Math.max(0, Math.min(1, (pt.y + sNorm) / totalScale)),
+          };
+        }),
+      };
+      addStylusStrokeToPdfPage(doc, page, shiftedStroke);
+    } else {
+      addStylusStrokeToPdfPage(doc, page, stroke);
+    }
   }
 
   return new Uint8Array(await doc.save());

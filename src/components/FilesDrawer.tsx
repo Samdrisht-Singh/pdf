@@ -1624,6 +1624,35 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                       {preferences.performanceMode ? 'Enabled' : 'Off'}
                     </button>
                   </div>
+
+                  {/* Run 2B: Experimental Original-View Push-Down Reflow (OFF by default) */}
+                  <div className="pt-3 mt-3 border-t border-[#DDE2EA] dark:border-[#283347] flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold">
+                        Experimental: push content down while editing
+                      </div>
+                      <p className="text-[11px] text-[#5A6578] dark:text-slate-400">
+                        In Original View, dynamically shifts lower page content, highlights, notes, and ink down on every keystroke as edited text or pasted tables grow, and saves the layout in your Working Copy. (Notebook View always reflows naturally.)
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="toggle-experimental-push-down"
+                      onClick={() =>
+                        onUpdatePreferences({
+                          experimentalOriginalPushDown: !preferences.experimentalOriginalPushDown,
+                        })
+                      }
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                        preferences.experimentalOriginalPushDown
+                          ? 'bg-[#D93025] text-white'
+                          : 'border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F]'
+                      }`}
+                      aria-pressed={Boolean(preferences.experimentalOriginalPushDown)}
+                    >
+                      {preferences.experimentalOriginalPushDown ? 'Enabled' : 'Off'}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Selection Mode (Touch / Tablet / Desktop Native Menu Conflict Control) */}

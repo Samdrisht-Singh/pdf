@@ -88,6 +88,7 @@ import {
   isHexDark,
   notebookFontFamilyCss,
 } from '../utils/notebookTheme';
+import {EditableTableBlock} from './EditableTableBlock';
 import {CustomSelectionOverlay} from './CustomSelectionOverlay';
 import {PdfPageCanvas} from './PdfPageCanvas';
 import {StylusInkLayer} from './StylusInkLayer';
@@ -95,6 +96,8 @@ import {
   TextSelectionPopup,
   type TextSelectionPopupAnchor,
 } from './TextSelectionPopup';
+import {detectAndParsePastedTable} from '../engines/tablePasteEngine';
+import type {StructuredTableData} from '../types/document';
 
 export type NotebookDrawMode = 'none' | 'pen' | 'eraser';
 
@@ -810,10 +813,163 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
 
   const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
   const [editingBlockDraft, setEditingBlockDraft] = useState('');
+  const editingTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Live normal-flow push-down on every keystroke in Notebook View (no absolute overlays)
+  useEffect(() => {
+    const ta = editingTextareaRef.current;
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.max(24, ta.scrollHeight)}px`;
+  }, [editingBlockId, editingBlockDraft, metrics.unitPx, zoomFactor]);
 
   // === END OF HOOKS ===
 
   const notebookEditKey = (blockId: string) => `${pageNumber}::${blockId}`;
+
+  const handleInsertBlockTable = (
+    blockId: string,
+    table: StructuredTableData
+  ) => {
+    if (!onPatchDocState || readOnlyOriginal) return;
+    const key = notebookEditKey(blockId);
+    onPatchDocState((prev) => {
+      const existing = prev.notebookTables?.[key] ?? [];
+      return {
+        ...prev,
+        notebookTables: {
+          ...(prev.notebookTables ?? {}),
+          [key]: [...existing, table],
+        },
+      };
+    });
+  };
+
+  const handleUpdateBlockTable = (
+    blockId: string,
+    tableId: string,
+    nextTable: StructuredTableData
+  ) => {
+    if (!onPatchDocState || readOnlyOriginal) return;
+    const key = notebookEditKey(blockId);
+    onPatchDocState((prev) => {
+      const list = prev.notebookTables?.[key] ?? [];
+      return {
+        ...prev,
+        notebookTables: {
+          ...(prev.notebookTables ?? {}),
+          [key]: list.map((t) => (t.id === tableId ? nextTable : t)),
+        },
+      };
+    });
+  };
+
+  const handleDeleteBlockTable = (blockId: string, tableId: string) => {
+    if (!onPatchDocState || readOnlyOriginal) return;
+    const key = notebookEditKey(blockId);
+    onPatchDocState((prev) => {
+      const list = (prev.notebookTables?.[key] ?? []).filter(
+        (t) => t.id !== tableId
+      );
+      const nextMap = {...(prev.notebookTables ?? {})};
+      if (list.length === 0) delete nextMap[key];
+      else nextMap[key] = list;
+      return {...prev, notebookTables: nextMap};
+    });
+  };
+
+  const handleInsertPageTable = (table: StructuredTableData) => {
+    if (!onPatchDocState || readOnlyOriginal) return;
+    onPatchDocState((prev) => {
+      const existing = prev.notebookPageTables?.[pageNumber] ?? [];
+      return {
+        ...prev,
+        notebookPageTables: {
+          ...(prev.notebookPageTables ?? {}),
+          [pageNumber]: [...existing, table],
+        },
+      };
+    });
+  };
+
+  const handleUpdatePageTable = (
+    tableId: string,
+    nextTable: StructuredTableData
+  ) => {
+    if (!onPatchDocState || readOnlyOriginal) return;
+    onPatchDocState((prev) => {
+      const list = prev.notebookPageTables?.[pageNumber] ?? [];
+      return {
+        ...prev,
+        notebookPageTables: {
+          ...(prev.notebookPageTables ?? {}),
+          [pageNumber]: list.map((t) => (t.id === tableId ? nextTable : t)),
+        },
+      };
+    });
+  };
+
+  const handleDeletePageTable = (tableId: string) => {
+    if (!onPatchDocState || readOnlyOriginal) return;
+    onPatchDocState((prev) => {
+      const list = (prev.notebookPageTables?.[pageNumber] ?? []).filter(
+        (t) => t.id !== tableId
+      );
+      const nextMap = {...(prev.notebookPageTables ?? {})};
+      if (list.length === 0) delete nextMap[pageNumber];
+      else nextMap[pageNumber] = list;
+      return {...prev, notebookPageTables: nextMap};
+    });
+  };
+
+  const tryHandleStructuredTablePaste = (
+    e: React.ClipboardEvent,
+    targetBlock?: {id: string; originalText: string}
+  ): boolean => {
+    if (readOnlyOriginal || !onPatchDocState) return false;
+    const html = e.clipboardData?.getData('text/html') ?? '';
+    const text = e.clipboardData?.getData('text/plain') ?? '';
+    const parsed = detectAndParsePastedTable({html, text});
+    if (!parsed) return false;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (targetBlock) {
+      // Keep any non-table surrounding text inside the active block draft
+      const extraText = [parsed.beforeText, parsed.afterText]
+        .filter(Boolean)
+        .join('\n')
+        .trim();
+      if (extraText) {
+        const merged = editingBlockDraft.trim()
+          ? `${editingBlockDraft}\n${extraText}`
+          : extraText;
+        setEditingBlockDraft(merged);
+        handleSaveNotebookTextEdit(
+          targetBlock.id,
+          targetBlock.originalText,
+          merged
+        );
+      } else {
+        handleSaveNotebookTextEdit(
+          targetBlock.id,
+          targetBlock.originalText,
+          editingBlockDraft
+        );
+      }
+      handleInsertBlockTable(targetBlock.id, parsed.table);
+    } else {
+      handleInsertPageTable(parsed.table);
+    }
+
+    onNotify?.(
+      'success',
+      'Structured table pasted',
+      `${parsed.table.rows.length}×${parsed.table.rows[0]?.length ?? 0} editable table (${parsed.source.toUpperCase()}) inserted in normal flow`
+    );
+    return true;
+  };
 
   const getNotebookDisplayText = (blockId: string, original: string): string =>
     docState.notebookTextEdits?.[notebookEditKey(blockId)] ?? original;
@@ -2133,11 +2289,22 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
 
           {isEditingHeading ? (
             <textarea
+              ref={editingTextareaRef}
               autoFocus
-              rows={Math.max(1, editingBlockDraft.split('\n').length)}
+              rows={1}
               value={editingBlockDraft}
               onClick={(e) => e.stopPropagation()}
-              onChange={(e) => setEditingBlockDraft(e.target.value)}
+              onPaste={(e) =>
+                tryHandleStructuredTablePaste(e, {
+                  id: block.id,
+                  originalText: block.text,
+                })
+              }
+              onChange={(e) => {
+                setEditingBlockDraft(e.target.value);
+                e.currentTarget.style.height = 'auto';
+                e.currentTarget.style.height = `${Math.max(spec.lineHeightPx, e.currentTarget.scrollHeight)}px`;
+              }}
               onBlur={() =>
                 handleSaveNotebookTextEdit(
                   block.id,
@@ -2169,8 +2336,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                     : 'var(--font-display)',
                 fontWeight: block.isBold ? 700 : 500,
                 color: displayColor ?? resolvedInkColor,
+                overflow: 'hidden',
               }}
-              className="w-full bg-transparent outline outline-1 outline-[#D93025]/70 rounded-xs px-0.5 resize-none focus:outline-[#D93025]"
+              className="block w-full bg-transparent outline outline-1 outline-[#D93025]/70 rounded-xs px-0.5 resize-none focus:outline-[#D93025]"
             />
           ) : (
             <HeadingTag
@@ -2526,15 +2694,22 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
 
         {isEditingPara ? (
           <textarea
+            ref={editingTextareaRef}
             autoFocus
-            rows={Math.max(
-              2,
-              Math.ceil(editingBlockDraft.length / 64),
-              editingBlockDraft.split('\n').length
-            )}
+            rows={1}
             value={editingBlockDraft}
             onClick={(e) => e.stopPropagation()}
-            onChange={(e) => setEditingBlockDraft(e.target.value)}
+            onPaste={(e) =>
+              tryHandleStructuredTablePaste(e, {
+                id: block.id,
+                originalText: block.text,
+              })
+            }
+            onChange={(e) => {
+              setEditingBlockDraft(e.target.value);
+              e.currentTarget.style.height = 'auto';
+              e.currentTarget.style.height = `${Math.max(unit, e.currentTarget.scrollHeight)}px`;
+            }}
             onBlur={() =>
               handleSaveNotebookTextEdit(
                 block.id,
@@ -2562,8 +2737,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
               fontFamily: bodyFontCss,
               paddingTop: 0,
               paddingBottom: 0,
+              overflow: 'hidden',
             }}
-            className="w-full bg-transparent outline outline-1 outline-[#D93025]/70 rounded-xs px-0.5 resize-y focus:outline-[#D93025]"
+            className="block w-full bg-transparent outline outline-1 outline-[#D93025]/70 rounded-xs px-0.5 resize-none focus:outline-[#D93025]"
           />
         ) : (
           <p
@@ -2583,6 +2759,31 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           >
             {renderRichText(paraDisplay, paraEdited ? undefined : block.runs)}
           </p>
+        )}
+
+        {/* Normal-flow pasted/inserted tables anchored to this paragraph (pushes lower blocks down live) */}
+        {(docState.notebookTables?.[notebookEditKey(block.id)] ?? []).map(
+          (tbl) => (
+            <div
+              key={tbl.id}
+              data-notebook-flow-table="true"
+              className="relative w-full mt-2"
+            >
+              <EditableTableBlock
+                table={tbl}
+                readOnly={readOnlyOriginal || !onPatchDocState}
+                isDark={isDarkPaper}
+                inkColor={resolvedInkColor}
+                paperColor={effectiveTheme.paperColor}
+                borderColor={effectiveTheme.lineColor}
+                fontSizePx={Math.max(11, Math.round(typo.body.fontSizePx * 0.9))}
+                onChange={(nextTbl) =>
+                  handleUpdateBlockTable(block.id, tbl.id, nextTbl)
+                }
+                onDelete={() => handleDeleteBlockTable(block.id, tbl.id)}
+              />
+            </div>
+          )
         )}
 
         {/* Inline handwritten margin note fallback for phones / narrow margins / Cornell / Two-col */}
@@ -2904,13 +3105,23 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                 {/* Right Notes Reflow Column */}
                 <article
                   ref={contentRef}
+                  tabIndex={-1}
                   data-selection-mode={selectionMode}
                   data-markup-tool={isTextMarkupTool ? activeTool : undefined}
+                  onPaste={(e) => {
+                    if (
+                      (e.target as HTMLElement | null)?.tagName === 'TEXTAREA' ||
+                      (e.target as HTMLElement | null)?.tagName === 'INPUT'
+                    ) {
+                      return;
+                    }
+                    tryHandleStructuredTablePaste(e);
+                  }}
                   onPointerDown={handleCustomContentPointerDown}
                   onPointerMove={handleCustomContentPointerMove}
                   onPointerUp={handleCustomContentPointerUp}
                   onPointerCancel={handleCustomContentPointerUp}
-                  className="relative flex-1 min-w-0 sm:pl-5 ff-nb-text-surface"
+                  className="relative flex-1 min-w-0 sm:pl-5 ff-nb-text-surface focus:outline-none"
                   style={{
                     ['--nb-unit' as string]: `${unit}px`,
                     touchAction: holdHighlightPreview ? 'none' : undefined,
@@ -2933,6 +3144,66 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                       No text or images found on Page {pageNumber}.
                     </p>
                   )}
+
+                  {/* Normal-flow page tables (pasted on page or synced from Original View) */}
+                  {(docState.notebookPageTables?.[pageNumber] ?? []).map(
+                    (tbl) => (
+                      <div
+                        key={tbl.id}
+                        data-notebook-flow-table="true"
+                        className="relative w-full mt-3"
+                      >
+                        <EditableTableBlock
+                          table={tbl}
+                          readOnly={readOnlyOriginal || !onPatchDocState}
+                          isDark={isDarkPaper}
+                          inkColor={resolvedInkColor}
+                          paperColor={effectiveTheme.paperColor}
+                          borderColor={effectiveTheme.lineColor}
+                          fontSizePx={Math.max(
+                            11,
+                            Math.round(typo.body.fontSizePx * 0.9)
+                          )}
+                          onChange={(nextTbl) =>
+                            handleUpdatePageTable(tbl.id, nextTbl)
+                          }
+                          onDelete={() => handleDeletePageTable(tbl.id)}
+                        />
+                      </div>
+                    )
+                  )}
+                  {!hideAnnotations &&
+                    annotations
+                      .filter(
+                        (a) =>
+                          a.pageNumber === pageNumber &&
+                          a.tool === 'table' &&
+                          a.tableData
+                      )
+                      .map((ann) => (
+                        <div
+                          key={ann.id}
+                          data-notebook-flow-table="true"
+                          className="relative w-full mt-3"
+                        >
+                          <EditableTableBlock
+                            table={ann.tableData!}
+                            readOnly={readOnlyOriginal}
+                            isDark={isDarkPaper}
+                            inkColor={resolvedInkColor}
+                            paperColor={effectiveTheme.paperColor}
+                            borderColor={effectiveTheme.lineColor}
+                            fontSizePx={Math.max(
+                              11,
+                              Math.round(typo.body.fontSizePx * 0.9)
+                            )}
+                            onChange={(nextTbl) =>
+                              onUpdateAnnotation(ann.id, {tableData: nextTbl})
+                            }
+                            onDelete={() => onDeleteAnnotation(ann.id)}
+                          />
+                        </div>
+                      ))}
                 </article>
               </div>
 
@@ -2983,13 +3254,23 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             /* STANDARD / TWO-COLUMN REFLOW ARTICLE — EVERY child snaps strictly to --nb-unit */
             <article
               ref={contentRef}
+              tabIndex={-1}
               data-selection-mode={selectionMode}
               data-markup-tool={isTextMarkupTool ? activeTool : undefined}
+              onPaste={(e) => {
+                if (
+                  (e.target as HTMLElement | null)?.tagName === 'TEXTAREA' ||
+                  (e.target as HTMLElement | null)?.tagName === 'INPUT'
+                ) {
+                  return;
+                }
+                tryHandleStructuredTablePaste(e);
+              }}
               onPointerDown={handleCustomContentPointerDown}
               onPointerMove={handleCustomContentPointerMove}
               onPointerUp={handleCustomContentPointerUp}
               onPointerCancel={handleCustomContentPointerUp}
-              className="relative ff-nb-text-surface"
+              className="relative ff-nb-text-surface focus:outline-none"
               style={{
                 ['--nb-unit' as string]: `${unit}px`,
                 touchAction: holdHighlightPreview ? 'none' : undefined,
@@ -3018,6 +3299,64 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                   No text or images found on Page {pageNumber}.
                 </p>
               )}
+
+              {/* Normal-flow page tables (pasted on page or synced from Original View) */}
+              {(docState.notebookPageTables?.[pageNumber] ?? []).map((tbl) => (
+                <div
+                  key={tbl.id}
+                  data-notebook-flow-table="true"
+                  className="relative w-full mt-3"
+                >
+                  <EditableTableBlock
+                    table={tbl}
+                    readOnly={readOnlyOriginal || !onPatchDocState}
+                    isDark={isDarkPaper}
+                    inkColor={resolvedInkColor}
+                    paperColor={effectiveTheme.paperColor}
+                    borderColor={effectiveTheme.lineColor}
+                    fontSizePx={Math.max(
+                      11,
+                      Math.round(typo.body.fontSizePx * 0.9)
+                    )}
+                    onChange={(nextTbl) =>
+                      handleUpdatePageTable(tbl.id, nextTbl)
+                    }
+                    onDelete={() => handleDeletePageTable(tbl.id)}
+                  />
+                </div>
+              ))}
+              {!hideAnnotations &&
+                annotations
+                  .filter(
+                    (a) =>
+                      a.pageNumber === pageNumber &&
+                      a.tool === 'table' &&
+                      a.tableData
+                  )
+                  .map((ann) => (
+                    <div
+                      key={ann.id}
+                      data-notebook-flow-table="true"
+                      className="relative w-full mt-3"
+                    >
+                      <EditableTableBlock
+                        table={ann.tableData!}
+                        readOnly={readOnlyOriginal}
+                        isDark={isDarkPaper}
+                        inkColor={resolvedInkColor}
+                        paperColor={effectiveTheme.paperColor}
+                        borderColor={effectiveTheme.lineColor}
+                        fontSizePx={Math.max(
+                          11,
+                          Math.round(typo.body.fontSizePx * 0.9)
+                        )}
+                        onChange={(nextTbl) =>
+                          onUpdateAnnotation(ann.id, {tableData: nextTbl})
+                        }
+                        onDelete={() => onDeleteAnnotation(ann.id)}
+                      />
+                    </div>
+                  ))}
             </article>
           )}
         </div>

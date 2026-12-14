@@ -251,6 +251,32 @@ export function collectWorkingCopyChanges(
         annotationTool: ann.tool,
         normY: ann.y,
       });
+    } else if (ann.tool === 'table') {
+      const rCount = ann.tableData?.rows.length ?? 0;
+      const cCount = ann.tableData?.rows[0]?.length ?? 0;
+      const firstRowText = (ann.tableData?.rows[0] ?? [])
+        .map((c) => c.text.trim())
+        .filter(Boolean)
+        .join(' · ');
+      items.push({
+        id: ann.id,
+        section: 'textBoxes',
+        pageNumber: ann.pageNumber,
+        preview: truncateText(
+          firstRowText
+            ? `Table (${rCount}×${cCount}): ${firstRowText}`
+            : `Table (${rCount}×${cCount})`
+        ),
+        color: ann.color || '#2563EB',
+        iconKind: 'text',
+        createdAt,
+        updatedAt,
+        important: isImp,
+        sourceKind: 'annotation',
+        sourceId: ann.id,
+        annotationTool: ann.tool,
+        normY: ann.y,
+      });
     } else if (ann.tool === 'note') {
       items.push({
         id: ann.id,

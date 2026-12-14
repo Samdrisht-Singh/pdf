@@ -18,6 +18,7 @@ import {
 } from './pdfReflowEngine';
 import {hexToRgbTuple, isHexDark} from '../utils/notebookTheme';
 import {stampOptionalAttributionFooter} from './studyPackEngine';
+import {drawVectorTableOnPdfPage} from './tablePasteEngine';
 
 function toPdfRgb(hex: string) {
   const [r, g, b] = hexToRgbTuple(hex);
@@ -372,6 +373,39 @@ export async function exportNotebookViewToPdf(opts: {
       }
     };
 
+    const drawNotebookTablesList = (
+      tables: import('../types/document').StructuredTableData[] | undefined
+    ) => {
+      if (!tables || tables.length === 0) return;
+      for (const tbl of tables) {
+        if (!tbl.rows || tbl.rows.length === 0) continue;
+        const estLines = Math.max(
+          3,
+          Math.min(maxLinesPerSheet - 1, tbl.rows.length * 2 + 1)
+        );
+        ensureLines(estLines);
+        const topY = topStartY - cursorLine * unitPt;
+        const res = drawVectorTableOnPdfPage({
+          page: pdfPage,
+          table: tbl,
+          x: marginLeftPt,
+          topY,
+          width: contentWidth,
+          fontRegular,
+          fontBold,
+          fontSize: Math.max(8, Math.min(11, bodySize * 0.92)),
+          textColorHex: theme.inkColor,
+          borderColorHex: tbl.borderColor || theme.lineColor,
+          headerBgHex:
+            tbl.headerBgColor || (darkPaper ? '#243044' : '#EEF2F8'),
+          bodyBgHex: theme.paperColor,
+          minBottomY: bottomStopY,
+        });
+        const usedLines = Math.max(2, Math.ceil((res.renderedHeightPt + 6) / unitPt));
+        cursorLine += usedLines + 1;
+      }
+    };
+
     // Track collapsed heading sections
     let collapsedLevel: number | null = null;
 
@@ -476,6 +510,9 @@ export async function exportNotebookViewToPdf(opts: {
         }
 
         cursorLine += 1;
+        drawNotebookTablesList(
+          docState.notebookTables?.[`${reflowPage.pageNumber}::${block.id}`]
+        );
       } else if (block.kind === 'list') {
         for (const item of block.items) {
           const wrapped = wrapTextToWidth(
@@ -587,6 +624,9 @@ export async function exportNotebookViewToPdf(opts: {
         cursorLine += 1;
       }
     }
+
+    // Draw page-level pasted/inserted tables in normal flow at bottom of page
+    drawNotebookTablesList(docState.notebookPageTables?.[reflowPage.pageNumber]);
 
     // Draw Cornell Cue column & Summary strip if present on this page
     const firstSheet = pdfDoc.getPages()[pdfDoc.getPageCount() - sheetIndex];

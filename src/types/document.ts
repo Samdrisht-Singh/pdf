@@ -146,6 +146,37 @@ export interface NotebookInkStroke {
   points: Array<{x: number; y: number}>;
 }
 
+export interface StructuredTableCell {
+  text: string;
+  bold?: boolean;
+  align?: 'left' | 'center' | 'right';
+  bgColor?: string;
+  textColor?: string;
+}
+
+export interface StructuredTableData {
+  id: string;
+  rows: StructuredTableCell[][];
+  hasHeaderRow: boolean;
+  borderColor?: string;
+  headerBgColor?: string;
+  headerTextColor?: string;
+  cellPaddingPx?: number;
+  /** Optional normalized column widths summing to 1 */
+  colWidths?: number[];
+}
+
+export interface OriginalPageReflowShift {
+  /** ID of the edited textEdit/text/table block causing this vertical expansion */
+  sourceId: string;
+  /** Original bottom Y of the block in normalized 0..1 base-page coordinates */
+  anchorY: number;
+  /** Extra vertical shift in normalized base-page height units (always > 0 when active) */
+  deltaYNorm: number;
+  /** Sampled page paper hex used to fill the opened gap cleanly */
+  gapFillColor: string;
+}
+
 export interface NotebookDocState {
   marginNotes: Record<string, string>;
   stickyNotes: NotebookStickyNote[];
@@ -157,6 +188,10 @@ export interface NotebookDocState {
   showHiddenChrome: boolean;
   /** Notebook-view-only direct inline edits keyed by `${pageNumber}::${blockId}` */
   notebookTextEdits?: Record<string, string>;
+  /** Normal-flow editable tables pasted/inserted below a block, keyed by `${pageNumber}::${blockId}` */
+  notebookTables?: Record<string, StructuredTableData[]>;
+  /** Normal-flow editable tables appended on a Notebook page, keyed by pageNumber */
+  notebookPageTables?: Record<number, StructuredTableData[]>;
 }
 
 export interface NotebookTocEntry {
@@ -400,7 +435,8 @@ export type AnnotationTool =
   | 'cross'
   | 'dot'
   | 'image'
-  | 'signature';
+  | 'signature'
+  | 'table';
 
 export type StampKind = 'APPROVED' | 'DRAFT' | 'CONFIDENTIAL' | 'REVIEWED';
 
@@ -500,6 +536,8 @@ export interface PdfAnnotation {
   important?: boolean;
   /** Floating/movable/resizable comment card box for markup comments */
   commentBox?: {x: number; y: number; w: number; h: number; collapsed?: boolean; pinnedOpen?: boolean};
+  /** Structured editable table payload (for tool === 'table' or pasted tables) */
+  tableData?: StructuredTableData;
   createdAt: number;
   updatedAt?: number;
 }
@@ -565,6 +603,8 @@ export interface DocumentTab {
   initialScrollOffsetRatio?: number;
   /** True when created from scratch via FolioForge New Notebook PDF */
   isNotebookPdf?: boolean;
+  /** Persisted Original-view push-down reflow shifts keyed by 1-based pageNumber */
+  pageReflowShifts?: Record<number, OriginalPageReflowShift[]>;
 }
 
 export type SelectionMode = 'auto' | 'app' | 'browser';
@@ -589,6 +629,8 @@ export interface AppPreferences {
   stickyStartCollapsed?: boolean;
   stickyShowConnectors?: boolean;
   stickyAllowShadowTilt?: boolean;
+  /** Run 2B: Experimental Original-view push-down reflow while editing text (OFF by default) */
+  experimentalOriginalPushDown?: boolean;
 }
 
 export interface ToastMessage {
@@ -735,6 +777,8 @@ export interface WorkingCopySnapshotPayload {
   studyNotebooks: StudyNotebook[];
   studyProgress: WorkingCopyStudyProgress;
   textEditHistory: TextEditHistoryEntry[];
+  /** Persisted Original-view push-down reflow shifts keyed by 1-based pageNumber */
+  pageReflowShifts?: Record<number, OriginalPageReflowShift[]>;
 }
 
 export interface WorkingCopyRecord extends WorkingCopySnapshotPayload {

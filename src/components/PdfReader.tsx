@@ -58,6 +58,7 @@ import {
   type ScrollAnchor,
   type VisibleWindowRange,
 } from '../engines/pdfViewportLayout';
+import {getTotalPageExpansionNorm} from '../engines/pageReflowShiftEngine';
 import {MARKER_PRESETS} from '../engines/textSelectionGeometry';
 import {NotesCommentsPanel} from './NotesCommentsPanel';
 import {BookmarksPanel} from './BookmarksPanel';
@@ -106,6 +107,7 @@ import type {
   NotebookPreset,
   NotebookStickyNote,
   NotebookTocEntry,
+  OriginalPageReflowShift,
   PdfAnnotation,
   ReadingFilter,
   SavedSignature,
@@ -286,6 +288,13 @@ interface PdfReaderProps {
   stickyShowConnectors?: boolean;
   stickyAllowShadowTilt?: boolean;
   highlightOpacity?: number;
+  /** Run 2B: Opt-in experimental push-down reflow in Original View (OFF by default) */
+  experimentalOriginalPushDown?: boolean;
+  pageReflowShifts?: Record<number, OriginalPageReflowShift[]>;
+  onPageReflowShiftsChange?: (
+    pageNumber: number,
+    shifts: OriginalPageReflowShift[]
+  ) => void;
   onUpsertBookmark?: (input: {
     pageNumber: number;
     title: string;
@@ -453,6 +462,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   stickyShowConnectors = true,
   stickyAllowShadowTilt = true,
   highlightOpacity,
+  experimentalOriginalPushDown = false,
+  pageReflowShifts,
+  onPageReflowShiftsChange,
   onUpsertBookmark,
   onRemoveBookmark,
   readAloudOpen = false,
@@ -1182,10 +1194,34 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       });
     }
 
+    let effectivePageSizes = pageSizesMap;
+    if (pageReflowShifts && Object.keys(pageReflowShifts).length > 0) {
+      let anyExpanded = false;
+      const expanded = new Map<number, PageBaseSize>(pageSizesMap);
+      for (const [k, shifts] of Object.entries(pageReflowShifts)) {
+        const pNum = Number(k);
+        if (!Number.isFinite(pNum) || !Array.isArray(shifts) || shifts.length === 0) {
+          continue;
+        }
+        const extraNorm = getTotalPageExpansionNorm(shifts);
+        if (extraNorm > 0.001) {
+          const baseSz = pageSizesMap.get(pNum) ?? basePageSize;
+          expanded.set(pNum, {
+            width: baseSz.width,
+            height: baseSz.height * (1 + extraNorm),
+          });
+          anyExpanded = true;
+        }
+      }
+      if (anyExpanded) {
+        effectivePageSizes = expanded;
+      }
+    }
+
     return computeContinuousLayout({
       numPages,
       scale: effectiveScale,
-      pageSizes: pageSizesMap,
+      pageSizes: effectivePageSizes,
       defaultSize: basePageSize,
       gapPx: CONTINUOUS_GAP_PX,
       paddingTopPx: padY,
@@ -1202,6 +1238,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     effectiveScale,
     pageSizesMap,
     basePageSize,
+    pageReflowShifts,
   ]);
 
   const continuousLayoutRef = useRef(continuousLayout);
@@ -2801,6 +2838,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       snipModeActive={snipModeActive}
                       performanceMode={performanceMode}
                       selectionMode={selectionMode}
+                      experimentalOriginalPushDown={experimentalOriginalPushDown}
+                      pageReflowShifts={pageReflowShifts?.[pNum]}
+                      onPageReflowShiftsChange={onPageReflowShiftsChange}
                       onCaptureSnip={onCaptureSnip}
                       onNotify={onNotify}
                     />

@@ -14,6 +14,11 @@ import {
   type GroupedPdfTextLine,
 } from '../engines/pdfTextEditEngine';
 import {
+  getCumulativeShiftAtY,
+  getTotalPageExpansionNorm,
+  paintShiftedCanvasFromSnapshot,
+} from '../engines/pageReflowShiftEngine';
+import {
   computeSafeCanvasDimensions,
   type PdfRenderQueue,
 } from '../engines/pdfViewportLayout';
@@ -48,6 +53,7 @@ import type {
   AnnotationTool,
   NotebookBookmark,
   NotebookPaperStyle,
+  OriginalPageReflowShift,
   PdfAnnotation,
   ReadingFilter,
   SelectionMode,
@@ -188,6 +194,14 @@ interface PdfPageCanvasProps {
     title: string,
     detail?: string
   ) => void;
+  /** Run 2B: Experimental Original-view live push-down reflow (OFF by default) */
+  experimentalOriginalPushDown?: boolean;
+  /** Active/persisted vertical push-down shifts for this page */
+  pageReflowShifts?: OriginalPageReflowShift[];
+  onPageReflowShiftsChange?: (
+    pageNumber: number,
+    shifts: OriginalPageReflowShift[]
+  ) => void;
 }
 
 interface TextItemLike {
@@ -285,9 +299,13 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   selectionMode = 'auto',
   onCaptureSnip,
   onNotify,
+  experimentalOriginalPushDown = false,
+  pageReflowShifts = [],
+  onPageReflowShiftsChange,
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cleanCanvasSnapshotRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
   const lastPointerTypeRef = useRef<string | null>(null);
   const customBoxesRef = useRef<CustomSelectableBox[]>([]);
@@ -385,6 +403,12 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       if (c) {
         c.width = 0;
         c.height = 0;
+      }
+      const snap = cleanCanvasSnapshotRef.current;
+      if (snap) {
+        snap.width = 0;
+        snap.height = 0;
+        cleanCanvasSnapshotRef.current = null;
       }
     };
   }, []);
@@ -527,17 +551,37 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           return;
         }
 
-        // Atomic blit onto the visible canvas
+        // Atomic blit onto the visible canvas (and retain clean offscreen snapshot when push-down reflow is active)
         const canvas = canvasRef.current;
         if (canvas) {
-          if (canvas.width !== pixelW) canvas.width = pixelW;
-          if (canvas.height !== pixelH) canvas.height = pixelH;
-          canvas.style.width = `${cssW}px`;
-          canvas.style.height = `${cssH}px`;
-          const visCtx = canvas.getContext('2d');
-          if (visCtx) {
-            visCtx.setTransform(1, 0, 0, 1, 0, 0);
-            visCtx.drawImage(offscreen, 0, 0);
+          if (experimentalOriginalPushDown || pageReflowShifts.length > 0) {
+            const snap =
+              cleanCanvasSnapshotRef.current ?? document.createElement('canvas');
+            snap.width = pixelW;
+            snap.height = pixelH;
+            const sCtx = snap.getContext('2d');
+            if (sCtx) {
+              sCtx.setTransform(1, 0, 0, 1, 0, 0);
+              sCtx.drawImage(offscreen, 0, 0);
+            }
+            cleanCanvasSnapshotRef.current = snap;
+            paintShiftedCanvasFromSnapshot(
+              snap,
+              canvas,
+              pageReflowShifts,
+              cssW,
+              cssH
+            );
+          } else {
+            if (canvas.width !== pixelW) canvas.width = pixelW;
+            if (canvas.height !== pixelH) canvas.height = pixelH;
+            canvas.style.width = `${cssW}px`;
+            canvas.style.height = `${cssH}px`;
+            const visCtx = canvas.getContext('2d');
+            if (visCtx) {
+              visCtx.setTransform(1, 0, 0, 1, 0, 0);
+              visCtx.drawImage(offscreen, 0, 0);
+            }
           }
           lastRenderedKeyRef.current = renderKey;
           setCanvasReady(true);
@@ -587,6 +631,45 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       }
     };
   }, [pdfDoc, pageNumber, scale, renderQueue, performanceMode]);
+
+  // Run 2B: Repaint shifted canvas slices live on every keystroke when pageReflowShifts changes
+  const totalReflowExpansionNorm = getTotalPageExpansionNorm(pageReflowShifts);
+  const displayPageHeight = Math.round(size.h * (1 + totalReflowExpansionNorm));
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !canvasReady) return;
+    if (
+      !cleanCanvasSnapshotRef.current &&
+      (experimentalOriginalPushDown || pageReflowShifts.length > 0) &&
+      canvas.width > 0 &&
+      canvas.height > 0
+    ) {
+      const snap = document.createElement('canvas');
+      snap.width = canvas.width;
+      snap.height = canvas.height;
+      const sCtx = snap.getContext('2d');
+      if (sCtx) {
+        sCtx.drawImage(canvas, 0, 0);
+      }
+      cleanCanvasSnapshotRef.current = snap;
+    }
+    if (cleanCanvasSnapshotRef.current) {
+      paintShiftedCanvasFromSnapshot(
+        cleanCanvasSnapshotRef.current,
+        canvas,
+        pageReflowShifts,
+        size.w,
+        size.h
+      );
+    }
+  }, [
+    pageReflowShifts,
+    canvasReady,
+    experimentalOriginalPushDown,
+    size.w,
+    size.h,
+  ]);
 
   // 2. LIGHTWEIGHT TEXT LAYER & SEARCH HIGHLIGHT EFFECT:
   // Runs independently of PDF canvas rendering so typing in Search NEVER repaints the canvas.
@@ -1604,9 +1687,10 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             ? 'bg-white ring-1 ring-black/10 dark:ring-white/15'
             : 'bg-white shadow-sm ring-1 ring-black/[0.08] dark:ring-white/[0.1]'
       }`}
-      style={{width: size.w, height: size.h, contain: 'layout style'}}
+      style={{width: size.w, height: displayPageHeight, contain: 'layout style'}}
       data-page-number={pageNumber}
       data-notebook-mode={notebookMode ? notebookPaper : undefined}
+      data-reflow-expanded={totalReflowExpansionNorm > 0 ? 'true' : undefined}
     >
       {/* Inner paper clipping surface with isolation: isolate so multiply highlights & notebook ink blend directly */}
       <div
@@ -1654,8 +1738,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         {!hideAnnotations && pageHighlights.length > 0 && (
           <svg
             width={size.w}
-            height={size.h}
-            viewBox={`0 0 ${size.w} ${size.h}`}
+            height={displayPageHeight}
+            viewBox={`0 0 ${size.w} ${displayPageHeight}`}
             className="absolute inset-0 pointer-events-none overflow-visible"
             style={{
               mixBlendMode: readingFilter === 'dark' ? 'screen' : 'multiply',
@@ -1668,8 +1752,13 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
                 size.w,
                 size.h
               );
+              const hlShiftPx =
+                getCumulativeShiftAtY(pageReflowShifts, ann.y, ann.id) * size.h;
               return (
-                <g key={ann.id}>
+                <g
+                  key={ann.id}
+                  transform={hlShiftPx ? `translate(0, ${hlShiftPx})` : undefined}
+                >
                   {quads.map((q, idx) => (
                     <path
                       key={idx}
@@ -1804,6 +1893,10 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         stickyAllowShadowTilt={stickyAllowShadowTilt}
         highlightedChangeId={highlightedChangeId}
         onRecordTextEditHistory={onRecordTextEditHistory}
+        experimentalOriginalPushDown={experimentalOriginalPushDown}
+        pageReflowShifts={pageReflowShifts}
+        onPageReflowShiftsChange={onPageReflowShiftsChange}
+        onNotify={onNotify}
       />
 
       {/* 4b. Tablet Stylus Doodle Ink Layer (Pointer Events, pressure, palm rejection, lasso, shape snap) */}
@@ -1812,14 +1905,30 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           pageNumber={pageNumber}
           surface="pdf"
           width={size.w}
-          height={size.h}
+          height={displayPageHeight}
           active={stylusActive}
           hidden={hideAnnotations}
           isDarkSurface={readingFilter === 'dark'}
           performanceMode={performanceMode}
           settings={stylusSettings}
-          strokes={stylusStrokes}
-          layoutRevision={`${scale}-${size.w}x${size.h}`}
+          strokes={
+            totalReflowExpansionNorm > 0
+              ? stylusStrokes.map((st) => ({
+                  ...st,
+                  points: st.points.map((pt) => {
+                    const sNorm = getCumulativeShiftAtY(pageReflowShifts, pt.y);
+                    return {
+                      ...pt,
+                      y: Math.max(
+                        0,
+                        Math.min(1, (pt.y + sNorm) / (1 + totalReflowExpansionNorm))
+                      ),
+                    };
+                  }),
+                }))
+              : stylusStrokes
+          }
+          layoutRevision={`${scale}-${size.w}x${displayPageHeight}`}
           onCommitPageStrokes={handleCommitStylusPage}
           onPreviewPageStrokes={
             onPreviewStylusStrokes ? handlePreviewStylusPage : undefined

@@ -27,13 +27,21 @@ import {
   type ViewportTransformLike,
 } from '../engines/textSelectionGeometry';
 import {
+  arePageShiftsEqual,
+  computeActivePageShifts,
+  getCumulativeShiftAtY,
+} from '../engines/pageReflowShiftEngine';
+import {detectAndParsePastedTable} from '../engines/tablePasteEngine';
+import {
   computeMarginStickyPosition,
   STICKY_COLOR_PRESETS,
 } from '../engines/stickyNotesEngine';
+import {EditableTableBlock} from './EditableTableBlock';
 import {StickyNoteCard} from './StickyNoteCard';
 import type {
   AnnotationTool,
   NormalizedPoint,
+  OriginalPageReflowShift,
   PdfAnnotation,
   ReadingFilter,
   StampKind,
@@ -93,6 +101,17 @@ interface AnnotationLayerProps {
   stickyShowConnectors?: boolean;
   stickyAllowShadowTilt?: boolean;
   highlightedChangeId?: string | null;
+  experimentalOriginalPushDown?: boolean;
+  pageReflowShifts?: OriginalPageReflowShift[];
+  onPageReflowShiftsChange?: (
+    pageNumber: number,
+    shifts: OriginalPageReflowShift[]
+  ) => void;
+  onNotify?: (
+    kind: 'success' | 'error' | 'info',
+    title: string,
+    detail?: string
+  ) => void;
 }
 
 interface DraftState {
@@ -174,6 +193,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   stickyShowConnectors = true,
   stickyAllowShadowTilt = true,
   highlightedChangeId = null,
+  experimentalOriginalPushDown = false,
+  pageReflowShifts = [],
+  onPageReflowShiftsChange,
+  onNotify,
 }) => {
   const layerRef = useRef<HTMLDivElement | null>(null);
   const markupPopoverRef = useRef<HTMLDivElement | null>(null);
@@ -256,11 +279,22 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     ta.style.height = `${Math.max(20, ta.scrollHeight)}px`;
   }, [inlineEditId, inlineEditDraft, scale, width, height]);
 
-  // Measure rendered text overlay heights so lower blocks shift down without overlap
+  const lastReportedShiftsRef = useRef<OriginalPageReflowShift[]>(pageReflowShifts);
+  lastReportedShiftsRef.current = pageReflowShifts;
+  const onPageReflowShiftsChangeRef = useRef(onPageReflowShiftsChange);
+  onPageReflowShiftsChangeRef.current = onPageReflowShiftsChange;
+
+  // Measure rendered text & table overlay heights so lower blocks shift down without overlap
   useLayoutEffect(() => {
     const next: Record<string, number> = {};
     for (const ann of pageAnns) {
-      if (ann.tool !== 'textEdit' && ann.tool !== 'text') continue;
+      if (
+        ann.tool !== 'textEdit' &&
+        ann.tool !== 'text' &&
+        ann.tool !== 'table'
+      ) {
+        continue;
+      }
       const el = textBlockNodeMapRef.current.get(ann.id);
       if (!el) continue;
       const measured = Math.ceil(el.getBoundingClientRect().height);
@@ -277,7 +311,86 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       }
       return prev;
     });
-  }, [pageAnns, width, height, scale, inlineEditId, inlineEditDraft]);
+
+    // Run 2B: Live push-down reflow in Original View (opt-in experimental toggle)
+    if (experimentalOriginalPushDown && height > 20) {
+      const computed = computeActivePageShifts(pageAnns, next, height);
+      if (!arePageShiftsEqual(computed, lastReportedShiftsRef.current)) {
+        lastReportedShiftsRef.current = computed;
+        onPageReflowShiftsChangeRef.current?.(pageNumber, computed);
+      }
+    }
+  }, [
+    pageAnns,
+    width,
+    height,
+    scale,
+    inlineEditId,
+    inlineEditDraft,
+    experimentalOriginalPushDown,
+    pageNumber,
+  ]);
+
+  const handlePasteStructuredTableInEdit = (
+    e: React.ClipboardEvent,
+    hostAnn?: PdfAnnotation
+  ): boolean => {
+    const html = e.clipboardData?.getData('text/html') ?? '';
+    const text = e.clipboardData?.getData('text/plain') ?? '';
+    const parsed = detectAndParsePastedTable({html, text});
+    if (!parsed) return false;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    const baseX = hostAnn ? Math.max(0.04, Math.min(0.4, hostAnn.x)) : 0.08;
+    const hasHostText = Boolean(
+      hostAnn && (inlineEditDraft.trim().length > 0 || (hostAnn.text ?? '').trim().length > 0)
+    );
+    const baseY = hostAnn
+      ? Math.max(
+          0.04,
+          Math.min(0.84, hasHostText ? hostAnn.y + Math.max(0.04, hostAnn.h) + 0.01 : hostAnn.y)
+        )
+      : 0.2;
+    const tableW = hostAnn
+      ? Math.max(0.5, Math.min(0.88, Math.max(hostAnn.w, 0.78)))
+      : 0.84;
+    const estH = Math.min(0.45, Math.max(0.08, parsed.table.rows.length * 0.038 + 0.02));
+
+    const newTableAnn: PdfAnnotation = {
+      id: `tbl-ann-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      pageNumber,
+      tool: 'table',
+      x: baseX,
+      y: baseY,
+      w: Math.min(0.94 - baseX, tableW),
+      h: estH,
+      color: hostAnn?.color || '#141B29',
+      coverBgColor: hostAnn?.coverBgColor || '#FFFFFF',
+      strokeWidth: 1,
+      fontSize: Math.max(9, Math.min(13, hostAnn?.fontSize ?? 11)),
+      tableData: parsed.table,
+      createdAt: Date.now(),
+    };
+    onAddAnnotation(newTableAnn);
+    selectBox(newTableAnn.id, true);
+    setInlineEditId(null);
+
+    if (hostAnn && (parsed.beforeText || parsed.afterText)) {
+      const merged = [inlineEditDraft, parsed.beforeText, parsed.afterText]
+        .filter((s) => s && s.trim().length > 0)
+        .join('\n');
+      onUpdateAnnotation(hostAnn.id, {text: merged});
+    }
+
+    onNotify?.(
+      'success',
+      'Structured table pasted',
+      `${parsed.table.rows.length}×${parsed.table.rows[0]?.length ?? 0} editable table (${parsed.source.toUpperCase()}) inserted`
+    );
+    return true;
+  };
 
   const textBlockOffsets = useMemo(() => {
     const inputs: TextBlockLayoutInput[] = [];
@@ -1077,8 +1190,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           className="absolute inset-0 overflow-visible pointer-events-none"
         >
           {pageAnns.map((ann) => {
+            const svgShiftPx =
+              getCumulativeShiftAtY(pageReflowShifts, ann.y, ann.id) * height;
             const x = ann.x * width;
-            const y = ann.y * height;
+            const y = ann.y * height + svgShiftPx;
             const w = ann.w * width;
             const h = ann.h * height;
             const isSel = selectedId === ann.id;
@@ -1119,7 +1234,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 if (!isMarkupSel && !ann.comment && !isChangeFlash) return null;
                 const lastQuad = quads[quads.length - 1];
                 return (
-                  <g key={ann.id} className="pointer-events-none">
+                  <g
+                    key={ann.id}
+                    className="pointer-events-none"
+                    transform={svgShiftPx ? `translate(0, ${svgShiftPx})` : undefined}
+                  >
                     {(isMarkupSel || isChangeFlash) &&
                       quads.map((q, idx) => (
                         <polygon
@@ -1153,7 +1272,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   height
                 );
                 return (
-                  <g key={ann.id} className="pointer-events-none">
+                  <g
+                    key={ann.id}
+                    className="pointer-events-none"
+                    transform={svgShiftPx ? `translate(0, ${svgShiftPx})` : undefined}
+                  >
                     {quads.map((q, idx) => {
                       // Draw crisp line along bottom edge (reading order BL -> BR)
                       const sx = q.bl[0] + (q.tl[0] - q.bl[0]) * 0.08;
@@ -1197,7 +1320,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   height
                 );
                 return (
-                  <g key={ann.id} className="pointer-events-none">
+                  <g
+                    key={ann.id}
+                    className="pointer-events-none"
+                    transform={svgShiftPx ? `translate(0, ${svgShiftPx})` : undefined}
+                  >
                     {quads.map((q, idx) => {
                       const sx = (q.tl[0] + q.bl[0]) / 2;
                       const sy = (q.tl[1] + q.bl[1]) / 2;
@@ -1256,7 +1383,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     x1={x}
                     y1={y}
                     x2={(ann.x2 ?? ann.x + ann.w) * width}
-                    y2={(ann.y2 ?? ann.y + ann.h) * height}
+                    y2={(ann.y2 ?? ann.y + ann.h) * height + svgShiftPx}
                     stroke={ann.color}
                     strokeWidth={Math.max(2, ann.strokeWidth)}
                     strokeLinecap="round"
@@ -1424,7 +1551,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 onClick={(e) => handleClickParagraphBlock(e, block)}
                 style={{
                   left: block.normBox.x * width,
-                  top: block.normBox.y * height,
+                  top:
+                    block.normBox.y * height +
+                    getCumulativeShiftAtY(pageReflowShifts, block.normBox.y) *
+                      height,
                   width: Math.max(12, block.normBox.w * width),
                   height: Math.max(10, block.normBox.h * height),
                   transform:
@@ -1443,11 +1573,17 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           });
         })()}
 
-      {/* HTML overlay elements for Cover & Retype (textEdit), Text Boxes, Notes, Stamps, Images & Signatures */}
+      {/* HTML overlay elements for Cover & Retype (textEdit), Text Boxes, Tables, Notes, Stamps, Images & Signatures */}
       {!hideAnnotations &&
         pageAnns.map((ann) => {
+          const reflowShiftNorm = getCumulativeShiftAtY(
+            pageReflowShifts,
+            ann.y,
+            ann.id
+          );
+          const reflowShiftPx = reflowShiftNorm * height;
           const left = ann.x * width;
-          const top = ann.y * height;
+          const top = ann.y * height + reflowShiftPx;
           const w = ann.w * width;
           const h = ann.h * height;
           const isInMulti = multiSelectedIds.includes(ann.id);
@@ -1569,7 +1705,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   data-deleted-pdf-block="true"
                   style={{
                     left: unionLeft,
-                    top: unionTop,
+                    top: unionTop + reflowShiftPx,
                     width: unionW,
                     height: unionH,
                     backgroundColor: coverBg,
@@ -1587,9 +1723,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
             const isMovedByUser =
               Math.abs(left - quadsMinLeft) > 6 ||
-              Math.abs(top - quadsMinTop) > 6;
+              Math.abs(ann.y * height - quadsMinTop) > 6;
             const containerLeft = isMovedByUser ? left : unionLeft;
-            const containerTop = (isMovedByUser ? top : unionTop) + pushDownY;
+            const containerTop =
+              (isMovedByUser ? top : unionTop + reflowShiftPx) + pushDownY;
             const containerW = Math.min(
               Math.max(unionW + 4, w + maskPadX * 2, 80),
               Math.max(80, width - containerLeft - 4)
@@ -1703,6 +1840,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                         rows={1}
                         value={inlineEditDraft}
                         onPointerDown={(e) => e.stopPropagation()}
+                        onPaste={(e) => handlePasteStructuredTableInEdit(e, ann)}
                         onChange={(e) => setInlineEditDraft(e.target.value)}
                         onBlur={() => commitInlineTextBoxEdit(ann)}
                         onKeyDown={(e) => {
@@ -1969,6 +2107,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     rows={1}
                     value={inlineEditDraft}
                     onPointerDown={(e) => e.stopPropagation()}
+                    onPaste={(e) => handlePasteStructuredTableInEdit(e, ann)}
                     onChange={(e) => setInlineEditDraft(e.target.value)}
                     onBlur={() => commitInlineTextBoxEdit(ann)}
                     onKeyDown={(e) => {
@@ -2074,6 +2213,94 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             );
           }
 
+          if (ann.tool === 'table' && ann.tableData) {
+            const tableW = Math.min(
+              Math.max(160, w),
+              Math.max(160, width - left - 8)
+            );
+            const tableBg = ann.coverBgColor || '#FFFFFF';
+            return (
+              <div
+                key={ann.id}
+                ref={(node) => {
+                  if (node) {
+                    textBlockNodeMapRef.current.set(ann.id, node);
+                  } else {
+                    textBlockNodeMapRef.current.delete(ann.id);
+                  }
+                }}
+                data-table-annotation-id={ann.id}
+                onPointerDown={(e) => {
+                  if (activeTool === 'select' || activeTool === 'text') {
+                    e.stopPropagation();
+                    selectBox(ann.id, true);
+                  }
+                }}
+                style={{
+                  left,
+                  top,
+                  width: tableW,
+                  backgroundColor:
+                    readingFilter === 'dark' ? '#18202F' : tableBg,
+                  zIndex: isSel ? 16 : 8,
+                }}
+                className={`absolute rounded-md p-1 shadow-xs pointer-events-auto ${
+                  isSel
+                    ? 'ring-2 ring-[#2563EB]/60'
+                    : 'ring-1 ring-slate-300/70 dark:ring-slate-600/70'
+                } ${highlightedChangeId === ann.id ? 'ff-change-flash' : ''}`}
+              >
+                {isSel && (
+                  <div
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      setMoving({
+                        id: ann.id,
+                        startClientX: e.clientX,
+                        startClientY: e.clientY,
+                        origX: ann.x,
+                        origY: ann.y,
+                        hasDragged: true,
+                      });
+                    }}
+                    className="absolute -top-6 left-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white dark:bg-[#18202F] border border-slate-200 dark:border-slate-700 shadow-xs text-[10px] text-[#5A6578] dark:text-slate-300 cursor-grab active:cursor-grabbing select-none"
+                    title="Drag to move table"
+                  >
+                    <Move className="w-2.5 h-2.5" />
+                    <span>Move table</span>
+                  </div>
+                )}
+                <EditableTableBlock
+                  table={ann.tableData}
+                  isDark={readingFilter === 'dark'}
+                  paperColor={readingFilter === 'dark' ? '#18202F' : tableBg}
+                  fontSizePx={Math.max(10, Math.round((ann.fontSize ?? 11) * Math.max(0.75, scale)))}
+                  compact
+                  onChange={(nextTbl) =>
+                    onUpdateAnnotation(ann.id, {tableData: nextTbl})
+                  }
+                  onDelete={() => onDeleteAnnotation(ann.id)}
+                />
+                {isSel && (
+                  <div
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      setResizing({
+                        id: ann.id,
+                        startClientX: e.clientX,
+                        startClientY: e.clientY,
+                        origW: Math.max(0.2, ann.w),
+                        origH: Math.max(0.06, ann.h),
+                      });
+                    }}
+                    title="Drag to resize table width"
+                    className="absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-xs bg-[#2563EB] border border-white cursor-nwse-resize"
+                  />
+                )}
+              </div>
+            );
+          }
+
           if (ann.tool === 'note') {
             return (
               <StickyNoteCard
@@ -2082,7 +2309,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   id: ann.id,
                   pageNumber: ann.pageNumber,
                   x: ann.x,
-                  y: ann.y,
+                  y: ann.y + reflowShiftNorm,
                   w: ann.w,
                   h: ann.h,
                   title: ann.title,
@@ -2118,7 +2345,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 highlighted={highlightedChangeId === ann.id}
                 defaultShowConnector={stickyShowConnectors}
                 defaultAllowShadowTilt={stickyAllowShadowTilt}
-                onUpdate={(patch) => onUpdateAnnotation(ann.id, patch)}
+                onUpdate={(patch) => {
+                  const normalizedPatch =
+                    patch.y !== undefined && reflowShiftNorm > 0
+                      ? {...patch, y: Math.max(0, patch.y - reflowShiftNorm)}
+                      : patch;
+                  onUpdateAnnotation(ann.id, normalizedPatch);
+                }}
                 onDelete={() => deleteSelectedItems([ann.id])}
                 onJumpToPage={onJumpToPage}
               />

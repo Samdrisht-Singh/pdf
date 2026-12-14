@@ -2,6 +2,7 @@ import {openDB, type DBSchema, type IDBPDatabase} from 'idb';
 import type {
   NotebookCustomTheme,
   NotebookDocState,
+  OriginalPageReflowShift,
   OriginalPdfRecord,
   PdfAnnotation,
   SnapshotItemCounts,
@@ -246,6 +247,9 @@ export function extractSnapshotPayload(
     studyNotebooks: cloneJson(copy.studyNotebooks ?? []),
     studyProgress: cloneJson(copy.studyProgress ?? createEmptyStudyProgress()),
     textEditHistory: cloneJson(copy.textEditHistory ?? []),
+    ...(copy.pageReflowShifts
+      ? {pageReflowShifts: cloneJson(copy.pageReflowShifts)}
+      : {}),
   };
 }
 
@@ -263,15 +267,25 @@ export function computePayloadItemCounts(
     (a) => a.tool === 'highlight' || a.tool === 'underline' || a.tool === 'strikethrough'
   ).length;
   const pdfTextEdits = annotations.filter(
-    (a) => a.tool === 'textEdit' || a.tool === 'text'
+    (a) => a.tool === 'textEdit' || a.tool === 'text' || a.tool === 'table'
   ).length;
   const notebookInlineEdits = Object.values(nb?.notebookTextEdits ?? {}).filter(
     (v) => typeof v === 'string' && v.trim().length > 0
   ).length;
+  const notebookTableCount =
+    Object.values(nb?.notebookTables ?? {}).reduce(
+      (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+      0
+    ) +
+    Object.values(nb?.notebookPageTables ?? {}).reduce(
+      (sum, list) => sum + (Array.isArray(list) ? list.length : 0),
+      0
+    );
   const inlineTextEdits =
     pdfTextEdits +
     notebookInlineEdits +
-    (pdfTextEdits === 0 && notebookInlineEdits === 0
+    notebookTableCount +
+    (pdfTextEdits === 0 && notebookInlineEdits === 0 && notebookTableCount === 0
       ? textEditHistory.filter(
           (h) => h.action !== 'reset-line' && h.action !== 'reset-page'
         ).length
@@ -310,15 +324,16 @@ export function computePayloadItemCounts(
   }, 0);
 
   // Non-overlapping summary buckets
-  // markups = PDF annotations (excluding sticky note annotations which are in notes, or all PDF annotations + notebook inline edits)
-  const markups = pdfAnnotations + notebookInlineEdits;
+  const markups = pdfAnnotations + notebookInlineEdits + notebookTableCount;
   const ink = totalStylus;
   const notes = marginNotes + nbStickyCount + cornellCues + studyNotebookItems;
   const total =
     markups +
     ink +
     notes +
-    (pdfTextEdits === 0 && notebookInlineEdits === 0 ? inlineTextEdits : 0);
+    (pdfTextEdits === 0 && notebookInlineEdits === 0 && notebookTableCount === 0
+      ? inlineTextEdits
+      : 0);
 
   return {
     pdfAnnotations,
@@ -547,6 +562,7 @@ export async function saveWorkingCopyPatch(
     studyNotebooks: StudyNotebook[];
     studyProgress: WorkingCopyStudyProgress;
     textEditHistory: TextEditHistoryEntry[];
+    pageReflowShifts?: Record<number, OriginalPageReflowShift[]>;
     mutatedPdfBytes?: Uint8Array;
   }>
 ): Promise<WorkingCopyRecord | null> {
@@ -598,6 +614,13 @@ export async function saveWorkingCopyPatch(
           textEditHistory: useIdb
             ? patch.textEditHistory
             : patch.textEditHistory.slice(),
+        }
+      : {}),
+    ...(patch.pageReflowShifts !== undefined
+      ? {
+          pageReflowShifts: useIdb
+            ? patch.pageReflowShifts
+            : cloneJson(patch.pageReflowShifts),
         }
       : {}),
     ...(patch.mutatedPdfBytes !== undefined
