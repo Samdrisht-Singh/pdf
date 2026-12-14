@@ -3,6 +3,7 @@ import type {
   StructuredTableCell,
   StructuredTableData,
 } from '../types/document';
+import {evaluateTableCell} from './tableFormulaEngine';
 
 export interface ParsedTablePasteResult {
   table: StructuredTableData;
@@ -584,21 +585,29 @@ export function drawVectorTableOnPdfPage(
 
     for (let cIdx = 0; cIdx < colCount; cIdx++) {
       const cell = row[cIdx] ?? {text: ''};
-      const hasUnicode = /[^\x20-\x7E\xA1-\xFF\n]/.test(cell.text);
+      const evalRes = evaluateTableCell(table, rIdx, cIdx);
+      const displayStr = table.showFormulas ? cell.text : evalRes.displayValue;
+      const safeDisplay = displayStr.replace(/₹/g, 'Rs.');
+      const hasUnicode = /[^\x20-\x7E\xA1-\xFF\n]/.test(safeDisplay);
       const useUnicode = Boolean(hasUnicode && unicodeFont);
       const chosenFont = useUnicode
         ? unicodeFont!
         : isHeader || cell.bold
           ? fontBold
           : fontRegular;
-      const cellMaxW = Math.max(14, colWidths[cIdx] - padX * 2);
-      const lines = wrapCellText(
-        cell.text,
-        chosenFont,
-        fontSize,
-        cellMaxW,
-        useUnicode
-      );
+      const spanCols = Math.max(1, Math.min(colCount - cIdx, cell.colSpan ?? 1));
+      let spanW = 0;
+      for (let s = 0; s < spanCols; s++) spanW += colWidths[cIdx + s] ?? 0;
+      const cellMaxW = Math.max(14, spanW - padX * 2);
+      const lines = cell.mergedInto
+        ? ['']
+        : wrapCellText(
+            safeDisplay,
+            chosenFont,
+            fontSize,
+            cellMaxW,
+            useUnicode
+          );
       if (lines.length > maxLineCount) maxLineCount = lines.length;
       wrappedCells.push({lines, font: chosenFont, cell, allowUnicode: useUnicode});
     }
@@ -610,10 +619,18 @@ export function drawVectorTableOnPdfPage(
 
     const rowBottomY = cursorTopY - rowHeight;
     let cellX = x;
+    const borderStyle = table.borderStyle ?? 'all';
 
     for (let cIdx = 0; cIdx < colCount; cIdx++) {
       const colW = colWidths[cIdx];
       const {lines, font, cell} = wrappedCells[cIdx];
+      if (cell.mergedInto) {
+        cellX += colW;
+        continue;
+      }
+      const spanCols = Math.max(1, Math.min(colCount - cIdx, cell.colSpan ?? 1));
+      let drawColW = 0;
+      for (let s = 0; s < spanCols; s++) drawColW += colWidths[cIdx + s] ?? 0;
       const fillRgb = cell.bgColor
         ? hexToPdfRgb(cell.bgColor)
         : isHeader
@@ -629,12 +646,21 @@ export function drawVectorTableOnPdfPage(
       page.drawRectangle({
         x: cellX,
         y: rowBottomY,
-        width: colW,
+        width: drawColW,
         height: rowHeight,
         color: fillRgb,
-        borderColor: borderRgb,
-        borderWidth: 0.75,
+        borderColor: borderStyle === 'all' ? borderRgb : undefined,
+        borderWidth: borderStyle === 'all' ? 0.75 : 0,
       });
+
+      if (borderStyle === 'horizontal') {
+        page.drawLine({
+          start: {x: cellX, y: rowBottomY},
+          end: {x: cellX + drawColW, y: rowBottomY},
+          thickness: 0.65,
+          color: borderRgb,
+        });
+      }
 
       // Cell wrapped text lines
       const align = cell.align ?? 'left';
@@ -648,9 +674,9 @@ export function drawVectorTableOnPdfPage(
         }
         const drawX =
           align === 'center'
-            ? cellX + Math.max(padX, (colW - lineW) / 2)
+            ? cellX + Math.max(padX, (drawColW - lineW) / 2)
             : align === 'right'
-              ? cellX + Math.max(padX, colW - padX - lineW)
+              ? cellX + Math.max(padX, drawColW - padX - lineW)
               : cellX + padX;
         const drawY = cursorTopY - padY - fontSize * 0.85 - lIdx * lineH;
         try {

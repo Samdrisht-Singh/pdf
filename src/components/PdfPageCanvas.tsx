@@ -51,6 +51,7 @@ import {
 } from '../engines/touchSelectionEngine';
 import type {
   AnnotationTool,
+  ChartData,
   NotebookBookmark,
   NotebookPaperStyle,
   OriginalPageReflowShift,
@@ -202,6 +203,11 @@ interface PdfPageCanvasProps {
     pageNumber: number,
     shifts: OriginalPageReflowShift[]
   ) => void;
+  hideInk?: boolean;
+  selectedImageId?: string | null;
+  onSelectImageAnnotation?: (id: string | null) => void;
+  onEditChartAnnotation?: (ann: PdfAnnotation) => void;
+  onCreateChartFromTable?: (chart: ChartData, pageNumber: number) => void;
 }
 
 interface TextItemLike {
@@ -302,6 +308,11 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   experimentalOriginalPushDown = false,
   pageReflowShifts = [],
   onPageReflowShiftsChange,
+  hideInk = false,
+  selectedImageId = null,
+  onSelectImageAnnotation,
+  onEditChartAnnotation,
+  onCreateChartFromTable,
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1896,6 +1907,11 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         experimentalOriginalPushDown={experimentalOriginalPushDown}
         pageReflowShifts={pageReflowShifts}
         onPageReflowShiftsChange={onPageReflowShiftsChange}
+        hideInk={hideInk}
+        selectedImageId={selectedImageId}
+        onSelectImageAnnotation={onSelectImageAnnotation}
+        onEditChartAnnotation={onEditChartAnnotation}
+        onCreateChartFromTable={onCreateChartFromTable}
         onNotify={onNotify}
       />
 
@@ -1907,7 +1923,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           width={size.w}
           height={displayPageHeight}
           active={stylusActive}
-          hidden={hideAnnotations}
+          hidden={hideAnnotations || hideInk}
           isDarkSurface={readingFilter === 'dark'}
           performanceMode={performanceMode}
           settings={stylusSettings}

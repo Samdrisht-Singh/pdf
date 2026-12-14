@@ -1,6 +1,8 @@
 import {
   AlertCircle,
+  ArrowRight,
   ArrowRightLeft,
+  BarChart3,
   BookA,
   Bookmark,
   BookOpen,
@@ -13,6 +15,7 @@ import {
   Circle,
   CircleDot,
   Contrast,
+  Diamond,
   Download,
   Eraser,
   Eye,
@@ -28,6 +31,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Grid3x3,
   Hash,
   Highlighter,
   Home,
@@ -35,9 +39,11 @@ import {
   Info,
   Layers,
   LayoutTemplate,
+  Link2,
   Lock,
   Maximize2,
   Menu,
+  MessageCircle,
   MessageSquare,
   MessageSquarePlus,
   Minimize2,
@@ -56,18 +62,22 @@ import {
   Redo2,
   RotateCcw,
   RotateCw,
+  Ruler,
   Save,
   Scaling,
   ScanLine,
   ScanText,
   Scissors,
   Search,
+  Sigma,
   Sparkles,
   Square,
   Stamp,
   Strikethrough,
   Sun,
+  Table2,
   Trash2,
+  Triangle,
   Type,
   Underline,
   Undo2,
@@ -126,7 +136,22 @@ import {ToolsStudio, type ToolsSubMode} from './components/ToolsStudio';
 import {WorkingCopyBar} from './components/WorkingCopyBar';
 import {SyncSettingsModal} from './components/SyncSettingsModal';
 import {NewNotebookPdfModal} from './components/NewNotebookPdfModal';
+import {PictureFormatPanel} from './components/PictureFormatPanel';
+import {TableGridPickerModal} from './components/TableGridPicker';
+import {ChartStudioModal} from './components/ChartStudioModal';
+import {
+  InsertExtrasModal,
+  type InsertExtrasTab,
+} from './components/InsertExtrasModal';
+import {DocumentStatsModal} from './components/DocumentStatsModal';
 import {resetAllFloatingPanelPositions} from './components/FloatingPanel';
+import {createEmptyTable} from './engines/tableFormulaEngine';
+import {
+  toggleBulletList,
+  toggleNumberedList,
+  transformTextCase,
+} from './engines/insertExtrasEngine';
+import type {ChartData, TextCaseMode} from './types/document';
 import {
   appendTemplatePageToPdf,
   createNotebookPdf,
@@ -498,6 +523,25 @@ export default function App() {
   const [recentDocs, setRecentDocs] = useState<RecentDocumentRecord[]>([]);
   const [notebookModalMode, setNotebookModalMode] = useState<'none' | 'create' | 'append'>('none');
   const [newTabMenuOpen, setNewTabMenuOpen] = useState(false);
+
+  // Run 3: Insert & Format Studio state
+  const [selectedImageId, setSelectedImageId] = useState<string | null>(null);
+  const [tableGridOpen, setTableGridOpen] = useState(false);
+  const [chartModalState, setChartModalState] = useState<{
+    open: boolean;
+    editingAnnotationId?: string;
+    editingNotebookPage?: number;
+    initialChart?: ChartData | null;
+  }>({open: false});
+  const [insertExtrasTab, setInsertExtrasTab] = useState<InsertExtrasTab | null>(
+    null
+  );
+  const [docStatsOpen, setDocStatsOpen] = useState(false);
+  const [syncSplitScroll, setSyncSplitScroll] = useState(false);
+  const [primaryScrollRatio, setPrimaryScrollRatio] = useState(0);
+  const [externalSyncScrollRatio, setExternalSyncScrollRatio] = useState<
+    number | null
+  >(null);
   const newTabMenuRef = useRef<HTMLDivElement | null>(null);
   const sessionRestoredRef = useRef(false);
   const tabScrollMapRef = useRef<
@@ -3533,6 +3577,8 @@ export default function App() {
   );
 
   const isViewingOriginal = activeTab?.copyViewMode === 'original';
+  const isCopyLocked = Boolean(activeTab?.lockedCopy);
+  const isReadOnlyCanvas = isViewingOriginal || isCopyLocked;
 
   const readerDisplayTab = useMemo(() => {
     if (!activeTab) return null;
@@ -4615,6 +4661,325 @@ export default function App() {
       notify('success', 'Applied copied text style');
     },
     [formatPainterStyle, handleUpdateAnnotation, notify]
+  );
+
+  // Run 3: Selected Image Annotation + Home/Insert Studio handlers
+  const selectedImageAnnotation = useMemo(
+    () =>
+      activeTab?.annotations.find(
+        (a) => a.id === selectedImageId && a.tool === 'image'
+      ) ?? null,
+    [activeTab?.annotations, selectedImageId]
+  );
+
+  const handleChangeSelectedTextCase = useCallback(
+    (mode: TextCaseMode) => {
+      if (!selectedTextAnnotation || isReadOnlyCanvas) return;
+      const next = transformTextCase(selectedTextAnnotation.text ?? '', mode);
+      handleUpdateAnnotation(selectedTextAnnotation.id, {text: next});
+    },
+    [selectedTextAnnotation, isReadOnlyCanvas, handleUpdateAnnotation]
+  );
+
+  const handleToggleSelectedBullets = useCallback(() => {
+    if (!selectedTextAnnotation || isReadOnlyCanvas) return;
+    const next = toggleBulletList(selectedTextAnnotation.text ?? '');
+    handleUpdateAnnotation(selectedTextAnnotation.id, {text: next});
+  }, [selectedTextAnnotation, isReadOnlyCanvas, handleUpdateAnnotation]);
+
+  const handleToggleSelectedNumbering = useCallback(() => {
+    if (!selectedTextAnnotation || isReadOnlyCanvas) return;
+    const next = toggleNumberedList(selectedTextAnnotation.text ?? '');
+    handleUpdateAnnotation(selectedTextAnnotation.id, {text: next});
+  }, [selectedTextAnnotation, isReadOnlyCanvas, handleUpdateAnnotation]);
+
+  const handleDropOrPasteImage = useCallback(
+    (dataUrl: string, aspect: number, pageNumber: number) => {
+      if (!activeTab || isReadOnlyCanvas) {
+        notify('info', 'Copy is read-only', 'Unlock or switch to My copy to insert images.');
+        return;
+      }
+      const safeAspect = Math.max(0.2, Math.min(8, aspect || 1.5));
+      if (preferences.notebookMode && activeDocKey) {
+        const prev =
+          notebookDocStateRef.current ?? loadNotebookDocState(activeDocKey);
+        const pageImgs = prev.notebookPageImages?.[pageNumber] ?? [];
+        const nextState: NotebookDocState = {
+          ...prev,
+          notebookPageImages: {
+            ...(prev.notebookPageImages ?? {}),
+            [pageNumber]: [
+              ...pageImgs,
+              {
+                id: `nbimg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                dataUrl,
+                widthPct: 68,
+              },
+            ],
+          },
+        };
+        notebookDocStateRef.current = nextState;
+        saveNotebookDocState(activeDocKey, nextState);
+        setNotebookStateRev((r) => r + 1);
+        setNotebookEditSaveTick((t) => t + 1);
+        notify('success', 'Picture inserted in Notebook view');
+        return;
+      }
+      const w = 0.38;
+      const h = Math.max(0.08, Math.min(0.5, (w / safeAspect) * 0.72));
+      const newId = `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      handleAddAnnotation({
+        id: newId,
+        pageNumber,
+        tool: 'image',
+        x: 0.14,
+        y: 0.14,
+        w,
+        h,
+        color: '#141B29',
+        strokeWidth: 1,
+        imageDataUrl: dataUrl,
+        originalImageDataUrl: dataUrl,
+        zOrder: 0,
+        createdAt: Date.now(),
+      });
+      setActiveTool('select');
+      setSelectedImageId(newId);
+      notify('success', 'Picture inserted', 'Use Picture Format to crop, frame, or adjust.');
+    },
+    [activeTab, isReadOnlyCanvas, preferences.notebookMode, activeDocKey, handleAddAnnotation, notify]
+  );
+
+  const handleInsertGridTable = useCallback(
+    (rows: number, cols: number) => {
+      if (!activeTab || isReadOnlyCanvas) return;
+      const tbl = createEmptyTable(rows, cols);
+      const pageNumber = activeTab.currentPage;
+      if (preferences.notebookMode && activeDocKey) {
+        const prev =
+          notebookDocStateRef.current ?? loadNotebookDocState(activeDocKey);
+        const existing = prev.notebookPageTables?.[pageNumber] ?? [];
+        const nextState: NotebookDocState = {
+          ...prev,
+          notebookPageTables: {
+            ...(prev.notebookPageTables ?? {}),
+            [pageNumber]: [...existing, tbl],
+          },
+        };
+        notebookDocStateRef.current = nextState;
+        saveNotebookDocState(activeDocKey, nextState);
+        setNotebookStateRev((r) => r + 1);
+        setNotebookEditSaveTick((t) => t + 1);
+        notify('success', `Inserted ${rows}×${cols} table`);
+        return;
+      }
+      handleAddAnnotation({
+        id: `tbl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        pageNumber,
+        tool: 'table',
+        x: 0.08,
+        y: 0.18,
+        w: 0.84,
+        h: Math.min(0.45, Math.max(0.12, rows * 0.042 + 0.03)),
+        color: '#141B29',
+        coverBgColor: '#FFFFFF',
+        strokeWidth: 1,
+        fontSize: 11,
+        tableData: tbl,
+        createdAt: Date.now(),
+      });
+      setActiveTool('select');
+      notify('success', `Inserted ${rows}×${cols} table`, 'Supports formulas (=SUM, =AVERAGE, =IF...) and AutoSum.');
+    },
+    [activeTab, isReadOnlyCanvas, preferences.notebookMode, activeDocKey, handleAddAnnotation, notify]
+  );
+
+  const handleSaveChart = useCallback(
+    (chart: ChartData) => {
+      if (!activeTab || isReadOnlyCanvas) return;
+      if (chartModalState.editingAnnotationId) {
+        handleUpdateAnnotation(chartModalState.editingAnnotationId, {
+          chartData: chart,
+        });
+        notify('success', 'Chart updated');
+        return;
+      }
+      if (
+        chartModalState.editingNotebookPage !== undefined &&
+        activeDocKey
+      ) {
+        const pNum = chartModalState.editingNotebookPage;
+        const prev =
+          notebookDocStateRef.current ?? loadNotebookDocState(activeDocKey);
+        const list = prev.notebookPageCharts?.[pNum] ?? [];
+        const nextList = list.some((c) => c.id === chart.id)
+          ? list.map((c) => (c.id === chart.id ? chart : c))
+          : [...list, chart];
+        const nextState: NotebookDocState = {
+          ...prev,
+          notebookPageCharts: {
+            ...(prev.notebookPageCharts ?? {}),
+            [pNum]: nextList,
+          },
+        };
+        notebookDocStateRef.current = nextState;
+        saveNotebookDocState(activeDocKey, nextState);
+        setNotebookStateRev((r) => r + 1);
+        setNotebookEditSaveTick((t) => t + 1);
+        notify('success', 'Chart saved to Notebook');
+        return;
+      }
+      if (preferences.notebookMode && activeDocKey) {
+        const pNum = activeTab.currentPage;
+        const prev =
+          notebookDocStateRef.current ?? loadNotebookDocState(activeDocKey);
+        const existing = prev.notebookPageCharts?.[pNum] ?? [];
+        const nextState: NotebookDocState = {
+          ...prev,
+          notebookPageCharts: {
+            ...(prev.notebookPageCharts ?? {}),
+            [pNum]: [...existing, chart],
+          },
+        };
+        notebookDocStateRef.current = nextState;
+        saveNotebookDocState(activeDocKey, nextState);
+        setNotebookStateRev((r) => r + 1);
+        setNotebookEditSaveTick((t) => t + 1);
+        notify('success', 'Chart inserted in Notebook view');
+        return;
+      }
+      handleAddAnnotation({
+        id: `chart-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        pageNumber: activeTab.currentPage,
+        tool: 'chart',
+        x: 0.1,
+        y: 0.16,
+        w: 0.62,
+        h: 0.34,
+        color: '#2563EB',
+        strokeWidth: 1,
+        chartData: chart,
+        createdAt: Date.now(),
+      });
+      setActiveTool('select');
+      notify('success', 'Chart inserted', 'Drag to move, resize, or export crisp vector PDF.');
+    },
+    [
+      activeTab,
+      isReadOnlyCanvas,
+      chartModalState,
+      preferences.notebookMode,
+      activeDocKey,
+      handleUpdateAnnotation,
+      handleAddAnnotation,
+      notify,
+    ]
+  );
+
+  const handleInsertEquation = useCallback(
+    (displayText: string, latex: string) => {
+      if (!activeTab || isReadOnlyCanvas) return;
+      handleAddAnnotation({
+        id: `eq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        pageNumber: activeTab.currentPage,
+        tool: 'equation',
+        x: 0.16,
+        y: 0.22,
+        w: 0.36,
+        h: 0.055,
+        color: '#141B29',
+        strokeWidth: 1,
+        fontSize: 16,
+        text: displayText,
+        equationLatex: latex,
+        createdAt: Date.now(),
+      });
+      setActiveTool('select');
+      notify('success', 'Equation inserted');
+    },
+    [activeTab, isReadOnlyCanvas, handleAddAnnotation, notify]
+  );
+
+  const handleInsertSymbol = useCallback(
+    (symbol: string) => {
+      if (!activeTab || isReadOnlyCanvas) return;
+      if (selectedTextAnnotation) {
+        handleUpdateAnnotation(selectedTextAnnotation.id, {
+          text: `${selectedTextAnnotation.text ?? ''}${symbol}`,
+        });
+        notify('success', `Inserted symbol ${symbol}`);
+        return;
+      }
+      const newId = `sym-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      handleAddAnnotation({
+        id: newId,
+        pageNumber: activeTab.currentPage,
+        tool: 'text',
+        x: 0.18,
+        y: 0.2,
+        w: 0.16,
+        h: 0.045,
+        color: textEditFormat.color,
+        strokeWidth: 1,
+        fontSize: Math.max(14, textEditFormat.fontSize),
+        fontFamily: 'serif',
+        text: symbol,
+        createdAt: Date.now(),
+      });
+      setSelectedTextAnnId(newId);
+      setActiveTool('select');
+      notify('success', `Inserted symbol ${symbol}`);
+    },
+    [
+      activeTab,
+      isReadOnlyCanvas,
+      selectedTextAnnotation,
+      handleUpdateAnnotation,
+      handleAddAnnotation,
+      textEditFormat,
+      notify,
+    ]
+  );
+
+  const handleInsertHyperlink = useCallback(
+    (payload: {label: string; url?: string; pageNumber?: number}) => {
+      if (!activeTab || isReadOnlyCanvas) return;
+      handleAddAnnotation({
+        id: `link-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        pageNumber: activeTab.currentPage,
+        tool: 'hyperlink',
+        x: 0.14,
+        y: 0.2,
+        w: 0.3,
+        h: 0.04,
+        color: '#1D4ED8',
+        strokeWidth: 1,
+        fontSize: 12,
+        text: payload.label,
+        linkUrl: payload.url,
+        linkPageNumber: payload.pageNumber,
+        createdAt: Date.now(),
+      });
+      setActiveTool('select');
+      notify(
+        'success',
+        payload.pageNumber
+          ? `Page jump link to p.${payload.pageNumber} inserted`
+          : 'Hyperlink inserted'
+      );
+    },
+    [activeTab, isReadOnlyCanvas, handleAddAnnotation, notify]
+  );
+
+  const handleCreateChartFromTable = useCallback(
+    (chart: ChartData, pageNumber: number) => {
+      setChartModalState({
+        open: true,
+        editingNotebookPage: preferences.notebookMode ? pageNumber : undefined,
+        initialChart: chart,
+      });
+    },
+    [preferences.notebookMode]
   );
 
   const handleAddTextAnywhere = useCallback(() => {
@@ -6494,11 +6859,18 @@ export default function App() {
                           [
                             'area',
                             'line',
+                            'arrow',
                             'rect',
                             'oval',
+                            'triangle',
+                            'diamond',
+                            'callout',
                             'stamp',
                             'image',
                             'signature',
+                            'chart',
+                            'hyperlink',
+                            'equation',
                             'check',
                             'cross',
                             'dot',
@@ -6506,7 +6878,7 @@ export default function App() {
                             ? 'bg-[#D93025]/10 text-[#D93025]'
                             : 'text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
                         }`}
-                        title="Shapes, Stamps, Signatures, Watermark & Forms"
+                        title="Insert Pictures, Tables, Charts, Shapes, Icons, Equations, Links & Sign"
                         aria-expanded={insertMenuOpen}
                       >
                         <span>Insert</span>
@@ -6518,11 +6890,53 @@ export default function App() {
                           style={{
                             top: `${insertMenuPos.top}px`,
                             left: `${insertMenuPos.left}px`,
+                            maxHeight: `calc(100vh - ${insertMenuPos.top + 48}px)`,
                           }}
-                          className="fixed z-50 w-64 rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 text-xs ff-popup-enter"
+                          className="fixed z-50 w-72 overflow-y-auto rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 text-xs ff-popup-enter"
                         >
                           <div className="px-2 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                            Shapes &amp; Area
+                            Pictures, Tables &amp; Charts
+                          </div>
+                          <div className="grid grid-cols-2 gap-0.5 mb-1.5">
+                            <DropdownItem
+                              icon={ImagePlus}
+                              label="Picture (File)"
+                              active={activeTool === 'image'}
+                              onClick={() => {
+                                setInsertMenuOpen(false);
+                                insertImgInputRef.current?.click();
+                              }}
+                            />
+                            <DropdownItem
+                              icon={Scissors}
+                              label="Region Snip"
+                              active={snipModeActive}
+                              onClick={() => {
+                                setInsertMenuOpen(false);
+                                setSnipModeActive((v) => !v);
+                              }}
+                            />
+                            <DropdownItem
+                              icon={Table2}
+                              label="Table (10×10)"
+                              onClick={() => {
+                                setInsertMenuOpen(false);
+                                setTableGridOpen(true);
+                              }}
+                            />
+                            <DropdownItem
+                              icon={BarChart3}
+                              label="Chart Studio"
+                              onClick={() => {
+                                setInsertMenuOpen(false);
+                                setChartModalState({open: true, initialChart: null});
+                              }}
+                            />
+                          </div>
+
+                          <div className="h-px bg-[#E2E8F0] dark:bg-[#243044] my-1" />
+                          <div className="px-2 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                            Shapes &amp; Local Icons
                           </div>
                           <div className="grid grid-cols-2 gap-0.5 mb-1.5">
                             <DropdownItem
@@ -6538,6 +6952,12 @@ export default function App() {
                               onClick={() => pickTool('line', '#D93025')}
                             />
                             <DropdownItem
+                              icon={ArrowRight}
+                              label="Arrow"
+                              active={activeTool === 'arrow'}
+                              onClick={() => pickTool('arrow', '#D93025')}
+                            />
+                            <DropdownItem
                               icon={Square}
                               label="Rectangle"
                               active={activeTool === 'rect'}
@@ -6549,28 +6969,76 @@ export default function App() {
                               active={activeTool === 'oval'}
                               onClick={() => pickTool('oval', '#2563EB')}
                             />
+                            <DropdownItem
+                              icon={Triangle}
+                              label="Triangle"
+                              active={activeTool === 'triangle'}
+                              onClick={() => pickTool('triangle', '#2563EB')}
+                            />
+                            <DropdownItem
+                              icon={Diamond}
+                              label="Diamond"
+                              active={activeTool === 'diamond'}
+                              onClick={() => pickTool('diamond', '#7C3AED')}
+                            />
+                            <DropdownItem
+                              icon={MessageCircle}
+                              label="Callout"
+                              active={activeTool === 'callout'}
+                              onClick={() => pickTool('callout', '#0F766E')}
+                            />
+                            <DropdownItem
+                              icon={Sparkles}
+                              label="Icons (24)"
+                              onClick={() => {
+                                setInsertMenuOpen(false);
+                                setInsertExtrasTab('icons');
+                              }}
+                            />
                           </div>
 
                           <div className="h-px bg-[#E2E8F0] dark:bg-[#243044] my-1" />
                           <div className="px-2 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                            Stamps, Media &amp; Page
+                            Equations, Symbols &amp; Links
                           </div>
                           <div className="grid grid-cols-2 gap-0.5 mb-1.5">
+                            <DropdownItem
+                              icon={Sigma}
+                              label="Equation"
+                              onClick={() => {
+                                setInsertMenuOpen(false);
+                                setInsertExtrasTab('equation');
+                              }}
+                            />
+                            <DropdownItem
+                              icon={Hash}
+                              label="Symbols"
+                              onClick={() => {
+                                setInsertMenuOpen(false);
+                                setInsertExtrasTab('symbols');
+                              }}
+                            />
+                            <DropdownItem
+                              icon={Link2}
+                              label="Hyperlink"
+                              onClick={() => {
+                                setInsertMenuOpen(false);
+                                setInsertExtrasTab('hyperlink');
+                              }}
+                            />
                             <DropdownItem
                               icon={Stamp}
                               label="Stamp"
                               active={activeTool === 'stamp'}
                               onClick={() => pickTool('stamp', '#D93025')}
                             />
-                            <DropdownItem
-                              icon={ImagePlus}
-                              label="Add Image"
-                              active={activeTool === 'image'}
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                insertImgInputRef.current?.click();
-                              }}
-                            />
+                          </div>
+
+                          <div className="h-px bg-[#E2E8F0] dark:bg-[#243044] my-1" />
+                          <div className="px-2 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                            Page Chrome &amp; Fill/Sign
+                          </div>
+                          <div className="grid grid-cols-2 gap-0.5">
                             <DropdownItem
                               icon={Layers}
                               label="Watermark"
@@ -6595,13 +7063,6 @@ export default function App() {
                                 setEditModal('headerfooter');
                               }}
                             />
-                          </div>
-
-                          <div className="h-px bg-[#E2E8F0] dark:bg-[#243044] my-1" />
-                          <div className="px-2 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                            Fill &amp; Sign
-                          </div>
-                          <div className="grid grid-cols-2 gap-0.5">
                             <DropdownItem
                               icon={PenTool}
                               label="New Signature"
@@ -7808,6 +8269,80 @@ export default function App() {
                           </div>
                         </div>
                       )}
+
+                      {/* Run 3D: View & Document Studio Controls (zero top-bar overflow) */}
+                      {activeTab && (
+                        <div className="pt-1.5 border-t border-[#E2E8F0] dark:border-[#243044]">
+                          <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                            View &amp; Document
+                          </div>
+                          <div className="grid grid-cols-2 gap-0.5">
+                            <DropdownItem
+                              icon={FileText}
+                              label="Word Count"
+                              onClick={() => {
+                                setDocStatsOpen(true);
+                                setMoreMenuOpen(false);
+                              }}
+                            />
+                            <DropdownItem
+                              icon={activeTab.hideInk ? Eye : EyeOff}
+                              label={activeTab.hideInk ? 'Show Ink' : 'Hide Ink'}
+                              active={Boolean(activeTab.hideInk)}
+                              onClick={() => {
+                                updateActiveTab({hideInk: !activeTab.hideInk});
+                                setMoreMenuOpen(false);
+                              }}
+                            />
+                            <DropdownItem
+                              icon={activeTab.lockedCopy ? Unlock : Lock}
+                              label={
+                                activeTab.lockedCopy ? 'Unlock Copy' : 'Lock Copy'
+                              }
+                              active={Boolean(activeTab.lockedCopy)}
+                              onClick={() => {
+                                updateActiveTab({
+                                  lockedCopy: !activeTab.lockedCopy,
+                                });
+                                setMoreMenuOpen(false);
+                              }}
+                            />
+                            <DropdownItem
+                              icon={Ruler}
+                              label="Ruler"
+                              active={Boolean(preferences.showRuler)}
+                              onClick={() => {
+                                setPreferences((p) => ({
+                                  ...p,
+                                  showRuler: !p.showRuler,
+                                }));
+                                setMoreMenuOpen(false);
+                              }}
+                            />
+                            <DropdownItem
+                              icon={Grid3x3}
+                              label="Gridlines"
+                              active={Boolean(preferences.showGridlines)}
+                              onClick={() => {
+                                setPreferences((p) => ({
+                                  ...p,
+                                  showGridlines: !p.showGridlines,
+                                }));
+                                setMoreMenuOpen(false);
+                              }}
+                            />
+                            <DropdownItem
+                              icon={ArrowRightLeft}
+                              label="Split View"
+                              active={splitScreenOpen}
+                              onClick={() => {
+                                setSplitScreenOpen((v) => !v);
+                                setMoreMenuOpen(false);
+                              }}
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -7849,9 +8384,18 @@ export default function App() {
                   </div>
                 )}
 
-                {['line', 'rect', 'oval', 'ink', 'underline', 'strikethrough'].includes(
-                  activeTool
-                ) && (
+                {[
+                  'line',
+                  'arrow',
+                  'rect',
+                  'oval',
+                  'triangle',
+                  'diamond',
+                  'callout',
+                  'ink',
+                  'underline',
+                  'strikethrough',
+                ].includes(activeTool) && (
                   <div className="flex items-center gap-1">
                     <span className="text-[#64748B] dark:text-slate-400">Width</span>
                     {[1.5, 2.5, 4].map((w) => (
@@ -8190,6 +8734,21 @@ export default function App() {
                 </button>
               </div>
             )}
+            {isCopyLocked && !isViewingOriginal && (
+              <div className="h-8 px-3 bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800/60 flex items-center justify-between text-xs text-amber-900 dark:text-amber-200 shrink-0">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Copy is locked (read-only)</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => updateActiveTab({lockedCopy: false})}
+                  className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-semibold cursor-pointer"
+                >
+                  Unlock
+                </button>
+              </div>
+            )}
             <PdfReader
               tab={readerDisplayTab}
             leftPanel={leftPanel}
@@ -8202,12 +8761,12 @@ export default function App() {
             onExitFocusMode={() => setFocusMode(false)}
             onUpdateTab={updateActiveTab}
             onToggleBookmark={toggleBookmark}
-            activeTool={isViewingOriginal ? 'select' : activeTool}
+            activeTool={isReadOnlyCanvas ? 'select' : activeTool}
             activeColor={activeColor}
             strokeWidth={strokeWidth}
             fontSize={fontSize}
             activeStamp={activeStamp}
-            pendingImageDataUrl={isViewingOriginal ? null : pendingImageDataUrl}
+            pendingImageDataUrl={isReadOnlyCanvas ? null : pendingImageDataUrl}
             pendingImageAspect={pendingImageAspect}
             onAddAnnotation={handleAddAnnotation}
             onUpdateAnnotation={handleUpdateAnnotation}
@@ -8302,9 +8861,37 @@ export default function App() {
             onPatchLaserSettings={handlePatchLaserSettings}
             onResetLaserSettings={handleResetLaserSettings}
             onCloseLaser={() => setLaserActive(false)}
-            snipModeActive={isViewingOriginal ? false : snipModeActive}
+            snipModeActive={isReadOnlyCanvas ? false : snipModeActive}
             onCaptureSnip={handleCaptureSnip}
-            readOnlyOriginal={isViewingOriginal}
+            readOnlyOriginal={isReadOnlyCanvas}
+            showRuler={Boolean(preferences.showRuler)}
+            showGridlines={Boolean(preferences.showGridlines)}
+            selectedImageId={selectedImageId}
+            onSelectImageAnnotation={setSelectedImageId}
+            onEditChartAnnotation={(ann) =>
+              setChartModalState({
+                open: true,
+                editingAnnotationId: ann.id,
+                initialChart: ann.chartData ?? null,
+              })
+            }
+            onCreateChartFromTable={handleCreateChartFromTable}
+            onEditNotebookChart={(pNum, chart) =>
+              setChartModalState({
+                open: true,
+                editingNotebookPage: pNum,
+                initialChart: chart,
+              })
+            }
+            onDropOrPasteImage={handleDropOrPasteImage}
+            onPrimaryScrollRatio={
+              splitScreenOpen && syncSplitScroll
+                ? (ratio) => setPrimaryScrollRatio(ratio)
+                : undefined
+            }
+            externalSyncScrollRatio={
+              splitScreenOpen && syncSplitScroll ? externalSyncScrollRatio : null
+            }
             performanceMode={Boolean(preferences.performanceMode)}
             selectionMode={preferences.selectionMode ?? 'auto'}
             stickyStartCollapsed={preferences.stickyStartCollapsed ?? true}
@@ -8383,7 +8970,7 @@ export default function App() {
             onRecordTextEditHistory={recordTextEditHistory}
             floatingTextBar={
               !focusMode &&
-              !isViewingOriginal &&
+              !isReadOnlyCanvas &&
               !stylusActive &&
               !laserActive &&
               (activeTool === 'text' || selectedTextAnnotation !== null) ? (
@@ -8397,6 +8984,9 @@ export default function App() {
                   formatPainterActive={formatPainterStyle !== null}
                   editHistory={textEditHistory}
                   onPatchFormat={handlePatchTextEditFormat}
+                  onChangeCase={handleChangeSelectedTextCase}
+                  onToggleBullets={handleToggleSelectedBullets}
+                  onToggleNumbering={handleToggleSelectedNumbering}
                   onToggleFormatPainter={handleToggleFormatPainter}
                   onAddTextAnywhere={handleAddTextAnywhere}
                   onFindAndReplace={handleFindAndReplaceText}
@@ -8546,6 +9136,16 @@ export default function App() {
                 source={splitSource}
                 openTabs={tabs}
                 vaultFiles={vaultFilesForSplit}
+                syncScroll={syncSplitScroll}
+                onToggleSyncScroll={() => setSyncSplitScroll((v) => !v)}
+                primaryPageNumber={activeTab.currentPage}
+                primaryScrollRatio={primaryScrollRatio}
+                onSecondaryScrollRatio={(ratio, pNum) => {
+                  setExternalSyncScrollRatio(ratio);
+                  if (pNum !== activeTab.currentPage && pNum >= 1 && pNum <= activeTab.numPages) {
+                    updateActiveTab({currentPage: pNum});
+                  }
+                }}
                 onSelectSource={setSplitSource}
                 onClose={() => setSplitScreenOpen(false)}
               />
@@ -8937,6 +9537,83 @@ export default function App() {
         onCreateNotebookPdf={handleCreateNotebookPdf}
         onAppendPages={handleAppendTemplatePages}
       />
+
+      {/* Run 3A: Contextual Picture Format Studio Floating Panel */}
+      {selectedImageAnnotation && !isReadOnlyCanvas && (
+        <PictureFormatPanel
+          annotation={selectedImageAnnotation}
+          onUpdate={(patch) =>
+            handleUpdateAnnotation(selectedImageAnnotation.id, patch)
+          }
+          onBringForward={() =>
+            handleUpdateAnnotation(selectedImageAnnotation.id, {
+              zOrder: (selectedImageAnnotation.zOrder ?? 0) + 1,
+            })
+          }
+          onSendBackward={() =>
+            handleUpdateAnnotation(selectedImageAnnotation.id, {
+              zOrder: Math.max(-5, (selectedImageAnnotation.zOrder ?? 0) - 1),
+            })
+          }
+          onDelete={() => {
+            handleDeleteAnnotation(selectedImageAnnotation.id);
+            setSelectedImageId(null);
+          }}
+          onNotify={notify}
+          onClose={() => setSelectedImageId(null)}
+        />
+      )}
+
+      {/* Run 3B: 10×10 Interactive Table Grid Picker */}
+      <TableGridPickerModal
+        open={tableGridOpen}
+        onSelect={handleInsertGridTable}
+        onClose={() => setTableGridOpen(false)}
+      />
+
+      {/* Run 3C: Offline Chart Studio Modal */}
+      <ChartStudioModal
+        open={chartModalState.open}
+        initialChart={chartModalState.initialChart}
+        onSave={handleSaveChart}
+        onClose={() => setChartModalState({open: false})}
+      />
+
+      {/* Run 3C: Insert Extras (24 Local Icons, Equations, Symbols, Hyperlinks) */}
+      <InsertExtrasModal
+        open={insertExtrasTab !== null}
+        initialTab={insertExtrasTab ?? 'icons'}
+        numPages={activeTab?.numPages ?? 1}
+        onInsertIconPng={(dataUrl: string) => {
+          if (activeTab) {
+            handleDropOrPasteImage(dataUrl, 1, activeTab.currentPage);
+          }
+        }}
+        onInsertEquation={handleInsertEquation}
+        onInsertSymbol={handleInsertSymbol}
+        onInsertHyperlink={handleInsertHyperlink}
+        onClose={() => setInsertExtrasTab(null)}
+      />
+
+      {/* Run 3D: Word Count & Document Statistics Modal */}
+      {activeTab && (
+        <DocumentStatsModal
+          open={docStatsOpen}
+          docName={activeTab.name}
+          numPages={activeTab.numPages}
+          annotations={activeTab.annotations}
+          stylusStrokes={
+            activeDocKey ? loadDocumentStylusStrokes(activeDocKey) : EMPTY_STYLUS_STROKES
+          }
+          notebookDocState={notebookDocStateRef.current ?? undefined}
+          getPagePlainText={async (pNum: number) =>
+            getPagePlainTextRef.current
+              ? getPagePlainTextRef.current(pNum)
+              : ''
+          }
+          onClose={() => setDocStatsOpen(false)}
+        />
+      )}
 
       {/* Find a tool (Ctrl+K) — offline fuzzy search across all FolioForge features */}
       <ToolFinderModal

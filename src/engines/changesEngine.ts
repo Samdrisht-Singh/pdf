@@ -310,10 +310,66 @@ export function collectWorkingCopyChanges(
         annotationTool: ann.tool,
         normY: ann.y,
       });
+    } else if (ann.tool === 'chart') {
+      items.push({
+        id: ann.id,
+        section: 'shapesStamps',
+        pageNumber: ann.pageNumber,
+        preview: truncateText(
+          `Chart (${ann.chartData?.type ?? 'column'}): ${ann.chartData?.title || 'Untitled chart'}`
+        ),
+        color: ann.color || '#2563EB',
+        iconKind: 'rect',
+        createdAt,
+        updatedAt,
+        important: isImp,
+        sourceKind: 'annotation',
+        sourceId: ann.id,
+        annotationTool: ann.tool,
+        normY: ann.y,
+      });
+    } else if (ann.tool === 'hyperlink') {
+      items.push({
+        id: ann.id,
+        section: 'textBoxes',
+        pageNumber: ann.pageNumber,
+        preview: truncateText(
+          `Link: ${ann.text || ann.linkUrl || `Page ${ann.linkPageNumber ?? 1}`}`
+        ),
+        color: '#2563EB',
+        iconKind: 'text',
+        createdAt,
+        updatedAt,
+        important: isImp,
+        sourceKind: 'annotation',
+        sourceId: ann.id,
+        annotationTool: ann.tool,
+        normY: ann.y,
+      });
+    } else if (ann.tool === 'equation') {
+      items.push({
+        id: ann.id,
+        section: 'textBoxes',
+        pageNumber: ann.pageNumber,
+        preview: truncateText(`Equation: ${ann.text || ann.equationLatex || ''}`),
+        color: ann.color || '#1E293B',
+        iconKind: 'text',
+        createdAt,
+        updatedAt,
+        important: isImp,
+        sourceKind: 'annotation',
+        sourceId: ann.id,
+        annotationTool: ann.tool,
+        normY: ann.y,
+      });
     } else if (
       ann.tool === 'rect' ||
       ann.tool === 'oval' ||
       ann.tool === 'line' ||
+      ann.tool === 'arrow' ||
+      ann.tool === 'triangle' ||
+      ann.tool === 'diamond' ||
+      ann.tool === 'callout' ||
       ann.tool === 'area' ||
       ann.tool === 'stamp' ||
       ann.tool === 'check' ||

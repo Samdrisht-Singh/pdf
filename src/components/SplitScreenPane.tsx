@@ -3,6 +3,7 @@ import {
   ChevronRight,
   Columns2,
   FolderOpen,
+  Link2,
   Minus,
   Plus,
   X,
@@ -22,6 +23,11 @@ interface SplitScreenPaneProps {
   source: SplitScreenSource | null;
   openTabs: DocumentTab[];
   vaultFiles: VaultFile[];
+  syncScroll?: boolean;
+  onToggleSyncScroll?: () => void;
+  primaryPageNumber?: number;
+  primaryScrollRatio?: number;
+  onSecondaryScrollRatio?: (ratio: number, page: number) => void;
   onSelectSource: (src: SplitScreenSource) => void;
   onClose: () => void;
 }
@@ -30,6 +36,11 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
   source,
   openTabs,
   vaultFiles,
+  syncScroll = false,
+  onToggleSyncScroll,
+  primaryPageNumber,
+  primaryScrollRatio,
+  onSecondaryScrollRatio,
   onSelectSource,
   onClose,
 }) => {
@@ -40,7 +51,9 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const suppressSyncRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -78,6 +91,27 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
       if (loaded) void destroyPdfDocument(loaded);
     };
   }, [source]);
+
+  // Synchronous page & scroll from primary viewer
+  useEffect(() => {
+    if (!syncScroll || !pdfDoc || !primaryPageNumber) return;
+    const clamped = Math.max(1, Math.min(numPages, primaryPageNumber));
+    setPageNumber((prev) => (prev === clamped ? prev : clamped));
+  }, [syncScroll, pdfDoc, primaryPageNumber, numPages]);
+
+  useEffect(() => {
+    if (!syncScroll || primaryScrollRatio === undefined) return;
+    const el = viewportRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (maxScroll <= 0) return;
+    suppressSyncRef.current = true;
+    el.scrollTop = Math.round(primaryScrollRatio * maxScroll);
+    const t = window.setTimeout(() => {
+      suppressSyncRef.current = false;
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [syncScroll, primaryScrollRatio]);
 
   useEffect(() => {
     return () => {
@@ -180,7 +214,7 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
                 });
               }
             }}
-            className="h-7 max-w-[160px] sm:max-w-[200px] rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] px-2 text-[11px] text-[#141B29] dark:text-slate-100 truncate focus:outline-none focus:border-[#D93025]"
+            className="h-7 max-w-[140px] sm:max-w-[180px] rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] px-2 text-[11px] text-[#141B29] dark:text-slate-100 truncate focus:outline-none focus:border-[#D93025]"
             aria-label="Select PDF for split-screen pane"
           >
             <option value="">Choose second PDF…</option>
@@ -223,6 +257,23 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
               e.currentTarget.value = '';
             }}
           />
+
+          {onToggleSyncScroll && (
+            <button
+              type="button"
+              onClick={onToggleSyncScroll}
+              aria-pressed={syncScroll}
+              className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 ${
+                syncScroll
+                  ? 'border-[#2563EB] bg-[#EFF6FF] dark:bg-[#1E3A5F]/40 text-[#2563EB] dark:text-blue-300'
+                  : 'border-[#DDE2EA] dark:border-[#283347] text-[#475569] dark:text-slate-300 hover:border-[#2563EB]'
+              }`}
+              title="Synchronous scrolling with main PDF"
+            >
+              <Link2 className="w-3 h-3" />
+              <span className="hidden sm:inline">Sync</span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -284,7 +335,19 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
       </div>
 
       {/* Canvas Viewport */}
-      <div className="flex-1 overflow-auto p-4 flex items-start justify-center">
+      <div
+        ref={viewportRef}
+        onScroll={(e) => {
+          if (!syncScroll || suppressSyncRef.current || !onSecondaryScrollRatio) {
+            return;
+          }
+          const el = e.currentTarget;
+          const maxScroll = Math.max(1, el.scrollHeight - el.clientHeight);
+          const ratio = Math.max(0, Math.min(1, el.scrollTop / maxScroll));
+          onSecondaryScrollRatio(ratio, pageNumber);
+        }}
+        className="flex-1 overflow-auto p-4 flex items-start justify-center"
+      >
         {!source ? (
           <div className="my-auto max-w-xs text-center space-y-2.5">
             <Columns2 className="w-7 h-7 mx-auto text-[#5A6578] opacity-60" />

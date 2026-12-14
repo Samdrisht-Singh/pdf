@@ -96,8 +96,14 @@ import {
   TextSelectionPopup,
   type TextSelectionPopupAnchor,
 } from './TextSelectionPopup';
+import {renderChartToSvg} from '../engines/chartEngine';
+import {
+  buildImageCssFilter,
+  getImageFrameStyles,
+  normalizeImageFormat,
+} from '../engines/imageFormatEngine';
 import {detectAndParsePastedTable} from '../engines/tablePasteEngine';
-import type {StructuredTableData} from '../types/document';
+import type {ChartData, StructuredTableData} from '../types/document';
 
 export type NotebookDrawMode = 'none' | 'pen' | 'eraser';
 
@@ -191,6 +197,9 @@ interface NotebookReflowPageProps {
     beforeText?: string;
     afterText?: string;
   }) => void;
+  hideInk?: boolean;
+  onCreateChartFromTable?: (chart: ChartData, pageNumber: number) => void;
+  onEditNotebookChart?: (pageNumber: number, chart: ChartData) => void;
   onNotify?: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -368,6 +377,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   doodleBorder = 'none',
   pagePlacements = [],
   onRecordTextEditHistory,
+  hideInk = false,
+  onCreateChartFromTable,
+  onEditNotebookChart,
   onNotify,
 }) => {
   // === ALL HOOKS STRICTLY AT TOP (ABOVE ANY CONDITIONAL RETURN) ===
@@ -3168,6 +3180,11 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                             handleUpdatePageTable(tbl.id, nextTbl)
                           }
                           onDelete={() => handleDeletePageTable(tbl.id)}
+                          onCreateChartFromTable={
+                            onCreateChartFromTable
+                              ? (chart) => onCreateChartFromTable(chart, pageNumber)
+                              : undefined
+                          }
                         />
                       </div>
                     )
@@ -3201,6 +3218,11 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                               onUpdateAnnotation(ann.id, {tableData: nextTbl})
                             }
                             onDelete={() => onDeleteAnnotation(ann.id)}
+                            onCreateChartFromTable={
+                              onCreateChartFromTable
+                                ? (chart) => onCreateChartFromTable(chart, pageNumber)
+                                : undefined
+                            }
                           />
                         </div>
                       ))}
@@ -3322,6 +3344,11 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                       handleUpdatePageTable(tbl.id, nextTbl)
                     }
                     onDelete={() => handleDeletePageTable(tbl.id)}
+                    onCreateChartFromTable={
+                      onCreateChartFromTable
+                        ? (chart) => onCreateChartFromTable(chart, pageNumber)
+                        : undefined
+                    }
                   />
                 </div>
               ))}
@@ -3354,9 +3381,129 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                           onUpdateAnnotation(ann.id, {tableData: nextTbl})
                         }
                         onDelete={() => onDeleteAnnotation(ann.id)}
+                        onCreateChartFromTable={
+                          onCreateChartFromTable
+                            ? (chart) => onCreateChartFromTable(chart, pageNumber)
+                            : undefined
+                        }
                       />
                     </div>
                   ))}
+
+              {/* Normal-flow Notebook Charts (Run 3C) */}
+              {(docState.notebookPageCharts?.[pageNumber] ?? []).map((chart) => {
+                const svg = renderChartToSvg(chart, 520, 290, isDarkPaper);
+                const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+                return (
+                  <div
+                    key={chart.id}
+                    data-notebook-flow-chart="true"
+                    className="group/nbchart relative w-full mt-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#151C28] p-2"
+                  >
+                    <img
+                      src={src}
+                      alt={chart.title || 'Chart'}
+                      className="w-full h-auto block"
+                    />
+                    {!readOnlyOriginal && onPatchDocState && (
+                      <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover/nbchart:opacity-100 transition-opacity">
+                        {onEditNotebookChart && (
+                          <button
+                            type="button"
+                            onClick={() => onEditNotebookChart(pageNumber, chart)}
+                            className="px-2 py-1 rounded bg-white/95 dark:bg-[#18202F] border border-slate-200 dark:border-slate-700 text-[10px] font-medium shadow-xs cursor-pointer"
+                          >
+                            Edit Chart
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onPatchDocState((prev) => {
+                              const list = (
+                                prev.notebookPageCharts?.[pageNumber] ?? []
+                              ).filter((c) => c.id !== chart.id);
+                              const nextMap = {
+                                ...(prev.notebookPageCharts ?? {}),
+                              };
+                              if (list.length === 0) delete nextMap[pageNumber];
+                              else nextMap[pageNumber] = list;
+                              return {...prev, notebookPageCharts: nextMap};
+                            });
+                          }}
+                          className="p-1 rounded bg-[#D93025] text-white shadow-xs cursor-pointer"
+                          aria-label="Delete chart"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Normal-flow Notebook Images (Run 3A) */}
+              {(docState.notebookPageImages?.[pageNumber] ?? []).map((imgItem) => {
+                const fmt = normalizeImageFormat(imgItem.format);
+                const cssFilter = buildImageCssFilter(fmt);
+                const frame = getImageFrameStyles(fmt);
+                return (
+                  <figure
+                    key={imgItem.id}
+                    data-notebook-flow-image="true"
+                    className="group/nbimg relative my-4 flex flex-col items-center"
+                  >
+                    <div
+                      style={{
+                        width: `${Math.max(20, Math.min(100, imgItem.widthPct ?? 68))}%`,
+                        border: frame.border,
+                        borderRadius: frame.borderRadius,
+                        boxShadow: frame.boxShadow,
+                        padding: frame.padding,
+                        background: frame.backgroundColor,
+                        opacity: fmt.opacity,
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <img
+                        src={imgItem.dataUrl}
+                        alt={fmt.altText || 'Inserted image'}
+                        style={{
+                          filter: cssFilter === 'none' ? undefined : cssFilter,
+                        }}
+                        className="w-full h-auto block"
+                      />
+                    </div>
+                    {fmt.caption && (
+                      <figcaption className="mt-1 text-[11px] italic opacity-75 text-center">
+                        {fmt.caption}
+                      </figcaption>
+                    )}
+                    {!readOnlyOriginal && onPatchDocState && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onPatchDocState((prev) => {
+                            const list = (
+                              prev.notebookPageImages?.[pageNumber] ?? []
+                            ).filter((i) => i.id !== imgItem.id);
+                            const nextMap = {
+                              ...(prev.notebookPageImages ?? {}),
+                            };
+                            if (list.length === 0) delete nextMap[pageNumber];
+                            else nextMap[pageNumber] = list;
+                            return {...prev, notebookPageImages: nextMap};
+                          });
+                        }}
+                        className="absolute top-1.5 right-1.5 opacity-0 group-hover/nbimg:opacity-100 transition-opacity p-1 rounded bg-[#D93025] text-white shadow-xs cursor-pointer"
+                        aria-label="Delete image"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </figure>
+                );
+              })}
             </article>
           )}
         </div>
@@ -3369,7 +3516,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             width={sheetSize.w}
             height={sheetSize.h}
             active={stylusActive}
-            hidden={hideAnnotations}
+            hidden={hideAnnotations || hideInk}
             isDarkSurface={isDarkPaper}
             performanceMode={performanceMode}
             settings={stylusSettings}
@@ -3384,6 +3531,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             onHint={handleNotebookStylusHint}
           />
         ) : (
+          !hideInk &&
           (pageStrokes.length > 0 ||
             liveStroke ||
             notebookDrawMode !== 'none') && (

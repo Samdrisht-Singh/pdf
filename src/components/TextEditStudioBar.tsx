@@ -4,25 +4,35 @@ import {
   AlignLeft,
   AlignRight,
   Bold,
+  CaseSensitive,
+  Eraser,
   Highlighter,
   History,
+  IndentDecrease,
+  IndentIncrease,
   Italic,
+  List,
+  ListOrdered,
   Paintbrush,
   Plus,
   Redo2,
   Replace,
   RotateCcw,
   ShieldAlert,
+  Strikethrough,
+  Subscript,
+  Superscript,
   Trash2,
   Underline,
   Undo2,
   X,
 } from 'lucide-react';
 import React, {useState} from 'react';
-import {
-  TEXT_EDIT_FONTS,
-} from '../engines/pdfTextEditEngine';
+import {getClearedTextFormat, getParagraphStylePreset} from '../engines/insertExtrasEngine';
+import {TEXT_EDIT_FONTS} from '../engines/pdfTextEditEngine';
 import type {
+  ParagraphStyleId,
+  TextCaseMode,
   TextEditFontFamily,
   TextEditFormatStyle,
   TextEditHistoryEntry,
@@ -38,6 +48,9 @@ interface TextEditStudioBarProps {
   formatPainterActive: boolean;
   editHistory: TextEditHistoryEntry[];
   onPatchFormat: (patch: Partial<TextEditFormatStyle>) => void;
+  onChangeCase?: (mode: TextCaseMode) => void;
+  onToggleBullets?: () => void;
+  onToggleNumbering?: () => void;
   onToggleFormatPainter: () => void;
   onAddTextAnywhere: () => void;
   onFindAndReplace: (query: string, replacement: string, caseSensitive: boolean) => void;
@@ -65,6 +78,22 @@ const HIGHLIGHT_BG_COLORS = [
   '#bfdbfe',
 ];
 
+const PARAGRAPH_STYLE_OPTIONS: Array<{id: ParagraphStyleId; label: string}> = [
+  {id: 'normal', label: 'Normal'},
+  {id: 'no-spacing', label: 'No Spacing'},
+  {id: 'h1', label: 'Heading 1'},
+  {id: 'h2', label: 'Heading 2'},
+  {id: 'h3', label: 'Heading 3'},
+];
+
+const CASE_OPTIONS: Array<{id: TextCaseMode; label: string}> = [
+  {id: 'sentence', label: 'Sentence case'},
+  {id: 'lower', label: 'lowercase'},
+  {id: 'upper', label: 'UPPERCASE'},
+  {id: 'title', label: 'Title Case'},
+  {id: 'toggle', label: 'tOGGLE cASE'},
+];
+
 export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
   notebookMode,
   format,
@@ -75,6 +104,9 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
   formatPainterActive,
   editHistory,
   onPatchFormat,
+  onChangeCase,
+  onToggleBullets,
+  onToggleNumbering,
   onToggleFormatPainter,
   onAddTextAnywhere,
   onFindAndReplace,
@@ -84,12 +116,17 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
   onResetCurrentPage,
   onClose,
 }) => {
-  const [popover, setPopover] = useState<'none' | 'spacing' | 'find' | 'history'>(
-    'none'
-  );
+  const [popover, setPopover] = useState<
+    'none' | 'spacing' | 'find' | 'history' | 'more-format'
+  >('none');
   const [findQuery, setFindQuery] = useState('');
   const [replaceValue, setReplaceValue] = useState('');
   const [matchCase, setMatchCase] = useState(false);
+
+  const stepFontSize = (delta: number) => {
+    const next = Math.max(8, Math.min(72, Math.round(format.fontSize) + delta));
+    onPatchFormat({fontSize: next});
+  };
 
   return (
     <div
@@ -98,6 +135,136 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
       role="region"
       aria-label="Text Editing Toolbar"
     >
+      {/* Contextual Popover: More Home Formatting (Case, Lists, Indent, Clear) */}
+      {popover === 'more-format' && (
+        <div className="w-80 rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-3.5 space-y-3 text-xs text-[#141B29] dark:text-slate-100">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold">Paragraph, Lists &amp; Case</span>
+            <button
+              type="button"
+              onClick={() => setPopover('none')}
+              className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Paragraph Styles */}
+          <div className="space-y-1">
+            <div className="text-[10px] font-semibold uppercase tracking-wide text-[#5A6578] dark:text-slate-400">
+              Paragraph Style
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {PARAGRAPH_STYLE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    const preset = getParagraphStylePreset(opt.id);
+                    onPatchFormat(preset);
+                  }}
+                  className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                    (format.paragraphStyle ?? 'normal') === opt.id
+                      ? 'border-[#D93025] bg-[#FEF2F2] dark:bg-[#3B181A] text-[#D93025]'
+                      : 'border-[#E2E8F0] dark:border-[#243044] hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Lists & Indent */}
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1">
+              {onToggleBullets && (
+                <button
+                  type="button"
+                  onClick={onToggleBullets}
+                  disabled={!hasSelectedBox}
+                  title="Toggle bulleted list"
+                  className="h-8 px-2.5 rounded-lg border border-[#E2E8F0] dark:border-[#243044] hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <List className="w-3.5 h-3.5" />
+                  <span>Bullets</span>
+                </button>
+              )}
+              {onToggleNumbering && (
+                <button
+                  type="button"
+                  onClick={onToggleNumbering}
+                  disabled={!hasSelectedBox}
+                  title="Toggle numbered list"
+                  className="h-8 px-2.5 rounded-lg border border-[#E2E8F0] dark:border-[#243044] hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <ListOrdered className="w-3.5 h-3.5" />
+                  <span>1.2.3</span>
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() =>
+                  onPatchFormat({
+                    indentLevel: Math.max(0, (format.indentLevel ?? 0) - 1),
+                  })
+                }
+                title="Decrease indent"
+                className="w-8 h-8 rounded-lg border border-[#E2E8F0] dark:border-[#243044] hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center cursor-pointer"
+              >
+                <IndentDecrease className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onPatchFormat({
+                    indentLevel: Math.min(6, (format.indentLevel ?? 0) + 1),
+                  })
+                }
+                title="Increase indent"
+                className="w-8 h-8 rounded-lg border border-[#E2E8F0] dark:border-[#243044] hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center cursor-pointer"
+              >
+                <IndentIncrease className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Change Case */}
+          {onChangeCase && (
+            <div className="space-y-1">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-[#5A6578] dark:text-slate-400">
+                Change Case
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {CASE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={!hasSelectedBox}
+                    onClick={() => onChangeCase(opt.id)}
+                    className="px-2 py-1 rounded-lg border border-[#E2E8F0] dark:border-[#243044] hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 text-[11px] cursor-pointer"
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Clear Formatting */}
+          <button
+            type="button"
+            onClick={() => onPatchFormat(getClearedTextFormat())}
+            className="w-full h-8 rounded-lg border border-[#E2E8F0] dark:border-[#243044] hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-1.5 text-[11px] font-medium cursor-pointer"
+          >
+            <Eraser className="w-3.5 h-3.5" />
+            <span>Clear All Formatting</span>
+          </button>
+        </div>
+      )}
+
       {/* Contextual Popovers: Spacing / Find & Replace / Edit History */}
       {popover === 'spacing' && (
         <div className="w-72 rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-3.5 space-y-3 text-xs text-[#141B29] dark:text-slate-100">
@@ -276,28 +443,48 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
           ))}
         </select>
 
-        {/* Font Size */}
-        <select
-          value={Math.round(format.fontSize)}
-          onChange={(e) => onPatchFormat({fontSize: Number(e.target.value)})}
-          aria-label="Font size"
-          className="h-8 w-16 px-1.5 rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] text-xs font-mono tabular-nums cursor-pointer"
-        >
-          {[8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32, 36, 44].map((sz) => (
-            <option key={sz} value={sz}>
-              {sz}pt
-            </option>
-          ))}
-        </select>
+        {/* Font Size + Grow / Shrink */}
+        <div className="flex items-center gap-0.5">
+          <select
+            value={Math.round(format.fontSize)}
+            onChange={(e) => onPatchFormat({fontSize: Number(e.target.value)})}
+            aria-label="Font size"
+            className="h-8 w-14 px-1 rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] text-xs font-mono tabular-nums cursor-pointer"
+          >
+            {[8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32, 36, 44].map((sz) => (
+              <option key={sz} value={sz}>
+                {sz}pt
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => stepFontSize(2)}
+            title="Grow font size"
+            aria-label="Grow font size"
+            className="w-7 h-8 rounded-lg inline-flex items-center justify-center text-[11px] font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            A+
+          </button>
+          <button
+            type="button"
+            onClick={() => stepFontSize(-2)}
+            title="Shrink font size"
+            aria-label="Shrink font size"
+            className="w-7 h-8 rounded-lg inline-flex items-center justify-center text-[10px] font-bold hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            A-
+          </button>
+        </div>
 
-        {/* B / I / U */}
+        {/* B / I / U / Strike / Sub / Super */}
         <div className="flex items-center gap-0.5">
           <button
             type="button"
             onClick={() => onPatchFormat({isBold: !format.isBold})}
             aria-pressed={format.isBold}
             title="Bold"
-            className={`w-8 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+            className={`w-7 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
               format.isBold
                 ? 'bg-[#D93025] text-white'
                 : 'hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -310,7 +497,7 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
             onClick={() => onPatchFormat({isItalic: !format.isItalic})}
             aria-pressed={format.isItalic}
             title="Italic"
-            className={`w-8 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+            className={`w-7 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
               format.isItalic
                 ? 'bg-[#D93025] text-white'
                 : 'hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -323,13 +510,64 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
             onClick={() => onPatchFormat({isUnderline: !format.isUnderline})}
             aria-pressed={format.isUnderline}
             title="Underline"
-            className={`w-8 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+            className={`w-7 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
               format.isUnderline
                 ? 'bg-[#D93025] text-white'
                 : 'hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
             <Underline className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onPatchFormat({isStrikethrough: !format.isStrikethrough})
+            }
+            aria-pressed={Boolean(format.isStrikethrough)}
+            title="Strikethrough"
+            className={`w-7 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+              format.isStrikethrough
+                ? 'bg-[#D93025] text-white'
+                : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Strikethrough className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onPatchFormat({
+                isSubscript: !format.isSubscript,
+                isSuperscript: false,
+              })
+            }
+            aria-pressed={Boolean(format.isSubscript)}
+            title="Subscript"
+            className={`w-7 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+              format.isSubscript
+                ? 'bg-[#D93025] text-white'
+                : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Subscript className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              onPatchFormat({
+                isSuperscript: !format.isSuperscript,
+                isSubscript: false,
+              })
+            }
+            aria-pressed={Boolean(format.isSuperscript)}
+            title="Superscript"
+            className={`w-7 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+              format.isSuperscript
+                ? 'bg-[#D93025] text-white'
+                : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Superscript className="w-3.5 h-3.5" />
           </button>
         </div>
 
@@ -413,6 +651,23 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
             </button>
           ))}
         </div>
+
+        {/* Paragraph, Lists, Case & Clear Formatting popover trigger */}
+        <button
+          type="button"
+          onClick={() =>
+            setPopover((p) => (p === 'more-format' ? 'none' : 'more-format'))
+          }
+          title="Paragraph styles, lists, indent, change case, clear formatting"
+          className={`h-8 px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer ${
+            popover === 'more-format'
+              ? 'bg-[#D93025]/15 text-[#D93025]'
+              : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <CaseSensitive className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Styles</span>
+        </button>
 
         {/* Spacing / Format Painter / Add Text / Find & Replace */}
         <button

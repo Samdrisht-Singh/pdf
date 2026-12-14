@@ -1,14 +1,23 @@
 import {
   Check,
+  ExternalLink,
   MessageSquare,
   Move,
   Pencil,
   RotateCcw,
   RotateCw,
+  Sliders,
   Trash2,
   X,
 } from 'lucide-react';
 import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {renderChartToSvg} from '../engines/chartEngine';
+import {
+  buildImageCssFilter,
+  computeAspectLockedDimensions,
+  getImageFrameStyles,
+  normalizeImageFormat,
+} from '../engines/imageFormatEngine';
 import {
   computeNonOverlappingTextOffsets,
   DEFAULT_TEXT_EDIT_FORMAT,
@@ -40,6 +49,7 @@ import {EditableTableBlock} from './EditableTableBlock';
 import {StickyNoteCard} from './StickyNoteCard';
 import type {
   AnnotationTool,
+  ChartData,
   NormalizedPoint,
   OriginalPageReflowShift,
   PdfAnnotation,
@@ -107,6 +117,11 @@ interface AnnotationLayerProps {
     pageNumber: number,
     shifts: OriginalPageReflowShift[]
   ) => void;
+  hideInk?: boolean;
+  selectedImageId?: string | null;
+  onSelectImageAnnotation?: (id: string | null) => void;
+  onEditChartAnnotation?: (ann: PdfAnnotation) => void;
+  onCreateChartFromTable?: (chart: ChartData, pageNumber: number) => void;
   onNotify?: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -196,6 +211,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   experimentalOriginalPushDown = false,
   pageReflowShifts = [],
   onPageReflowShiftsChange,
+  hideInk = false,
+  selectedImageId = null,
+  onSelectImageAnnotation,
+  onEditChartAnnotation,
+  onCreateChartFromTable,
   onNotify,
 }) => {
   const layerRef = useRef<HTMLDivElement | null>(null);
@@ -288,10 +308,15 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   useLayoutEffect(() => {
     const next: Record<string, number> = {};
     for (const ann of pageAnns) {
+      const isInlineImage =
+        ann.tool === 'image' &&
+        (ann.imageFormat?.wrapMode === 'inline' ||
+          ann.imageFormat?.wrapMode === 'top-bottom');
       if (
         ann.tool !== 'textEdit' &&
         ann.tool !== 'text' &&
-        ann.tool !== 'table'
+        ann.tool !== 'table' &&
+        !isInlineImage
       ) {
         continue;
       }
@@ -525,14 +550,15 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     measuredTextHeights,
   ]);
 
-  const selectBox = (id: string | null, isTextBox = false) => {
+  const selectBox = (id: string | null, isTextBox = false, isImage = false) => {
     setSelectedId(id);
     onSelectTextAnnotation?.(isTextBox ? id : null);
+    onSelectImageAnnotation?.(isImage ? id : null);
   };
 
   const clearAllSelection = () => {
     setMultiSelectedIds([]);
-    selectBox(null, false);
+    selectBox(null, false, false);
     setInlineEditId(null);
   };
 
@@ -888,9 +914,25 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     if (resizing) {
       const dw = (e.clientX - resizing.startClientX) / Math.max(width, 1);
       const dh = (e.clientY - resizing.startClientY) / Math.max(height, 1);
+      const targetAnn = pageAnns.find((a) => a.id === resizing.id);
+      const nextW = Math.max(0.06, Math.min(0.96, resizing.origW + dw));
+      let nextH = Math.max(0.025, Math.min(0.85, resizing.origH + dh));
+      if (
+        targetAnn?.tool === 'image' &&
+        (targetAnn.imageFormat?.lockAspectRatio ?? true)
+      ) {
+        const locked = computeAspectLockedDimensions(
+          resizing.origW,
+          resizing.origH,
+          'w',
+          nextW,
+          true
+        );
+        nextH = Math.max(0.025, Math.min(0.85, locked.h));
+      }
       onUpdateAnnotation(resizing.id, {
-        w: Math.max(0.06, Math.min(0.96, resizing.origW + dw)),
-        h: Math.max(0.025, Math.min(0.85, resizing.origH + dh)),
+        w: nextW,
+        h: nextH,
       });
       return;
     }
@@ -969,7 +1011,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       return;
     }
 
-    if (activeTool === 'line') {
+    if (activeTool === 'line' || activeTool === 'arrow') {
       const len = Math.hypot(
         (draft.curX - draft.startX) * width,
         (draft.curY - draft.startY) * height
@@ -978,7 +1020,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         onAddAnnotation({
           id: makeId(),
           pageNumber,
-          tool: 'line',
+          tool: activeTool,
           x: draft.startX,
           y: draft.startY,
           x2: draft.curX,
@@ -1418,7 +1460,74 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     {...interactiveProps}
                   />
                 );
+              case 'arrow': {
+                const ax2 = (ann.x2 ?? ann.x + ann.w) * width;
+                const ay2 = (ann.y2 ?? ann.y + ann.h) * height + svgShiftPx;
+                const ang = Math.atan2(ay2 - y, ax2 - x);
+                const headLen = Math.max(10, ann.strokeWidth * 4.5);
+                const hx1 = ax2 - headLen * Math.cos(ang - Math.PI / 6);
+                const hy1 = ay2 - headLen * Math.sin(ang - Math.PI / 6);
+                const hx2 = ax2 - headLen * Math.cos(ang + Math.PI / 6);
+                const hy2 = ay2 - headLen * Math.sin(ang + Math.PI / 6);
+                return (
+                  <g key={ann.id} {...interactiveProps}>
+                    <line
+                      x1={x}
+                      y1={y}
+                      x2={ax2}
+                      y2={ay2}
+                      stroke={ann.color}
+                      strokeWidth={Math.max(2, ann.strokeWidth)}
+                      strokeLinecap="round"
+                    />
+                    <polygon
+                      points={`${ax2},${ay2} ${hx1},${hy1} ${hx2},${hy2}`}
+                      fill={ann.color}
+                    />
+                  </g>
+                );
+              }
+              case 'triangle':
+                return (
+                  <polygon
+                    key={ann.id}
+                    points={`${x + w / 2},${y} ${x + w},${y + h} ${x},${y + h}`}
+                    fill="transparent"
+                    stroke={ann.color}
+                    strokeWidth={Math.max(1.5, ann.strokeWidth)}
+                    strokeLinejoin="round"
+                    {...interactiveProps}
+                  />
+                );
+              case 'diamond':
+                return (
+                  <polygon
+                    key={ann.id}
+                    points={`${x + w / 2},${y} ${x + w},${y + h / 2} ${x + w / 2},${y + h} ${x},${y + h / 2}`}
+                    fill="transparent"
+                    stroke={ann.color}
+                    strokeWidth={Math.max(1.5, ann.strokeWidth)}
+                    strokeLinejoin="round"
+                    {...interactiveProps}
+                  />
+                );
+              case 'callout': {
+                const bh = h * 0.78;
+                return (
+                  <polygon
+                    key={ann.id}
+                    points={`${x},${y} ${x + w},${y} ${x + w},${y + bh} ${x + w * 0.42},${y + bh} ${x + w * 0.2},${y + h} ${x + w * 0.25},${y + bh} ${x},${y + bh}`}
+                    fill={ann.color}
+                    fillOpacity={0.1}
+                    stroke={ann.color}
+                    strokeWidth={Math.max(1.5, ann.strokeWidth)}
+                    strokeLinejoin="round"
+                    {...interactiveProps}
+                  />
+                );
+              }
               case 'ink':
+                if (hideInk) return null;
                 return (
                   <polyline
                     key={ann.id}
@@ -1500,7 +1609,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 .join(' ')}
             />
           )}
-          {draft && activeTool === 'line' && (
+          {draft && (activeTool === 'line' || activeTool === 'arrow') && (
             <line
               x1={draft.startX * width}
               y1={draft.startY * height}
@@ -1511,19 +1620,22 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               strokeDasharray="4 2"
             />
           )}
-          {draft && ['area', 'rect', 'oval'].includes(activeTool) && (
-            <rect
-              x={Math.min(draft.startX, draft.curX) * width}
-              y={Math.min(draft.startY, draft.curY) * height}
-              width={Math.abs(draft.curX - draft.startX) * width}
-              height={Math.abs(draft.curY - draft.startY) * height}
-              fill={activeTool === 'area' ? activeColor : 'transparent'}
-              fillOpacity={0.24}
-              stroke={activeColor}
-              strokeWidth={1.5}
-              strokeDasharray="4 2"
-            />
-          )}
+          {draft &&
+            ['area', 'rect', 'oval', 'triangle', 'diamond', 'callout'].includes(
+              activeTool
+            ) && (
+              <rect
+                x={Math.min(draft.startX, draft.curX) * width}
+                y={Math.min(draft.startY, draft.curY) * height}
+                width={Math.abs(draft.curX - draft.startX) * width}
+                height={Math.abs(draft.curY - draft.startY) * height}
+                fill={activeTool === 'area' ? activeColor : 'transparent'}
+                fillOpacity={0.24}
+                stroke={activeColor}
+                strokeWidth={1.5}
+                strokeDasharray="4 2"
+              />
+            )}
         </svg>
       )}
 
@@ -1613,7 +1725,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               selectBox(ann.id, true);
               return;
             }
-            selectBox(ann.id, isTextItem);
+            selectBox(
+              ann.id,
+              isTextItem,
+              ann.tool === 'image' || ann.tool === 'signature'
+            );
             if (inlineEditId === ann.id) return;
             // In Edit Text mode, clicking an edited PDF block enters inline typing directly
             // instead of accidentally dragging it off its original line!
@@ -1735,13 +1851,23 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               unionH,
               computedPxSize * resolvedLineHeight + maskPadTop + maskPadBottom
             );
+            const decoParts: string[] = [];
+            if (ann.isUnderline) decoParts.push('underline');
+            if (ann.isStrikethrough) decoParts.push('line-through');
+            const subSupScale = ann.isSubscript || ann.isSuperscript ? 0.75 : 1;
             const sharedTypography: React.CSSProperties = {
               fontFamily: getCssFontFamily(ann.fontFamily),
               color: ann.color,
-              fontSize: computedPxSize,
+              fontSize: computedPxSize * subSupScale,
               fontWeight: ann.isBold ? 700 : 400,
               fontStyle: ann.isItalic ? 'italic' : 'normal',
-              textDecorationLine: ann.isUnderline ? 'underline' : 'none',
+              textDecorationLine:
+                decoParts.length > 0 ? decoParts.join(' ') : 'none',
+              verticalAlign: ann.isSuperscript
+                ? 'super'
+                : ann.isSubscript
+                  ? 'sub'
+                  : undefined,
               textAlign: ann.textAlign ?? 'left',
               lineHeight: resolvedLineHeight,
               letterSpacing: ann.letterSpacing
@@ -1752,7 +1878,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               wordWrap: 'break-word',
               wordBreak: 'normal',
               boxSizing: 'border-box',
-              padding: `${maskPadTop}px ${maskPadX}px ${maskPadBottom}px ${maskPadX}px`,
+              padding: `${maskPadTop}px ${maskPadX}px ${maskPadBottom}px ${
+                maskPadX + (ann.indentLevel ?? 0) * 16
+              }px`,
               margin: 0,
             };
 
@@ -2029,13 +2157,23 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 : isSel || isInline
                   ? 'rgba(255,255,255,0.92)'
                   : 'transparent';
+            const decoParts: string[] = [];
+            if (ann.isUnderline) decoParts.push('underline');
+            if (ann.isStrikethrough) decoParts.push('line-through');
+            const subSupScale = ann.isSubscript || ann.isSuperscript ? 0.75 : 1;
             const sharedTypography: React.CSSProperties = {
               fontFamily: getCssFontFamily(ann.fontFamily),
               color: ann.color,
-              fontSize: computedPxSize,
+              fontSize: computedPxSize * subSupScale,
               fontWeight: ann.isBold ? 700 : 400,
               fontStyle: ann.isItalic ? 'italic' : 'normal',
-              textDecorationLine: ann.isUnderline ? 'underline' : 'none',
+              textDecorationLine:
+                decoParts.length > 0 ? decoParts.join(' ') : 'none',
+              verticalAlign: ann.isSuperscript
+                ? 'super'
+                : ann.isSubscript
+                  ? 'sub'
+                  : undefined,
               textAlign: ann.textAlign ?? 'left',
               lineHeight: resolvedLineHeight,
               letterSpacing: ann.letterSpacing
@@ -2046,7 +2184,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               wordWrap: 'break-word',
               wordBreak: 'normal',
               boxSizing: 'border-box',
-              padding: '2px 6px',
+              padding: `2px 6px 2px ${6 + (ann.indentLevel ?? 0) * 16}px`,
               margin: 0,
             };
 
@@ -2280,6 +2418,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     onUpdateAnnotation(ann.id, {tableData: nextTbl})
                   }
                   onDelete={() => onDeleteAnnotation(ann.id)}
+                  onCreateChartFromTable={
+                    onCreateChartFromTable
+                      ? (chart) => onCreateChartFromTable(chart, pageNumber)
+                      : undefined
+                  }
                 />
                 {isSel && (
                   <div
@@ -2403,12 +2546,57 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           }
 
           if ((ann.tool === 'image' || ann.tool === 'signature') && ann.imageDataUrl) {
+            const fmt = normalizeImageFormat(ann.imageFormat);
+            const cssFilter = buildImageCssFilter(fmt);
+            const frame = getImageFrameStyles(fmt);
+            const isImgSelected = isSel || selectedImageId === ann.id;
+            const baseZ =
+              fmt.wrapMode === 'behind'
+                ? 1
+                : fmt.wrapMode === 'in-front'
+                  ? 14
+                  : 8;
+            const zIndex = Math.max(1, baseZ + (ann.zOrder ?? 0));
+            const rotDeg = ann.rotation ?? 0;
+            const transformParts: string[] = [];
+            if (Math.abs(rotDeg) > 0.2) transformParts.push(`rotate(${rotDeg}deg)`);
+            if (fmt.flipH) transformParts.push('scaleX(-1)');
+            if (fmt.flipV) transformParts.push('scaleY(-1)');
+            const crop = fmt.crop;
+            const hasCrop =
+              crop &&
+              (crop.x > 0.002 ||
+                crop.y > 0.002 ||
+                crop.w < 0.998 ||
+                crop.h < 0.998);
+            const clipPath =
+              fmt.framePreset === 'circle-crop'
+                ? 'circle(50% at 50% 50%)'
+                : hasCrop && crop
+                  ? `inset(${(crop.y * 100).toFixed(2)}% ${((1 - crop.x - crop.w) * 100).toFixed(2)}% ${((1 - crop.y - crop.h) * 100).toFixed(2)}% ${(crop.x * 100).toFixed(2)}%)`
+                  : undefined;
+
             return (
               <div
                 key={ann.id}
+                ref={(node) => {
+                  if (
+                    ann.tool === 'image' &&
+                    (fmt.wrapMode === 'inline' || fmt.wrapMode === 'top-bottom')
+                  ) {
+                    if (node) textBlockNodeMapRef.current.set(ann.id, node);
+                    else textBlockNodeMapRef.current.delete(ann.id);
+                  }
+                }}
+                data-image-annotation-id={ann.id}
                 data-multi-selected={isInMulti ? 'true' : undefined}
                 onPointerDown={startDrag}
-                style={{left, top, width: w, height: h}}
+                style={{
+                  left,
+                  top,
+                  width: w,
+                  zIndex,
+                }}
                 className={`absolute ${
                   activeTool === 'select'
                     ? 'pointer-events-auto cursor-move'
@@ -2416,16 +2604,231 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 } ${
                   isInMulti
                     ? 'outline outline-2 outline-[#2563EB] ring-2 ring-[#2563EB]/25'
-                    : isSel
-                      ? 'outline outline-1 outline-[#D93025]'
+                    : isImgSelected
+                      ? 'outline outline-2 outline-[#D93025]'
                       : ''
                 } ${highlightedChangeId === ann.id ? 'ff-change-flash' : ''}`}
               >
+                <div
+                  style={{
+                    width: w,
+                    height: h,
+                    border: frame.border,
+                    borderRadius: frame.borderRadius,
+                    boxShadow: frame.boxShadow,
+                    padding: frame.padding,
+                    background: frame.backgroundColor,
+                    opacity: fmt.opacity,
+                    transform:
+                      transformParts.length > 0
+                        ? transformParts.join(' ')
+                        : undefined,
+                    overflow: 'hidden',
+                  }}
+                >
+                  <img
+                    src={ann.imageDataUrl}
+                    alt={fmt.altText || ann.tool}
+                    style={{
+                      filter: cssFilter === 'none' ? undefined : cssFilter,
+                      clipPath,
+                    }}
+                    className="w-full h-full object-contain pointer-events-none select-none"
+                  />
+                </div>
+                {fmt.caption && (
+                  <div className="mt-1 text-center text-[10px] italic text-[#475569] dark:text-slate-300 bg-white/85 dark:bg-[#151C28]/85 rounded px-1 py-0.5 truncate pointer-events-none">
+                    {fmt.caption}
+                  </div>
+                )}
+                {isImgSelected && multiSelectedIds.length < 2 && (
+                  <>
+                    <div
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="absolute -top-7 left-0 z-20 flex items-center gap-1 bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] rounded-md shadow px-1 py-0.5 text-[10px] font-sans text-[#141B29] dark:text-slate-100 whitespace-nowrap"
+                    >
+                      {ann.tool === 'image' && onSelectImageAnnotation && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectImageAnnotation(ann.id);
+                          }}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          title="Open Picture Format studio"
+                        >
+                          <Sliders className="w-2.5 h-2.5 text-[#D93025]" />
+                          <span>Format</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deleteSelectedItems([ann.id]);
+                        }}
+                        className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#D93025] text-white cursor-pointer"
+                        aria-label={`Delete ${ann.tool}`}
+                      >
+                        <Trash2 className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                    <div
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setResizing({
+                          id: ann.id,
+                          startClientX: e.clientX,
+                          startClientY: e.clientY,
+                          origW: Math.max(0.08, ann.w),
+                          origH: Math.max(0.05, ann.h),
+                        });
+                      }}
+                      title="Drag to resize image"
+                      className="absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-xs bg-[#D93025] border border-white cursor-nwse-resize"
+                    />
+                  </>
+                )}
+              </div>
+            );
+          }
+
+          if (ann.tool === 'chart' && ann.chartData) {
+            const chartW = Math.max(180, w);
+            const chartH = Math.max(130, h);
+            const chartSvg = renderChartToSvg(
+              ann.chartData,
+              chartW,
+              chartH,
+              readingFilter === 'dark'
+            );
+            const chartSrc = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(chartSvg)}`;
+            return (
+              <div
+                key={ann.id}
+                data-chart-annotation-id={ann.id}
+                onPointerDown={startDrag}
+                style={{
+                  left,
+                  top,
+                  width: chartW,
+                  height: chartH,
+                  zIndex: isSel ? 16 : 9,
+                }}
+                className={`absolute rounded-lg overflow-hidden shadow-xs bg-white dark:bg-[#18202F] ${
+                  activeTool === 'select'
+                    ? 'pointer-events-auto cursor-move'
+                    : 'pointer-events-none'
+                } ${
+                  isSel
+                    ? 'ring-2 ring-[#2563EB]'
+                    : 'ring-1 ring-slate-300/70 dark:ring-slate-600/70'
+                } ${highlightedChangeId === ann.id ? 'ff-change-flash' : ''}`}
+              >
                 <img
-                  src={ann.imageDataUrl}
-                  alt={ann.tool}
+                  src={chartSrc}
+                  alt={ann.chartData.title || 'Chart'}
                   className="w-full h-full object-contain pointer-events-none select-none"
                 />
+                {isSel && multiSelectedIds.length < 2 && (
+                  <>
+                    <div
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="absolute -top-7 left-0 z-20 flex items-center gap-1 bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] rounded-md shadow px-1 py-0.5 text-[10px] font-sans text-[#141B29] dark:text-slate-100 whitespace-nowrap"
+                    >
+                      {onEditChartAnnotation && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditChartAnnotation(ann);
+                          }}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          title="Edit chart data & styling"
+                        >
+                          <Pencil className="w-2.5 h-2.5 text-[#2563EB]" />
+                          <span>Edit Chart</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deleteSelectedItems([ann.id]);
+                        }}
+                        className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#D93025] text-white cursor-pointer"
+                        aria-label="Delete chart"
+                      >
+                        <Trash2 className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                    <div
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setResizing({
+                          id: ann.id,
+                          startClientX: e.clientX,
+                          startClientY: e.clientY,
+                          origW: Math.max(0.2, ann.w),
+                          origH: Math.max(0.14, ann.h),
+                        });
+                      }}
+                      title="Drag to resize chart"
+                      className="absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-xs bg-[#2563EB] border border-white cursor-nwse-resize"
+                    />
+                  </>
+                )}
+              </div>
+            );
+          }
+
+          if (ann.tool === 'hyperlink') {
+            const label = ann.text || ann.linkUrl || `Page ${ann.linkPageNumber ?? 1}`;
+            const isInternal = Boolean(ann.linkPageNumber);
+            return (
+              <div
+                key={ann.id}
+                data-hyperlink-annotation-id={ann.id}
+                onPointerDown={startDrag}
+                style={{
+                  left,
+                  top,
+                  minWidth: Math.max(80, w),
+                  zIndex: isSel ? 15 : 8,
+                }}
+                className={`absolute px-1.5 py-0.5 rounded bg-white/85 dark:bg-[#151C28]/85 ${
+                  activeTool === 'select'
+                    ? 'pointer-events-auto cursor-move'
+                    : 'pointer-events-none'
+                } ${isSel ? 'ring-1 ring-[#2563EB]' : ''} ${
+                  highlightedChangeId === ann.id ? 'ff-change-flash' : ''
+                }`}
+              >
+                {isInternal ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (ann.linkPageNumber) onJumpToPage?.(ann.linkPageNumber);
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] dark:text-blue-400 underline cursor-pointer"
+                    title={`Jump to page ${ann.linkPageNumber}`}
+                  >
+                    <span>{label}</span>
+                  </button>
+                ) : (
+                  <a
+                    href={ann.linkUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] dark:text-blue-400 underline"
+                    title={ann.linkUrl}
+                  >
+                    <span>{label}</span>
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                  </a>
+                )}
                 {isSel && multiSelectedIds.length < 2 && (
                   <button
                     type="button"
@@ -2434,7 +2837,47 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       deleteSelectedItems([ann.id]);
                     }}
                     className="absolute -top-5 -right-1 bg-[#D93025] text-white rounded p-0.5 cursor-pointer"
-                    aria-label={`Delete ${ann.tool}`}
+                    aria-label="Delete hyperlink"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            );
+          }
+
+          if (ann.tool === 'equation') {
+            return (
+              <div
+                key={ann.id}
+                data-equation-annotation-id={ann.id}
+                onPointerDown={startDrag}
+                style={{
+                  left,
+                  top,
+                  minWidth: Math.max(100, w),
+                  color: ann.color || '#141B29',
+                  fontSize: Math.max(12, (ann.fontSize ?? 16) * Math.max(0.65, scale)),
+                  zIndex: isSel ? 15 : 8,
+                }}
+                className={`absolute px-2.5 py-1 rounded-md bg-white/90 dark:bg-[#151C28]/90 border border-[#E2E8F0] dark:border-[#243044] font-serif italic shadow-2xs ${
+                  activeTool === 'select'
+                    ? 'pointer-events-auto cursor-move'
+                    : 'pointer-events-none'
+                } ${isSel ? 'ring-2 ring-[#2563EB]' : ''} ${
+                  highlightedChangeId === ann.id ? 'ff-change-flash' : ''
+                }`}
+              >
+                {ann.text}
+                {isSel && multiSelectedIds.length < 2 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      deleteSelectedItems([ann.id]);
+                    }}
+                    className="absolute -top-5 -right-1 bg-[#D93025] text-white rounded p-0.5 cursor-pointer"
+                    aria-label="Delete equation"
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>

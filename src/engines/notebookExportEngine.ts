@@ -19,6 +19,7 @@ import {
 import {hexToRgbTuple, isHexDark} from '../utils/notebookTheme';
 import {stampOptionalAttributionFooter} from './studyPackEngine';
 import {drawVectorTableOnPdfPage} from './tablePasteEngine';
+import {drawVectorChartOnPdfPage} from './chartEngine';
 
 function toPdfRgb(hex: string) {
   const [r, g, b] = hexToRgbTuple(hex);
@@ -627,6 +628,61 @@ export async function exportNotebookViewToPdf(opts: {
 
     // Draw page-level pasted/inserted tables in normal flow at bottom of page
     drawNotebookTablesList(docState.notebookPageTables?.[reflowPage.pageNumber]);
+
+    // Draw page-level inserted charts in normal flow
+    const pageCharts = docState.notebookPageCharts?.[reflowPage.pageNumber];
+    if (pageCharts && pageCharts.length > 0) {
+      for (const ch of pageCharts) {
+        const chartH = 180;
+        const lineSpan = Math.max(4, Math.ceil((chartH + 10) / unitPt));
+        ensureLines(lineSpan);
+        const topY = topStartY - cursorLine * unitPt;
+        drawVectorChartOnPdfPage(
+          pdfPage,
+          ch,
+          {x: marginLeftPt, topY, width: contentWidth, height: chartH},
+          fontRegular,
+          fontBold
+        );
+        cursorLine += lineSpan + 1;
+      }
+    }
+
+    // Draw page-level inserted user images in normal flow
+    const pageImages = docState.notebookPageImages?.[reflowPage.pageNumber];
+    if (pageImages && pageImages.length > 0) {
+      for (const item of pageImages) {
+        const drawW = Math.min(contentWidth * 0.78, 340);
+        const drawH = 180;
+        const lineSpan = Math.max(4, Math.ceil((drawH + 16) / unitPt));
+        ensureLines(lineSpan);
+        const topY = topStartY - cursorLine * unitPt;
+        const pngBytes = decodePngDataUrl(item.dataUrl);
+        if (pngBytes) {
+          try {
+            const embedded = await pdfDoc.embedPng(pngBytes);
+            pdfPage.drawImage(embedded, {
+              x: marginLeftPt + (contentWidth - drawW) / 2,
+              y: topY - drawH,
+              width: drawW,
+              height: drawH,
+            });
+          } catch {
+            // Skip invalid image
+          }
+        }
+        if (item.format?.caption?.trim()) {
+          pdfPage.drawText(sanitizeWinAnsi(item.format.caption.trim()), {
+            x: marginLeftPt + 8,
+            y: topY - drawH - 12,
+            size: 8.5,
+            font: fontItalic,
+            color: inkRgb,
+          });
+        }
+        cursorLine += lineSpan + 1;
+      }
+    }
 
     // Draw Cornell Cue column & Summary strip if present on this page
     const firstSheet = pdfDoc.getPages()[pdfDoc.getPageCount() - sheetIndex];

@@ -39,6 +39,12 @@ import {
   smoothCanvasPoints,
 } from './stylusInkEngine';
 import {drawVectorTableOnPdfPage} from './tablePasteEngine';
+import {drawVectorChartOnPdfPage} from './chartEngine';
+import {
+  hasVisualImageTransforms,
+  normalizeImageFormat,
+  renderFormattedImageDataUrl,
+} from './imageFormatEngine';
 import {buildPdfQuadPointsAndRect} from './textSelectionGeometry';
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
@@ -981,6 +987,15 @@ export async function bakeAnnotationsToPdf(
             });
           }
 
+          if (ann.isStrikethrough) {
+            page.drawLine({
+              start: {x: drawX, y: curY + size * 0.3},
+              end: {x: drawX + lineW, y: curY + size * 0.3},
+              thickness: Math.max(0.7, size * 0.07),
+              color,
+            });
+          }
+
           curY -= size * lhMult;
         }
         break;
@@ -1102,16 +1117,50 @@ export async function bakeAnnotationsToPdf(
       case 'image':
       case 'signature': {
         if (!ann.imageDataUrl) break;
-        const decoded = decodeDataUrl(ann.imageDataUrl);
-        const img = decoded.isPng
-          ? await doc.embedPng(decoded.bytes)
-          : await doc.embedJpg(decoded.bytes);
-        page.drawImage(img, {
-          x: rectX,
-          y: rectY,
-          width: rectW,
-          height: rectH,
-        });
+        const imgFmt = ann.imageFormat ? normalizeImageFormat(ann.imageFormat) : null;
+        let finalUrl = ann.imageDataUrl;
+        if (imgFmt && hasVisualImageTransforms(imgFmt)) {
+          finalUrl = await renderFormattedImageDataUrl(ann.imageDataUrl, imgFmt, 'image/png');
+        }
+        try {
+          const decoded = decodeDataUrl(finalUrl);
+          const img = decoded.isPng
+            ? await doc.embedPng(decoded.bytes)
+            : await doc.embedJpg(decoded.bytes);
+          const rot = imgFmt?.rotation ? -imgFmt.rotation : 0;
+          page.drawImage(img, {
+            x: rectX,
+            y: rectY,
+            width: rectW,
+            height: rectH,
+            opacity: imgFmt ? Math.max(0.1, Math.min(1, imgFmt.opacity)) : 1,
+            rotate: Math.abs(rot) > 0.5 ? degrees(rot) : undefined,
+          });
+          if (imgFmt && (imgFmt.borderWidth > 0 || imgFmt.framePreset === 'clean-border' || imgFmt.framePreset === 'polaroid')) {
+            const bCol = hexToRgb(imgFmt.borderColor || '#CBD5E1');
+            page.drawRectangle({
+              x: rectX,
+              y: rectY,
+              width: rectW,
+              height: rectH,
+              borderColor: bCol,
+              borderWidth: Math.max(1, imgFmt.borderWidth || 1.5),
+            });
+          }
+          if (imgFmt?.caption?.trim()) {
+            const cap = imgFmt.caption.trim().replace(/[^\x20-\x7E]/g, ' ');
+            const cw = fontRegular.widthOfTextAtSize(cap, 8.5);
+            page.drawText(cap, {
+              x: rectX + Math.max(0, (rectW - cw) / 2),
+              y: Math.max(8, rectY - 12),
+              size: 8.5,
+              font: fontRegular,
+              color: rgb(0.32, 0.37, 0.45),
+            });
+          }
+        } catch {
+          // Skip unsupported image payload cleanly
+        }
         break;
       }
 
@@ -1134,6 +1183,153 @@ export async function bakeAnnotationsToPdf(
           headerBgHex: ann.tableData.headerBgColor || '#EFF4FB',
           bodyBgHex: ann.coverBgColor || '#FFFFFF',
         });
+        break;
+      }
+
+      case 'chart': {
+        if (!ann.chartData) break;
+        const chartTopY = pageH - (ann.y + shiftNorm) * baseH;
+        const chartW = Math.max(140, Math.min(pageW - rectX - 12, rectW || 280));
+        const chartH = Math.max(100, Math.min(chartTopY - 12, rectH || 175));
+        drawVectorChartOnPdfPage(
+          page,
+          ann.chartData,
+          {x: rectX, topY: chartTopY, width: chartW, height: chartH},
+          fontRegular,
+          fontBold
+        );
+        break;
+      }
+
+      case 'hyperlink': {
+        const label = (ann.text || ann.linkUrl || `Page ${ann.linkPageNumber ?? 1}`)
+          .trim()
+          .replace(/[^\x20-\x7E]/g, ' ');
+        const size = Math.max(8, Math.min(28, ann.fontSize ?? 11.5));
+        const drawY = pageH - (ann.y + shiftNorm) * baseH - size;
+        const linkColor = rgb(0.14, 0.39, 0.92);
+        const lw = fontRegular.widthOfTextAtSize(label, size);
+        page.drawText(label, {
+          x: rectX,
+          y: drawY,
+          size,
+          font: fontRegular,
+          color: linkColor,
+        });
+        page.drawLine({
+          start: {x: rectX, y: drawY - 1.5},
+          end: {x: rectX + lw, y: drawY - 1.5},
+          thickness: 0.75,
+          color: linkColor,
+        });
+        break;
+      }
+
+      case 'equation': {
+        const eqText = (ann.text || ann.equationLatex || '')
+          .trim()
+          .replace(/[^\x20-\x7E]/g, ' ');
+        const size = Math.max(9, Math.min(26, ann.fontSize ?? 13));
+        const boxW = Math.max(80, rectW || 180);
+        const boxH = Math.max(size + 14, rectH || 30);
+        const bottomY = pageH - (ann.y + shiftNorm) * baseH - boxH;
+        page.drawRectangle({
+          x: rectX,
+          y: bottomY,
+          width: boxW,
+          height: boxH,
+          color: rgb(0.97, 0.98, 1),
+          borderColor: rgb(0.8, 0.85, 0.92),
+          borderWidth: 0.8,
+        });
+        page.drawText(eqText, {
+          x: rectX + 8,
+          y: bottomY + (boxH - size) / 2 + 2,
+          size,
+          font: fontRegular,
+          color,
+        });
+        break;
+      }
+
+      case 'arrow': {
+        const x1 = ann.x * pageW;
+        const y1 = pageH - (ann.y + shiftNorm) * baseH;
+        const x2 = (ann.x2 ?? ann.x + ann.w) * pageW;
+        const y2 = pageH - ((ann.y2 ?? ann.y + ann.h) + shiftNorm) * baseH;
+        page.drawLine({
+          start: {x: x1, y: y1},
+          end: {x: x2, y: y2},
+          thickness: Math.max(1.2, ann.strokeWidth),
+          color,
+        });
+        const ang = Math.atan2(y2 - y1, x2 - x1);
+        const headLen = Math.max(8, ann.strokeWidth * 4);
+        page.drawLine({
+          start: {x: x2, y: y2},
+          end: {
+            x: x2 - headLen * Math.cos(ang - Math.PI / 6),
+            y: y2 - headLen * Math.sin(ang - Math.PI / 6),
+          },
+          thickness: Math.max(1.2, ann.strokeWidth),
+          color,
+        });
+        page.drawLine({
+          start: {x: x2, y: y2},
+          end: {
+            x: x2 - headLen * Math.cos(ang + Math.PI / 6),
+            y: y2 - headLen * Math.sin(ang + Math.PI / 6),
+          },
+          thickness: Math.max(1.2, ann.strokeWidth),
+          color,
+        });
+        break;
+      }
+
+      case 'triangle': {
+        const topPt = {x: rectX + rectW / 2, y: rectY + rectH};
+        const leftPt = {x: rectX, y: rectY};
+        const rightPt = {x: rectX + rectW, y: rectY};
+        const thick = Math.max(1.2, ann.strokeWidth);
+        page.drawLine({start: topPt, end: rightPt, thickness: thick, color});
+        page.drawLine({start: rightPt, end: leftPt, thickness: thick, color});
+        page.drawLine({start: leftPt, end: topPt, thickness: thick, color});
+        break;
+      }
+
+      case 'diamond': {
+        const topPt = {x: rectX + rectW / 2, y: rectY + rectH};
+        const rightPt = {x: rectX + rectW, y: rectY + rectH / 2};
+        const bottomPt = {x: rectX + rectW / 2, y: rectY};
+        const leftPt = {x: rectX, y: rectY + rectH / 2};
+        const thick = Math.max(1.2, ann.strokeWidth);
+        page.drawLine({start: topPt, end: rightPt, thickness: thick, color});
+        page.drawLine({start: rightPt, end: bottomPt, thickness: thick, color});
+        page.drawLine({start: bottomPt, end: leftPt, thickness: thick, color});
+        page.drawLine({start: leftPt, end: topPt, thickness: thick, color});
+        break;
+      }
+
+      case 'callout': {
+        page.drawRectangle({
+          x: rectX,
+          y: rectY,
+          width: rectW,
+          height: rectH,
+          color: rgb(0.98, 0.99, 1),
+          borderColor: color,
+          borderWidth: Math.max(1.2, ann.strokeWidth),
+        });
+        if (ann.text?.trim()) {
+          const clean = ann.text.trim().replace(/[^\x20-\x7E]/g, ' ');
+          page.drawText(clean.slice(0, 60), {
+            x: rectX + 8,
+            y: rectY + rectH / 2 - 4,
+            size: 10,
+            font: fontRegular,
+            color,
+          });
+        }
         break;
       }
     }

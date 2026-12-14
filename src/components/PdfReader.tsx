@@ -96,6 +96,7 @@ import type {
 import type {
   AnnotationTool,
   BookmarkCategory,
+  ChartData,
   DocumentTab,
   HistoryEntry,
   LaserPointerSettings,
@@ -349,6 +350,16 @@ interface PdfReaderProps {
       } | null)
     | null
   >;
+  showRuler?: boolean;
+  showGridlines?: boolean;
+  selectedImageId?: string | null;
+  onSelectImageAnnotation?: (id: string | null) => void;
+  onEditChartAnnotation?: (ann: PdfAnnotation) => void;
+  onCreateChartFromTable?: (chart: ChartData, pageNumber: number) => void;
+  onEditNotebookChart?: (pageNumber: number, chart: ChartData) => void;
+  onDropOrPasteImage?: (dataUrl: string, aspect: number, pageNumber: number) => void;
+  onPrimaryScrollRatio?: (ratio: number, pageNumber: number) => void;
+  externalSyncScrollRatio?: number | null;
   onNotify: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -497,6 +508,16 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onDeleteStylusStroke,
   onScrollPositionChange,
   getLiveScrollPositionRef,
+  showRuler = false,
+  showGridlines = false,
+  selectedImageId = null,
+  onSelectImageAnnotation,
+  onEditChartAnnotation,
+  onCreateChartFromTable,
+  onEditNotebookChart,
+  onDropOrPasteImage,
+  onPrimaryScrollRatio,
+  externalSyncScrollRatio = null,
   onNotify,
 }) => {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -518,6 +539,99 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       }
     };
   }, []);
+
+  // Run 3A: Global Ctrl+V clipboard image paste directly onto active page
+  const onDropOrPasteImageRef = useRef(onDropOrPasteImage);
+  onDropOrPasteImageRef.current = onDropOrPasteImage;
+  const currentPageRefForPaste = useRef(tab.currentPage);
+  currentPageRefForPaste.current = tab.currentPage;
+
+  useEffect(() => {
+    if (readOnlyOriginal) return;
+    const handlePaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const items = e.clipboardData?.items;
+      if (!items || !onDropOrPasteImageRef.current) return;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (!blob) continue;
+          e.preventDefault();
+          const reader = new FileReader();
+          reader.onload = () => {
+            const dataUrl = String(reader.result || '');
+            if (!dataUrl) return;
+            const img = new Image();
+            img.onload = () => {
+              const aspect =
+                img.naturalHeight > 0
+                  ? img.naturalWidth / img.naturalHeight
+                  : 1.5;
+              onDropOrPasteImageRef.current?.(
+                dataUrl,
+                aspect,
+                currentPageRefForPaste.current
+              );
+            };
+            img.onerror = () => {
+              onDropOrPasteImageRef.current?.(
+                dataUrl,
+                1.5,
+                currentPageRefForPaste.current
+              );
+            };
+            img.src = dataUrl;
+          };
+          reader.readAsDataURL(blob);
+          break;
+        }
+      }
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [readOnlyOriginal]);
+
+  // Run 3D: Synchronous scroll bridge for Split-Screen Pane (only active when handler provided)
+  const suppressExternalSyncRef = useRef(false);
+  useEffect(() => {
+    if (externalSyncScrollRatio === null || externalSyncScrollRatio === undefined) {
+      return;
+    }
+    const el = viewportRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (maxScroll <= 0) return;
+    suppressExternalSyncRef.current = true;
+    el.scrollTop = Math.round(externalSyncScrollRatio * maxScroll);
+    const t = window.setTimeout(() => {
+      suppressExternalSyncRef.current = false;
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [externalSyncScrollRatio]);
+
+  useEffect(() => {
+    if (!onPrimaryScrollRatio) return;
+    const el = viewportRef.current;
+    if (!el) return;
+    const onScroll = () => {
+      if (suppressExternalSyncRef.current) return;
+      const maxScroll = Math.max(1, el.scrollHeight - el.clientHeight);
+      const ratio = Math.max(0, Math.min(1, el.scrollTop / maxScroll));
+      onPrimaryScrollRatio(ratio, currentPageRefForPaste.current);
+    };
+    el.addEventListener('scroll', onScroll, {passive: true});
+    return () => el.removeEventListener('scroll', onScroll);
+  }, [onPrimaryScrollRatio]);
 
   const [pageInput, setPageInput] = useState(String(tab.currentPage));
   const [basePageSize, setBasePageSize] = useState<PageBaseSize>(DEFAULT_A4_SIZE);
@@ -2628,10 +2742,109 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             </div>
           )}
 
+          {/* Run 3D: Optional Non-Blocking Ruler Overlay (stays strictly inside viewport, never covers top/bottom bars) */}
+          {showRuler && (
+            <>
+              <div
+                data-viewport-ruler="horizontal"
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 left-5 right-0 h-5 z-20 bg-white/85 dark:bg-[#151C28]/85 border-b border-slate-300/80 dark:border-slate-700/80 flex items-end overflow-hidden text-[8px] font-mono text-slate-500 dark:text-slate-400 select-none"
+                style={{
+                  backgroundImage:
+                    'repeating-linear-gradient(to right, rgba(100,116,139,0.45) 0 1px, transparent 1px 10px)',
+                  backgroundSize: '100% 6px',
+                  backgroundRepeat: 'no-repeat',
+                  backgroundPosition: 'bottom left',
+                }}
+              >
+                {Array.from({length: 28}, (_, i) => (
+                  <span
+                    key={i}
+                    className="inline-block w-[50px] shrink-0 pl-1 pb-1 border-l border-slate-400/60"
+                  >
+                    {i * 50}
+                  </span>
+                ))}
+              </div>
+              <div
+                data-viewport-ruler="vertical"
+                aria-hidden="true"
+                className="pointer-events-none absolute top-5 left-0 bottom-0 w-5 z-20 bg-white/85 dark:bg-[#151C28]/85 border-r border-slate-300/80 dark:border-slate-700/80 flex flex-col overflow-hidden text-[8px] font-mono text-slate-500 dark:text-slate-400 select-none"
+                style={{
+                  backgroundImage:
+                    'repeating-linear-gradient(to bottom, rgba(100,116,139,0.45) 0 1px, transparent 1px 10px)',
+                  backgroundSize: '6px 100%',
+                  backgroundRepeat: 'no-repeat',
+                  backgroundPosition: 'top right',
+                }}
+              >
+                {Array.from({length: 22}, (_, i) => (
+                  <span
+                    key={i}
+                    className="h-[50px] shrink-0 pt-0.5 pl-0.5 border-t border-slate-400/60 leading-none"
+                  >
+                    {i}
+                  </span>
+                ))}
+              </div>
+            </>
+          )}
+
+          {/* Run 3D: Optional Non-Blocking Gridlines Overlay */}
+          {showGridlines && (
+            <div
+              data-viewport-gridlines="true"
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-15"
+              style={{
+                backgroundImage:
+                  'linear-gradient(to right, rgba(37, 99, 235, 0.12) 1px, transparent 1px), linear-gradient(to bottom, rgba(37, 99, 235, 0.12) 1px, transparent 1px)',
+                backgroundSize: '24px 24px',
+              }}
+            />
+          )}
+
           {/* Scrollable Centred Paper Canvas */}
           <div
             ref={viewportRef}
             data-pdf-viewport="true"
+            onDragOver={(e) => {
+              if (readOnlyOriginal || !onDropOrPasteImage) return;
+              if (
+                Array.from(e.dataTransfer.items ?? []).some((it) =>
+                  it.type.startsWith('image/')
+                )
+              ) {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'copy';
+              }
+            }}
+            onDrop={(e) => {
+              if (readOnlyOriginal || !onDropOrPasteImage) return;
+              const imgFile = Array.from(e.dataTransfer.files ?? []).find((f) =>
+                f.type.startsWith('image/')
+              );
+              if (!imgFile) return;
+              e.preventDefault();
+              e.stopPropagation();
+              const reader = new FileReader();
+              reader.onload = () => {
+                const dataUrl = String(reader.result || '');
+                if (!dataUrl) return;
+                const img = new Image();
+                img.onload = () => {
+                  const aspect =
+                    img.naturalHeight > 0
+                      ? img.naturalWidth / img.naturalHeight
+                      : 1.5;
+                  onDropOrPasteImage(dataUrl, aspect, tab.currentPage);
+                };
+                img.onerror = () =>
+                  onDropOrPasteImage(dataUrl, 1.5, tab.currentPage);
+                img.src = dataUrl;
+              };
+              reader.readAsDataURL(imgFile);
+            }}
             className="flex-1 overflow-auto [scrollbar-gutter:stable] px-3 py-5 sm:px-10 sm:py-8"
           >
             {loadingDoc && (
@@ -2759,6 +2972,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       preReadMode={Boolean(focusToolsSettings?.preReadMode)}
                       doodleBorder={notePowerStore?.feel.doodleBorder ?? 'none'}
                       pagePlacements={pagePlacementsByPage.get(pNum)}
+                      hideInk={Boolean(tab.hideInk)}
+                      onCreateChartFromTable={onCreateChartFromTable}
+                      onEditNotebookChart={onEditNotebookChart}
                       onNotify={onNotify}
                     />
                   ) : (
@@ -2841,6 +3057,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       experimentalOriginalPushDown={experimentalOriginalPushDown}
                       pageReflowShifts={pageReflowShifts?.[pNum]}
                       onPageReflowShiftsChange={onPageReflowShiftsChange}
+                      hideInk={Boolean(tab.hideInk)}
+                      selectedImageId={selectedImageId}
+                      onSelectImageAnnotation={onSelectImageAnnotation}
+                      onEditChartAnnotation={onEditChartAnnotation}
+                      onCreateChartFromTable={onCreateChartFromTable}
                       onCaptureSnip={onCaptureSnip}
                       onNotify={onNotify}
                     />

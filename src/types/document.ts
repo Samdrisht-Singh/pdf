@@ -146,12 +146,30 @@ export interface NotebookInkStroke {
   points: Array<{x: number; y: number}>;
 }
 
+export type TableNumberFormat =
+  | 'general'
+  | 'currency-inr'
+  | 'currency-usd'
+  | 'percent'
+  | 'comma'
+  | 'decimals-2';
+
 export interface StructuredTableCell {
   text: string;
   bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  fontFamily?: TextEditFontFamily;
+  fontSize?: number;
   align?: 'left' | 'center' | 'right';
+  wrapText?: boolean;
   bgColor?: string;
   textColor?: string;
+  numberFormat?: TableNumberFormat;
+  colSpan?: number;
+  rowSpan?: number;
+  /** When merged into an anchor cell, stores `${anchorRow},${anchorCol}` so it is skipped during render */
+  mergedInto?: string;
 }
 
 export interface StructuredTableData {
@@ -159,12 +177,113 @@ export interface StructuredTableData {
   rows: StructuredTableCell[][];
   hasHeaderRow: boolean;
   borderColor?: string;
+  borderStyle?: 'all' | 'outer' | 'horizontal' | 'none';
   headerBgColor?: string;
   headerTextColor?: string;
   cellPaddingPx?: number;
   /** Optional normalized column widths summing to 1 */
   colWidths?: number[];
+  /** Show raw formulas (=SUM(...)) instead of evaluated values */
+  showFormulas?: boolean;
+  /** Active column filter (non-destructive) */
+  filterCol?: number | null;
+  filterQuery?: string;
 }
+
+export type ImageFramePreset =
+  | 'none'
+  | 'clean-border'
+  | 'rounded'
+  | 'soft-shadow'
+  | 'polaroid'
+  | 'circle-crop';
+
+export type ImageWrapMode = 'inline' | 'in-front' | 'behind' | 'top-bottom';
+
+export type ImageCropAspect = 'free' | '1:1' | '4:3' | '16:9';
+
+export interface ImageCropRect {
+  x: number; // 0..1
+  y: number; // 0..1
+  w: number; // 0.05..1
+  h: number; // 0.05..1
+}
+
+export interface ImageFormatOptions {
+  brightness: number; // -100..100 (0 = normal)
+  contrast: number; // -100..100 (0 = normal)
+  sharpness: number; // 0..100
+  grayscale: number; // 0..100
+  sepia: number; // 0..100
+  tint: number; // -100 (cool) .. 100 (warm)
+  saturation: number; // -100..100 (0 = normal)
+  opacity: number; // 0.1..1
+  blur: number; // 0..10 px
+  framePreset: ImageFramePreset;
+  borderColor: string;
+  borderWidth: number; // 0..12 px
+  shadow: boolean;
+  rotation: number; // degrees
+  flipH: boolean;
+  flipV: boolean;
+  wrapMode: ImageWrapMode;
+  crop?: ImageCropRect;
+  lockAspectRatio: boolean;
+  altText?: string;
+  caption?: string;
+}
+
+export type ChartType =
+  | 'column-clustered'
+  | 'column-stacked'
+  | 'line'
+  | 'pie'
+  | 'doughnut'
+  | 'bar'
+  | 'scatter';
+
+export type ChartPaletteId =
+  | 'academic'
+  | 'slate'
+  | 'earth'
+  | 'pastel'
+  | 'contrast';
+
+export type ChartLegendPosition = 'top' | 'bottom' | 'right' | 'none';
+
+export interface ChartSeries {
+  name: string;
+  values: number[];
+  /** Optional X values for scatter plots */
+  xValues?: number[];
+}
+
+export interface ChartData {
+  id: string;
+  type: ChartType;
+  title: string;
+  xAxisLabel: string;
+  yAxisLabel: string;
+  categories: string[];
+  series: ChartSeries[];
+  legendPosition: ChartLegendPosition;
+  showDataLabels: boolean;
+  palette: ChartPaletteId;
+}
+
+export type ParagraphStyleId =
+  | 'normal'
+  | 'no-spacing'
+  | 'h1'
+  | 'h2'
+  | 'h3';
+
+export type TextCaseMode =
+  | 'upper'
+  | 'lower'
+  | 'title'
+  | 'sentence'
+  | 'toggle';
 
 export interface OriginalPageReflowShift {
   /** ID of the edited textEdit/text/table block causing this vertical expansion */
@@ -192,6 +311,13 @@ export interface NotebookDocState {
   notebookTables?: Record<string, StructuredTableData[]>;
   /** Normal-flow editable tables appended on a Notebook page, keyed by pageNumber */
   notebookPageTables?: Record<number, StructuredTableData[]>;
+  /** Normal-flow charts inserted on a Notebook page, keyed by pageNumber */
+  notebookPageCharts?: Record<number, ChartData[]>;
+  /** Normal-flow user images inserted on a Notebook page, keyed by pageNumber */
+  notebookPageImages?: Record<
+    number,
+    Array<{id: string; dataUrl: string; widthPct?: number; format?: ImageFormatOptions}>
+  >;
 }
 
 export interface NotebookTocEntry {
@@ -436,7 +562,14 @@ export type AnnotationTool =
   | 'dot'
   | 'image'
   | 'signature'
-  | 'table';
+  | 'table'
+  | 'chart'
+  | 'hyperlink'
+  | 'equation'
+  | 'arrow'
+  | 'triangle'
+  | 'diamond'
+  | 'callout';
 
 export type StampKind = 'APPROVED' | 'DRAFT' | 'CONFIDENTIAL' | 'REVIEWED';
 
@@ -538,6 +671,25 @@ export interface PdfAnnotation {
   commentBox?: {x: number; y: number; w: number; h: number; collapsed?: boolean; pinnedOpen?: boolean};
   /** Structured editable table payload (for tool === 'table' or pasted tables) */
   tableData?: StructuredTableData;
+  /** Run 3A: Picture Format adjustments, crop, frame, wrap, caption, alt text */
+  imageFormat?: ImageFormatOptions;
+  /** Original unmodified data URL preserved for "Reset picture" */
+  originalImageDataUrl?: string;
+  /** Explicit layering order (bring forward / send backward) */
+  zOrder?: number;
+  /** Run 3C: Offline chart data */
+  chartData?: ChartData;
+  /** Run 3C: Hyperlink target (URL or internal page jump) */
+  linkUrl?: string;
+  linkPageNumber?: number;
+  /** Run 3C: Equation source expression */
+  equationLatex?: string;
+  /** Run 3D: Extended text formatting flags */
+  isStrikethrough?: boolean;
+  isSubscript?: boolean;
+  isSuperscript?: boolean;
+  paragraphStyle?: ParagraphStyleId;
+  indentLevel?: number;
   createdAt: number;
   updatedAt?: number;
 }
@@ -605,6 +757,10 @@ export interface DocumentTab {
   isNotebookPdf?: boolean;
   /** Persisted Original-view push-down reflow shifts keyed by 1-based pageNumber */
   pageReflowShifts?: Record<number, OriginalPageReflowShift[]>;
+  /** Run 3D: Hide stylus & ink drawings independently of highlights/notes */
+  hideInk?: boolean;
+  /** Run 3D: Lock working copy to read-only to prevent accidental edits */
+  lockedCopy?: boolean;
 }
 
 export type SelectionMode = 'auto' | 'app' | 'browser';
@@ -631,6 +787,9 @@ export interface AppPreferences {
   stickyAllowShadowTilt?: boolean;
   /** Run 2B: Experimental Original-view push-down reflow while editing text (OFF by default) */
   experimentalOriginalPushDown?: boolean;
+  /** Run 3D: View overlays (ruler & subtle page alignment gridlines) */
+  showRuler?: boolean;
+  showGridlines?: boolean;
 }
 
 export interface ToastMessage {
@@ -720,6 +879,11 @@ export interface TextEditFormatStyle {
   isBold: boolean;
   isItalic: boolean;
   isUnderline: boolean;
+  isStrikethrough?: boolean;
+  isSubscript?: boolean;
+  isSuperscript?: boolean;
+  paragraphStyle?: ParagraphStyleId;
+  indentLevel?: number;
   color: string;
   highlightBgColor: string;
   textAlign: 'left' | 'center' | 'right' | 'justify';
