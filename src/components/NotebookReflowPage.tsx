@@ -104,6 +104,7 @@ import {
 } from '../engines/imageFormatEngine';
 import {detectAndParsePastedTable} from '../engines/tablePasteEngine';
 import type {ChartData, StructuredTableData} from '../types/document';
+import {NoteBlockEditor} from './NoteBlockEditor';
 
 export type NotebookDrawMode = 'none' | 'pen' | 'eraser';
 
@@ -200,6 +201,8 @@ interface NotebookReflowPageProps {
   hideInk?: boolean;
   onCreateChartFromTable?: (chart: ChartData, pageNumber: number) => void;
   onEditNotebookChart?: (pageNumber: number, chart: ChartData) => void;
+  numPages?: number;
+  onJumpToPage?: (pageNumber: number) => void;
   onNotify?: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -380,6 +383,8 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   hideInk = false,
   onCreateChartFromTable,
   onEditNotebookChart,
+  numPages,
+  onJumpToPage,
   onNotify,
 }) => {
   // === ALL HOOKS STRICTLY AT TOP (ABOVE ANY CONDITIONAL RETURN) ===
@@ -3504,6 +3509,40 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                   </figure>
                 );
               })}
+
+              {/* Slash-command structured blocks in normal document flow (never overlaps text) */}
+              {((docState.notebookPageBlocks?.[pageNumber]?.length ?? 0) > 0 ||
+                (!readOnlyOriginal && Boolean(onPatchDocState))) && (
+                <div
+                  className="mt-4 pt-3 border-t border-black/10 dark:border-white/10"
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <NoteBlockEditor
+                    compact
+                    blocks={docState.notebookPageBlocks?.[pageNumber] ?? []}
+                    onChange={(nextBlocks) => {
+                      if (!onPatchDocState) return;
+                      onPatchDocState((prev) => {
+                        const nextMap = {...(prev.notebookPageBlocks ?? {})};
+                        if (nextBlocks.length === 0) {
+                          delete nextMap[pageNumber];
+                        } else {
+                          nextMap[pageNumber] = nextBlocks;
+                        }
+                        return {...prev, notebookPageBlocks: nextMap};
+                      });
+                    }}
+                    currentPage={pageNumber}
+                    numPages={numPages ?? pdfDoc.numPages}
+                    onJumpToPage={onJumpToPage}
+                    darkSurface={isDarkPaper}
+                    notebookMode={true}
+                    readOnly={Boolean(readOnlyOriginal || !onPatchDocState)}
+                    onNotify={onNotify}
+                    placeholder="Type / on this page to add heading, callout, toggle quiz, code, math, columns…"
+                  />
+                </div>
+              )}
             </article>
           )}
         </div>

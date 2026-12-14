@@ -310,8 +310,13 @@ export function computePayloadItemCounts(
       (v) => typeof v === 'string' && v.trim().length > 0
     ).length;
 
+  const notebookPageBlockCount = Object.values(
+    nb?.notebookPageBlocks ?? {}
+  ).reduce((sum, list) => sum + (Array.isArray(list) ? list.length : 0), 0);
+
   const studyNotebookItems = studyNotebooks.reduce((sum, snb) => {
     const entries = snb.entries?.length ?? 0;
+    const blocks = snb.blocks?.length ?? 0;
     const postIts = snb.cornellPostIts?.length ?? 0;
     const cornellInk = snb.cornellStrokes?.length ?? 0;
     const sketchContent = (snb.sketchPages ?? []).reduce(
@@ -319,14 +324,20 @@ export function computePayloadItemCounts(
       0
     );
     const hasSummary = snb.summary?.trim().length ? 1 : 0;
-    const itemSum = entries + postIts + cornellInk + sketchContent + hasSummary;
+    const itemSum =
+      entries + blocks + postIts + cornellInk + sketchContent + hasSummary;
     return sum + Math.max(itemSum, 0);
   }, 0);
 
   // Non-overlapping summary buckets
   const markups = pdfAnnotations + notebookInlineEdits + notebookTableCount;
   const ink = totalStylus;
-  const notes = marginNotes + nbStickyCount + cornellCues + studyNotebookItems;
+  const notes =
+    marginNotes +
+    nbStickyCount +
+    cornellCues +
+    notebookPageBlockCount +
+    studyNotebookItems;
   const total =
     markups +
     ink +

@@ -318,6 +318,95 @@ export interface NotebookDocState {
     number,
     Array<{id: string; dataUrl: string; widthPct?: number; format?: ImageFormatOptions}>
   >;
+  /** Run 4: Structured slash-command note blocks in normal flow on a Notebook page */
+  notebookPageBlocks?: Record<number, NoteBlock[]>;
+}
+
+export type NoteBlockType =
+  | 'paragraph'
+  | 'h1'
+  | 'h2'
+  | 'h3'
+  | 'callout'
+  | 'toggle'
+  | 'code'
+  | 'math'
+  | 'table'
+  | 'chart'
+  | 'image'
+  | 'checklist'
+  | 'quote'
+  | 'divider'
+  | 'columns'
+  | 'page-link';
+
+export type CalloutKind =
+  | 'definition'
+  | 'formula'
+  | 'exam'
+  | 'mistake'
+  | 'example'
+  | 'summary';
+
+export type CodeLanguage =
+  | 'c'
+  | 'cpp'
+  | 'python'
+  | 'java'
+  | 'javascript'
+  | 'typescript'
+  | 'sql'
+  | 'html'
+  | 'css'
+  | 'bash';
+
+export interface NoteChecklistItem {
+  id: string;
+  text: string;
+  checked: boolean;
+}
+
+export interface NoteBlock {
+  id: string;
+  type: NoteBlockType;
+  /** Primary text body (paragraph, heading, callout body, toggle body, code source, math LaTeX, quote, page-link label) */
+  text: string;
+  /** Callout style preset when type === 'callout' */
+  calloutKind?: CalloutKind;
+  /** Optional custom callout title override */
+  calloutTitle?: string;
+  /** Toggle heading/prompt when type === 'toggle' */
+  toggleTitle?: string;
+  /** Whether toggle body is collapsed (Quiz mode) */
+  collapsed?: boolean;
+  /** Code language when type === 'code' */
+  codeLanguage?: CodeLanguage;
+  /** Optional filename header for code block (e.g. "main.py") */
+  codeFilename?: string;
+  /** Optional expected output box for code block */
+  expectedOutput?: string;
+  /** Show/hide expected output box in code block */
+  showExpectedOutput?: boolean;
+  /** Structured editable table when type === 'table' */
+  tableData?: StructuredTableData;
+  /** Offline chart data when type === 'chart' */
+  chartData?: ChartData;
+  /** Image data URL when type === 'image' */
+  imageDataUrl?: string;
+  /** Optional caption for image block */
+  caption?: string;
+  /** Checklist items when type === 'checklist' */
+  checklistItems?: NoteChecklistItem[];
+  /** Optional attribution for quote block */
+  quoteAuthor?: string;
+  /** 2 or 3 columns layout when type === 'columns' */
+  columnCount?: 2 | 3;
+  /** Text content of each column when type === 'columns' */
+  columns?: string[];
+  /** Target 1-based PDF page number when type === 'page-link' */
+  pageNumber?: number;
+  createdAt: number;
+  updatedAt?: number;
 }
 
 export interface NotebookTocEntry {
@@ -415,6 +504,7 @@ export interface LaserPointerSettings {
 
 export type StudyNoteTemplate =
   | 'cornell'
+  | 'blocks'
   | 'sketch'
   | 'blank'
   | 'outline'
@@ -521,6 +611,8 @@ export interface StudyNotebook {
   cornellPostIts?: CornellPostIt[];
   cornellStrokes?: SketchStroke[];
   sketchPages?: SketchPage[];
+  /** Run 4: Structured slash-command blocks (used in 'blocks' template or attached to any note) */
+  blocks?: NoteBlock[];
   createdAt: number;
   updatedAt: number;
 }

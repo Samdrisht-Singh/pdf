@@ -2975,6 +2975,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       hideInk={Boolean(tab.hideInk)}
                       onCreateChartFromTable={onCreateChartFromTable}
                       onEditNotebookChart={onEditNotebookChart}
+                      numPages={pdfDoc?.numPages ?? tab.numPages}
+                      onJumpToPage={goToPage}
                       onNotify={onNotify}
                     />
                   ) : (

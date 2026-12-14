@@ -20,6 +20,7 @@ import {hexToRgbTuple, isHexDark} from '../utils/notebookTheme';
 import {stampOptionalAttributionFooter} from './studyPackEngine';
 import {drawVectorTableOnPdfPage} from './tablePasteEngine';
 import {drawVectorChartOnPdfPage} from './chartEngine';
+import {drawNoteBlocksOnPdf} from './noteBlocksPdfEngine';
 
 function toPdfRgb(hex: string) {
   const [r, g, b] = hexToRgbTuple(hex);
@@ -289,6 +290,7 @@ export async function exportNotebookViewToPdf(opts: {
         ? StandardFonts.CourierOblique
         : StandardFonts.HelveticaOblique
   );
+  const fontMono = await pdfDoc.embedFont(StandardFonts.Courier);
 
   const [pageW, pageH] = PageSizes.A4; // 595.28 x 841.89 pt
   const unitPt = Math.max(14, Math.min(24, Math.round(theme.lineHeight * 0.75)));
@@ -682,6 +684,46 @@ export async function exportNotebookViewToPdf(opts: {
         }
         cursorLine += lineSpan + 1;
       }
+    }
+
+    // Run 4: Draw page-level structured slash-command blocks (vector Callouts, monospace Code, etc.)
+    const pageNoteBlocks = docState.notebookPageBlocks?.[reflowPage.pageNumber];
+    if (pageNoteBlocks && pageNoteBlocks.length > 0) {
+      const startBlockY = topStartY - cursorLine * unitPt;
+      const res = await drawNoteBlocksOnPdf(
+        {
+          doc: pdfDoc,
+          page: pdfPage,
+          cursorY: startBlockY,
+          marginX: marginLeftPt,
+          contentW: contentWidth,
+          bottomStopY,
+          topStartY,
+          fontRegular,
+          fontBold,
+          fontMono,
+          newPage: () => {
+            sheetIndex += 1;
+            const nextP = pdfDoc.addPage([pageW, pageH]);
+            paintNotebookSheetChrome(
+              nextP,
+              theme,
+              unitPt,
+              headerTitle(sheetIndex),
+              fontRegular,
+              marginLeftPt,
+              topStartY,
+              bottomStopY
+            );
+            pdfPage = nextP;
+            cursorLine = 0;
+            return nextP;
+          },
+        },
+        pageNoteBlocks
+      );
+      pdfPage = res.page;
+      cursorLine = Math.max(0, Math.ceil((topStartY - res.cursorY) / unitPt));
     }
 
     // Draw Cornell Cue column & Summary strip if present on this page

@@ -1,5 +1,7 @@
 import {PDFDocument, PageSizes, StandardFonts, rgb, type PDFFont, type PDFPage} from '@cantoo/pdf-lib';
 import * as fontkit from 'fontkit';
+import {exportBlocksToMarkdown} from './noteBlocksEngine';
+import {exportNoteBlocksStandalonePdf} from './noteBlocksPdfEngine';
 import type {
   NotebookPaperStyle,
   StudyNoteEntry,
@@ -416,6 +418,34 @@ export function searchStudyNotebooks(
         matchField: 'summary',
       });
     }
+
+    if (nb.blocks && nb.blocks.length > 0) {
+      for (const blk of nb.blocks) {
+        const combined = [
+          blk.toggleTitle ?? '',
+          blk.calloutTitle ?? '',
+          blk.codeFilename ?? '',
+          blk.text,
+          blk.expectedOutput ?? '',
+          ...(blk.columns ?? []),
+          ...(blk.checklistItems ?? []).map((it) => it.text),
+        ]
+          .filter(Boolean)
+          .join(' ');
+        if (combined.toLowerCase().includes(q)) {
+          hits.push({
+            notebookId: nb.id,
+            notebookTitle: nb.title,
+            subject: nb.subject,
+            docName: nb.docName,
+            entryId: blk.id,
+            pageNumber: blk.pageNumber,
+            snippet: excerptAround(combined, q),
+            matchField: 'note',
+          });
+        }
+      }
+    }
   }
 
   return hits;
@@ -491,7 +521,8 @@ function isValidNotebookShape(v: unknown): v is StudyNotebook {
 
 const TEMPLATE_LABELS: Record<StudyNoteTemplate, string> = {
   cornell: 'Cornell Notes',
-      sketch: 'Visual Sketch Notes',
+  sketch: 'Visual Sketch Notes',
+  blocks: 'Block Notes',
   blank: 'Blank Notes',
   outline: 'Outline',
   qa: 'Q&A Revision',
@@ -578,6 +609,9 @@ export function exportNotebookToMarkdown(notebook: StudyNotebook): string {
       pushEntryImagesMd(e);
     }
     lines.push('');
+  } else if (notebook.template === 'blocks' && notebook.blocks && notebook.blocks.length > 0) {
+    lines.push(exportBlocksToMarkdown(notebook.blocks));
+    lines.push('');
   } else {
     lines.push('## Notes');
     lines.push('');
@@ -592,6 +626,17 @@ export function exportNotebookToMarkdown(notebook: StudyNotebook): string {
       pushEntryImagesMd(e);
       lines.push('');
     }
+  }
+
+  if (
+    notebook.template !== 'blocks' &&
+    notebook.blocks &&
+    notebook.blocks.length > 0
+  ) {
+    lines.push('## Structured Blocks');
+    lines.push('');
+    lines.push(exportBlocksToMarkdown(notebook.blocks));
+    lines.push('');
   }
 
   if (notebook.summary.trim()) {
@@ -719,6 +764,16 @@ export async function exportNotebookToPdf(
     devanagariFontBytes?: Uint8Array;
   }
 ): Promise<Uint8Array> {
+  if (notebook.template === 'blocks' && notebook.blocks && notebook.blocks.length > 0) {
+    return exportNoteBlocksStandalonePdf({
+      title: notebook.title || 'Study Notes',
+      subject: notebook.subject,
+      date: notebook.date,
+      blocks: notebook.blocks,
+      includeToc: true,
+    });
+  }
+
   const doc = await PDFDocument.create();
   doc.setTitle(notebook.title || 'Study Notes');
   doc.setSubject(notebook.subject || 'FolioForge Study Notes');

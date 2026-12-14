@@ -1,5 +1,7 @@
 import {VisualCornellSheet} from './VisualCornellSheet';
 import {VisualSketchCanvas} from './VisualSketchCanvas';
+import {NoteBlockEditor} from './NoteBlockEditor';
+import {createNoteBlock} from '../engines/noteBlocksEngine';
 import {
   Bold,
   BookOpen,
@@ -75,6 +77,7 @@ interface StudyNotesPanelProps {
 
 const TEMPLATES: {id: StudyNoteTemplate; label: string}[] = [
   {id: 'cornell', label: 'Cornell'},
+  {id: 'blocks', label: 'Blocks'},
   {id: 'sketch', label: 'Visual Sketch'},
   {id: 'blank', label: 'Blank'},
   {id: 'outline', label: 'Outline'},
@@ -1003,6 +1006,20 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
               onExportAsNewPdf={() => void handleExportPdf(true)}
               exportingPdf={exportingPdf}
             />
+          ) : activeNotebook.template === 'blocks' ? (
+            <NoteBlockEditor
+              blocks={
+                activeNotebook.blocks && activeNotebook.blocks.length > 0
+                  ? activeNotebook.blocks
+                  : [createNoteBlock('paragraph', {text: ''})]
+              }
+              onChange={(nextBlocks) => patchNotebook({blocks: nextBlocks})}
+              currentPage={currentPage}
+              numPages={numPages}
+              onJumpToPage={handleJump}
+              notebookMode={notebookMode}
+              onNotify={onNotify}
+            />
           ) : (
             <>
           {/* Column Headings for Cornell / Two-Column */}
@@ -1491,14 +1508,30 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
           </div>
 
           {!revisionMode && (
-            <button
-              type="button"
-              onClick={addEntry}
-              className="w-full h-9 rounded-lg border border-dashed border-[#CBD5E1] dark:border-[#334155] hover:border-[#D93025] hover:text-[#D93025] text-xs font-medium text-[#64748B] dark:text-slate-400 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add entry (linked to Page {currentPage})</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={addEntry}
+                className="w-full h-9 rounded-lg border border-dashed border-[#CBD5E1] dark:border-[#334155] hover:border-[#D93025] hover:text-[#D93025] text-xs font-medium text-[#64748B] dark:text-slate-400 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add entry (linked to Page {currentPage})</span>
+              </button>
+
+              <div className="pt-2 border-t border-[#E2E8F0] dark:border-[#243044]">
+                <NoteBlockEditor
+                  compact
+                  blocks={activeNotebook.blocks ?? []}
+                  onChange={(nextBlocks) => patchNotebook({blocks: nextBlocks})}
+                  currentPage={currentPage}
+                  numPages={numPages}
+                  onJumpToPage={handleJump}
+                  notebookMode={notebookMode}
+                  onNotify={onNotify}
+                  placeholder="Type / to add heading, callout, toggle quiz, code, math, columns…"
+                />
+              </div>
+            </>
           )}
             </>
           )}
