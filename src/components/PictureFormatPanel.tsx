@@ -423,6 +423,17 @@ export const PictureFormatPanel: React.FC<PictureFormatPanelProps> = ({
                     </button>
                   ))}
                 </div>
+                {fmt.wrapMode === 'behind' && (
+                  <p
+                    data-behind-text-bg-warning="true"
+                    className="mt-2 rounded-lg bg-amber-50/90 dark:bg-amber-950/30 border border-amber-300/60 dark:border-amber-800/50 px-2.5 py-1.5 text-[10.5px] leading-snug text-amber-900 dark:text-amber-200"
+                  >
+                    Behind Text blends with multiply so dark text stays visible and
+                    selectable on top. Coloured or tinted page backgrounds may shift
+                    image colours. Drag via the &ldquo;Behind text&rdquo; handle or
+                    border edge.
+                  </p>
+                )}
               </div>
 
               <div>

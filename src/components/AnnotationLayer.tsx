@@ -2796,10 +2796,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   ? `inset(${(crop.y * 100).toFixed(2)}% ${((1 - crop.x - crop.w) * 100).toFixed(2)}% ${((1 - crop.y - crop.h) * 100).toFixed(2)}% ${(crop.x * 100).toFixed(2)}%)`
                   : undefined;
 
-            // Behind-text images let background PDF text stay selectable & readable when unselected;
-            // a small top-left handle chip lets the user re-select or drag the image anytime.
+            // Behind-text images NEVER block PDF text selection across their body (even when selected!),
+            // except while actively being dragged/resized. Users re-select/drag via the grab tab or 6px border strips.
             const bodyInteractive =
-              activeTool === 'select' && (!isBehindText || isImgSelected);
+              activeTool === 'select' && (!isBehindText || isLiveTarget);
+            const handleInsideTop = top < 26;
 
             return (
               <div
@@ -2842,21 +2843,51 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       : ''
                 } ${highlightedChangeId === ann.id ? 'ff-change-flash' : ''}`}
               >
-                {/* Unobtrusive grab tab when image is Behind Text & unselected so PDF text stays clickable */}
-                {isBehindText && !isImgSelected && activeTool === 'select' && (
-                  <button
-                    type="button"
-                    onPointerDown={startDrag}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      selectBox(ann.id, false, true);
-                    }}
-                    title="Select or move behind-text image"
-                    className="pointer-events-auto absolute -top-5 left-0 z-20 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-medium bg-white/85 dark:bg-[#18202F]/85 text-[#475569] dark:text-slate-300 border border-[#CBD5E1] dark:border-[#334155] shadow-xs hover:border-[#D93025] hover:text-[#D93025] cursor-grab select-none touch-none"
-                  >
-                    <Move className="w-2.5 h-2.5" />
-                    <span>Behind text</span>
-                  </button>
+                {/* Dedicated grab tab + subtle edge strips when Behind Text so interior passes clicks straight to PDF text */}
+                {isBehindText && activeTool === 'select' && (
+                  <>
+                    <button
+                      type="button"
+                      data-behind-text-handle="true"
+                      onPointerDown={startDrag}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selectBox(ann.id, false, true);
+                      }}
+                      title="Drag or click to select behind-text image (text inside remains selectable)"
+                      className={`pointer-events-auto absolute ${
+                        handleInsideTop ? 'top-1 left-1' : '-top-5 left-0'
+                      } z-20 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[9px] font-medium bg-white/90 dark:bg-[#18202F]/90 text-[#475569] dark:text-slate-300 border ${
+                        isImgSelected
+                          ? 'border-[#D93025] text-[#D93025]'
+                          : 'border-[#CBD5E1] dark:border-[#334155]'
+                      } shadow-xs hover:border-[#D93025] hover:text-[#D93025] cursor-grab select-none touch-none`}
+                    >
+                      <Move className="w-2.5 h-2.5" />
+                      <span>Behind text</span>
+                    </button>
+                    {/* 4-sided 6px border hit strips so user can tap/drag the frame edge without blocking interior text */}
+                    <div
+                      aria-hidden="true"
+                      onPointerDown={startDrag}
+                      className="pointer-events-auto absolute top-0 left-0 right-0 h-1.5 cursor-grab"
+                    />
+                    <div
+                      aria-hidden="true"
+                      onPointerDown={startDrag}
+                      className="pointer-events-auto absolute bottom-0 left-0 right-0 h-1.5 cursor-grab"
+                    />
+                    <div
+                      aria-hidden="true"
+                      onPointerDown={startDrag}
+                      className="pointer-events-auto absolute top-0 bottom-0 left-0 w-1.5 cursor-grab"
+                    />
+                    <div
+                      aria-hidden="true"
+                      onPointerDown={startDrag}
+                      className="pointer-events-auto absolute top-0 bottom-0 right-0 w-1.5 cursor-grab"
+                    />
+                  </>
                 )}
 
                 {/* Behind-text pixels are rendered directly inside PdfPageCanvas's multiply blend layer;

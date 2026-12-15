@@ -335,14 +335,18 @@ import {
   stampOptionalAttributionFooter,
   type InspectStudyPackResult,
 } from './engines/studyPackEngine';
+import {PDFDocument} from '@cantoo/pdf-lib';
 import {
+  createTemplateInstanceFromDef,
   deleteCustomTemplate,
   deleteTemplateInstance,
+  getWritableTemplateDefinition,
   insertTemplatePageIntoPdf,
   listCustomTemplates,
   listTemplateInstancesForDoc,
   saveCustomTemplate,
   saveTemplateInstance,
+  stampTemplateInstanceOnPdfPage,
   type TemplateDefinition,
   type TemplatePageInstance,
 } from './engines/templatesEngine';
@@ -1634,16 +1638,32 @@ export default function App() {
     [notify]
   );
 
-  // Create a multi-page Notebook PDF from scratch (Ruled, Cornell, Grid, Dot Grid, Sketch, 17 templates)
+  // Create a multi-page Notebook PDF from scratch (Ruled, Indian School Copy, Grid, Dot Grid, Sketch, 17 templates)
   const handleCreateNotebookPdf = useCallback(
     async (config: NotebookPdfConfig) => {
       const created = await createNotebookPdf(config);
+      const newDocKey = docPositionKey(created.fileName, created.bytes.byteLength);
+      const createdInstances: TemplatePageInstance[] = [];
+      for (let p = 1; p <= created.pageCount; p++) {
+        const isCover = Boolean(config.includeCoverPage) && p === 1;
+        const pageDef = getWritableTemplateDefinition(
+          isCover ? 'blank' : config.templateId,
+          customTemplates
+        );
+        const inst = createTemplateInstanceFromDef(pageDef, newDocKey, p);
+        if (isCover && config.title) {
+          inst.title = config.title;
+        }
+        await saveTemplateInstance(inst);
+        createdInstances.push(inst);
+      }
       await openPdfBytesInTab(created.fileName, created.bytes, false, undefined, {
         isNotebookPdf: true,
         initialPage: 1,
         initialScrollTop: 0,
         initialScrollOffsetRatio: 0,
       });
+      setDocTemplateInstances(createdInstances);
       setRibbonTab('home');
       logHistory(
         'New Notebook PDF',
@@ -1655,10 +1675,10 @@ export default function App() {
       notify(
         'success',
         `Created "${created.fileName}"`,
-        `${created.pageCount} page${created.pageCount === 1 ? '' : 's'} · saved locally to your workspace.`
+        `${created.pageCount} writable page${created.pageCount === 1 ? '' : 's'} · saved locally to your workspace.`
       );
     },
-    [logHistory, notify, openPdfBytesInTab]
+    [customTemplates, logHistory, notify, openPdfBytesInTab]
   );
 
   const updateActiveTab = useCallback(
@@ -1784,6 +1804,34 @@ export default function App() {
         afterPageNumber:
           options.insertPosition === 'after-current' ? cur.currentPage : undefined,
       });
+      const newDocKey = docPositionKey(cur.name, res.bytes.byteLength);
+      const migrated: TemplatePageInstance[] = [];
+      for (const existing of docTemplateInstances) {
+        const shiftedPage =
+          options.insertPosition === 'after-current' &&
+          existing.pageNumber > cur.currentPage
+            ? existing.pageNumber + options.count
+            : existing.pageNumber;
+        const updated = {
+          ...existing,
+          docKey: newDocKey,
+          pageNumber: shiftedPage,
+          updatedAt: Date.now(),
+        };
+        await saveTemplateInstance(updated);
+        migrated.push(updated);
+      }
+      const pageDef = getWritableTemplateDefinition(
+        options.templateId,
+        customTemplates
+      );
+      for (let i = 0; i < options.count; i++) {
+        const pNum = res.insertedAtPage + i;
+        const inst = createTemplateInstanceFromDef(pageDef, newDocKey, pNum);
+        await saveTemplateInstance(inst);
+        migrated.push(inst);
+      }
+      setDocTemplateInstances(migrated);
       replaceActiveTabBytes(
         res.bytes,
         res.pageCount,
@@ -1800,7 +1848,13 @@ export default function App() {
         });
       }
     },
-    [notify, replaceActiveTabBytes, updateActiveTab]
+    [
+      customTemplates,
+      docTemplateInstances,
+      notify,
+      replaceActiveTabBytes,
+      updateActiveTab,
+    ]
   );
 
   // Annotation mutations with full undo/redo stack (blocked in read-only Original view)
@@ -2893,8 +2947,26 @@ export default function App() {
     setSnipModeActive(false);
     let cancelled = false;
     void listTemplateInstancesForDoc(activeDocKey)
-      .then((list) => {
-        if (!cancelled) setDocTemplateInstances(list);
+      .then(async (list) => {
+        if (cancelled) return;
+        if (list.length > 0) {
+          setDocTemplateInstances(list);
+          return;
+        }
+        const fallback = activeWorkingCopyRef.current?.studyProgress?.extra
+          ?.templateInstances as TemplatePageInstance[] | undefined;
+        if (Array.isArray(fallback) && fallback.length > 0) {
+          const rebound = fallback.map((inst) => ({
+            ...inst,
+            docKey: activeDocKey,
+          }));
+          for (const inst of rebound) {
+            await saveTemplateInstance(inst);
+          }
+          if (!cancelled) setDocTemplateInstances(rebound);
+          return;
+        }
+        setDocTemplateInstances([]);
       })
       .catch(() => {
         if (!cancelled) setDocTemplateInstances([]);
@@ -4093,6 +4165,7 @@ export default function App() {
             ...(prevCopy?.studyProgress?.extra ?? {}),
             studyMode: studyState,
             snips: docSnips,
+            templateInstances: docTemplateInstances,
           },
         },
         textEditHistory,
@@ -4142,6 +4215,7 @@ export default function App() {
     studyNotebooks,
     studyState,
     docSnips,
+    docTemplateInstances,
     activeNotebookTheme,
     textEditHistory,
     notebookEditSaveTick,
@@ -4579,6 +4653,19 @@ export default function App() {
         saveDocumentSnips(posKey, restoredSnips);
         setDocSnips(restoredSnips);
       }
+      const restoredTemplates = copy.studyProgress?.extra?.templateInstances as
+        | TemplatePageInstance[]
+        | undefined;
+      if (Array.isArray(restoredTemplates)) {
+        const reboundTemplates = restoredTemplates.map((inst) => ({
+          ...inst,
+          docKey: posKey,
+        }));
+        for (const inst of reboundTemplates) {
+          await saveTemplateInstance(inst);
+        }
+        setDocTemplateInstances(reboundTemplates);
+      }
       setStylusHistory({
         strokes: copy.stylusStrokes,
         undoStack: opts?.preserveUndoPayload
@@ -4698,25 +4785,78 @@ export default function App() {
         notify('info', 'Viewing read-only Original', 'Switch to "My copy" to insert pages.');
         return;
       }
+      // Paint clean template paper/frame onto the inserted PDF page, then bind the live writable instance
+      // so the user can type, draw ink, add images, or drag Mind Map nodes right on the page!
+      const blankFrameInst: TemplatePageInstance = {
+        ...inst,
+        zoneValues: {},
+        zoneImages: {},
+        stylusStrokes: [],
+      };
       const nextBytes = await insertTemplatePageIntoPdf(
         activeTab.bytes,
         activeTab.currentPage,
-        inst,
+        blankFrameInst,
         def,
         activeNotebookTheme
       );
       const nextNumPages = activeTab.numPages + 1;
       const insertedPage = Math.min(nextNumPages, activeTab.currentPage + 1);
+      const newDocKey = docPositionKey(activeTab.name, nextBytes.byteLength);
+      const nextList: TemplatePageInstance[] = [];
+      let matched = false;
+      for (const existing of docTemplateInstances) {
+        if (existing.id === inst.id) {
+          matched = true;
+          const bound: TemplatePageInstance = {
+            ...inst,
+            docKey: newDocKey,
+            pageNumber: insertedPage,
+            updatedAt: Date.now(),
+          };
+          await saveTemplateInstance(bound);
+          nextList.push(bound);
+        } else {
+          const shifted: TemplatePageInstance = {
+            ...existing,
+            docKey: newDocKey,
+            pageNumber:
+              existing.pageNumber > activeTab.currentPage
+                ? existing.pageNumber + 1
+                : existing.pageNumber,
+            updatedAt: Date.now(),
+          };
+          await saveTemplateInstance(shifted);
+          nextList.push(shifted);
+        }
+      }
+      if (!matched) {
+        const bound: TemplatePageInstance = {
+          ...inst,
+          docKey: newDocKey,
+          pageNumber: insertedPage,
+          updatedAt: Date.now(),
+        };
+        await saveTemplateInstance(bound);
+        nextList.push(bound);
+      }
+      setDocTemplateInstances(nextList);
       replaceActiveTabBytes(
         nextBytes,
         nextNumPages,
-        `Inserted "${inst.title}" after Page ${activeTab.currentPage}`
+        `Inserted writable "${inst.title}" after Page ${activeTab.currentPage}`
       );
       updateActiveTab({currentPage: insertedPage});
+      if (activeTab.activeCopyId) {
+        void saveWorkingCopyPatch(activeTab.activeCopyId, {
+          mutatedPdfBytes: nextBytes.slice(),
+        });
+      }
       setTemplateModalOpen(false);
     },
     [
       activeTab,
+      docTemplateInstances,
       isViewingOriginal,
       activeNotebookTheme,
       replaceActiveTabBytes,
@@ -5893,7 +6033,7 @@ export default function App() {
       const pdfStrokes = stylusHistory.strokes.filter(
         (s) => s.surface === 'pdf' && s.points.length > 0
       );
-      const bakedRaw =
+      const bakedAnnotations =
         activeTab.annotations.length > 0 ||
         pdfStrokes.length > 0 ||
         (activeTab.pageReflowShifts &&
@@ -5903,6 +6043,39 @@ export default function App() {
               pageReflowShifts: activeTab.pageReflowShifts,
             })
           : activeTab.bytes;
+      let bakedRaw = bakedAnnotations;
+      if (docTemplateInstances.length > 0) {
+        const docWithTemplates = await PDFDocument.load(bakedAnnotations, {
+          ignoreEncryption: true,
+        });
+        const pages = docWithTemplates.getPages();
+        for (const inst of docTemplateInstances) {
+          const targetPage = pages[inst.pageNumber - 1];
+          if (!targetPage) continue;
+          const hasText = Object.values(inst.zoneValues).some(
+            (v) => typeof v === 'string' && v.trim().length > 0
+          );
+          const hasImages =
+            inst.zoneImages && Object.keys(inst.zoneImages).length > 0;
+          const hasInk = inst.stylusStrokes.length > 0;
+          const hasCustomZones =
+            Array.isArray(inst.customZones) && inst.customZones.length > 0;
+          if (!hasText && !hasImages && !hasInk && !hasCustomZones) continue;
+          const def = getWritableTemplateDefinition(
+            inst.templateId,
+            customTemplates
+          );
+          await stampTemplateInstanceOnPdfPage(
+            docWithTemplates,
+            targetPage,
+            inst,
+            def,
+            activeNotebookTheme,
+            {paintPaper: false, skipEmptyText: true}
+          );
+        }
+        bakedRaw = await docWithTemplates.save();
+      }
       const baked = preferences.includeExportAttribution
         ? await stampOptionalAttributionFooter(bakedRaw)
         : bakedRaw;
@@ -5921,8 +6094,11 @@ export default function App() {
       );
     }
   }, [
+    activeNotebookTheme,
     activeTab,
     activeWorkingCopy?.name,
+    customTemplates,
+    docTemplateInstances,
     notify,
     preferences.includeExportAttribution,
     stylusHistory.strokes,
@@ -9424,6 +9600,9 @@ export default function App() {
             externalSyncScrollRatio={
               splitScreenOpen && syncSplitScroll ? externalSyncScrollRatio : null
             }
+            templateInstances={docTemplateInstances}
+            customTemplates={customTemplates}
+            onSaveTemplateInstance={handleSaveTemplateInstance}
             performanceMode={Boolean(preferences.performanceMode)}
             selectionMode={preferences.selectionMode ?? 'auto'}
             stickyStartCollapsed={preferences.stickyStartCollapsed ?? true}

@@ -462,6 +462,23 @@ function wrapLines(text: string, maxChars: number): string[] {
  * - Cover & Retype (textEdit) -> opaque cover patch + replacement text (supports Bold & Devanagari).
  * - Shapes, ink, text boxes, notes, stamps, checkmarks, images & signatures -> vector/image streams.
  */
+export function getAnnotationPaintOrder(ann: PdfAnnotation): number {
+  if (ann.tool === 'image' || ann.tool === 'signature') {
+    const mode = ann.imageFormat?.wrapMode ?? 'in-front';
+    if (mode === 'behind') return 0;
+    if (mode === 'in-front') return 3;
+    return 2;
+  }
+  if (
+    ann.tool === 'highlight' ||
+    ann.tool === 'underline' ||
+    ann.tool === 'strikethrough'
+  ) {
+    return 1;
+  }
+  return 2;
+}
+
 export async function bakeAnnotationsToPdf(
   bytes: Uint8Array,
   annotations: PdfAnnotation[],
@@ -635,7 +652,19 @@ export async function bakeAnnotationsToPdf(
     }
   }
 
-  for (const ann of annotations) {
+  const orderedAnnotations = annotations
+    .map((ann, idx) => ({ann, idx}))
+    .sort((a, b) => {
+      const passDiff =
+        getAnnotationPaintOrder(a.ann) - getAnnotationPaintOrder(b.ann);
+      if (passDiff !== 0) return passDiff;
+      const zDiff = (a.ann.zOrder ?? 0) - (b.ann.zOrder ?? 0);
+      if (zDiff !== 0) return zDiff;
+      return a.idx - b.idx;
+    })
+    .map((item) => item.ann);
+
+  for (const ann of orderedAnnotations) {
     if (ann.pageNumber < 1 || ann.pageNumber > totalPages) continue;
     const page = doc.getPage(ann.pageNumber - 1);
     const {width: pageW, height: pageH} = page.getSize();
@@ -1165,9 +1194,20 @@ export async function bakeAnnotationsToPdf(
           const rot = resolvedRot ? -resolvedRot : 0;
           const resolvedOpacity = imgFmt
             ? imgFmt.wrapMode === 'behind'
-              ? Math.max(0.1, Math.min(0.42, imgFmt.opacity))
+              ? Math.max(0.1, Math.min(0.45, imgFmt.opacity))
               : Math.max(0.1, Math.min(1, imgFmt.opacity))
             : 1;
+          if (!imgFmt || imgFmt.wrapMode === 'in-front') {
+            page.drawRectangle({
+              x: rectX,
+              y: rectY,
+              width: rectW,
+              height: rectH,
+              color: rgb(1, 1, 1),
+              opacity: Math.min(1, resolvedOpacity),
+              rotate: Math.abs(rot) > 0.5 ? degrees(rot) : undefined,
+            });
+          }
           page.drawImage(img, {
             x: rectX,
             y: rectY,

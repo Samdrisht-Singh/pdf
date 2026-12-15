@@ -11,13 +11,14 @@ import {
   Type,
   X,
 } from 'lucide-react';
-import React, {useMemo, useRef, useState} from 'react';
+import React, {useMemo, useState} from 'react';
 import {
   BUILTIN_TEMPLATES,
+  PAPER_TEMPLATES,
   createTemplateInstanceFromDef,
   duplicateTemplateInstance,
   exportTemplateInstanceToPdf,
-  getTemplateById,
+  getWritableTemplateDefinition,
   type TemplateCategory,
   type TemplateDefinition,
   type TemplatePageInstance,
@@ -25,11 +26,10 @@ import {
 import type {
   NotebookCustomTheme,
   StylusSettings,
-  StylusStroke,
 } from '../types/document';
 import {downloadPdfBytes} from '../utils/download';
 import {isHexDark} from '../utils/notebookTheme';
-import {StylusInkLayer} from './StylusInkLayer';
+import {TemplatePage} from './TemplatePage';
 
 interface TemplateStudioModalProps {
   open: boolean;
@@ -177,10 +177,9 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
   const [savingCustomName, setSavingCustomName] = useState(false);
   const [customNameInput, setCustomNameInput] = useState('');
   const [busyExport, setBusyExport] = useState(false);
-  const sheetRef = useRef<HTMLDivElement | null>(null);
 
   const allTemplates = useMemo(
-    () => [...BUILTIN_TEMPLATES, ...customTemplates],
+    () => [...BUILTIN_TEMPLATES, ...PAPER_TEMPLATES, ...customTemplates],
     [customTemplates]
   );
 
@@ -198,9 +197,9 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
 
   const activeDef = useMemo(() => {
     if (!activeInstance) return null;
-    return (
-      getTemplateById(activeInstance.templateId, customTemplates) ??
-      BUILTIN_TEMPLATES[0]
+    return getWritableTemplateDefinition(
+      activeInstance.templateId,
+      customTemplates
     );
   }, [activeInstance, customTemplates]);
 
@@ -303,34 +302,6 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
       setBusyExport(false);
     }
   };
-
-  const paperPatternStyle: React.CSSProperties = (() => {
-    const step = theme.lineHeight;
-    if (theme.paperStyle === 'grid') {
-      return {
-        backgroundColor: theme.paperColor,
-        backgroundImage: `linear-gradient(to right, ${theme.lineColor}33 1px, transparent 1px), linear-gradient(to bottom, ${theme.lineColor}33 1px, transparent 1px)`,
-        backgroundSize: `${step}px ${step}px`,
-      };
-    }
-    if (theme.paperStyle === 'dotted') {
-      return {
-        backgroundColor: theme.paperColor,
-        backgroundImage: `radial-gradient(${theme.lineColor}55 1px, transparent 1px)`,
-        backgroundSize: `${step}px ${step}px`,
-      };
-    }
-    if (theme.paperStyle === 'plain') {
-      return {backgroundColor: theme.paperColor};
-    }
-    return {
-      backgroundColor: theme.paperColor,
-      backgroundImage: `repeating-linear-gradient(to bottom, transparent 0, transparent ${step - 1}px, ${theme.lineColor}38 ${step - 1}px, ${theme.lineColor}38 ${step}px)`,
-      backgroundSize: `100% ${step}px`,
-    };
-  })();
-
-  const darkPaper = isHexDark(theme.paperColor);
 
   return (
     <div className="fixed inset-0 z-50 bg-[#0F141E]/55 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-4">
@@ -671,124 +642,21 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                     </form>
                   )}
 
-                  {/* Interactive A4 Sheet Canvas (Paper/Color inherited + Typing + StylusInkLayer) */}
+                  {/* Shared Interactive Writable TemplatePage (Typing + Stylus + Mind Map Drag/Resize + Images) */}
                   <div className="flex-1 overflow-auto p-3 sm:p-6 flex justify-center">
-                    <div
-                      ref={sheetRef}
-                      style={{
-                        ...paperPatternStyle,
-                        width: 680,
-                        height: 920,
-                        color: theme.inkColor,
-                      }}
-                      className="relative shrink-0 rounded-sm shadow-xl ring-1 ring-black/15 overflow-hidden"
-                    >
-                      {/* Connectors SVG behind inputs */}
-                      {activeDef.connectors && (
-                        <svg
-                          viewBox="0 0 680 920"
-                          className="pointer-events-none absolute inset-0 w-full h-full"
-                        >
-                          {activeDef.connectors.map((c, idx) => (
-                            <line
-                              key={idx}
-                              x1={c.x1 * 680}
-                              y1={c.y1 * 920}
-                              x2={c.x2 * 680}
-                              y2={c.y2 * 920}
-                              stroke={theme.marginColor}
-                              strokeWidth={1.6}
-                              strokeOpacity={0.75}
-                            />
-                          ))}
-                        </svg>
-                      )}
-
-                      {/* Editable Zones */}
-                      {activeDef.zones.map((z) => {
-                        const borderCol = z.accent
-                          ? theme.marginColor
-                          : theme.lineColor;
-                        return (
-                          <div
-                            key={z.id}
-                            style={{
-                              left: `${z.x * 100}%`,
-                              top: `${z.y * 100}%`,
-                              width: `${z.w * 100}%`,
-                              height: `${z.h * 100}%`,
-                              borderColor: borderCol,
-                              backgroundColor: z.accent
-                                ? darkPaper
-                                  ? 'rgba(255,255,255,0.04)'
-                                  : 'rgba(255,255,255,0.45)'
-                                : 'transparent',
-                            }}
-                            className={`absolute flex flex-col p-1.5 ${
-                              z.shape === 'underline'
-                                ? 'border-b-2'
-                                : z.shape === 'rounded'
-                                  ? 'border rounded-lg'
-                                  : 'border rounded-[2px]'
-                            }`}
-                          >
-                            <div
-                              style={{
-                                color: z.accent
-                                  ? theme.marginColor
-                                  : theme.inkColor,
-                              }}
-                              className="text-[10.5px] font-bold uppercase tracking-wide opacity-85 mb-0.5 select-none"
-                            >
-                              {z.label}
-                            </div>
-                            <textarea
-                              disabled={readOnlyOriginal || sheetDrawMode}
-                              value={activeInstance.zoneValues[z.id] ?? ''}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                handlePatchActiveInstance((prev) => ({
-                                  ...prev,
-                                  zoneValues: {
-                                    ...prev.zoneValues,
-                                    [z.id]: val,
-                                  },
-                                }));
-                              }}
-                              placeholder={z.placeholder}
-                              style={{
-                                color: theme.inkColor,
-                                lineHeight: `${Math.max(18, theme.lineHeight - 2)}px`,
-                              }}
-                              className="flex-1 w-full bg-transparent text-xs resize-none focus:outline-none placeholder:opacity-45"
-                            />
-                          </div>
-                        );
-                      })}
-
-                      {/* Stylus Ink Layer directly over template sheet */}
-                      <StylusInkLayer
-                        pageNumber={activeInstance.pageNumber}
-                        surface="notebook"
-                        width={680}
-                        height={920}
-                        active={sheetDrawMode && !readOnlyOriginal}
-                        hidden={false}
-                        isDarkSurface={darkPaper}
-                        settings={stylusSettings}
-                        strokes={activeInstance.stylusStrokes}
-                        layoutRevision={activeInstance.id}
-                        onCommitPageStrokes={(nextStrokes: StylusStroke[]) => {
-                          handlePatchActiveInstance((prev) => ({
-                            ...prev,
-                            stylusStrokes: nextStrokes,
-                          }));
-                        }}
-                        onAutoActivateStylus={() => {
-                          if (!readOnlyOriginal) setSheetDrawMode(true);
-                        }}
-                      />
-                    </div>
+                    <TemplatePage
+                      instance={activeInstance}
+                      def={activeDef}
+                      theme={theme}
+                      stylusSettings={stylusSettings}
+                      width={680}
+                      height={920}
+                      readOnly={readOnlyOriginal}
+                      drawMode={sheetDrawMode}
+                      onDrawModeChange={setSheetDrawMode}
+                      showMiniToolbar={activeDef.id === 'mindmap'}
+                      onChange={(next) => void onSaveInstance(next)}
+                    />
                   </div>
                 </>
               ) : (

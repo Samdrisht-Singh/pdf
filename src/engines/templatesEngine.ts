@@ -78,6 +78,10 @@ export interface TemplatePageInstance {
   title: string;
   /** Typed text content keyed by zone.id */
   zoneValues: Record<string, string>;
+  /** Optional overridden/dynamic zones (used by interactive Mind Map drag/resize/add/remove branches) */
+  customZones?: TemplateZoneDef[];
+  /** Optional local images placed inside individual template zones/boxes (zone.id -> dataUrl) */
+  zoneImages?: Record<string, string>;
   /** Stylus strokes drawn directly on this template sheet (normalized 0..1) */
   stylusStrokes: StylusStroke[];
   createdAt: number;
@@ -132,23 +136,23 @@ export const BUILTIN_TEMPLATES: TemplateDefinition[] = [
     id: 'mindmap',
     name: 'Mind Map',
     category: 'visual',
-    tagline: 'Central concept linked to 6 radial branches',
+    tagline: 'Central concept linked to equal-sized radial branches (draggable & resizable)',
     zones: [
-      {id: 'branch1', label: 'Branch 1', placeholder: 'Subtopic & sparks...', x: 0.05, y: 0.06, w: 0.36, h: 0.19, shape: 'rounded'},
-      {id: 'branch2', label: 'Branch 2', placeholder: 'Subtopic & sparks...', x: 0.59, y: 0.06, w: 0.36, h: 0.19, shape: 'rounded'},
-      {id: 'branch3', label: 'Branch 3', placeholder: 'Key connections...', x: 0.04, y: 0.39, w: 0.26, h: 0.22, shape: 'rounded'},
-      {id: 'center', label: 'Central Idea', placeholder: 'Core topic...', x: 0.34, y: 0.38, w: 0.32, h: 0.24, accent: true, shape: 'rounded'},
-      {id: 'branch4', label: 'Branch 4', placeholder: 'Key connections...', x: 0.70, y: 0.39, w: 0.26, h: 0.22, shape: 'rounded'},
-      {id: 'branch5', label: 'Branch 5', placeholder: 'Examples & links...', x: 0.05, y: 0.75, w: 0.36, h: 0.19, shape: 'rounded'},
-      {id: 'branch6', label: 'Branch 6', placeholder: 'Examples & links...', x: 0.59, y: 0.75, w: 0.36, h: 0.19, shape: 'rounded'},
+      {id: 'branch1', label: 'Branch 1', placeholder: 'Subtopic & sparks...', x: 0.04, y: 0.08, w: 0.27, h: 0.17, shape: 'rounded'},
+      {id: 'branch2', label: 'Branch 2', placeholder: 'Subtopic & sparks...', x: 0.69, y: 0.08, w: 0.27, h: 0.17, shape: 'rounded'},
+      {id: 'branch3', label: 'Branch 3', placeholder: 'Key connections...', x: 0.04, y: 0.415, w: 0.27, h: 0.17, shape: 'rounded'},
+      {id: 'center', label: 'Central Idea', placeholder: 'Core topic...', x: 0.365, y: 0.415, w: 0.27, h: 0.17, accent: true, shape: 'rounded'},
+      {id: 'branch4', label: 'Branch 4', placeholder: 'Key connections...', x: 0.69, y: 0.415, w: 0.27, h: 0.17, shape: 'rounded'},
+      {id: 'branch5', label: 'Branch 5', placeholder: 'Examples & links...', x: 0.04, y: 0.75, w: 0.27, h: 0.17, shape: 'rounded'},
+      {id: 'branch6', label: 'Branch 6', placeholder: 'Examples & links...', x: 0.69, y: 0.75, w: 0.27, h: 0.17, shape: 'rounded'},
     ],
     connectors: [
-      {x1: 0.42, y1: 0.38, x2: 0.28, y2: 0.25},
-      {x1: 0.58, y1: 0.38, x2: 0.72, y2: 0.25},
-      {x1: 0.34, y1: 0.50, x2: 0.30, y2: 0.50},
-      {x1: 0.66, y1: 0.50, x2: 0.70, y2: 0.50},
-      {x1: 0.42, y1: 0.62, x2: 0.28, y2: 0.75},
-      {x1: 0.58, y1: 0.62, x2: 0.72, y2: 0.75},
+      {x1: 0.42, y1: 0.415, x2: 0.24, y2: 0.25},
+      {x1: 0.58, y1: 0.415, x2: 0.76, y2: 0.25},
+      {x1: 0.365, y1: 0.50, x2: 0.31, y2: 0.50},
+      {x1: 0.635, y1: 0.50, x2: 0.69, y2: 0.50},
+      {x1: 0.42, y1: 0.585, x2: 0.24, y2: 0.75},
+      {x1: 0.58, y1: 0.585, x2: 0.76, y2: 0.75},
     ],
   },
   {
@@ -348,14 +352,193 @@ export const BUILTIN_TEMPLATES: TemplateDefinition[] = [
   },
 ];
 
+/**
+ * Writable definitions for ALL notebook paper styles & Indian school copies
+ * so every single created/appended notebook page uses the shared TemplatePage
+ * and is 100% writable (never art-only).
+ */
+export const PAPER_TEMPLATES: TemplateDefinition[] = [
+  {
+    id: 'ruled',
+    name: 'Single-Line Ruled',
+    category: 'structured',
+    tagline: 'Single-line notebook sheet with editable header and ruled writing area',
+    zones: [
+      {id: 'topic', label: 'Topic / Subject', placeholder: 'Chapter or topic...', x: 0.12, y: 0.02, w: 0.56, h: 0.055, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YYYY', x: 0.70, y: 0.02, w: 0.14, h: 0.055, accent: true, shape: 'box'},
+      {id: 'pageNo', label: 'Page', placeholder: '01', x: 0.85, y: 0.02, w: 0.11, h: 0.055, accent: true, shape: 'box'},
+      {id: 'body', label: 'Notes', placeholder: 'Click anywhere to type directly on the ruled lines, or draw with stylus...', x: 0.12, y: 0.09, w: 0.84, h: 0.87, shape: 'box'},
+    ],
+  },
+  {
+    id: 'school-copy',
+    name: 'Indian School Copy',
+    category: 'structured',
+    tagline: 'Cream register with double red margin, Date/Page box & ruled body',
+    zones: [
+      {id: 'topic', label: 'Subject / Topic', placeholder: 'Class, Subject & Chapter...', x: 0.14, y: 0.02, w: 0.54, h: 0.06, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.02, w: 0.14, h: 0.06, accent: true, shape: 'box'},
+      {id: 'pageNo', label: 'Page', placeholder: '01', x: 0.85, y: 0.02, w: 0.11, h: 0.06, accent: true, shape: 'box'},
+      {id: 'marginNotes', label: 'Q / Margin', placeholder: 'Q1.', x: 0.02, y: 0.095, w: 0.10, h: 0.865, shape: 'box'},
+      {id: 'body', label: 'Register Lines', placeholder: 'Write your classwork or answers on the ruled lines...', x: 0.14, y: 0.095, w: 0.82, h: 0.865, shape: 'box'},
+    ],
+  },
+  {
+    id: 'double-line',
+    name: 'Double-Line (Hindi Copy)',
+    category: 'structured',
+    tagline: 'Paired parallel guide lines for Hindi & clean handwriting',
+    zones: [
+      {id: 'topic', label: 'विषय / Topic', placeholder: 'पाठ या विषय...', x: 0.12, y: 0.02, w: 0.56, h: 0.055, accent: true, shape: 'underline'},
+      {id: 'date', label: 'दिनांक / Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.02, w: 0.14, h: 0.055, accent: true, shape: 'box'},
+      {id: 'pageNo', label: 'Page', placeholder: '01', x: 0.85, y: 0.02, w: 0.11, h: 0.055, accent: true, shape: 'box'},
+      {id: 'body', label: 'Double-Line Writing', placeholder: 'यहाँ लिखें या टाइप करें...', x: 0.12, y: 0.09, w: 0.84, h: 0.87, shape: 'box'},
+    ],
+  },
+  {
+    id: 'four-line',
+    name: 'Four-Line (English Copy)',
+    category: 'structured',
+    tagline: 'Four-line handwriting grid with editable header',
+    zones: [
+      {id: 'topic', label: 'Topic / Name', placeholder: 'Lesson or Name...', x: 0.12, y: 0.02, w: 0.56, h: 0.055, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.02, w: 0.14, h: 0.055, accent: true, shape: 'box'},
+      {id: 'pageNo', label: 'Page', placeholder: '01', x: 0.85, y: 0.02, w: 0.11, h: 0.055, accent: true, shape: 'box'},
+      {id: 'body', label: 'Four-Line Practice', placeholder: 'Type or write with stylus on the four-line guides...', x: 0.12, y: 0.09, w: 0.84, h: 0.87, shape: 'box'},
+    ],
+  },
+  {
+    id: 'grid',
+    name: 'Square Grid (Maths)',
+    category: 'structured',
+    tagline: 'Maths square grid with editable title and calculation area',
+    zones: [
+      {id: 'topic', label: 'Exercise / Topic', placeholder: 'Maths Exercise...', x: 0.05, y: 0.02, w: 0.63, h: 0.055, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.02, w: 0.14, h: 0.055, accent: true, shape: 'box'},
+      {id: 'pageNo', label: 'Page', placeholder: '01', x: 0.85, y: 0.02, w: 0.10, h: 0.055, accent: true, shape: 'box'},
+      {id: 'body', label: 'Grid Workspace', placeholder: 'Work through steps, equations, or sketch diagrams...', x: 0.05, y: 0.09, w: 0.90, h: 0.87, shape: 'box'},
+    ],
+  },
+  {
+    id: 'graph',
+    name: 'Graph Paper (5×5 mm)',
+    category: 'visual',
+    tagline: '5×5 millimetre graph sheet with scale box and plotting workspace',
+    zones: [
+      {id: 'topic', label: 'Graph Title', placeholder: 'Experiment / Plot Title...', x: 0.05, y: 0.02, w: 0.55, h: 0.055, accent: true, shape: 'underline'},
+      {id: 'scale', label: 'Scale (X / Y)', placeholder: '1 cm = ...', x: 0.62, y: 0.02, w: 0.33, h: 0.055, accent: true, shape: 'box'},
+      {id: 'body', label: 'Graph Plot & Observations', placeholder: 'Label axes, plot with stylus, or type observations...', x: 0.05, y: 0.09, w: 0.90, h: 0.87, shape: 'box'},
+    ],
+  },
+  {
+    id: 'dotted',
+    name: 'Dot Grid',
+    category: 'visual',
+    tagline: 'Bullet-journal dot grid with editable header & flexible notes area',
+    zones: [
+      {id: 'topic', label: 'Title', placeholder: 'Page title...', x: 0.05, y: 0.02, w: 0.63, h: 0.055, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.02, w: 0.25, h: 0.055, accent: true, shape: 'box'},
+      {id: 'body', label: 'Dot Grid Notes', placeholder: 'Type structured notes, checklists, or draw freely...', x: 0.05, y: 0.09, w: 0.90, h: 0.87, shape: 'box'},
+    ],
+  },
+  {
+    id: 'blank',
+    name: 'Blank Sheet',
+    category: 'visual',
+    tagline: 'Clean unruled canvas with optional header & full freeform area',
+    zones: [
+      {id: 'topic', label: 'Title', placeholder: 'Untitled page...', x: 0.05, y: 0.02, w: 0.90, h: 0.055, accent: true, shape: 'underline'},
+      {id: 'body', label: 'Freeform Workspace', placeholder: 'Type anywhere, paste images/tables, or sketch with stylus...', x: 0.05, y: 0.09, w: 0.90, h: 0.87, shape: 'box'},
+    ],
+  },
+  {
+    id: 'visual-cornell',
+    name: 'Visual Cornell Notebook',
+    category: 'structured',
+    tagline: 'Name/Date/Subject/Topic header, Cue & Notes columns + Summary',
+    zones: [
+      {id: 'topic', label: 'Topic & Subject', placeholder: 'Chapter / Lecture...', x: 0.05, y: 0.02, w: 0.58, h: 0.06, accent: true, shape: 'box'},
+      {id: 'date', label: 'Name & Date', placeholder: 'Name · DD/MM/YY', x: 0.65, y: 0.02, w: 0.30, h: 0.06, accent: true, shape: 'box'},
+      {id: 'cues', label: 'Cues & Questions', placeholder: 'Key prompts, recall questions...', x: 0.05, y: 0.095, w: 0.28, h: 0.67, shape: 'box'},
+      {id: 'notes', label: 'Class Notes', placeholder: 'Detailed explanations, formulas, diagrams...', x: 0.35, y: 0.095, w: 0.60, h: 0.67, shape: 'box'},
+      {id: 'summary', label: 'Summary', placeholder: 'Key takeaway in 2–3 sentences...', x: 0.05, y: 0.785, w: 0.90, h: 0.175, accent: true, shape: 'box'},
+    ],
+  },
+  {
+    id: 'visual-sketch',
+    name: 'Visual Sketch / Freeform',
+    category: 'visual',
+    tagline: 'Framed drawing & diagramming canvas with editable header',
+    zones: [
+      {id: 'topic', label: 'Sketch / Diagram Title', placeholder: 'Diagram title...', x: 0.05, y: 0.02, w: 0.63, h: 0.055, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date / Page', placeholder: 'DD/MM/YY', x: 0.70, y: 0.02, w: 0.25, h: 0.055, accent: true, shape: 'box'},
+      {id: 'body', label: 'Sketch & Notes Canvas', placeholder: 'Sketch with stylus or click to type annotations...', x: 0.05, y: 0.09, w: 0.90, h: 0.87, shape: 'rounded'},
+    ],
+  },
+];
+
+/**
+ * Computes clean edge-to-edge connectors from the Mind Map `center` zone
+ * to every branch zone — automatically updating when boxes are moved, resized, added, or removed.
+ */
+export function computeMindMapConnectors(
+  zones: TemplateZoneDef[]
+): TemplateConnectorDef[] {
+  const center = zones.find((z) => z.id === 'center') ?? zones[0];
+  if (!center) return [];
+  const ccx = center.x + center.w / 2;
+  const ccy = center.y + center.h / 2;
+  const out: TemplateConnectorDef[] = [];
+
+  for (const br of zones) {
+    if (br.id === center.id) continue;
+    const bcx = br.x + br.w / 2;
+    const bcy = br.y + br.h / 2;
+    const dx = bcx - ccx;
+    const dy = bcy - ccy;
+
+    // Anchor on the box boundary facing the opposite box
+    const pickEdge = (box: TemplateZoneDef, vx: number, vy: number) => {
+      const cx = box.x + box.w / 2;
+      const cy = box.y + box.h / 2;
+      if (Math.abs(vx) < 0.0001 && Math.abs(vy) < 0.0001) return {x: cx, y: cy};
+      const hw = box.w / 2;
+      const hh = box.h / 2;
+      const sx = Math.abs(vx) > 0.0001 ? hw / Math.abs(vx) : Infinity;
+      const sy = Math.abs(vy) > 0.0001 ? hh / Math.abs(vy) : Infinity;
+      const t = Math.min(sx, sy);
+      return {x: cx + vx * t, y: cy + vy * t};
+    };
+
+    const p1 = pickEdge(center, dx, dy);
+    const p2 = pickEdge(br, -dx, -dy);
+    out.push({x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y});
+  }
+  return out;
+}
+
 export function getTemplateById(
   id: string,
   customTemplates: TemplateDefinition[] = []
 ): TemplateDefinition | undefined {
   return (
     BUILTIN_TEMPLATES.find((t) => t.id === id) ??
+    PAPER_TEMPLATES.find((t) => t.id === id) ??
     customTemplates.find((t) => t.id === id)
   );
+}
+
+/**
+ * Guarantees EVERY template ID (study template, Indian school paper template, or custom)
+ * resolves to a non-empty writable TemplateDefinition — no template can ever be art-only.
+ */
+export function getWritableTemplateDefinition(
+  id: string,
+  customTemplates: TemplateDefinition[] = []
+): TemplateDefinition {
+  const found = getTemplateById(id, customTemplates);
+  if (found && found.zones.length > 0) return found;
+  return PAPER_TEMPLATES[0];
 }
 
 /* -------------------------------------------------------------------------- */
@@ -656,123 +839,204 @@ function paintPaperPattern(
   }
 }
 
-export async function exportTemplateInstanceToPdf(
+/**
+ * Stamps a TemplatePageInstance's editable fields, Mind Map connectors, zone images,
+ * and stylus ink onto a PDFPage with a dedicated `labelBandH` so ruled lines NEVER cross labels.
+ */
+export async function stampTemplateInstanceOnPdfPage(
+  pdfDoc: PDFDocument,
+  page: PDFPage,
   instance: TemplatePageInstance,
   def: TemplateDefinition,
-  theme: NotebookCustomTheme = DEFAULT_NOTEBOOK_THEME
-): Promise<Uint8Array> {
-  const pdfDoc = await PDFDocument.create();
-  const page = pdfDoc.addPage(PageSizes.A4);
+  theme: NotebookCustomTheme = DEFAULT_NOTEBOOK_THEME,
+  opts?: {paintPaper?: boolean; skipEmptyText?: boolean}
+): Promise<void> {
   const {width, height} = page.getSize();
-
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
-  paintPaperPattern(page, theme, width, height);
+  if (opts?.paintPaper !== false) {
+    paintPaperPattern(page, theme, width, height);
+  }
 
   const inkRgb = toPdfRgb(theme.inkColor);
   const marginRgb = toPdfRgb(theme.marginColor);
   const lineRgb = toPdfRgb(theme.lineColor);
+  const paperRgb = toPdfRgb(theme.paperColor);
   const darkPaper = isHexDark(theme.paperColor);
 
-  // Subtle top-right template header tag
-  page.drawText(safePdfText(`${instance.title} (${def.name})`), {
-    x: 28,
-    y: height - 18,
-    size: 8.5,
-    font: fontBold,
-    color: marginRgb,
-  });
+  const activeZones =
+    instance.customZones && instance.customZones.length > 0
+      ? instance.customZones
+      : def.zones;
+  const activeConnectors =
+    def.id === 'mindmap'
+      ? computeMindMapConnectors(activeZones)
+      : def.connectors ?? [];
 
-  const padTop = 28;
-  const padBottom = 18;
+  const padTop = 20;
+  const padBottom = 16;
   const usableH = height - padTop - padBottom;
 
   // Draw connectors (Mind map, Flow, Cycle, Compare)
-  if (def.connectors) {
-    for (const c of def.connectors) {
-      const sx = c.x1 * width;
-      const sy = height - padTop - c.y1 * usableH;
-      const ex = c.x2 * width;
-      const ey = height - padTop - c.y2 * usableH;
+  for (const c of activeConnectors) {
+    const sx = c.x1 * width;
+    const sy = height - padTop - c.y1 * usableH;
+    const ex = c.x2 * width;
+    const ey = height - padTop - c.y2 * usableH;
+    page.drawLine({
+      start: {x: sx, y: sy},
+      end: {x: ex, y: ey},
+      thickness: 1.25,
+      color: marginRgb,
+      opacity: 0.78,
+    });
+    if (c.arrow) {
+      const angle = Math.atan2(ey - sy, ex - sx);
+      const headLen = 6;
       page.drawLine({
-        start: {x: sx, y: sy},
-        end: {x: ex, y: ey},
+        start: {x: ex, y: ey},
+        end: {
+          x: ex - headLen * Math.cos(angle - Math.PI / 6),
+          y: ey - headLen * Math.sin(angle - Math.PI / 6),
+        },
         thickness: 1.15,
         color: marginRgb,
-        opacity: 0.75,
       });
-      if (c.arrow) {
-        const angle = Math.atan2(ey - sy, ex - sx);
-        const headLen = 6;
-        page.drawLine({
-          start: {x: ex, y: ey},
-          end: {
-            x: ex - headLen * Math.cos(angle - Math.PI / 6),
-            y: ey - headLen * Math.sin(angle - Math.PI / 6),
-          },
-          thickness: 1.15,
-          color: marginRgb,
-        });
-        page.drawLine({
-          start: {x: ex, y: ey},
-          end: {
-            x: ex - headLen * Math.cos(angle + Math.PI / 6),
-            y: ey - headLen * Math.sin(angle + Math.PI / 6),
-          },
-          thickness: 1.15,
-          color: marginRgb,
-        });
-      }
+      page.drawLine({
+        start: {x: ex, y: ey},
+        end: {
+          x: ex - headLen * Math.cos(angle + Math.PI / 6),
+          y: ey - headLen * Math.sin(angle + Math.PI / 6),
+        },
+        thickness: 1.15,
+        color: marginRgb,
+      });
     }
   }
 
-  // Draw each zone frame, label, and typed content
-  for (const zone of def.zones) {
+  // Reserve dedicated label band height so ruled lines NEVER cross zone labels
+  const labelBandH = 16;
+
+  for (const zone of activeZones) {
     const zx = zone.x * width;
     const zw = zone.w * width;
     const zh = zone.h * usableH;
     const zyTop = height - padTop - zone.y * usableH;
     const zyBottom = zyTop - zh;
+    const content = (instance.zoneValues[zone.id] ?? '').trim();
+    const imgUrl = instance.zoneImages?.[zone.id];
 
-    if (zone.shape === 'underline') {
-      page.drawLine({
-        start: {x: zx, y: zyBottom},
-        end: {x: zx + zw, y: zyBottom},
-        thickness: zone.accent ? 1.2 : 0.75,
-        color: zone.accent ? marginRgb : lineRgb,
-      });
-    } else {
-      page.drawRectangle({
-        x: zx,
-        y: zyBottom,
-        width: zw,
-        height: zh,
-        borderColor: zone.accent ? marginRgb : lineRgb,
-        borderWidth: zone.accent ? 1.2 : 0.85,
-        color: zone.accent ? (darkPaper ? rgb(0.14, 0.16, 0.21) : rgb(0.99, 0.98, 0.95)) : undefined,
-        opacity: zone.accent ? 0.55 : undefined,
-      });
+    // When stamping over an already-painted PDF page, only draw zones that have content/images or custom mindmap layout
+    const isOverlayOnly = opts?.paintPaper === false;
+    if (isOverlayOnly && opts?.skipEmptyText && !content && !imgUrl && def.id !== 'mindmap') {
+      continue;
     }
 
-    // Zone heading
-    page.drawText(safePdfText(zone.label), {
-      x: zx + 6,
-      y: zyTop - 12,
-      size: 8.5,
-      font: fontBold,
-      color: zone.accent ? marginRgb : inkRgb,
-    });
+    if (!isOverlayOnly || def.id === 'mindmap') {
+      if (zone.shape === 'underline') {
+        page.drawRectangle({
+          x: zx,
+          y: zyTop - labelBandH,
+          width: zw,
+          height: labelBandH,
+          color: paperRgb,
+          opacity: 0.94,
+        });
+        page.drawLine({
+          start: {x: zx, y: zyBottom},
+          end: {x: zx + zw, y: zyBottom},
+          thickness: zone.accent ? 1.2 : 0.75,
+          color: zone.accent ? marginRgb : lineRgb,
+        });
+      } else {
+        // Box frame
+        page.drawRectangle({
+          x: zx,
+          y: zyBottom,
+          width: zw,
+          height: zh,
+          borderColor: zone.accent ? marginRgb : lineRgb,
+          borderWidth: zone.accent ? 1.25 : 0.85,
+          color: zone.accent
+            ? darkPaper
+              ? rgb(0.14, 0.16, 0.21)
+              : rgb(0.995, 0.985, 0.96)
+            : paperRgb,
+          opacity: zone.accent ? 0.9 : 0.72,
+        });
+        // Clean dedicated label header band (masks ruled lines behind the label!)
+        page.drawRectangle({
+          x: zx + 0.6,
+          y: zyTop - labelBandH,
+          width: Math.max(1, zw - 1.2),
+          height: Math.min(labelBandH - 0.6, zh - 1.2),
+          color: zone.accent
+            ? darkPaper
+              ? rgb(0.18, 0.21, 0.28)
+              : rgb(0.97, 0.95, 0.92)
+            : paperRgb,
+          opacity: 0.96,
+        });
+      }
 
-    // Typed content inside zone
-    const content = (instance.zoneValues[zone.id] ?? '').trim();
+      // Zone heading strictly inside labelBandH
+      page.drawText(safePdfText(zone.label), {
+        x: zx + 6,
+        y: zyTop - 11.5,
+        size: 8.2,
+        font: fontBold,
+        color: zone.accent ? marginRgb : inkRgb,
+      });
+
+      // Ruled guide lines strictly BELOW labelBandH inside multi-line boxes
+      if (zh > labelBandH + 26 && theme.paperStyle !== 'plain' && def.id !== 'mindmap') {
+        const step = Math.max(13, Math.min(20, (theme.lineHeight || 24) * 0.62));
+        for (let ly = zyTop - labelBandH - step; ly >= zyBottom + 8; ly -= step) {
+          page.drawLine({
+            start: {x: zx + 6, y: ly},
+            end: {x: zx + zw - 6, y: ly},
+            thickness: 0.35,
+            color: lineRgb,
+            opacity: 0.38,
+          });
+        }
+      }
+    }
+
+    // Optional zone image
+    let bodyTopY = zyTop - labelBandH - 11;
+    if (imgUrl && imgUrl.startsWith('data:image/')) {
+      try {
+        const b64 = imgUrl.split(',')[1] ?? '';
+        const raw = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+        const isPng = imgUrl.startsWith('data:image/png');
+        const embedded = isPng ? await pdfDoc.embedPng(raw) : await pdfDoc.embedJpg(raw);
+        const maxImgH = Math.max(24, Math.min(zh - labelBandH - 12, zh * 0.48));
+        const maxImgW = Math.max(24, zw - 12);
+        const ratio = Math.min(maxImgW / embedded.width, maxImgH / embedded.height);
+        const drawW = embedded.width * ratio;
+        const drawH = embedded.height * ratio;
+        page.drawImage(embedded, {
+          x: zx + (zw - drawW) / 2,
+          y: zyTop - labelBandH - 4 - drawH,
+          width: drawW,
+          height: drawH,
+        });
+        bodyTopY = zyTop - labelBandH - 10 - drawH;
+      } catch {
+        // Ignore invalid image dataUrl cleanly
+      }
+    }
+
+    // Typed content strictly below labelBandH, aligned on ruled grid
     if (content) {
-      const bodySize = 9.5;
-      const lineStep = 13;
+      const bodySize = zh < 42 ? 9 : 9.5;
+      const lineStep = Math.max(13, Math.min(20, (theme.lineHeight || 24) * 0.62));
       const lines = wrapZoneLines(content, fontRegular, bodySize, Math.max(40, zw - 12));
-      let cursorY = zyTop - 25;
+      let cursorY = bodyTopY;
       for (const ln of lines) {
-        if (cursorY < zyBottom + 6) break;
+        if (cursorY < zyBottom + 5) break;
         if (ln) {
           page.drawText(ln, {
             x: zx + 6,
@@ -791,7 +1055,18 @@ export async function exportTemplateInstanceToPdf(
   for (const stroke of instance.stylusStrokes) {
     addStylusStrokeToPdfPage(pdfDoc, page, stroke);
   }
+}
 
+export async function exportTemplateInstanceToPdf(
+  instance: TemplatePageInstance,
+  def: TemplateDefinition,
+  theme: NotebookCustomTheme = DEFAULT_NOTEBOOK_THEME
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  const page = pdfDoc.addPage(PageSizes.A4);
+  await stampTemplateInstanceOnPdfPage(pdfDoc, page, instance, def, theme, {
+    paintPaper: true,
+  });
   return pdfDoc.save();
 }
 

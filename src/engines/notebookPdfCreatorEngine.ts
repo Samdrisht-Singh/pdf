@@ -20,7 +20,10 @@ import {
 export type PaperTemplateId =
   | 'blank'
   | 'ruled'
+  | 'double-line'
+  | 'four-line'
   | 'grid'
+  | 'graph'
   | 'dotted'
   | 'school-copy'
   | 'visual-cornell'
@@ -42,21 +45,39 @@ export const NOTEBOOK_TEMPLATE_OPTIONS: NotebookTemplateOption[] = [
   // Paper Styles
   {
     id: 'ruled',
-    name: 'Ruled / Lined',
+    name: 'Single-Line Ruled',
     group: 'paper',
     tagline: 'Clean college-ruled horizontal lines with left margin',
   },
   {
     id: 'school-copy',
-    name: 'Cream / Indian School Copy',
+    name: 'Indian School Copy (Register)',
     group: 'paper',
-    tagline: 'Warm cream paper, blue lines, double red margin & header',
+    tagline: 'Warm cream paper, blue lines, double red margin & Date/Page box',
+  },
+  {
+    id: 'double-line',
+    name: 'Double-Line (Hindi Copy)',
+    group: 'paper',
+    tagline: 'Paired horizontal guide lines for Hindi & clean handwriting',
+  },
+  {
+    id: 'four-line',
+    name: 'Four-Line (English Copy)',
+    group: 'paper',
+    tagline: 'Classic 4-line red & blue handwriting grid with margin',
   },
   {
     id: 'grid',
-    name: 'Square Grid',
+    name: 'Square Grid (Maths)',
     group: 'paper',
-    tagline: 'Crisp graph squares for math, physics & diagrams',
+    tagline: 'Crisp maths squares for equations & diagrams',
+  },
+  {
+    id: 'graph',
+    name: 'Graph Paper (5×5 mm)',
+    group: 'paper',
+    tagline: 'Scientific major/minor 5×5 graph sheet for plots & physics',
   },
   {
     id: 'dotted',
@@ -470,6 +491,64 @@ function drawPaperTemplate(
       color: rgb(0.42, 0.62, 0.84),
       opacity: 0.58,
     });
+  } else if (templateId === 'double-line') {
+    page.drawRectangle({x: 0, y: 0, width, height, color: rgb(0.996, 0.99, 0.965)});
+    const marginX = Math.max(58, width * 0.115);
+    const headerY = height - 62;
+    page.drawLine({
+      start: {x: 0, y: headerY},
+      end: {x: width, y: headerY},
+      thickness: 0.9,
+      color: rgb(0.82, 0.22, 0.22),
+      opacity: 0.7,
+    });
+    page.drawLine({
+      start: {x: marginX, y: 0},
+      end: {x: marginX, y: height},
+      thickness: 0.85,
+      color: rgb(0.82, 0.22, 0.22),
+      opacity: 0.65,
+    });
+    const bandStep = 28;
+    const innerGap = 11;
+    for (let y = headerY - 22; y >= 36; y -= bandStep) {
+      page.drawLine({
+        start: {x: 0, y},
+        end: {x: width, y},
+        thickness: 0.55,
+        color: rgb(0.42, 0.62, 0.84),
+        opacity: 0.62,
+      });
+      page.drawLine({
+        start: {x: 0, y: y - innerGap},
+        end: {x: width, y: y - innerGap},
+        thickness: 0.55,
+        color: rgb(0.42, 0.62, 0.84),
+        opacity: 0.62,
+      });
+    }
+  } else if (templateId === 'four-line') {
+    page.drawRectangle({x: 0, y: 0, width, height, color: rgb(0.998, 0.994, 0.98)});
+    const marginX = Math.max(58, width * 0.115);
+    const headerY = height - 62;
+    page.drawLine({
+      start: {x: marginX, y: 0},
+      end: {x: marginX, y: height},
+      thickness: 0.85,
+      color: rgb(0.82, 0.22, 0.22),
+      opacity: 0.65,
+    });
+    const rowStep = 34;
+    const g = 7.5;
+    for (let y = headerY - 14; y >= 44; y -= rowStep) {
+      // Top red ascender line
+      page.drawLine({start: {x: 0, y}, end: {x: width, y}, thickness: 0.55, color: rgb(0.84, 0.28, 0.28), opacity: 0.6});
+      // Middle two blue x-height lines
+      page.drawLine({start: {x: 0, y: y - g}, end: {x: width, y: y - g}, thickness: 0.55, color: rgb(0.38, 0.58, 0.84), opacity: 0.65});
+      page.drawLine({start: {x: 0, y: y - g * 2}, end: {x: width, y: y - g * 2}, thickness: 0.55, color: rgb(0.38, 0.58, 0.84), opacity: 0.65});
+      // Bottom red descender line
+      page.drawLine({start: {x: 0, y: y - g * 3}, end: {x: width, y: y - g * 3}, thickness: 0.55, color: rgb(0.84, 0.28, 0.28), opacity: 0.6});
+    }
   } else if (templateId === 'grid') {
     page.drawRectangle({x: 0, y: 0, width, height, color: rgb(1, 1, 1)});
     const step = 18;
@@ -490,6 +569,33 @@ function drawPaperTemplate(
         thickness: 0.45,
         color: gridColor,
         opacity: 0.55,
+      });
+    }
+  } else if (templateId === 'graph') {
+    page.drawRectangle({x: 0, y: 0, width, height, color: rgb(0.992, 1, 0.992)});
+    const minor = 6;
+    const majorEvery = 5;
+    const pad = 24;
+    let xi = 0;
+    for (let x = pad; x <= width - pad; x += minor, xi++) {
+      const isMajor = xi % majorEvery === 0;
+      page.drawLine({
+        start: {x, y: pad},
+        end: {x, y: height - pad},
+        thickness: isMajor ? 0.65 : 0.25,
+        color: rgb(0.28, 0.64, 0.44),
+        opacity: isMajor ? 0.55 : 0.26,
+      });
+    }
+    let yi = 0;
+    for (let y = pad; y <= height - pad; y += minor, yi++) {
+      const isMajor = yi % majorEvery === 0;
+      page.drawLine({
+        start: {x: pad, y},
+        end: {x: width - pad, y},
+        thickness: isMajor ? 0.65 : 0.25,
+        color: rgb(0.28, 0.64, 0.44),
+        opacity: isMajor ? 0.55 : 0.26,
       });
     }
   } else if (templateId === 'dotted') {
@@ -862,7 +968,10 @@ function drawTemplateOnPage(
   const paperIds: PaperTemplateId[] = [
     'blank',
     'ruled',
+    'double-line',
+    'four-line',
     'grid',
+    'graph',
     'dotted',
     'school-copy',
     'visual-cornell',

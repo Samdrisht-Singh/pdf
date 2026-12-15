@@ -62,6 +62,13 @@ import {
   type SelectionInputKind,
 } from '../engines/touchSelectionEngine';
 import {formatRegisterHeaderFooter} from '../engines/registerDesignerEngine';
+import {
+  getWritableTemplateDefinition,
+  type TemplateDefinition,
+  type TemplatePageInstance,
+} from '../engines/templatesEngine';
+import {DEFAULT_STYLUS_SETTINGS} from '../utils/stylusStorage';
+import {TemplatePage} from './TemplatePage';
 import type {
   AnnotationTool,
   NotebookBookmark,
@@ -211,6 +218,9 @@ interface NotebookReflowPageProps {
     title: string,
     detail?: string
   ) => void;
+  pageTemplateInstance?: TemplatePageInstance | null;
+  customTemplates?: TemplateDefinition[];
+  onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
 }
 
 interface PendingReflowSelection {
@@ -390,6 +400,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   numPages,
   onJumpToPage,
   onNotify,
+  pageTemplateInstance = null,
+  customTemplates = [],
+  onSaveTemplateInstance,
 }) => {
   // === ALL HOOKS STRICTLY AT TOP (ABOVE ANY CONDITIONAL RETURN) ===
   const sheetRef = useRef<HTMLDivElement | null>(null);
@@ -3167,9 +3180,266 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                   style={{
                     ['--nb-unit' as string]: `${unit}px`,
                     touchAction: holdHighlightPreview ? 'none' : undefined,
+                    isolation: 'isolate',
                   }}
                 >
-                  {visibleBlocksWithMeta.length > 0 ? (
+                  {/* Behind-Text Notebook Images (multiply blend behind notebook text so text stays readable & editable) */}
+                  {(docState.notebookPageImages?.[pageNumber] ?? []).some(
+                    (imgItem) => normalizeImageFormat(imgItem.format).wrapMode === 'behind'
+                  ) && (
+                    <div
+                      data-notebook-behind-image-layer="true"
+                      className="pointer-events-none absolute inset-0 overflow-hidden"
+                      style={{
+                        zIndex: 0,
+                        mixBlendMode: isDarkPaper ? 'screen' : 'multiply',
+                      }}
+                    >
+                      {(docState.notebookPageImages?.[pageNumber] ?? [])
+                        .filter(
+                          (imgItem) =>
+                            normalizeImageFormat(imgItem.format).wrapMode === 'behind'
+                        )
+                        .map((imgItem, idx) => {
+                          const fmt = normalizeImageFormat(imgItem.format);
+                          const cssFilter = buildImageCssFilter(fmt);
+                          const align = imgItem.align ?? 'center';
+                          const leftPct =
+                            align === 'left'
+                              ? 4
+                              : align === 'right'
+                                ? Math.max(4, 96 - (imgItem.widthPct ?? 55))
+                                : Math.max(4, (100 - (imgItem.widthPct ?? 55)) / 2);
+                          return (
+                            <div
+                              key={imgItem.id}
+                              style={{
+                                position: 'absolute',
+                                left: `${leftPct}%`,
+                                top: `${12 + idx * 24}%`,
+                                width: `${Math.max(20, Math.min(92, imgItem.widthPct ?? 55))}%`,
+                                opacity: Math.min(0.82, Math.max(0.18, fmt.opacity)),
+                              }}
+                            >
+                              <img
+                                src={imgItem.dataUrl}
+                                alt={fmt.altText || 'Behind text image'}
+                                draggable={false}
+                                style={{
+                                  filter: cssFilter === 'none' ? undefined : cssFilter,
+                                }}
+                                className="w-full h-auto block pointer-events-none select-none"
+                              />
+                            </div>
+                          );
+                        })}
+                    </div>
+                  )}
+
+                  {/* Re-select / layout restore chips for Behind-Text notebook images */}
+                  {!readOnlyOriginal &&
+                    onPatchDocState &&
+                    (docState.notebookPageImages?.[pageNumber] ?? [])
+                      .filter(
+                        (imgItem) =>
+                          normalizeImageFormat(imgItem.format).wrapMode === 'behind'
+                      )
+                      .map((imgItem, idx) => {
+                        const fmt = normalizeImageFormat(imgItem.format);
+                        return (
+                          <div
+                            key={`behind-ctrl-${imgItem.id}`}
+                            data-behind-text-handle="true"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            className="relative z-20 mb-1.5 inline-flex items-center gap-1.5 rounded-md border border-amber-400/60 bg-white/90 dark:bg-[#151C28]/90 px-2 py-0.5 text-[10px] shadow-xs select-none mr-1.5"
+                          >
+                            <span className="font-semibold text-amber-800 dark:text-amber-300">
+                              Behind text #{idx + 1}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onPatchDocState((prev) => ({
+                                  ...prev,
+                                  notebookPageImages: {
+                                    ...(prev.notebookPageImages ?? {}),
+                                    [pageNumber]: (
+                                      prev.notebookPageImages?.[pageNumber] ?? []
+                                    ).map((it) =>
+                                      it.id === imgItem.id
+                                        ? {...it, format: {...fmt, wrapMode: 'inline'}}
+                                        : it
+                                    ),
+                                  },
+                                }))
+                              }
+                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-[#D93025]/15 hover:text-[#D93025] cursor-pointer"
+                            >
+                              Inline
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onPatchDocState((prev) => ({
+                                  ...prev,
+                                  notebookPageImages: {
+                                    ...(prev.notebookPageImages ?? {}),
+                                    [pageNumber]: (
+                                      prev.notebookPageImages?.[pageNumber] ?? []
+                                    ).map((it) =>
+                                      it.id === imgItem.id
+                                        ? {...it, format: {...fmt, wrapMode: 'in-front'}}
+                                        : it
+                                    ),
+                                  },
+                                }))
+                              }
+                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-[#D93025]/15 hover:text-[#D93025] cursor-pointer"
+                            >
+                              In front
+                            </button>
+                          </div>
+                        );
+                      })}
+
+                  {/* In-Front-of-Text Notebook Images (opaque layer above notebook text; text under it is not selectable) */}
+                  {(docState.notebookPageImages?.[pageNumber] ?? []).some(
+                    (imgItem) => normalizeImageFormat(imgItem.format).wrapMode === 'in-front'
+                  ) && (
+                    <div
+                      data-notebook-front-image-layer="true"
+                      className="pointer-events-none absolute inset-0"
+                      style={{zIndex: 24}}
+                    >
+                      {(docState.notebookPageImages?.[pageNumber] ?? [])
+                        .filter(
+                          (imgItem) =>
+                            normalizeImageFormat(imgItem.format).wrapMode === 'in-front'
+                        )
+                        .map((imgItem, idx) => {
+                          const fmt = normalizeImageFormat(imgItem.format);
+                          const cssFilter = buildImageCssFilter(fmt);
+                          const frame = getImageFrameStyles(fmt);
+                          const align = imgItem.align ?? 'center';
+                          const leftPct =
+                            align === 'left'
+                              ? 4
+                              : align === 'right'
+                                ? Math.max(4, 96 - (imgItem.widthPct ?? 52))
+                                : Math.max(4, (100 - (imgItem.widthPct ?? 52)) / 2);
+                          return (
+                            <div
+                              key={imgItem.id}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              style={{
+                                position: 'absolute',
+                                left: `${leftPct}%`,
+                                top: `${10 + idx * 24}%`,
+                                width: `${Math.max(20, Math.min(92, imgItem.widthPct ?? 52))}%`,
+                                border: frame.border,
+                                borderRadius: frame.borderRadius,
+                                boxShadow: frame.boxShadow || '0 6px 20px rgba(0,0,0,0.14)',
+                                padding: frame.padding,
+                                background:
+                                  frame.backgroundColor === 'transparent'
+                                    ? '#FFFFFF'
+                                    : frame.backgroundColor,
+                                opacity: fmt.opacity,
+                              }}
+                              className="pointer-events-auto select-none overflow-hidden"
+                            >
+                              <img
+                                src={imgItem.dataUrl}
+                                alt={fmt.altText || 'In front image'}
+                                draggable={false}
+                                onDragStart={(e) => e.preventDefault()}
+                                style={{
+                                  filter: cssFilter === 'none' ? undefined : cssFilter,
+                                }}
+                                className="w-full h-auto block select-none"
+                              />
+                              {!readOnlyOriginal && onPatchDocState && (
+                                <div className="flex items-center justify-between gap-1 px-1.5 py-1 bg-white/95 dark:bg-[#151C28]/95 border-t border-black/10 text-[10px]">
+                                  <span className="font-medium text-[#D93025]">In front</span>
+                                  <div className="flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onPatchDocState((prev) => ({
+                                          ...prev,
+                                          notebookPageImages: {
+                                            ...(prev.notebookPageImages ?? {}),
+                                            [pageNumber]: (
+                                              prev.notebookPageImages?.[pageNumber] ?? []
+                                            ).map((it) =>
+                                              it.id === imgItem.id
+                                                ? {...it, format: {...fmt, wrapMode: 'behind'}}
+                                                : it
+                                            ),
+                                          },
+                                        }))
+                                      }
+                                      className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-[#D93025]/15 cursor-pointer"
+                                    >
+                                      Behind
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onPatchDocState((prev) => ({
+                                          ...prev,
+                                          notebookPageImages: {
+                                            ...(prev.notebookPageImages ?? {}),
+                                            [pageNumber]: (
+                                              prev.notebookPageImages?.[pageNumber] ?? []
+                                            ).map((it) =>
+                                              it.id === imgItem.id
+                                                ? {...it, format: {...fmt, wrapMode: 'inline'}}
+                                                : it
+                                            ),
+                                          },
+                                        }))
+                                      }
+                                      className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-[#D93025]/15 cursor-pointer"
+                                    >
+                                      Inline
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                    </div>
+                  )}
+
+                  {pageTemplateInstance ? (
+                    <div
+                      data-notebook-template-page="true"
+                      className="relative z-10 w-full flex justify-center py-2"
+                    >
+                      <TemplatePage
+                        instance={pageTemplateInstance}
+                        def={getWritableTemplateDefinition(
+                          pageTemplateInstance.templateId,
+                          customTemplates
+                        )}
+                        theme={effectiveTheme}
+                        stylusSettings={stylusSettings ?? DEFAULT_STYLUS_SETTINGS}
+                        width={Math.max(460, Math.min(760, Math.round(metrics.pageWidthPx - 56)))}
+                        height={Math.round(
+                          Math.max(460, Math.min(760, Math.round(metrics.pageWidthPx - 56))) *
+                            1.36
+                        )}
+                        readOnly={readOnlyOriginal}
+                        drawMode={stylusActive || notebookDrawMode === 'pen'}
+                        showMiniToolbar={!readOnlyOriginal}
+                        onChange={(next) => {
+                          void onSaveTemplateInstance?.(next);
+                        }}
+                      />
+                    </div>
+                  ) : visibleBlocksWithMeta.length > 0 ? (
                     visibleBlocksWithMeta.map(
                       ({block, collapsedCount}, vIdx) =>
                         renderBlock(block, vIdx, collapsedCount)
@@ -3524,8 +3794,13 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                 );
               })}
 
-              {/* Normal-flow Notebook Images (Run 3A + Layout/Caption polish) */}
-              {(docState.notebookPageImages?.[pageNumber] ?? []).map((imgItem) => {
+              {/* Normal-flow Notebook Images (Inline / Top-Bottom wrap modes) */}
+              {(docState.notebookPageImages?.[pageNumber] ?? [])
+                .filter((imgItem) => {
+                  const m = normalizeImageFormat(imgItem.format).wrapMode;
+                  return m !== 'behind' && m !== 'in-front';
+                })
+                .map((imgItem) => {
                 const fmt = normalizeImageFormat(imgItem.format);
                 const cssFilter = buildImageCssFilter(fmt);
                 const frame = getImageFrameStyles(fmt);
@@ -3665,6 +3940,30 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                           className="px-1.5 py-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 font-mono cursor-pointer"
                         >
                           +
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchNbImage({
+                              format: {...fmt, wrapMode: 'behind'},
+                            })
+                          }
+                          title="Send image behind text (multiply blend)"
+                          className="px-1.5 py-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                        >
+                          Behind
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchNbImage({
+                              format: {...fmt, wrapMode: 'in-front'},
+                            })
+                          }
+                          title="Bring image in front of text"
+                          className="px-1.5 py-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                        >
+                          In front
                         </button>
                         <button
                           type="button"

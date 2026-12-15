@@ -91,6 +91,15 @@ import {
   TextSelectionPopup,
   type TextSelectionPopupAnchor,
 } from './TextSelectionPopup';
+import {
+  getWritableTemplateDefinition,
+  type TemplateDefinition,
+  type TemplatePageInstance,
+} from '../engines/templatesEngine';
+import type {NotebookCustomTheme} from '../types/document';
+import {DEFAULT_NOTEBOOK_THEME} from '../utils/notebookTheme';
+import {DEFAULT_STYLUS_SETTINGS} from '../utils/stylusStorage';
+import {TemplatePage} from './TemplatePage';
 
 function hexToSelectionRgba(hex: string, alpha = 0.45): string {
   const clean = hex.replace('#', '');
@@ -219,6 +228,11 @@ interface PdfPageCanvasProps {
   onEditChartAnnotation?: (ann: PdfAnnotation) => void;
   onEditDiagramAnnotation?: (ann: PdfAnnotation) => void;
   onCreateChartFromTable?: (chart: ChartData, pageNumber: number) => void;
+  pageTemplateInstance?: TemplatePageInstance | null;
+  customTemplates?: TemplateDefinition[];
+  notebookTheme?: NotebookCustomTheme;
+  readOnlyOriginal?: boolean;
+  onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
 }
 
 interface TextItemLike {
@@ -326,6 +340,11 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   onEditChartAnnotation,
   onEditDiagramAnnotation,
   onCreateChartFromTable,
+  pageTemplateInstance = null,
+  customTemplates = [],
+  notebookTheme,
+  readOnlyOriginal = false,
+  onSaveTemplateInstance,
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1773,7 +1792,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
     (a) =>
       !a.deleted &&
       a.pageNumber === pageNumber &&
-      a.tool === 'image' &&
+      (a.tool === 'image' || a.tool === 'signature') &&
       Boolean(a.imageDataUrl) &&
       a.imageFormat?.wrapMode === 'behind'
   );
@@ -2162,6 +2181,39 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           onHint={handleStylusHint}
           onLassoOcrRequest={handleLassoOcrRequest}
         />
+      )}
+
+      {/* 4b-tpl. Shared Writable TemplatePage Overlay for Template & Notebook Pages (Original View) */}
+      {pageTemplateInstance && !hideAnnotations && size.w > 0 && displayPageHeight > 0 && (
+        <div
+          data-pdf-template-overlay="true"
+          className="absolute inset-0 z-[15]"
+          style={{
+            width: size.w,
+            height: displayPageHeight,
+            pointerEvents:
+              activeTool === 'select' && !stylusActive ? 'auto' : 'none',
+          }}
+        >
+          <TemplatePage
+            instance={pageTemplateInstance}
+            def={getWritableTemplateDefinition(
+              pageTemplateInstance.templateId,
+              customTemplates
+            )}
+            theme={notebookTheme ?? DEFAULT_NOTEBOOK_THEME}
+            stylusSettings={stylusSettings ?? DEFAULT_STYLUS_SETTINGS}
+            width={size.w}
+            height={displayPageHeight}
+            readOnly={readOnlyOriginal}
+            overlayOnPdf={true}
+            drawMode={stylusActive}
+            showMiniToolbar={!readOnlyOriginal}
+            onChange={(next) => {
+              void onSaveTemplateInstance?.(next);
+            }}
+          />
+        </div>
       )}
 
       {/* 4c. Image Occlusion Masks Layer (Draw & Quiz diagram labels offline) */}

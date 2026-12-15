@@ -73,6 +73,10 @@ import {
   getTodayPagesReadCount,
   type FocusToolsSettings,
 } from '../engines/focusToolsEngine';
+import type {
+  TemplateDefinition,
+  TemplatePageInstance,
+} from '../engines/templatesEngine';
 import type {RevisionMemoryStore} from '../engines/revisionMemoryEngine';
 import {
   playSubtleTactileSound,
@@ -365,6 +369,9 @@ interface PdfReaderProps {
   onDropOrPasteImage?: (dataUrl: string, aspect: number, pageNumber: number) => void;
   onPrimaryScrollRatio?: (ratio: number, pageNumber: number) => void;
   externalSyncScrollRatio?: number | null;
+  templateInstances?: TemplatePageInstance[];
+  customTemplates?: TemplateDefinition[];
+  onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
   onNotify: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -527,6 +534,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onDropOrPasteImage,
   onPrimaryScrollRatio,
   externalSyncScrollRatio = null,
+  templateInstances = [],
+  customTemplates = [],
+  onSaveTemplateInstance,
   onNotify,
 }) => {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -2989,6 +2999,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       numPages={pdfDoc?.numPages ?? tab.numPages}
                       onJumpToPage={goToPage}
                       onNotify={onNotify}
+                      pageTemplateInstance={
+                        templateInstances.find((t) => t.pageNumber === pNum) ?? null
+                      }
+                      customTemplates={customTemplates}
+                      onSaveTemplateInstance={onSaveTemplateInstance}
                     />
                   ) : (
                     <PdfPageCanvas
@@ -3079,6 +3094,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onCreateChartFromTable={onCreateChartFromTable}
                       onCaptureSnip={onCaptureSnip}
                       onNotify={onNotify}
+                      pageTemplateInstance={
+                        templateInstances.find((t) => t.pageNumber === pNum) ?? null
+                      }
+                      customTemplates={customTemplates}
+                      notebookTheme={activeNbTheme}
+                      readOnlyOriginal={readOnlyOriginal}
+                      onSaveTemplateInstance={onSaveTemplateInstance}
                     />
                   );
                 })}
