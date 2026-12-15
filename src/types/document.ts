@@ -218,6 +218,12 @@ export interface StructuredTableData {
   /** Active column filter (non-destructive) */
   filterCol?: number | null;
   filterQuery?: string;
+  /** Sticky header row when table scrolls vertically */
+  freezeHeaderRow?: boolean;
+  /** Alternating subtle row fill */
+  bandedRows?: boolean;
+  /** Table visual style preset ID */
+  tableStyleId?: string;
 }
 
 export type ImageFramePreset =

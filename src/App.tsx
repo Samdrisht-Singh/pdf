@@ -353,6 +353,21 @@ import {
   type TemplatePageInstance,
 } from './engines/templatesEngine';
 import {DEFAULT_MARKER_HEX} from './engines/textSelectionGeometry';
+import {pdfTabDocumentManager} from './engines/pdfTabDocumentManager';
+import {
+  decideTabCloseAction,
+  detectKeyboardLockSupport,
+  isReopenClosedTabShortcut,
+  isTabCloseShortcut,
+  popRecentlyClosedTab,
+  pushRecentlyClosedTab,
+  releaseCtrlWKeyboardLock,
+  shouldWarnBeforeUnload,
+  tryAcquireCtrlWKeyboardLock,
+  type KeyboardLockCapability,
+  type RecentlyClosedTabEntry,
+} from './engines/tabCloseEngine';
+import {planBulkDeleteTextItems} from './engines/textMultiSelectEngine';
 import {
   buildSafetyBackupFolioJson,
   getSafetyVaultCheckpointById,
@@ -769,6 +784,19 @@ export default function App() {
   const getPagePlainTextRef = useRef<
     ((pageNumber: number) => Promise<string>) | null
   >(null);
+  const rerenderAllPagesRef = useRef<(() => void) | null>(null);
+  const reloadDocumentRef = useRef<(() => Promise<void>) | null>(null);
+  const [recentlyClosedTabs, setRecentlyClosedTabs] = useState<
+    RecentlyClosedTabEntry[]
+  >([]);
+  const [recentlyClosedMenuOpen, setRecentlyClosedMenuOpen] = useState(false);
+  const [pendingCloseFailTabId, setPendingCloseFailTabId] = useState<
+    string | null
+  >(null);
+  const [ctrlWCapability, setCtrlWCapability] = useState<KeyboardLockCapability>(
+    () => detectKeyboardLockSupport()
+  );
+  const [ctrlWLockGranted, setCtrlWLockGranted] = useState(false);
 
   const [notesSaveStatus, setNotesSaveStatus] = useState<'saved' | 'saving'>(
     'saved'
@@ -1293,7 +1321,31 @@ export default function App() {
     [buildCurrentSessionTabs]
   );
 
-  // Crash- & close-safe listeners: visibilitychange, pagehide, beforeunload
+  // Keyboard Lock API lifecycle for Ctrl+W in Chromium fullscreen / installed PWA (honest fallback otherwise)
+  useEffect(() => {
+    let active = true;
+    const syncKeyboardLock = async () => {
+      const cap = detectKeyboardLockSupport();
+      if (!active) return;
+      setCtrlWCapability(cap);
+      if (cap.ctrlWInterceptable) {
+        const granted = await tryAcquireCtrlWKeyboardLock();
+        if (active) setCtrlWLockGranted(granted);
+      } else {
+        releaseCtrlWKeyboardLock();
+        setCtrlWLockGranted(false);
+      }
+    };
+    void syncKeyboardLock();
+    document.addEventListener('fullscreenchange', syncKeyboardLock);
+    return () => {
+      active = false;
+      document.removeEventListener('fullscreenchange', syncKeyboardLock);
+      releaseCtrlWKeyboardLock();
+    };
+  }, []);
+
+  // Crash- & close-safe listeners: visibilitychange, pagehide, beforeunload (warn ONLY when unsaved changes exist)
   useEffect(() => {
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') {
@@ -1303,8 +1355,12 @@ export default function App() {
     const onPageHide = () => {
       flushSessionState(true);
     };
-    const onBeforeUnload = () => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
       flushSessionState(true);
+      if (shouldWarnBeforeUnload(tabsRef.current)) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
     };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pagehide', onPageHide);
@@ -2077,6 +2133,12 @@ export default function App() {
       if (!activeTabId || ids.length === 0) return;
       const cur = tabs.find((t) => t.id === activeTabId);
       if (cur?.copyViewMode === 'original') return;
+      if (cur) {
+        const bulkPlan = planBulkDeleteTextItems(cur.annotations, ids);
+        if (bulkPlan.shouldCreateSafetyCheckpoint) {
+          void captureSafetyVaultRef.current?.('before-clear-annotations');
+        }
+      }
       const idSet = new Set(ids);
       setTabs((prev) =>
         prev.map((t) => {
@@ -2516,22 +2578,105 @@ export default function App() {
     }
   }, [notify]);
 
-  const closeTab = (id: string) => {
-    if (id === activeTabId) {
-      void captureSafetyVaultRef.current?.('before-tab-close');
-    }
-    delete tabScrollMapRef.current[id];
-    setTabs((prev) => {
-      const idx = prev.findIndex((t) => t.id === id);
-      const next = prev.filter((t) => t.id !== id);
-      if (activeTabId === id) {
-        const fallback = next[Math.min(idx, next.length - 1)] ?? null;
-        setActiveTabId(fallback ? fallback.id : null);
+  const finalizeCloseTab = useCallback(
+    (id: string) => {
+      const target = tabsRef.current.find((t) => t.id === id);
+      if (target) {
+        setRecentlyClosedTabs((prev) =>
+          pushRecentlyClosedTab(prev, {
+            id: target.id,
+            name: target.name,
+            currentPage: target.currentPage,
+            zoom: target.zoom,
+            closedAt: Date.now(),
+            byteLength: target.bytes.byteLength,
+            contentHash: target.contentHash,
+            vaultFileId: target.vaultFileId,
+            bytes: target.bytes,
+          })
+        );
       }
-      return next;
-    });
-    setSelectedPages([]);
-  };
+      delete tabScrollMapRef.current[id];
+      void pdfTabDocumentManager.releaseTab(id);
+      setTabs((prev) => {
+        const idx = prev.findIndex((t) => t.id === id);
+        const next = prev.filter((t) => t.id !== id);
+        if (activeTabId === id) {
+          const fallback = next[Math.min(idx, next.length - 1)] ?? null;
+          setActiveTabId(fallback ? fallback.id : null);
+        }
+        return next;
+      });
+      setSelectedPages([]);
+    },
+    [activeTabId]
+  );
+
+  const closeTab = useCallback(
+    (id: string) => {
+      const target = tabsRef.current.find((t) => t.id === id);
+      if (!target) return;
+      const hasUnsaved = Boolean(target.isDirty);
+      void (async () => {
+        const decision = await decideTabCloseAction(hasUnsaved, async () => {
+          if (id === activeTabId) {
+            await captureSafetyVaultRef.current?.('before-tab-close');
+          }
+          flushSessionState(true);
+          return true;
+        });
+        if (decision === 'prompt-save-or-discard') {
+          setPendingCloseFailTabId(id);
+          return;
+        }
+        finalizeCloseTab(id);
+      })();
+    },
+    [activeTabId, finalizeCloseTab, flushSessionState]
+  );
+
+  const reopenClosedTab = useCallback(
+    async (explicitEntry?: RecentlyClosedTabEntry) => {
+      let chosen: RecentlyClosedTabEntry | null = explicitEntry ?? null;
+      if (explicitEntry) {
+        setRecentlyClosedTabs((prev) =>
+          prev.filter(
+            (e) =>
+              !(
+                e.name === explicitEntry.name &&
+                e.closedAt === explicitEntry.closedAt
+              )
+          )
+        );
+      } else {
+        const popped = popRecentlyClosedTab(recentlyClosedTabs);
+        chosen = popped.entry;
+        setRecentlyClosedTabs(popped.remaining);
+      }
+      if (!chosen) {
+        notify('info', 'No recently closed PDF tabs to reopen');
+        return;
+      }
+      setRecentlyClosedMenuOpen(false);
+      if (chosen.bytes && chosen.bytes.byteLength > 0) {
+        await openPdfBytesInTab(
+          chosen.name,
+          chosen.bytes,
+          false,
+          chosen.vaultFileId
+        );
+        updateActiveTab({
+          currentPage: chosen.currentPage,
+          zoom: chosen.zoom,
+        });
+        setShowStartScreen(false);
+        notify('success', `Reopened ${chosen.name} (p.${chosen.currentPage})`);
+      } else {
+        notify('info', `Reopen "${chosen.name}" from Files → Recent`);
+      }
+    },
+    [notify, openPdfBytesInTab, recentlyClosedTabs, updateActiveTab]
+  );
 
   // Close + New Tab dropdown on outside click / Escape
   useEffect(() => {
@@ -2631,6 +2776,24 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setToolFinderOpen((v) => !v);
+        return;
+      }
+
+      // Close ONLY the current PDF tab: Alt+W, Ctrl+Alt+W, or (when Keyboard Lock is active) Ctrl+W
+      if (
+        activeTab &&
+        !showStartScreen &&
+        isTabCloseShortcut(e, ctrlWLockGranted && ctrlWCapability.ctrlWInterceptable)
+      ) {
+        e.preventDefault();
+        closeTab(activeTab.id);
+        return;
+      }
+
+      // Reopen most recently closed PDF tab: Alt+Shift+T
+      if (isReopenClosedTabShortcut(e)) {
+        e.preventDefault();
+        void reopenClosedTab();
         return;
       }
 
@@ -2806,6 +2969,10 @@ export default function App() {
     handleUndo,
     handleRedo,
     updateActiveTab,
+    closeTab,
+    reopenClosedTab,
+    ctrlWLockGranted,
+    ctrlWCapability.ctrlWInterceptable,
   ]);
 
   // Helper to select a tool with smart default color
@@ -7164,6 +7331,19 @@ export default function App() {
                       setShowStartScreen(false);
                       setSelectedPages([]);
                     }}
+                    onMouseDown={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                      }
+                    }}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        closeTab(tab.id);
+                      }
+                    }}
+                    title={`${tab.name} · Middle-click or Alt+W to close tab`}
                     className={`group h-full max-w-48 px-2.5 rounded-t-md flex items-center gap-1.5 text-[11px] cursor-pointer transition-colors shrink-0 ${
                       isActive
                         ? 'bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 font-medium'
@@ -7188,6 +7368,7 @@ export default function App() {
                       className={`p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer ${
                         isActive ? 'text-[#5A6578] dark:text-slate-400' : 'text-slate-400'
                       }`}
+                      title={`Close ${tab.name} (Alt+W)`}
                       aria-label={`Close ${tab.name}`}
                     >
                       <X className="w-3 h-3" />
@@ -7195,6 +7376,41 @@ export default function App() {
                   </div>
                 );
               })}
+
+              {recentlyClosedTabs.length > 0 && (
+                <div className="relative shrink-0 mb-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setRecentlyClosedMenuOpen((v) => !v)}
+                    className="h-6 px-1.5 flex items-center gap-1 rounded text-[10px] text-slate-300 hover:bg-white/15 hover:text-white transition-colors shrink-0 cursor-pointer"
+                    title="Recently closed tabs (Alt+Shift+T to reopen last)"
+                    aria-label="Recently closed tabs"
+                  >
+                    <span>Closed ({recentlyClosedTabs.length})</span>
+                  </button>
+                  {recentlyClosedMenuOpen && (
+                    <div className="fixed z-50 mt-1 w-60 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1 text-xs text-[#141B29] dark:text-slate-100">
+                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#5A6578] dark:text-slate-400 flex items-center justify-between">
+                        <span>Recently closed</span>
+                        <span className="font-mono">Alt+Shift+T</span>
+                      </div>
+                      {recentlyClosedTabs.slice(0, 8).map((entry) => (
+                        <button
+                          key={`${entry.id}-${entry.closedAt}`}
+                          type="button"
+                          onClick={() => void reopenClosedTab(entry)}
+                          className="w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] text-left cursor-pointer"
+                        >
+                          <span className="truncate font-medium">{entry.name}</span>
+                          <span className="text-[10px] font-mono text-[#5A6578] dark:text-slate-400 shrink-0">
+                            p.{entry.currentPage}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div ref={newTabMenuRef} className="relative shrink-0 mb-0.5">
                 <button
@@ -9880,6 +10096,8 @@ export default function App() {
             onRepairPageLayout={
               isViewingOriginal ? undefined : handleRepairPageLayout
             }
+            rerenderAllPagesRef={rerenderAllPagesRef}
+            reloadDocumentRef={reloadDocumentRef}
             onUpsertBookmark={handleUpsertBookmark}
             onRemoveBookmark={handleRemoveBookmark}
             readAloudOpen={readAloudOpen}
@@ -10691,8 +10909,64 @@ export default function App() {
           setSafetyCheckpoints([]);
           setShowBackupReminder(false);
         }}
+        onRerenderAllPages={() => rerenderAllPagesRef.current?.()}
+        onReloadActiveDocument={async () => {
+          await reloadDocumentRef.current?.();
+        }}
+        ctrlWCapabilityNotice={ctrlWCapability.notice}
         onNotify={notify}
       />
+
+      {/* Fallback Save / Don't Save prompt shown ONLY if autosave flush fails on tab close */}
+      {pendingCloseFailTabId && (
+        <div
+          className="fixed inset-0 z-[90] bg-black/50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Save changes before closing tab"
+        >
+          <div className="w-full max-w-sm rounded-xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl p-4 space-y-3 text-xs">
+            <div className="text-sm font-semibold text-[#141B29] dark:text-slate-100">
+              Autosave could not finish
+            </div>
+            <p className="text-[#5A6578] dark:text-slate-300">
+              Your changes could not be flushed automatically. Download a copy before closing this tab?
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingCloseFailTabId(null)}
+                className="px-2.5 py-1.5 rounded-md border border-[#DDE2EA] dark:border-[#283347] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = pendingCloseFailTabId;
+                  setPendingCloseFailTabId(null);
+                  finalizeCloseTab(id);
+                }}
+                className="px-2.5 py-1.5 rounded-md border border-rose-500 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 font-medium cursor-pointer"
+              >
+                Don&apos;t save
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const id = pendingCloseFailTabId;
+                  setPendingCloseFailTabId(null);
+                  await handleDownloadActivePdf();
+                  finalizeCloseTab(id);
+                }}
+                className="px-3 py-1.5 rounded-md bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29] font-semibold cursor-pointer"
+              >
+                Save &amp; Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* v1.0 Create New Notebook PDF / + Add Template Page Modal */}
       <NewNotebookPdfModal
@@ -10906,6 +11180,14 @@ export default function App() {
             case 'tool-thumbnails':
               ensureReader();
               setLeftPanel('thumbnails');
+              break;
+            case 'close-current-tab':
+              if (activeTab) {
+                closeTab(activeTab.id);
+              }
+              break;
+            case 'reopen-closed-tab':
+              void reopenClosedTab();
               break;
             case 'studio-convert':
               setShowStartScreen(false);

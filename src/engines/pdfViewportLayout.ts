@@ -436,14 +436,19 @@ export class PdfRenderQueue {
       }
     }
     const running = this.active.get(key);
-    if (running && !running.signal.cancelled) {
-      running.signal.cancelled = true;
-      this.cancelledCount++;
-      try {
-        running.onCancel?.();
-      } catch {
-        // ignore
+    if (running) {
+      // Immediately vacate the active slot so a hanging cancelled PDF.js promise can NEVER deadlock pump()
+      this.active.delete(key);
+      if (!running.signal.cancelled) {
+        running.signal.cancelled = true;
+        this.cancelledCount++;
+        try {
+          running.onCancel?.();
+        } catch {
+          // ignore
+        }
       }
+      this.pump();
     }
   }
 
@@ -464,16 +469,25 @@ export class PdfRenderQueue {
     }
     this.pending = nextPending;
 
-    for (const [key, item] of this.active.entries()) {
-      if (!keepKeys.has(key) && !item.signal.cancelled) {
-        item.signal.cancelled = true;
-        this.cancelledCount++;
-        try {
-          item.onCancel?.();
-        } catch {
-          // ignore
+    let freedAny = false;
+    for (const [key, item] of Array.from(this.active.entries())) {
+      if (!keepKeys.has(key)) {
+        // Immediately vacate active slot so newly visible pages can render even if the old promise hangs
+        this.active.delete(key);
+        freedAny = true;
+        if (!item.signal.cancelled) {
+          item.signal.cancelled = true;
+          this.cancelledCount++;
+          try {
+            item.onCancel?.();
+          } catch {
+            // ignore
+          }
         }
       }
+    }
+    if (freedAny) {
+      this.pump();
     }
   }
 
@@ -506,14 +520,18 @@ export class PdfRenderQueue {
       return;
     }
     const running = this.active.get(target.key);
-    if (running === target && !target.signal.cancelled) {
-      target.signal.cancelled = true;
-      this.cancelledCount++;
-      try {
-        target.onCancel?.();
-      } catch {
-        // ignore
+    if (running === target) {
+      this.active.delete(target.key);
+      if (!target.signal.cancelled) {
+        target.signal.cancelled = true;
+        this.cancelledCount++;
+        try {
+          target.onCancel?.();
+        } catch {
+          // ignore
+        }
       }
+      this.pump();
     }
   }
 
@@ -529,15 +547,20 @@ export class PdfRenderQueue {
       const next = this.pending.shift()!;
       if (next.signal.cancelled) continue;
       this.active.set(next.key, next);
-      void next
-        .run(next.signal)
+      let taskPromise: Promise<void>;
+      try {
+        taskPromise = Promise.resolve(next.run(next.signal));
+      } catch (err) {
+        taskPromise = Promise.reject(err);
+      }
+      taskPromise
         .then(() => {
           if (!next.signal.cancelled) {
             this.completedCount++;
           }
         })
         .catch(() => {
-          // Individual render errors are handled inside the task callback
+          // Individual render errors are isolated so one failing page never halts the queue
         })
         .finally(() => {
           if (this.active.get(next.key) === next) {

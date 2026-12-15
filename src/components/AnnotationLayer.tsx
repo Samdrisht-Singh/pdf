@@ -1,7 +1,9 @@
 import {
+  Bold,
   BookPlus,
   Check,
   ExternalLink,
+  Italic,
   MessageSquare,
   Move,
   Pencil,
@@ -9,6 +11,7 @@ import {
   RotateCw,
   Sliders,
   Trash2,
+  Underline,
   X,
 } from 'lucide-react';
 import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
@@ -44,6 +47,14 @@ import {
   getCumulativeShiftAtY,
 } from '../engines/pageReflowShiftEngine';
 import {detectAndParsePastedTable} from '../engines/tablePasteEngine';
+import {
+  applyContinuousBufferEdits,
+  buildContinuousTextBuffer,
+  countTextLines,
+  formatSelectedLineCount,
+  hitTestMarqueeTextItems,
+  normalizeRect,
+} from '../engines/textMultiSelectEngine';
 import {
   computeMarginStickyPosition,
   STICKY_COLOR_PRESETS,
@@ -242,6 +253,19 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   const [commentDraft, setCommentDraft] = useState('');
   const [inlineEditId, setInlineEditId] = useState<string | null>(null);
   const [inlineEditDraft, setInlineEditDraft] = useState('');
+  const [selectedParagraphBlockIds, setSelectedParagraphBlockIds] = useState<
+    string[]
+  >([]);
+  const [textMarquee, setTextMarquee] = useState<{
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+  } | null>(null);
+  const [continuousEditor, setContinuousEditor] = useState<{
+    annotationIds: string[];
+    draft: string;
+  } | null>(null);
 
   const [moving, setMoving] = useState<{
     id: string;
@@ -654,18 +678,68 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     const uniqueIds = Array.from(new Set(rawIds)).filter((id) =>
       pageAnnById.has(id)
     );
-    if (uniqueIds.length === 0) return;
+    if (uniqueIds.length === 0 && selectedParagraphBlockIds.length === 0) return;
     freshTextEditIdRef.current = null;
-    if (onDeleteAnnotations) {
-      // Soft-deletes PDF 'textEdit' blocks ({deleted: true, text: ''}) & hard-removes user-added overlays
-      onDeleteAnnotations(uniqueIds);
-    } else {
-      for (const id of uniqueIds) {
-        const target = pageAnnById.get(id);
-        if (target?.tool === 'textEdit') {
-          onUpdateAnnotation(id, {deleted: true, text: ''});
-        } else {
-          onDeleteAnnotation(id);
+
+    // Also mask any marquee/Shift-selected unedited PDF paragraph blocks
+    if (selectedParagraphBlockIds.length > 0) {
+      const selBlockSet = new Set(selectedParagraphBlockIds);
+      for (const block of paragraphBlocks) {
+        if (!selBlockSet.has(block.id)) continue;
+        const cssBox = {
+          x: block.normBox.x * width,
+          y: block.normBox.y * height,
+          w: block.normBox.w * width,
+          h: block.normBox.h * height,
+        };
+        const sampledBg = sampleBackgroundColor
+          ? sampleBackgroundColor(cssBox)
+          : '#FFFFFF';
+        onAddAnnotation({
+          id: makeId(),
+          pageNumber,
+          tool: 'textEdit',
+          x: block.normBox.x,
+          y: block.normBox.y,
+          w: block.normBox.w,
+          h: block.normBox.h,
+          rects: block.lineNormRects,
+          pdfQuads: block.pdfQuads,
+          selectedText: block.text,
+          originalLineId: block.lineIds[0],
+          originalLineIds: block.lineIds,
+          originalText: block.text,
+          text: '',
+          deleted: true,
+          fontFamily: block.fontFamily,
+          fontSize: block.fontSize,
+          isBold: block.isBold,
+          isItalic: block.isItalic,
+          color: block.color,
+          textAlign: block.textAlign,
+          lineHeight: block.lineHeight,
+          letterSpacing: 0,
+          rotation: block.rotation,
+          coverBgColor: sampledBg,
+          strokeWidth: 1,
+          createdAt: Date.now(),
+        });
+      }
+      setSelectedParagraphBlockIds([]);
+    }
+
+    if (uniqueIds.length > 0) {
+      if (onDeleteAnnotations) {
+        // Soft-deletes PDF 'textEdit' blocks ({deleted: true, text: ''}) & hard-removes user-added overlays
+        onDeleteAnnotations(uniqueIds);
+      } else {
+        for (const id of uniqueIds) {
+          const target = pageAnnById.get(id);
+          if (target?.tool === 'textEdit') {
+            onUpdateAnnotation(id, {deleted: true, text: ''});
+          } else {
+            onDeleteAnnotation(id);
+          }
         }
       }
     }
@@ -675,14 +749,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   // Clear multi-selection if tool changes or annotations are hidden
   useEffect(() => {
     setMultiSelectedIds([]);
+    setSelectedParagraphBlockIds([]);
+    setContinuousEditor(null);
   }, [activeTool, hideAnnotations]);
 
-  // Keyboard Delete / Backspace bulk deletion & Escape to clear multi-selection
+  // Keyboard Ctrl+A (select all page text in Edit Text mode), Delete / Backspace bulk deletion & Escape
   useEffect(() => {
-    if (inlineEditId) return;
-    const hasSelection =
-      multiSelectedIds.length > 0 || Boolean(effectiveSelectedId);
-    if (!hasSelection) return;
+    if (inlineEditId || continuousEditor) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -695,6 +768,36 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       ) {
         return;
       }
+
+      // Ctrl+A in Edit Text mode selects all text boxes & paragraph blocks on this page
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && activeTool === 'text') {
+        const textAnns = pageAnns.filter(
+          (a) => (a.tool === 'text' || a.tool === 'textEdit') && !a.deleted
+        );
+        const coveredIds = new Set<string>();
+        for (const a of pageAnns) {
+          if (a.originalLineId) coveredIds.add(a.originalLineId);
+          if (a.originalLineIds) {
+            for (const lid of a.originalLineIds) coveredIds.add(lid);
+          }
+        }
+        const uncoveredBlocks = paragraphBlocks.filter(
+          (b) => !b.lineIds.some((lid) => coveredIds.has(lid))
+        );
+        if (textAnns.length > 0 || uncoveredBlocks.length > 0) {
+          e.preventDefault();
+          setMultiSelectedIds(textAnns.map((a) => a.id));
+          setSelectedParagraphBlockIds(uncoveredBlocks.map((b) => b.id));
+        }
+        return;
+      }
+
+      const hasSelection =
+        multiSelectedIds.length > 0 ||
+        selectedParagraphBlockIds.length > 0 ||
+        Boolean(effectiveSelectedId);
+      if (!hasSelection) return;
+
       if (e.key === 'Delete' || e.key === 'Backspace') {
         const idsToRemove =
           multiSelectedIds.length > 0
@@ -704,11 +807,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               : [];
         const pageAnnIdSet = new Set(pageAnns.map((a) => a.id));
         const matchingOnPage = idsToRemove.filter((id) => pageAnnIdSet.has(id));
-        if (matchingOnPage.length === 0) return;
+        if (matchingOnPage.length === 0 && selectedParagraphBlockIds.length === 0) return;
         e.preventDefault();
         deleteSelectedItems(matchingOnPage);
       } else if (e.key === 'Escape') {
         clearAllSelection();
+        setSelectedParagraphBlockIds([]);
       }
     };
 
@@ -848,9 +952,14 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     const pt = toNormalized(e.clientX, e.clientY);
 
     if (activeTool === 'text') {
-      // Clicking blank space in Edit Text mode only deselects any active or Ctrl+Click selection
-      clearAllSelection();
+      // Start marquee selection drag across lines/paragraphs/text boxes in Edit Text mode
+      if (!e.shiftKey) {
+        clearAllSelection();
+        setSelectedParagraphBlockIds([]);
+      }
       setEditingNote(null);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setTextMarquee({startX: pt.x, startY: pt.y, curX: pt.x, curY: pt.y});
       return;
     }
 
@@ -1149,6 +1258,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (moving || resizing || rotating) return;
+    if (textMarquee) {
+      const pt = toNormalized(e.clientX, e.clientY);
+      setTextMarquee((prev) => (prev ? {...prev, curX: pt.x, curY: pt.y} : null));
+      return;
+    }
     if (!draft) return;
     const pt = toNormalized(e.clientX, e.clientY);
     if (activeTool === 'ink') {
@@ -1164,6 +1278,40 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
   const handlePointerUp = () => {
     if (moving || resizing || rotating) return;
+    if (textMarquee) {
+      const rect = normalizeRect(
+        textMarquee.startX,
+        textMarquee.startY,
+        textMarquee.curX,
+        textMarquee.curY
+      );
+      if (rect.w * width >= 6 || rect.h * height >= 6) {
+        const coveredIds = new Set<string>();
+        for (const a of pageAnns) {
+          if (a.originalLineId) coveredIds.add(a.originalLineId);
+          if (a.originalLineIds) {
+            for (const lid of a.originalLineIds) coveredIds.add(lid);
+          }
+        }
+        const uncovered = paragraphBlocks
+          .filter((b) => !b.lineIds.some((lid) => coveredIds.has(lid)))
+          .map((b) => ({
+            id: b.id,
+            text: b.text,
+            lineCount: b.lines.length,
+            normBox: b.normBox,
+          }));
+        const hit = hitTestMarqueeTextItems(rect, pageAnns, uncovered);
+        setMultiSelectedIds((prev) =>
+          Array.from(new Set([...prev, ...hit.annotationIds]))
+        );
+        setSelectedParagraphBlockIds((prev) =>
+          Array.from(new Set([...prev, ...hit.paragraphBlockIds]))
+        );
+      }
+      setTextMarquee(null);
+      return;
+    }
     if (!draft || !isDrawingMode) return;
 
     if (activeTool === 'ink') {
@@ -1285,7 +1433,17 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     block: GroupedPdfTextBlock
   ) => {
     e.stopPropagation();
+    // Shift+Click or Ctrl/Cmd+Click adds/toggles this PDF paragraph block in multi-line selection
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      setSelectedParagraphBlockIds((prev) =>
+        prev.includes(block.id)
+          ? prev.filter((id) => id !== block.id)
+          : [...prev, block.id]
+      );
+      return;
+    }
     setMultiSelectedIds([]);
+    setSelectedParagraphBlockIds([]);
     const cssBox = {
       x: block.normBox.x * width,
       y: block.normBox.y * height,
@@ -1374,33 +1532,302 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             : 'pointer-events-none'
       }`}
     >
-      {/* Floating Bulk Selection Bar for Ctrl+Click Multi-Select */}
-      {!hideAnnotations && multiSelectedIds.length >= 2 && (
+      {/* Live Marquee Selection Box in Edit Text Mode */}
+      {textMarquee && (
         <div
-          data-bulk-selection-bar="true"
+          data-text-marquee="true"
+          className="pointer-events-none absolute z-30 border-2 border-[#2563EB] bg-[#2563EB]/15 rounded-[2px]"
+          style={{
+            left: Math.min(textMarquee.startX, textMarquee.curX) * width,
+            top: Math.min(textMarquee.startY, textMarquee.curY) * height,
+            width: Math.abs(textMarquee.curX - textMarquee.startX) * width,
+            height: Math.abs(textMarquee.curY - textMarquee.startY) * height,
+          }}
+        />
+      )}
+
+      {/* Floating Bulk Selection Bar for Marquee / Shift+Click / Ctrl+Click / Ctrl+A Multi-Line Selection */}
+      {!hideAnnotations &&
+        (multiSelectedIds.length >= 2 || selectedParagraphBlockIds.length >= 1) &&
+        (() => {
+          const selectedAnns = pageAnns.filter((a) =>
+            multiSelectedIds.includes(a.id)
+          );
+          const selectedBlocks = paragraphBlocks.filter((b) =>
+            selectedParagraphBlockIds.includes(b.id)
+          );
+          const totalLineCount =
+            selectedAnns.reduce((acc, a) => acc + countTextLines(a.text), 0) +
+            selectedBlocks.reduce(
+              (acc, b) => acc + Math.max(1, b.lines.length),
+              0
+            );
+
+          const materializeSelectedBlocks = (): PdfAnnotation[] => {
+            const created: PdfAnnotation[] = [];
+            for (const block of selectedBlocks) {
+              const cssBox = {
+                x: block.normBox.x * width,
+                y: block.normBox.y * height,
+                w: block.normBox.w * width,
+                h: block.normBox.h * height,
+              };
+              const sampledBg = sampleBackgroundColor
+                ? sampleBackgroundColor(cssBox)
+                : '#FFFFFF';
+              const ann: PdfAnnotation = {
+                id: makeId(),
+                pageNumber,
+                tool: 'textEdit',
+                x: block.normBox.x,
+                y: block.normBox.y,
+                w: block.normBox.w,
+                h: block.normBox.h,
+                rects: block.lineNormRects,
+                pdfQuads: block.pdfQuads,
+                selectedText: block.text,
+                originalLineId: block.lineIds[0],
+                originalLineIds: block.lineIds,
+                originalText: block.text,
+                text: block.text,
+                fontFamily: block.fontFamily,
+                fontSize: block.fontSize,
+                isBold: block.isBold,
+                isItalic: block.isItalic,
+                color: block.color,
+                textAlign: block.textAlign,
+                lineHeight: block.lineHeight,
+                letterSpacing: 0,
+                rotation: block.rotation,
+                coverBgColor: sampledBg,
+                strokeWidth: 1,
+                createdAt: Date.now(),
+              };
+              onAddAnnotation(ann);
+              created.push(ann);
+            }
+            if (created.length > 0) {
+              setSelectedParagraphBlockIds([]);
+              setMultiSelectedIds((prev) => [
+                ...prev,
+                ...created.map((c) => c.id),
+              ]);
+            }
+            return [...selectedAnns, ...created];
+          };
+
+          const bulkFormat = (patch: Partial<PdfAnnotation>) => {
+            const allTargets = materializeSelectedBlocks();
+            for (const ann of allTargets) {
+              onUpdateAnnotation(ann.id, patch);
+            }
+          };
+
+          const bulkNudge = (dxPx: number, dyPx: number) => {
+            const allTargets = materializeSelectedBlocks();
+            const dx = dxPx / Math.max(1, width);
+            const dy = dyPx / Math.max(1, height);
+            for (const ann of allTargets) {
+              onUpdateAnnotation(ann.id, {
+                x: Math.max(0, Math.min(1 - ann.w, ann.x + dx)),
+                y: Math.max(0, Math.min(1 - ann.h, ann.y + dy)),
+              });
+            }
+          };
+
+          const openContinuousMultiEditor = () => {
+            const allTargets = materializeSelectedBlocks();
+            const buf = buildContinuousTextBuffer(allTargets);
+            setContinuousEditor({
+              annotationIds: buf.orderedIds,
+              draft: buf.joinedText,
+            });
+          };
+
+          return (
+            <div
+              data-bulk-selection-bar="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              className="absolute top-2 left-1/2 -translate-x-1/2 z-30 pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-lg bg-[#141B29] text-white px-2.5 py-1.5 shadow-xl text-xs font-sans select-none max-w-[96%]"
+            >
+              <span className="font-semibold tabular-nums text-blue-300 px-1">
+                {formatSelectedLineCount(totalLineCount)}
+              </span>
+
+              <button
+                type="button"
+                onClick={openContinuousMultiEditor}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer"
+                title="Edit all selected lines & paragraphs in one continuous text area"
+              >
+                <Pencil className="w-3 h-3" />
+                <span>Edit lines</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => bulkFormat({isBold: true})}
+                className="p-1 rounded hover:bg-white/15 cursor-pointer"
+                title="Bold all selected lines"
+              >
+                <Bold className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => bulkFormat({isItalic: true})}
+                className="p-1 rounded hover:bg-white/15 cursor-pointer"
+                title="Italic all selected lines"
+              >
+                <Italic className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => bulkFormat({isUnderline: true})}
+                className="p-1 rounded hover:bg-white/15 cursor-pointer"
+                title="Underline all selected lines"
+              >
+                <Underline className="w-3.5 h-3.5" />
+              </button>
+
+              <div className="flex items-center gap-0.5 px-0.5">
+                {['#141B29', '#D93025', '#1D4ED8', '#15803D', '#7C3AED'].map(
+                  (hex) => (
+                    <button
+                      key={hex}
+                      type="button"
+                      onClick={() => bulkFormat({color: hex})}
+                      className="w-3.5 h-3.5 rounded-full border border-white/60 cursor-pointer"
+                      style={{backgroundColor: hex}}
+                      title={`Recolour selected lines to ${hex}`}
+                    />
+                  )
+                )}
+              </div>
+
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => bulkNudge(0, -6)}
+                  className="px-1 py-0.5 rounded hover:bg-white/15 text-[10px] cursor-pointer"
+                  title="Move selected lines up"
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  onClick={() => bulkNudge(0, 6)}
+                  className="px-1 py-0.5 rounded hover:bg-white/15 text-[10px] cursor-pointer"
+                  title="Move selected lines down"
+                >
+                  ↓
+                </button>
+                <button
+                  type="button"
+                  onClick={() => bulkNudge(-6, 0)}
+                  className="px-1 py-0.5 rounded hover:bg-white/15 text-[10px] cursor-pointer"
+                  title="Move selected lines left"
+                >
+                  ←
+                </button>
+                <button
+                  type="button"
+                  onClick={() => bulkNudge(6, 0)}
+                  className="px-1 py-0.5 rounded hover:bg-white/15 text-[10px] cursor-pointer"
+                  title="Move selected lines right"
+                >
+                  →
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => deleteSelectedItems(multiSelectedIds)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D93025] hover:bg-[#b91c1c] text-white font-medium cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Delete</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearAllSelection();
+                  setSelectedParagraphBlockIds([]);
+                }}
+                className="px-1.5 py-0.5 rounded hover:bg-white/15 text-slate-300 cursor-pointer"
+                title="Clear selection (Esc)"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          );
+        })()}
+
+      {/* Continuous Multi-Line / Multi-Paragraph Editor Surface */}
+      {continuousEditor && (
+        <div
+          data-continuous-text-editor="true"
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
-          className="absolute top-2 left-1/2 -translate-x-1/2 z-30 pointer-events-auto flex items-center gap-2 rounded-lg bg-[#141B29] text-white px-3 py-1.5 shadow-lg text-xs font-sans select-none"
+          className="absolute top-12 left-1/2 -translate-x-1/2 z-40 pointer-events-auto w-[min(92%,560px)] rounded-xl border border-[#2563EB] bg-white dark:bg-[#151C28] shadow-2xl p-3 flex flex-col gap-2 text-xs"
         >
-          <span className="font-medium tabular-nums">
-            {multiSelectedIds.length} selected
-          </span>
-          <button
-            type="button"
-            onClick={() => deleteSelectedItems(multiSelectedIds)}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D93025] hover:bg-[#b91c1c] text-white font-medium cursor-pointer"
-          >
-            <Trash2 className="w-3 h-3" />
-            <span>Delete Selected</span>
-          </button>
-          <button
-            type="button"
-            onClick={clearAllSelection}
-            className="px-1.5 py-0.5 rounded hover:bg-white/15 text-slate-300 cursor-pointer"
-            title="Clear selection (Esc)"
-          >
-            Clear
-          </button>
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-[#141B29] dark:text-slate-100">
+              Continuous Multi-Line Editor ({continuousEditor.annotationIds.length} blocks)
+            </span>
+            <span className="text-[10px] text-[#5A6578] dark:text-slate-400">
+              Drag, Shift+Arrows, Ctrl+A, Delete, Cut/Copy/Paste freely across lines
+            </span>
+          </div>
+          <textarea
+            autoFocus
+            rows={Math.min(12, Math.max(4, continuousEditor.draft.split('\n').length + 1))}
+            value={continuousEditor.draft}
+            onChange={(e) =>
+              setContinuousEditor((prev) =>
+                prev ? {...prev, draft: e.target.value} : null
+              )
+            }
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === 'Escape') {
+                setContinuousEditor(null);
+              }
+            }}
+            className="w-full rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] text-[#141B29] dark:text-slate-100 p-2.5 text-sm leading-relaxed outline-none focus:border-[#2563EB] resize-y select-text"
+          />
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setContinuousEditor(null)}
+              className="px-2.5 py-1 rounded-md border border-[#DDE2EA] dark:border-[#283347] text-[#5A6578] dark:text-slate-300 hover:bg-black/5 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const targetAnns = pageAnns.filter((a) =>
+                  continuousEditor.annotationIds.includes(a.id)
+                );
+                const plan = applyContinuousBufferEdits(
+                  targetAnns,
+                  continuousEditor.draft
+                );
+                for (const u of plan.updates) {
+                  onUpdateAnnotation(u.id, u.patch);
+                }
+                if (plan.deleteIds.length > 0) {
+                  deleteSelectedItems(plan.deleteIds);
+                }
+                setContinuousEditor(null);
+              }}
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold cursor-pointer"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Apply to page</span>
+            </button>
+          </div>
         </div>
       )}
       {/* Vector SVG layer for underlines, strikethroughs, area boxes, shapes, ink, check/cross/dot */}
@@ -1834,12 +2261,14 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           }
           return paragraphBlocks.map((block) => {
             if (block.lineIds.some((lid) => coveredIds.has(lid))) return null;
+            const isBlockSel = selectedParagraphBlockIds.includes(block.id);
             return (
               <button
                 key={block.id}
                 type="button"
                 data-grouped-line-id={block.lineIds[0]}
                 data-paragraph-block-id={block.id}
+                data-paragraph-selected={isBlockSel ? 'true' : undefined}
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => handleClickParagraphBlock(e, block)}
                 style={{
@@ -1857,10 +2286,14 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 }}
                 title={
                   block.lines.length > 1
-                    ? 'Click to edit paragraph'
-                    : 'Click to edit text'
+                    ? 'Click to edit paragraph · Shift+Click to multi-select'
+                    : 'Click to edit text · Shift+Click to multi-select'
                 }
-                className="absolute pointer-events-auto rounded-[2px] border border-transparent hover:border-[#2563EB]/50 hover:bg-[#2563EB]/[0.06] transition-colors cursor-text"
+                className={`absolute pointer-events-auto rounded-[2px] border transition-colors cursor-text ${
+                  isBlockSel
+                    ? 'border-[#2563EB] bg-[#2563EB]/20 ring-1 ring-[#2563EB]/60'
+                    : 'border-transparent hover:border-[#2563EB]/50 hover:bg-[#2563EB]/[0.06]'
+                }`}
               />
             );
           });
@@ -1911,8 +2344,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             e.stopPropagation();
             onSelectMarkup(null);
 
-            // Ctrl+Click (Windows/Linux) or Cmd+Click (Mac) toggles multi-selection
-            if (e.ctrlKey || e.metaKey) {
+            // Shift+Click or Ctrl/Cmd+Click toggles multi-selection
+            if (e.shiftKey || e.ctrlKey || e.metaKey) {
               e.preventDefault();
               toggleMultiSelect(ann.id);
               return;

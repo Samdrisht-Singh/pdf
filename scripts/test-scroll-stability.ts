@@ -413,7 +413,8 @@ async function main() {
       'PdfPageCanvas must free GPU canvas memory on unmount'
     );
     assert.ok(
-      canvasSrc.includes('[pdfDoc, pageNumber, scale, renderQueue, performanceMode]') ||
+      canvasSrc.includes('[pdfDoc, pageNumber, scale, renderQueue, performanceMode, renderEpoch, localRetryNonce]') ||
+        canvasSrc.includes('[pdfDoc, pageNumber, scale, renderQueue, performanceMode]') ||
         canvasSrc.includes('[pdfDoc, pageNumber, scale, renderQueue]'),
       'PdfPageCanvas render effect must exclude annotations/searchQuery/onDimensions'
     );

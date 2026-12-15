@@ -198,6 +198,28 @@ export const TOOL_FINDER_REGISTRY: ToolFinderItem[] = [
     keywords: ['thumbnails', 'sidebar', 'page list', 'panna', 'index'],
     requiresPdf: true,
   },
+  {
+    id: 'close-current-tab',
+    name: 'Close Current PDF Tab',
+    description: 'Close only the active PDF tab without closing the browser window.',
+    explain:
+      'Flushes autosave and closes just the active PDF tab. Use Alt+W, Ctrl+Alt+W, middle-click on a tab, or Ctrl+W in fullscreen/PWA.',
+    location: 'Tab Bar → × / Alt+W / Ctrl+Alt+W',
+    category: 'Pages',
+    shortcut: 'Alt+W · Ctrl+Alt+W',
+    keywords: ['close tab', 'close pdf', 'ctrl+w', 'alt+w', 'band karo', 'tab band'],
+    requiresPdf: true,
+  },
+  {
+    id: 'reopen-closed-tab',
+    name: 'Reopen Closed PDF Tab',
+    description: 'Reopen the most recently closed PDF tab at its last page and zoom.',
+    explain: 'Restores the last closed PDF tab from the Recently Closed list.',
+    location: 'Tab Bar → Recently Closed / Alt+Shift+T',
+    category: 'Pages',
+    shortcut: 'Alt+Shift+T',
+    keywords: ['reopen tab', 'recently closed', 'undo close', 'wapas kholo', 'closed tab'],
+  },
 
   // CONVERT
   {

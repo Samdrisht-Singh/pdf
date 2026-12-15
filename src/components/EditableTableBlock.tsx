@@ -6,20 +6,30 @@ import {
   ArrowUpZA,
   BarChart3,
   Bold,
+  ClipboardPaste,
   Columns3,
   Combine,
+  Copy,
+  Eraser,
   Filter,
+  GripHorizontal,
+  GripVertical,
   Italic,
   Minus,
+  Paintbrush,
+  Pin,
   Plus,
+  Redo2,
   Rows3,
+  Scissors,
   Sigma,
   Split,
   Trash2,
   Underline,
+  Undo2,
   WrapText,
 } from 'lucide-react';
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {chartFromTable} from '../engines/chartEngine';
 import {
   colIndexToLetter,
@@ -27,16 +37,44 @@ import {
   evaluateTableCell,
   getFilteredTableRowIndices,
   mergeTableCells,
-  sortTableByColumn,
   unmergeTableCell,
 } from '../engines/tableFormulaEngine';
+import {updateTableCell} from '../engines/tablePasteEngine';
 import {
-  addTableColumn,
-  addTableRow,
-  deleteTableColumn,
-  deleteTableRow,
-  updateTableCell,
-} from '../engines/tablePasteEngine';
+  TABLE_STYLE_PRESETS,
+  TableUndoHistory,
+  applyFormatToSelection,
+  applyTableStylePreset,
+  clearSelectedCells,
+  copySelectionToClipboardData,
+  cutSelection,
+  deleteSelectedCols,
+  deleteSelectedRows,
+  equalizeColumnWidths,
+  extendSelectionByArrow,
+  fillSelectionDown,
+  fillSelectionRight,
+  getSelectedCells,
+  getSelectionBoundingRange,
+  getTableStyleBandColor,
+  insertColsAtSelection,
+  insertRowsAtSelection,
+  isCellSelected,
+  normalizeRange,
+  pasteClipboardIntoTable,
+  reorderTableCols,
+  reorderTableRows,
+  resizeSelectedColumns,
+  selectAllTableCells,
+  selectCellRange,
+  selectColHeader,
+  selectHeaderRange,
+  selectRowHeader,
+  sortTableBySelectedColumn,
+  toggleCtrlCell,
+  type TableCellCoord,
+  type TableSelectionState,
+} from '../engines/tableSelectionEngine';
 import type {
   ChartData,
   StructuredTableData,
@@ -76,98 +114,12 @@ const CELL_TEXT_SWATCHES = [
   '#7C3AED',
 ];
 
-function resolveFontFamilyCss(family?: 'sans' | 'serif' | 'mono'): string {
+function resolveFontFamilyCss(family?: string): string {
   if (family === 'serif') return 'Georgia, "Times New Roman", serif';
   if (family === 'mono') return 'ui-monospace, SFMono-Regular, Menlo, monospace';
+  if (family === 'devanagari') return '"Noto Sans Devanagari", sans-serif';
   return 'inherit';
 }
-
-const AutoGrowCellInput: React.FC<{
-  rawValue: string;
-  displayValue: string;
-  isEditing: boolean;
-  bold?: boolean;
-  italic?: boolean;
-  underline?: boolean;
-  align?: 'left' | 'center' | 'right';
-  wrapText?: boolean;
-  fontFamily?: 'sans' | 'serif' | 'mono';
-  textColor?: string;
-  fontSizePx: number;
-  readOnly?: boolean;
-  onChange: (val: string) => void;
-  onFocusCell: () => void;
-  onBlurCell: () => void;
-}> = ({
-  rawValue,
-  displayValue,
-  isEditing,
-  bold,
-  italic,
-  underline,
-  align = 'left',
-  wrapText = true,
-  fontFamily,
-  textColor,
-  fontSizePx,
-  readOnly,
-  onChange,
-  onFocusCell,
-  onBlurCell,
-}) => {
-  const ref = useRef<HTMLTextAreaElement | null>(null);
-  const shown = isEditing ? rawValue : displayValue;
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.max(18, el.scrollHeight)}px`;
-  }, [shown, fontSizePx, wrapText]);
-
-  const sharedStyle: React.CSSProperties = {
-    fontSize: `${fontSizePx}px`,
-    fontWeight: bold ? 600 : 400,
-    fontStyle: italic ? 'italic' : 'normal',
-    textDecoration: underline ? 'underline' : 'none',
-    textAlign: align,
-    color: textColor,
-    fontFamily: resolveFontFamilyCss(fontFamily),
-    lineHeight: 1.38,
-  };
-
-  if (readOnly) {
-    return (
-      <div
-        style={sharedStyle}
-        className={`${wrapText ? 'whitespace-pre-wrap break-words' : 'whitespace-nowrap overflow-hidden text-ellipsis'} min-h-[18px]`}
-      >
-        {displayValue}
-      </div>
-    );
-  }
-
-  return (
-    <textarea
-      ref={ref}
-      rows={1}
-      value={shown}
-      onFocus={onFocusCell}
-      onBlur={onBlurCell}
-      onPointerDown={(e) => e.stopPropagation()}
-      onClick={(e) => e.stopPropagation()}
-      onChange={(e) => {
-        onChange(e.target.value);
-        e.currentTarget.style.height = 'auto';
-        e.currentTarget.style.height = `${Math.max(18, e.currentTarget.scrollHeight)}px`;
-      }}
-      style={sharedStyle}
-      className={`block w-full bg-transparent border-0 outline-none resize-none overflow-hidden p-0 m-0 focus:ring-0 ${
-        wrapText ? 'whitespace-pre-wrap break-words' : 'whitespace-nowrap'
-      }`}
-    />
-  );
-};
 
 export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
   table,
@@ -180,543 +132,1049 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
   paperColor,
   borderColor,
   headerBgColor,
-  fontSizePx = 12.5,
+  fontSizePx = 12,
   compact = false,
 }) => {
-  const [activeCell, setActiveCell] = useState<{r: number; c: number} | null>(
-    null
-  );
-  const [editingCell, setEditingCell] = useState<{r: number; c: number} | null>(
-    null
-  );
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const tableElRef = useRef<HTMLTableElement | null>(null);
+  const historyRef = useRef<TableUndoHistory>(new TableUndoHistory(table));
+  const [, setHistoryTick] = useState(0);
+
+  // Selection state (Excel-style range + non-contiguous Ctrl+Click cells)
+  const [selection, setSelection] = useState<TableSelectionState | null>(null);
+  const [editingCell, setEditingCell] = useState<TableCellCoord | null>(null);
+  const [editDraft, setEditDraft] = useState('');
   const [focused, setFocused] = useState(false);
-  const [showFilterRow, setShowFilterRow] = useState(
-    Boolean(table.filterQuery && table.filterQuery.trim())
+
+  // Interactive drag modes
+  const dragModeRef = useRef<
+    | null
+    | {kind: 'cells'; anchor: TableCellCoord}
+    | {kind: 'header'; axis: 'row' | 'col'; startIdx: number}
+    | {kind: 'fill'; sourceRange: {r1: number; c1: number; r2: number; c2: number}}
+    | {
+        kind: 'resize-col';
+        colIndex: number;
+        startX: number;
+        tableWidth: number;
+        initialTable: StructuredTableData;
+      }
+  >(null);
+
+  const [fillTarget, setFillTarget] = useState<TableCellCoord | null>(null);
+  const [dragReorder, setDragReorder] = useState<
+    {axis: 'row' | 'col'; fromIdx: number; overIdx: number} | null
+  >(null);
+  const [showFilterRow, setShowFilterRow] = useState(false);
+  const [internalClipboard, setInternalClipboard] = useState<{
+    tsv: string;
+    html: string;
+  } | null>(null);
+
+  const rowCount = table.rows.length;
+  const colCount = table.rows[0]?.length ?? 0;
+
+  // Keep undo history current synced when external updates arrive
+  useEffect(() => {
+    if (historyRef.current.getCurrent() !== table) {
+      historyRef.current = new TableUndoHistory(table);
+      setHistoryTick((t) => t + 1);
+    }
+  }, [table.id]);
+
+  const commitTable = useCallback(
+    (next: StructuredTableData) => {
+      if (next === table) return;
+      historyRef.current.push(next);
+      setHistoryTick((t) => t + 1);
+      onChange(next);
+    },
+    [onChange, table]
   );
 
-  const resolvedBorder =
-    borderColor || table.borderColor || (isDark ? '#334155' : '#CBD5E1');
-  const resolvedHeaderBg =
-    headerBgColor ||
-    table.headerBgColor ||
-    (isDark ? 'rgba(51, 65, 85, 0.72)' : '#EFF4FB');
-  const resolvedBodyBg = paperColor || (isDark ? '#18202F' : '#FFFFFF');
-  const resolvedInk = inkColor || (isDark ? '#E2E8F0' : '#141B29');
-  const padPx = compact ? 4 : table.cellPaddingPx ?? 6;
-  const colCount = table.rows[0]?.length ?? 0;
-  const borderStyle = table.borderStyle ?? 'all';
+  const handleUndo = useCallback(() => {
+    const prev = historyRef.current.undo();
+    if (prev) {
+      setHistoryTick((t) => t + 1);
+      onChange(prev);
+    }
+  }, [onChange]);
 
-  const currentCell =
-    activeCell && table.rows[activeCell.r]?.[activeCell.c]
-      ? table.rows[activeCell.r][activeCell.c]
+  const handleRedo = useCallback(() => {
+    const next = historyRef.current.redo();
+    if (next) {
+      setHistoryTick((t) => t + 1);
+      onChange(next);
+    }
+  }, [onChange]);
+
+  const activeCoord: TableCellCoord | null = selection?.anchor ?? null;
+  const activeCell =
+    activeCoord && table.rows[activeCoord.row]?.[activeCoord.col]
+      ? table.rows[activeCoord.row][activeCoord.col]
       : null;
+
+  const selectedCells = useMemo(
+    () => getSelectedCells(selection, table),
+    [selection, table]
+  );
+  const selectionBox = useMemo(
+    () => getSelectionBoundingRange(selection, table),
+    [selection, table]
+  );
+
+  const selectionLabel = useMemo(() => {
+    if (!selectionBox) return '';
+    const startRef = `${colIndexToLetter(selectionBox.c1)}${selectionBox.r1 + 1}`;
+    if (
+      selectionBox.r1 === selectionBox.r2 &&
+      selectionBox.c1 === selectionBox.c2 &&
+      selectedCells.length === 1
+    ) {
+      return startRef;
+    }
+    const endRef = `${colIndexToLetter(selectionBox.c2)}${selectionBox.r2 + 1}`;
+    return `${startRef}:${endRef} (${selectedCells.length})`;
+  }, [selectionBox, selectedCells.length]);
 
   const visibleRowIndices = useMemo(
     () => getFilteredTableRowIndices(table),
     [table]
   );
 
-  const colWidths = useMemo<number[]>(() => {
+  const resolvedBorderColor =
+    table.borderColor ?? borderColor ?? (isDark ? '#334155' : '#CBD5E1');
+  const resolvedHeaderBg =
+    table.headerBgColor ?? headerBgColor ?? (isDark ? '#1E293B' : '#F1F5F9');
+  const resolvedHeaderText =
+    table.headerTextColor ?? inkColor ?? (isDark ? '#F1F5F9' : '#141B29');
+  const resolvedInk = inkColor ?? (isDark ? '#E2E8F0' : '#141B29');
+  const resolvedPaper = paperColor ?? (isDark ? '#151C28' : '#FFFFFF');
+  const borderStyleMode = table.borderStyle ?? 'all';
+  const cellPadPx = table.cellPaddingPx ?? (compact ? 4 : 6);
+  const bandBgColor = isDark
+    ? 'rgba(255,255,255,0.035)'
+    : getTableStyleBandColor(table.tableStyleId);
+
+  const colWidths = useMemo(() => {
     if (table.colWidths && table.colWidths.length === colCount) {
       return table.colWidths;
     }
-    if (colCount <= 0) return [];
-    const even = Number((100 / colCount).toFixed(2));
-    return Array.from({length: colCount}, () => even);
+    return Array.from({length: colCount}, () => 1 / Math.max(1, colCount));
   }, [table.colWidths, colCount]);
 
-  const patchActiveCell = (patch: Partial<StructuredTableData['rows'][number][number]>) => {
-    if (!activeCell) return;
-    onChange(updateTableCell(table, activeCell.r, activeCell.c, patch));
-  };
+  // Commit active inline cell text edit
+  const commitCellEdit = useCallback(
+    (coord: TableCellCoord, value: string) => {
+      const currentVal = table.rows[coord.row]?.[coord.col]?.text ?? '';
+      if (currentVal !== value) {
+        commitTable(updateTableCell(table, coord.row, coord.col, {text: value}));
+      }
+      setEditingCell(null);
+    },
+    [commitTable, table]
+  );
 
-  const handleAdjustColumnWidth = (colIdx: number, deltaPct: number) => {
-    if (colCount < 2) return;
-    const next = [...colWidths];
-    const neighbor = colIdx + 1 < colCount ? colIdx + 1 : colIdx - 1;
-    const targetNext = Math.max(8, Math.min(75, next[colIdx] + deltaPct));
-    const appliedDelta = targetNext - next[colIdx];
-    const neighborNext = Math.max(8, next[neighbor] - appliedDelta);
-    const actualDelta = next[neighbor] - neighborNext;
-    next[colIdx] = Number((next[colIdx] + actualDelta).toFixed(2));
-    next[neighbor] = Number(neighborNext.toFixed(2));
-    onChange({...table, colWidths: next});
-  };
+  const startEditingCell = useCallback(
+    (coord: TableCellCoord, initialOverride?: string) => {
+      if (readOnly) return;
+      const cell = table.rows[coord.row]?.[coord.col];
+      if (!cell || cell.mergedInto) return;
+      setSelection(selectCellRange(coord, coord));
+      setEditingCell(coord);
+      setEditDraft(initialOverride !== undefined ? initialOverride : cell.text);
+    },
+    [readOnly, table.rows]
+  );
 
-  const handleAutoSum = () => {
-    const r = activeCell ? activeCell.r : table.rows.length - 1;
-    const c = activeCell ? activeCell.c : Math.max(0, colCount - 1);
-    const formula = computeAutoSumFormula(table, r, c);
-    onChange(updateTableCell(table, r, c, {text: formula, bold: true}));
-    setActiveCell({r, c});
-  };
+  // Global pointer-up handler for drag selection, fill-handle drag, and column resize
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      const drag = dragModeRef.current;
+      if (!drag) return;
+      if (drag.kind === 'resize-col') {
+        const dx = e.clientX - drag.startX;
+        const deltaNorm = dx / Math.max(180, drag.tableWidth);
+        const sel =
+          selection && selectionBox && selectionBox.c1 !== selectionBox.c2
+            ? selection
+            : selectColHeader(drag.colIndex, drag.initialTable);
+        const next = resizeSelectedColumns(drag.initialTable, sel, deltaNorm);
+        onChange(next);
+      }
+    };
 
-  const handleMergeWithNext = () => {
-    if (!activeCell) return;
-    const {r, c} = activeCell;
-    const cell = table.rows[r]?.[c];
-    if (!cell) return;
-    if ((cell.colSpan ?? 1) > 1 || (cell.rowSpan ?? 1) > 1) {
-      onChange(unmergeTableCell(table, r, c));
+    const onPointerUp = () => {
+      const drag = dragModeRef.current;
+      if (!drag) return;
+      if (drag.kind === 'fill' && fillTarget) {
+        const src = normalizeRange(drag.sourceRange);
+        const downDist = fillTarget.row - src.r2;
+        const rightDist = fillTarget.col - src.c2;
+        if (downDist > 0 && downDist >= rightDist) {
+          const filled = fillSelectionDown(table, src, fillTarget.row);
+          commitTable(filled);
+          setSelection(
+            selectCellRange(
+              {row: src.r1, col: src.c1},
+              {row: fillTarget.row, col: src.c2}
+            )
+          );
+        } else if (rightDist > 0) {
+          const filled = fillSelectionRight(table, src, fillTarget.col);
+          commitTable(filled);
+          setSelection(
+            selectCellRange(
+              {row: src.r1, col: src.c1},
+              {row: src.r2, col: fillTarget.col}
+            )
+          );
+        }
+        setFillTarget(null);
+      } else if (drag.kind === 'resize-col') {
+        // Record resized state in undo history
+        historyRef.current.push(table);
+        setHistoryTick((t) => t + 1);
+      }
+      dragModeRef.current = null;
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+    };
+  }, [commitTable, fillTarget, onChange, selection, selectionBox, table]);
+
+  const handleCopy = useCallback(async () => {
+    if (!selection) return;
+    const clip = copySelectionToClipboardData(table, selection);
+    setInternalClipboard({tsv: clip.tsv, html: clip.html});
+    try {
+      if (navigator.clipboard && typeof ClipboardItem !== 'undefined') {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            'text/plain': new Blob([clip.tsv], {type: 'text/plain'}),
+            'text/html': new Blob([clip.html], {type: 'text/html'}),
+          }),
+        ]);
+      } else {
+        await navigator.clipboard?.writeText(clip.tsv);
+      }
+    } catch {
+      // Offline / iframe clipboard fallback stored in internalClipboard
+    }
+  }, [selection, table]);
+
+  const handleCut = useCallback(async () => {
+    if (readOnly || !selection) return;
+    const res = cutSelection(table, selection);
+    setInternalClipboard({tsv: res.clipboard.tsv, html: res.clipboard.html});
+    commitTable(res.table);
+    try {
+      await navigator.clipboard?.writeText(res.clipboard.tsv);
+    } catch {
+      // ignore
+    }
+  }, [commitTable, readOnly, selection, table]);
+
+  const handlePaste = useCallback(
+    async (explicit?: {html?: string; text?: string}) => {
+      if (readOnly) return;
+      const target = activeCoord ?? {row: 0, col: 0};
+      let payload = explicit;
+      if (!payload) {
+        try {
+          const text = await navigator.clipboard?.readText();
+          if (text) payload = {text};
+        } catch {
+          // Fallback to internal clipboard
+        }
+      }
+      if (!payload && internalClipboard) {
+        payload = {html: internalClipboard.html, text: internalClipboard.tsv};
+      }
+      if (!payload) return;
+      const next = pasteClipboardIntoTable(table, target, payload);
+      commitTable(next);
+    },
+    [activeCoord, commitTable, internalClipboard, readOnly, table]
+  );
+
+  // Keyboard shortcuts when table grid is focused (not inside an input)
+  const handleContainerKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (readOnly) return;
+      if (editingCell) return; // Let active cell input handle its own keys
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      ) {
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      const keyLower = e.key.toLowerCase();
+
+      if (mod && keyLower === 'a') {
+        e.preventDefault();
+        e.stopPropagation();
+        setSelection(selectAllTableCells(table));
+        return;
+      }
+      if (mod && keyLower === 'z') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if (mod && keyLower === 'y') {
+        e.preventDefault();
+        e.stopPropagation();
+        handleRedo();
+        return;
+      }
+      if (mod && keyLower === 'c') {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleCopy();
+        return;
+      }
+      if (mod && keyLower === 'x') {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleCut();
+        return;
+      }
+      if (mod && keyLower === 'b' && selection) {
+        e.preventDefault();
+        e.stopPropagation();
+        commitTable(
+          applyFormatToSelection(table, selection, {bold: !activeCell?.bold})
+        );
+        return;
+      }
+      if (mod && keyLower === 'i' && selection) {
+        e.preventDefault();
+        e.stopPropagation();
+        commitTable(
+          applyFormatToSelection(table, selection, {italic: !activeCell?.italic})
+        );
+        return;
+      }
+      if (mod && keyLower === 'u' && selection) {
+        e.preventDefault();
+        e.stopPropagation();
+        commitTable(
+          applyFormatToSelection(table, selection, {
+            underline: !activeCell?.underline,
+          })
+        );
+        return;
+      }
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selection) {
+        e.preventDefault();
+        e.stopPropagation();
+        commitTable(clearSelectedCells(table, selection));
+        return;
+      }
+
+      if (
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight'
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        const base = selection ?? selectCellRange({row: 0, col: 0});
+        if (e.shiftKey) {
+          setSelection(extendSelectionByArrow(base, e.key, table));
+        } else {
+          const dr = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+          const dc = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+          const nextCoord = {
+            row: Math.max(0, Math.min(rowCount - 1, base.focus.row + dr)),
+            col: Math.max(0, Math.min(colCount - 1, base.focus.col + dc)),
+          };
+          setSelection(selectCellRange(nextCoord, nextCoord));
+        }
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        e.stopPropagation();
+        const base = selection?.anchor ?? {row: 0, col: 0};
+        const dir = e.shiftKey ? -1 : 1;
+        let nextC = base.col + dir;
+        let nextR = base.row;
+        if (nextC >= colCount) {
+          nextC = 0;
+          nextR = Math.min(rowCount - 1, nextR + 1);
+        } else if (nextC < 0) {
+          nextC = Math.max(0, colCount - 1);
+          nextR = Math.max(0, nextR - 1);
+        }
+        setSelection(selectCellRange({row: nextR, col: nextC}));
+        return;
+      }
+
+      if ((e.key === 'Enter' || e.key === 'F2') && activeCoord) {
+        e.preventDefault();
+        e.stopPropagation();
+        startEditingCell(activeCoord);
+        return;
+      }
+
+      // Direct typing replaces active cell cleanly like Excel
+      if (
+        activeCoord &&
+        !mod &&
+        !e.altKey &&
+        e.key.length === 1 &&
+        e.key !== ' '
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        startEditingCell(activeCoord, e.key);
+      }
+    },
+    [
+      activeCell?.bold,
+      activeCell?.italic,
+      activeCell?.underline,
+      activeCoord,
+      colCount,
+      commitTable,
+      editingCell,
+      handleCopy,
+      handleCut,
+      handleRedo,
+      handleUndo,
+      readOnly,
+      rowCount,
+      selection,
+      startEditingCell,
+      table,
+    ]
+  );
+
+  const handleContainerPaste = useCallback(
+    (e: React.ClipboardEvent<HTMLDivElement>) => {
+      if (readOnly || editingCell) return;
+      const html = e.clipboardData.getData('text/html');
+      const text = e.clipboardData.getData('text/plain');
+      if (html || text) {
+        e.preventDefault();
+        e.stopPropagation();
+        void handlePaste({html, text});
+      }
+    },
+    [editingCell, handlePaste, readOnly]
+  );
+
+  const applyFormat = useCallback(
+    (patch: Parameters<typeof applyFormatToSelection>[2]) => {
+      if (readOnly) return;
+      const sel = selection ?? selectCellRange({row: 0, col: 0});
+      commitTable(applyFormatToSelection(table, sel, patch));
+    },
+    [commitTable, readOnly, selection, table]
+  );
+
+  const handleMergeSelection = useCallback(() => {
+    if (readOnly || !selectionBox) return;
+    if (
+      selectionBox.r1 === selectionBox.r2 &&
+      selectionBox.c1 === selectionBox.c2
+    ) {
       return;
     }
-    const endCol = Math.min(colCount - 1, c + 1);
-    if (endCol > c) {
-      onChange(mergeTableCells(table, r, c, r, endCol));
-    }
-  };
+    const merged = mergeTableCells(
+      table,
+      selectionBox.r1,
+      selectionBox.c1,
+      selectionBox.r2,
+      selectionBox.c2
+    );
+    commitTable(merged);
+    setSelection(selectCellRange({row: selectionBox.r1, col: selectionBox.c1}));
+  }, [commitTable, readOnly, selectionBox, table]);
 
-  const activeColRef = activeCell
-    ? `${colIndexToLetter(activeCell.c)}${activeCell.r + 1}`
-    : null;
+  const handleUnmergeActive = useCallback(() => {
+    if (readOnly || !activeCoord) return;
+    commitTable(unmergeTableCell(table, activeCoord.row, activeCoord.col));
+  }, [activeCoord, commitTable, readOnly, table]);
+
+  const canMerge = Boolean(
+    selectionBox &&
+      (selectionBox.r2 > selectionBox.r1 || selectionBox.c2 > selectionBox.c1)
+  );
+  const canUnmerge = Boolean(
+    activeCell && ((activeCell.colSpan ?? 1) > 1 || (activeCell.rowSpan ?? 1) > 1)
+  );
+
+  const showToolbar = !readOnly && (focused || selection !== null);
 
   return (
     <div
-      data-editable-table-id={table.id}
+      ref={containerRef}
+      tabIndex={readOnly ? -1 : 0}
+      data-editable-table="true"
       onFocus={() => setFocused(true)}
       onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+        if (!containerRef.current?.contains(e.relatedTarget as Node | null)) {
           setFocused(false);
         }
       }}
-      className="group/tbl relative w-full my-1"
+      onKeyDown={handleContainerKeyDown}
+      onPaste={handleContainerPaste}
+      className="relative w-full select-none outline-none"
     >
-      {/* Contextual Table Studio Ribbon (visible on hover or focus) */}
-      {!readOnly && (
+      {/* Excel-Style Studio Toolbar */}
+      {showToolbar && (
         <div
-          data-table-toolbar="true"
           onPointerDown={(e) => e.stopPropagation()}
-          onMouseDown={(e) => {
-            if ((e.target as HTMLElement).tagName !== 'INPUT' && (e.target as HTMLElement).tagName !== 'SELECT') {
-              e.preventDefault();
-            }
-          }}
-          className={`flex flex-col gap-1 mb-1.5 text-[10px] font-sans transition-opacity select-none ${
-            focused
-              ? 'opacity-100'
-              : 'opacity-0 group-hover/tbl:opacity-100 focus-within:opacity-100'
+          className={`mb-1.5 rounded-lg border p-1.5 shadow-sm flex flex-col gap-1.5 text-[11px] ${
+            isDark
+              ? 'bg-[#161E2E] border-[#283347] text-slate-200'
+              : 'bg-white border-[#DDE2EA] text-[#141B29]'
           }`}
         >
-          {/* Row 1: Structure, Sort, Filter, AutoSum, Formulas, Chart, Delete */}
-          <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-white/95 dark:bg-[#151C28]/95 shadow-xs">
-            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[#475569] dark:text-slate-300 font-semibold font-mono">
-              {activeColRef ? `${activeColRef}` : `${table.rows.length}×${colCount}`}
+          {/* Row 1: Selection indicator, Formula bar, Undo/Redo, Clipboard */}
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="px-1.5 py-0.5 rounded bg-[#2563EB]/12 text-[#2563EB] dark:text-blue-300 font-mono text-[10px] font-semibold">
+              {selectionLabel || 'Table'}
             </span>
 
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onChange(
-                  addTableRow(
-                    table,
-                    activeCell ? activeCell.r + 1 : table.rows.length
-                  )
-                );
-              }}
-              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] text-[#141B29] dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              title="Insert row below"
+              onClick={handleUndo}
+              disabled={!historyRef.current.canUndo()}
+              title="Undo table edit (Ctrl+Z)"
+              className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer"
             >
-              <Plus className="w-2.5 h-2.5" />
-              <Rows3 className="w-2.5 h-2.5" />
-              <span>Row</span>
+              <Undo2 className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onChange(
-                  addTableColumn(
-                    table,
-                    activeCell ? activeCell.c + 1 : Math.max(1, colCount)
-                  )
-                );
-              }}
-              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] text-[#141B29] dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              title="Insert column right"
+              onClick={handleRedo}
+              disabled={!historyRef.current.canRedo()}
+              title="Redo table edit (Ctrl+Y)"
+              className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer"
             >
-              <Plus className="w-2.5 h-2.5" />
-              <Columns3 className="w-2.5 h-2.5" />
-              <span>Col</span>
+              <Redo2 className="w-3.5 h-3.5" />
             </button>
 
-            {table.rows.length > 1 && activeCell && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onChange(deleteTableRow(table, activeCell.r));
-                  setActiveCell(null);
-                }}
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] text-[#5A6578] dark:text-slate-300 hover:text-[#D93025] cursor-pointer"
-                title="Delete active row"
-              >
-                <Minus className="w-2.5 h-2.5" />
-                <span>Row</span>
-              </button>
+            <span className="h-3.5 w-px bg-slate-300 dark:bg-slate-700 mx-0.5" />
+
+            <button
+              type="button"
+              onClick={() => void handleCopy()}
+              disabled={!selection}
+              title="Copy selected cells (Ctrl+C)"
+              className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCut()}
+              disabled={!selection}
+              title="Cut selected cells (Ctrl+X)"
+              className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+            >
+              <Scissors className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handlePaste()}
+              title="Paste from Excel/Word/clipboard (Ctrl+V)"
+              className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (selection) commitTable(clearSelectedCells(table, selection));
+              }}
+              disabled={!selection}
+              title="Clear selected cell contents (Delete)"
+              className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+            >
+              <Eraser className="w-3.5 h-3.5" />
+            </button>
+
+            {/* Formula bar input */}
+            {activeCoord && (
+              <div className="flex items-center gap-1 flex-1 min-w-[140px]">
+                <span className="text-[10px] font-mono text-slate-400">fx</span>
+                <input
+                  type="text"
+                  value={
+                    editingCell &&
+                    editingCell.row === activeCoord.row &&
+                    editingCell.col === activeCoord.col
+                      ? editDraft
+                      : activeCell?.text ?? ''
+                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (
+                      editingCell &&
+                      editingCell.row === activeCoord.row &&
+                      editingCell.col === activeCoord.col
+                    ) {
+                      setEditDraft(val);
+                    }
+                    commitTable(
+                      updateTableCell(table, activeCoord.row, activeCoord.col, {
+                        text: val,
+                      })
+                    );
+                  }}
+                  placeholder="Value or =SUM(B2:B4)"
+                  className={`flex-1 min-w-0 px-1.5 py-0.5 rounded border text-[11px] font-mono outline-none ${
+                    isDark
+                      ? 'bg-[#0F141E] border-[#283347] text-slate-100'
+                      : 'bg-[#F8FAFC] border-[#DDE2EA] text-[#141B29]'
+                  }`}
+                />
+              </div>
             )}
-            {colCount > 1 && activeCell && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onChange(deleteTableColumn(table, activeCell.c));
-                  setActiveCell(null);
-                }}
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] text-[#5A6578] dark:text-slate-300 hover:text-[#D93025] cursor-pointer"
-                title="Delete active column"
-              >
-                <Minus className="w-2.5 h-2.5" />
-                <span>Col</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onChange(
-                  sortTableByColumn(table, activeCell?.c ?? 0, 'asc')
-                );
-              }}
-              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] text-[#141B29] dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              title="Sort active column A→Z"
-            >
-              <ArrowDownAZ className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onChange(
-                  sortTableByColumn(table, activeCell?.c ?? 0, 'desc')
-                );
-              }}
-              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] text-[#141B29] dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              title="Sort active column Z→A"
-            >
-              <ArrowUpZA className="w-3 h-3" />
-            </button>
-
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setShowFilterRow((v) => !v);
-              }}
-              className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border cursor-pointer ${
-                showFilterRow || table.filterQuery
-                  ? 'border-[#2563EB]/40 bg-[#EFF6FF] dark:bg-[#1E3A5F]/40 text-[#2563EB] dark:text-blue-300'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] text-[#5A6578] dark:text-slate-300'
-              }`}
-              title="Filter rows"
-            >
-              <Filter className="w-2.5 h-2.5" />
-              <span>Filter</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                handleAutoSum();
-              }}
-              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] text-[#141B29] dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer font-semibold"
-              title="AutoSum (Σ) cells above or left"
-            >
-              <Sigma className="w-2.5 h-2.5" />
-              <span>AutoSum</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onChange({...table, showFormulas: !table.showFormulas});
-              }}
-              className={`px-1.5 py-0.5 rounded border cursor-pointer ${
-                table.showFormulas
-                  ? 'border-[#D93025]/40 bg-[#FEF2F2] dark:bg-[#451A1A]/40 text-[#D93025]'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] text-[#5A6578] dark:text-slate-300'
-              }`}
-              title="Show formulas instead of calculated values"
-            >
-              fx
-            </button>
-
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onChange({...table, hasHeaderRow: !table.hasHeaderRow});
-              }}
-              className={`px-1.5 py-0.5 rounded border cursor-pointer ${
-                table.hasHeaderRow
-                  ? 'border-[#2563EB]/40 bg-[#EFF6FF] dark:bg-[#1E3A5F]/40 text-[#2563EB] dark:text-blue-300'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] text-[#5A6578] dark:text-slate-300'
-              }`}
-              title="Toggle header row tint"
-            >
-              Header
-            </button>
 
             {onCreateChartFromTable && (
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onCreateChartFromTable(chartFromTable(table));
+                onClick={() => {
+                  const chart = chartFromTable(table);
+                  if (chart) onCreateChartFromTable(chart);
                 }}
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[#2563EB]/40 bg-[#EFF6FF] dark:bg-[#1E3A5F]/40 text-[#1D4ED8] dark:text-blue-200 hover:bg-[#DBEAFE] cursor-pointer font-medium"
-                title="Create a chart from this table"
+                title="Create chart from table"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[#DDE2EA] dark:border-[#283347] hover:border-[#2563EB] text-[10px] font-medium cursor-pointer"
               >
-                <BarChart3 className="w-2.5 h-2.5" />
+                <BarChart3 className="w-3 h-3" />
                 <span>Chart</span>
               </button>
             )}
-
             {onDelete && (
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDelete();
-                }}
-                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#D93025] text-white hover:bg-[#B91C1C] cursor-pointer ml-auto"
+                onClick={onDelete}
                 title="Delete table"
+                className="p-1 rounded text-rose-600 hover:bg-rose-500/10 cursor-pointer"
               >
-                <Trash2 className="w-2.5 h-2.5" />
+                <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
 
-          {/* Row 2: Cell Formatting (shown when a cell is active) */}
-          {focused && activeCell && currentCell && (
-            <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#101724]">
-              <select
-                value={currentCell.fontFamily ?? 'sans'}
-                onChange={(e) =>
-                  patchActiveCell({
-                    fontFamily: e.target.value as 'sans' | 'serif' | 'mono',
-                  })
-                }
-                aria-label="Cell font"
-                className="h-5 px-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] text-[10px] cursor-pointer"
-              >
-                <option value="sans">Sans</option>
-                <option value="serif">Serif</option>
-                <option value="mono">Mono</option>
-              </select>
+          {/* Row 2: Formatting (Bold/Italic/Underline, Align, Wrap, Colors, Number Format, Borders, Merge) */}
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() => applyFormat({bold: !activeCell?.bold})}
+              className={`p-1 rounded cursor-pointer ${
+                activeCell?.bold
+                  ? 'bg-[#2563EB] text-white'
+                  : 'hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+              title="Bold (Ctrl+B)"
+            >
+              <Bold className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => applyFormat({italic: !activeCell?.italic})}
+              className={`p-1 rounded cursor-pointer ${
+                activeCell?.italic
+                  ? 'bg-[#2563EB] text-white'
+                  : 'hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+              title="Italic (Ctrl+I)"
+            >
+              <Italic className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => applyFormat({underline: !activeCell?.underline})}
+              className={`p-1 rounded cursor-pointer ${
+                activeCell?.underline
+                  ? 'bg-[#2563EB] text-white'
+                  : 'hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+              title="Underline (Ctrl+U)"
+            >
+              <Underline className="w-3.5 h-3.5" />
+            </button>
 
-              <button
-                type="button"
-                onClick={() => patchActiveCell({bold: !currentCell.bold})}
-                className={`w-5 h-5 rounded inline-flex items-center justify-center cursor-pointer ${
-                  currentCell.bold
-                    ? 'bg-[#D93025] text-white'
-                    : 'hover:bg-slate-200 dark:hover:bg-slate-700'
-                }`}
-                title="Bold cell"
-              >
-                <Bold className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => patchActiveCell({italic: !currentCell.italic})}
-                className={`w-5 h-5 rounded inline-flex items-center justify-center cursor-pointer ${
-                  currentCell.italic
-                    ? 'bg-[#D93025] text-white'
-                    : 'hover:bg-slate-200 dark:hover:bg-slate-700'
-                }`}
-                title="Italic cell"
-              >
-                <Italic className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  patchActiveCell({underline: !currentCell.underline})
-                }
-                className={`w-5 h-5 rounded inline-flex items-center justify-center cursor-pointer ${
-                  currentCell.underline
-                    ? 'bg-[#D93025] text-white'
-                    : 'hover:bg-slate-200 dark:hover:bg-slate-700'
-                }`}
-                title="Underline cell"
-              >
-                <Underline className="w-3 h-3" />
-              </button>
+            <span className="h-3.5 w-px bg-slate-300 dark:bg-slate-700 mx-0.5" />
 
-              {(
-                [
-                  {id: 'left', icon: AlignLeft},
-                  {id: 'center', icon: AlignCenter},
-                  {id: 'right', icon: AlignRight},
-                ] as const
-              ).map(({id, icon: Icon}) => (
+            {(['left', 'center', 'right'] as const).map((al) => {
+              const Icon =
+                al === 'left'
+                  ? AlignLeft
+                  : al === 'center'
+                    ? AlignCenter
+                    : AlignRight;
+              return (
                 <button
-                  key={id}
+                  key={al}
                   type="button"
-                  onClick={() => patchActiveCell({align: id})}
-                  className={`w-5 h-5 rounded inline-flex items-center justify-center cursor-pointer ${
-                    (currentCell.align ?? 'left') === id
-                      ? 'bg-[#2563EB]/15 text-[#2563EB]'
-                      : 'hover:bg-slate-200 dark:hover:bg-slate-700'
+                  onClick={() => applyFormat({align: al})}
+                  className={`p-1 rounded cursor-pointer ${
+                    activeCell?.align === al
+                      ? 'bg-[#2563EB] text-white'
+                      : 'hover:bg-black/5 dark:hover:bg-white/10'
                   }`}
-                  title={`Align ${id}`}
+                  title={`Align ${al}`}
                 >
-                  <Icon className="w-3 h-3" />
+                  <Icon className="w-3.5 h-3.5" />
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() =>
+                applyFormat({wrapText: activeCell?.wrapText === false})
+              }
+              className={`p-1 rounded cursor-pointer ${
+                activeCell?.wrapText !== false
+                  ? 'bg-[#2563EB]/15 text-[#2563EB]'
+                  : 'hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+              title="Toggle text wrapping"
+            >
+              <WrapText className="w-3.5 h-3.5" />
+            </button>
+
+            <span className="h-3.5 w-px bg-slate-300 dark:bg-slate-700 mx-0.5" />
+
+            {/* Text Color */}
+            <div className="flex items-center gap-0.5" title="Text color">
+              {CELL_TEXT_SWATCHES.map((hex) => (
+                <button
+                  key={`tx-${hex || 'auto'}`}
+                  type="button"
+                  onClick={() => applyFormat({textColor: hex || undefined})}
+                  className="w-3.5 h-3.5 rounded-sm border border-slate-400/50 cursor-pointer flex items-center justify-center text-[8px] font-bold"
+                  style={{
+                    backgroundColor: hex || 'transparent',
+                    color: hex ? '#fff' : resolvedInk,
+                  }}
+                >
+                  {!hex ? 'A' : ''}
                 </button>
               ))}
-
-              <button
-                type="button"
-                onClick={() =>
-                  patchActiveCell({wrapText: currentCell.wrapText === false})
-                }
-                className={`w-5 h-5 rounded inline-flex items-center justify-center cursor-pointer ${
-                  currentCell.wrapText !== false
-                    ? 'bg-[#2563EB]/15 text-[#2563EB]'
-                    : 'hover:bg-slate-200 dark:hover:bg-slate-700'
-                }`}
-                title="Wrap text in cell"
-              >
-                <WrapText className="w-3 h-3" />
-              </button>
-
-              <button
-                type="button"
-                onClick={handleMergeWithNext}
-                className="inline-flex items-center gap-0.5 px-1.5 h-5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                title={
-                  (currentCell.colSpan ?? 1) > 1
-                    ? 'Unmerge cell'
-                    : 'Merge & centre with cell to the right'
-                }
-              >
-                {(currentCell.colSpan ?? 1) > 1 ? (
-                  <>
-                    <Split className="w-2.5 h-2.5" />
-                    <span>Unmerge</span>
-                  </>
-                ) : (
-                  <>
-                    <Combine className="w-2.5 h-2.5" />
-                    <span>Merge</span>
-                  </>
-                )}
-              </button>
-
-              <select
-                value={currentCell.numberFormat ?? 'general'}
-                onChange={(e) =>
-                  patchActiveCell({
-                    numberFormat: e.target.value as TableNumberFormat,
-                  })
-                }
-                aria-label="Number format"
-                className="h-5 px-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] text-[10px] cursor-pointer"
-              >
-                <option value="general">General</option>
-                <option value="currency-inr">₹ INR</option>
-                <option value="currency-usd">$ USD</option>
-                <option value="percent">% Percent</option>
-                <option value="comma">1,234</option>
-                <option value="decimals-2">0.00</option>
-              </select>
-
-              <select
-                value={borderStyle}
-                onChange={(e) =>
-                  onChange({
-                    ...table,
-                    borderStyle: e.target.value as StructuredTableData['borderStyle'],
-                  })
-                }
-                aria-label="Table border style"
-                className="h-5 px-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] text-[10px] cursor-pointer"
-              >
-                <option value="all">All borders</option>
-                <option value="outer">Outer</option>
-                <option value="horizontal">Horizontal</option>
-                <option value="none">No borders</option>
-              </select>
-
-              {/* Fill swatches */}
-              <div className="flex items-center gap-0.5 pl-1" title="Cell fill">
-                {CELL_FILL_SWATCHES.map((hex) => (
-                  <button
-                    key={hex || 'none'}
-                    type="button"
-                    onClick={() => patchActiveCell({bgColor: hex || undefined})}
-                    className={`w-3.5 h-3.5 rounded-xs border border-slate-300 dark:border-slate-600 cursor-pointer ${
-                      (currentCell.bgColor ?? '') === hex
-                        ? 'ring-1 ring-[#D93025]'
-                        : ''
-                    }`}
-                    style={{backgroundColor: hex || '#FFFFFF'}}
-                    title={hex ? `Fill ${hex}` : 'Clear fill'}
-                  />
-                ))}
-              </div>
-
-              {/* Text swatches */}
-              <div className="flex items-center gap-0.5 pl-1" title="Cell text colour">
-                {CELL_TEXT_SWATCHES.map((hex) => (
-                  <button
-                    key={hex || 'auto'}
-                    type="button"
-                    onClick={() => patchActiveCell({textColor: hex || undefined})}
-                    className={`w-3.5 h-3.5 rounded-full border border-slate-300 dark:border-slate-600 cursor-pointer ${
-                      (currentCell.textColor ?? '') === hex
-                        ? 'ring-1 ring-[#D93025]'
-                        : ''
-                    }`}
-                    style={{backgroundColor: hex || resolvedInk}}
-                    title={hex ? `Text ${hex}` : 'Default ink'}
-                  />
-                ))}
-              </div>
-
-              {/* Column width nudge */}
-              {colCount >= 2 && (
-                <div className="flex items-center gap-0.5 pl-1">
-                  <button
-                    type="button"
-                    onClick={() => handleAdjustColumnWidth(activeCell.c, -4)}
-                    className="px-1 h-5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] hover:bg-slate-100 cursor-pointer"
-                    title="Narrow active column"
-                  >
-                    ↔-
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleAdjustColumnWidth(activeCell.c, 4)}
-                    className="px-1 h-5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] hover:bg-slate-100 cursor-pointer"
-                    title="Widen active column"
-                  >
-                    ↔+
-                  </button>
-                </div>
-              )}
             </div>
-          )}
 
-          {/* Filter Row */}
+            {/* Fill Color */}
+            <div className="flex items-center gap-0.5 ml-1" title="Cell fill">
+              <Paintbrush className="w-3 h-3 text-slate-400 mr-0.5" />
+              {CELL_FILL_SWATCHES.map((hex) => (
+                <button
+                  key={`bg-${hex || 'none'}`}
+                  type="button"
+                  onClick={() => applyFormat({bgColor: hex || undefined})}
+                  className="w-3.5 h-3.5 rounded-sm border border-slate-400/50 cursor-pointer"
+                  style={{backgroundColor: hex || 'transparent'}}
+                  title={hex ? `Fill ${hex}` : 'No fill'}
+                />
+              ))}
+            </div>
+
+            <span className="h-3.5 w-px bg-slate-300 dark:bg-slate-700 mx-0.5" />
+
+            {/* Number Format */}
+            <select
+              aria-label="Number format"
+              value={activeCell?.numberFormat ?? 'general'}
+              onChange={(e) =>
+                applyFormat({
+                  numberFormat: e.target.value as TableNumberFormat,
+                })
+              }
+              className={`px-1 py-0.5 rounded border text-[10px] cursor-pointer ${
+                isDark
+                  ? 'bg-[#0F141E] border-[#283347] text-slate-200'
+                  : 'bg-white border-[#DDE2EA] text-[#141B29]'
+              }`}
+            >
+              <option value="general">General</option>
+              <option value="currency-inr">₹ INR</option>
+              <option value="currency-usd">$ USD</option>
+              <option value="percent">% Pct</option>
+              <option value="comma">1,234</option>
+              <option value="decimals-2">0.00</option>
+            </select>
+
+            {/* Border style */}
+            <select
+              aria-label="Border style"
+              value={borderStyleMode}
+              onChange={(e) =>
+                commitTable({
+                  ...table,
+                  borderStyle: e.target.value as StructuredTableData['borderStyle'],
+                })
+              }
+              className={`px-1 py-0.5 rounded border text-[10px] cursor-pointer ${
+                isDark
+                  ? 'bg-[#0F141E] border-[#283347] text-slate-200'
+                  : 'bg-white border-[#DDE2EA] text-[#141B29]'
+              }`}
+            >
+              <option value="all">All borders</option>
+              <option value="horizontal">Horizontal</option>
+              <option value="outer">Outer only</option>
+              <option value="none">No borders</option>
+            </select>
+
+            {canMerge && (
+              <button
+                type="button"
+                onClick={handleMergeSelection}
+                title="Merge selected cells"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[#DDE2EA] dark:border-[#283347] hover:border-[#2563EB] text-[10px] cursor-pointer"
+              >
+                <Combine className="w-3 h-3" />
+                <span>Merge</span>
+              </button>
+            )}
+            {canUnmerge && (
+              <button
+                type="button"
+                onClick={handleUnmergeActive}
+                title="Unmerge cell"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[#DDE2EA] dark:border-[#283347] hover:border-[#2563EB] text-[10px] cursor-pointer"
+              >
+                <Split className="w-3 h-3" />
+                <span>Unmerge</span>
+              </button>
+            )}
+          </div>
+
+          {/* Row 3: Multi-Row/Col Insert & Delete, Sort, AutoSum, Freeze, Equal Width, Padding, Banded, Table Styles */}
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                const sel = selection ?? selectRowHeader(rowCount - 1, table);
+                commitTable(insertRowsAtSelection(table, sel, 'below'));
+              }}
+              title="Insert row(s) matching selection"
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[#DDE2EA] dark:border-[#283347] hover:border-[#2563EB] text-[10px] cursor-pointer"
+            >
+              <Plus className="w-3 h-3" />
+              <Rows3 className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!selection) return;
+                commitTable(deleteSelectedRows(table, selection));
+                setSelection(null);
+              }}
+              disabled={!selection || rowCount <= 1}
+              title="Delete selected row(s)"
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[#DDE2EA] dark:border-[#283347] hover:border-rose-500 disabled:opacity-35 text-[10px] cursor-pointer"
+            >
+              <Minus className="w-3 h-3" />
+              <Rows3 className="w-3 h-3" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const sel = selection ?? selectColHeader(colCount - 1, table);
+                commitTable(insertColsAtSelection(table, sel, 'right'));
+              }}
+              title="Insert column(s) matching selection"
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[#DDE2EA] dark:border-[#283347] hover:border-[#2563EB] text-[10px] cursor-pointer"
+            >
+              <Plus className="w-3 h-3" />
+              <Columns3 className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!selection) return;
+                commitTable(deleteSelectedCols(table, selection));
+                setSelection(null);
+              }}
+              disabled={!selection || colCount <= 1}
+              title="Delete selected column(s)"
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[#DDE2EA] dark:border-[#283347] hover:border-rose-500 disabled:opacity-35 text-[10px] cursor-pointer"
+            >
+              <Minus className="w-3 h-3" />
+              <Columns3 className="w-3 h-3" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => commitTable(equalizeColumnWidths(table))}
+              title="Equal-width columns"
+              className="px-1.5 py-0.5 rounded border border-[#DDE2EA] dark:border-[#283347] hover:border-[#2563EB] text-[10px] cursor-pointer"
+            >
+              Equal W
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const sel = selection ?? selectColHeader(0, table);
+                commitTable(sortTableBySelectedColumn(table, sel, 'asc'));
+              }}
+              title="Sort ascending by selected column"
+              className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <ArrowDownAZ className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const sel = selection ?? selectColHeader(0, table);
+                commitTable(sortTableBySelectedColumn(table, sel, 'desc'));
+              }}
+              title="Sort descending by selected column"
+              className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <ArrowUpZA className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!activeCoord) return;
+                const formula = computeAutoSumFormula(
+                  table,
+                  activeCoord.row,
+                  activeCoord.col
+                );
+                if (formula) {
+                  commitTable(
+                    updateTableCell(table, activeCoord.row, activeCoord.col, {
+                      text: formula,
+                    })
+                  );
+                }
+              }}
+              disabled={!activeCoord}
+              title="Auto-SUM above cells"
+              className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+            >
+              <Sigma className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowFilterRow((v) => !v)}
+              title="Filter column"
+              className={`p-1 rounded cursor-pointer ${
+                showFilterRow
+                  ? 'bg-[#2563EB] text-white'
+                  : 'hover:bg-black/5 dark:hover:bg-white/10'
+              }`}
+            >
+              <Filter className="w-3.5 h-3.5" />
+            </button>
+
+            <span className="h-3.5 w-px bg-slate-300 dark:bg-slate-700 mx-0.5" />
+
+            <button
+              type="button"
+              onClick={() =>
+                commitTable({
+                  ...table,
+                  freezeHeaderRow: !table.freezeHeaderRow,
+                })
+              }
+              title="Freeze header row on scroll"
+              className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
+                table.freezeHeaderRow
+                  ? 'bg-[#2563EB] border-[#2563EB] text-white'
+                  : 'border-[#DDE2EA] dark:border-[#283347]'
+              }`}
+            >
+              <Pin className="w-3 h-3" />
+              <span>Freeze</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                commitTable({...table, bandedRows: !table.bandedRows})
+              }
+              title="Toggle banded rows"
+              className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
+                table.bandedRows
+                  ? 'bg-[#2563EB] border-[#2563EB] text-white'
+                  : 'border-[#DDE2EA] dark:border-[#283347]'
+              }`}
+            >
+              Banded
+            </button>
+
+            <select
+              aria-label="Cell padding"
+              value={cellPadPx}
+              onChange={(e) =>
+                commitTable({...table, cellPaddingPx: Number(e.target.value)})
+              }
+              className={`px-1 py-0.5 rounded border text-[10px] cursor-pointer ${
+                isDark
+                  ? 'bg-[#0F141E] border-[#283347] text-slate-200'
+                  : 'bg-white border-[#DDE2EA] text-[#141B29]'
+              }`}
+              title="Cell padding"
+            >
+              <option value={3}>Tight</option>
+              <option value={6}>Normal</option>
+              <option value={10}>Roomy</option>
+            </select>
+
+            <select
+              aria-label="Table style preset"
+              value={table.tableStyleId ?? 'classic-slate'}
+              onChange={(e) =>
+                commitTable(applyTableStylePreset(table, e.target.value))
+              }
+              className={`px-1 py-0.5 rounded border text-[10px] cursor-pointer ${
+                isDark
+                  ? 'bg-[#0F141E] border-[#283347] text-slate-200'
+                  : 'bg-white border-[#DDE2EA] text-[#141B29]'
+              }`}
+              title="Table style"
+            >
+              {TABLE_STYLE_PRESETS.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
           {showFilterRow && (
-            <div className="flex items-center gap-1.5 px-2 py-1 rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#151C28]">
-              <Filter className="w-3 h-3 text-[#2563EB]" />
+            <div className="flex items-center gap-1.5 pt-1 border-t border-[#DDE2EA] dark:border-[#283347]">
               <select
                 value={table.filterCol ?? 0}
                 onChange={(e) =>
-                  onChange({...table, filterCol: Number(e.target.value)})
+                  commitTable({...table, filterCol: Number(e.target.value)})
                 }
-                aria-label="Filter column"
-                className="h-6 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0F141E] text-[10px]"
+                className="px-1.5 py-0.5 rounded border border-[#DDE2EA] dark:border-[#283347] bg-transparent text-[10px]"
               >
-                {Array.from({length: colCount}, (_, idx) => (
-                  <option key={idx} value={idx}>
-                    Col {colIndexToLetter(idx)}
+                {Array.from({length: colCount}, (_, c) => (
+                  <option key={c} value={c}>
+                    Col {colIndexToLetter(c)}
                   </option>
                 ))}
               </select>
@@ -724,170 +1182,425 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
                 type="text"
                 value={table.filterQuery ?? ''}
                 onChange={(e) =>
-                  onChange({
+                  commitTable({
                     ...table,
                     filterCol: table.filterCol ?? 0,
                     filterQuery: e.target.value,
                   })
                 }
-                placeholder="Filter rows containing…"
-                className="flex-1 h-6 px-2 rounded border border-slate-200 dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0F141E] text-[11px]"
+                placeholder="Filter rows containing..."
+                className="flex-1 px-1.5 py-0.5 rounded border border-[#DDE2EA] dark:border-[#283347] bg-transparent text-[10px] outline-none"
               />
-              {table.filterQuery && (
-                <button
-                  type="button"
-                  onClick={() => onChange({...table, filterQuery: ''})}
-                  className="px-1.5 h-6 rounded text-[10px] text-[#D93025] hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
-                >
-                  Clear
-                </button>
-              )}
             </div>
           )}
         </div>
       )}
 
-      <div className="w-full overflow-x-auto rounded-md">
+      {/* Scrollable Table Surface (supports Freeze Header Row) */}
+      <div
+        className={`w-full overflow-x-auto ${
+          table.freezeHeaderRow ? 'max-h-[360px] overflow-y-auto' : ''
+        }`}
+      >
         <table
-          style={{
-            borderColor: resolvedBorder,
-            backgroundColor: resolvedBodyBg,
-            color: resolvedInk,
-            border:
-              borderStyle === 'outer' || borderStyle === 'all'
-                ? `1px solid ${resolvedBorder}`
-                : 'none',
-          }}
+          ref={tableElRef}
           className="w-full border-collapse table-fixed"
+          style={{
+            backgroundColor: resolvedPaper,
+            color: resolvedInk,
+            fontSize: `${fontSizePx}px`,
+            border:
+              borderStyleMode === 'none'
+                ? 'none'
+                : `1px solid ${resolvedBorderColor}`,
+          }}
         >
           <colgroup>
-            {focused && !readOnly && <col style={{width: '22px'}} />}
-            {colWidths.map((w, idx) => (
-              <col key={idx} style={{width: `${w}%`}} />
+            {!readOnly && <col style={{width: '28px'}} />}
+            {colWidths.map((w, c) => (
+              <col key={c} style={{width: `${(w * 100).toFixed(2)}%`}} />
             ))}
           </colgroup>
-          {focused && !readOnly && (
+
+          {/* Interactive Excel Column Headers (A, B, C...) */}
+          {!readOnly && (
             <thead>
-              <tr className="bg-slate-100/80 dark:bg-slate-800/70 text-[9px] font-mono text-[#64748B] dark:text-slate-400 select-none">
-                <th className="border border-slate-200 dark:border-slate-700 p-0.5 text-center">
+              <tr
+                className={
+                  isDark ? 'bg-[#0F141E] text-slate-400' : 'bg-[#F8FAFC] text-[#64748B]'
+                }
+              >
+                <th
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setSelection(selectAllTableCells(table));
+                    containerRef.current?.focus();
+                  }}
+                  title="Select entire table (Ctrl+A)"
+                  className="border border-slate-300/60 dark:border-slate-700/80 text-[10px] font-mono text-center cursor-pointer hover:bg-[#2563EB]/15"
+                >
                   #
                 </th>
-                {Array.from({length: colCount}, (_, cIdx) => (
-                  <th
-                    key={cIdx}
-                    className={`border border-slate-200 dark:border-slate-700 p-0.5 text-center ${
-                      activeCell?.c === cIdx
-                        ? 'bg-[#EFF6FF] dark:bg-[#1E3A5F]/50 text-[#2563EB] dark:text-blue-300 font-bold'
-                        : ''
-                    }`}
-                  >
-                    {colIndexToLetter(cIdx)}
-                  </th>
-                ))}
+                {Array.from({length: colCount}, (_, c) => {
+                  const colSelected =
+                    selectionBox !== null &&
+                    c >= selectionBox.c1 &&
+                    c <= selectionBox.c2;
+                  const isDropOver =
+                    dragReorder?.axis === 'col' && dragReorder.overIdx === c;
+                  return (
+                    <th
+                      key={`ch-${c}`}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setEditingCell(null);
+                        containerRef.current?.focus();
+                        if (e.shiftKey && selection) {
+                          setSelection(
+                            selectHeaderRange('col', selection.anchor.col, c, table)
+                          );
+                        } else {
+                          dragModeRef.current = {
+                            kind: 'header',
+                            axis: 'col',
+                            startIdx: c,
+                          };
+                          setSelection(selectColHeader(c, table));
+                        }
+                      }}
+                      onPointerEnter={() => {
+                        const drag = dragModeRef.current;
+                        if (drag?.kind === 'header' && drag.axis === 'col') {
+                          setSelection(
+                            selectHeaderRange('col', drag.startIdx, c, table)
+                          );
+                        }
+                        if (dragReorder?.axis === 'col') {
+                          setDragReorder({...dragReorder, overIdx: c});
+                        }
+                      }}
+                      onPointerUp={() => {
+                        if (
+                          dragReorder?.axis === 'col' &&
+                          dragReorder.fromIdx !== c
+                        ) {
+                          commitTable(reorderTableCols(table, dragReorder.fromIdx, c));
+                          setDragReorder(null);
+                        }
+                      }}
+                      className={`relative border border-slate-300/60 dark:border-slate-700/80 py-0.5 px-1 text-[10px] font-mono font-semibold text-center cursor-pointer select-none ${
+                        colSelected
+                          ? 'bg-[#2563EB]/20 text-[#2563EB] dark:text-blue-300'
+                          : 'hover:bg-black/5 dark:hover:bg-white/5'
+                      } ${isDropOver ? 'ring-2 ring-inset ring-amber-500' : ''}`}
+                    >
+                      <div className="flex items-center justify-center gap-0.5">
+                        <span
+                          title="Drag to reorder column"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            setDragReorder({axis: 'col', fromIdx: c, overIdx: c});
+                          }}
+                          className="cursor-grab opacity-50 hover:opacity-100"
+                        >
+                          <GripHorizontal className="w-2.5 h-2.5" />
+                        </span>
+                        <span>{colIndexToLetter(c)}</span>
+                      </div>
+                      {/* Column multi-resize handle */}
+                      <span
+                        title="Drag to resize column (resizes all selected columns together)"
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          dragModeRef.current = {
+                            kind: 'resize-col',
+                            colIndex: c,
+                            startX: e.clientX,
+                            tableWidth:
+                              tableElRef.current?.getBoundingClientRect().width ?? 400,
+                            initialTable: table,
+                          };
+                        }}
+                        style={{touchAction: 'none'}}
+                        className="absolute top-0 right-0 bottom-0 w-1.5 cursor-col-resize hover:bg-[#2563EB]/60"
+                      />
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
           )}
+
           <tbody>
-            {visibleRowIndices.map((rIdx) => {
-              const row = table.rows[rIdx];
+            {visibleRowIndices.map((r) => {
+              const row = table.rows[r];
               if (!row) return null;
-              const isHeader = rIdx === 0 && table.hasHeaderRow;
+              const isHeader = table.hasHeaderRow && r === 0;
+              const isBanded =
+                Boolean(table.bandedRows) && !isHeader && r % 2 === 1;
+              const rowSelected =
+                selectionBox !== null &&
+                r >= selectionBox.r1 &&
+                r <= selectionBox.r2;
+              const isRowDropOver =
+                dragReorder?.axis === 'row' && dragReorder.overIdx === r;
+
               return (
-                <tr key={rIdx}>
-                  {focused && !readOnly && (
-                    <td
-                      className={`border border-slate-200 dark:border-slate-700 text-[9px] font-mono text-center select-none bg-slate-100/80 dark:bg-slate-800/70 ${
-                        activeCell?.r === rIdx
-                          ? 'bg-[#EFF6FF] dark:bg-[#1E3A5F]/50 text-[#2563EB] dark:text-blue-300 font-bold'
-                          : 'text-[#64748B] dark:text-slate-400'
-                      }`}
+                <tr
+                  key={r}
+                  className={
+                    isHeader && table.freezeHeaderRow
+                      ? 'sticky top-0 z-10 shadow-xs'
+                      : undefined
+                  }
+                >
+                  {/* Interactive Row Header (1, 2, 3...) */}
+                  {!readOnly && (
+                    <th
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setEditingCell(null);
+                        containerRef.current?.focus();
+                        if (e.shiftKey && selection) {
+                          setSelection(
+                            selectHeaderRange('row', selection.anchor.row, r, table)
+                          );
+                        } else {
+                          dragModeRef.current = {
+                            kind: 'header',
+                            axis: 'row',
+                            startIdx: r,
+                          };
+                          setSelection(selectRowHeader(r, table));
+                        }
+                      }}
+                      onPointerEnter={() => {
+                        const drag = dragModeRef.current;
+                        if (drag?.kind === 'header' && drag.axis === 'row') {
+                          setSelection(
+                            selectHeaderRange('row', drag.startIdx, r, table)
+                          );
+                        }
+                        if (dragReorder?.axis === 'row') {
+                          setDragReorder({...dragReorder, overIdx: r});
+                        }
+                      }}
+                      onPointerUp={() => {
+                        if (
+                          dragReorder?.axis === 'row' &&
+                          dragReorder.fromIdx !== r
+                        ) {
+                          commitTable(reorderTableRows(table, dragReorder.fromIdx, r));
+                          setDragReorder(null);
+                        }
+                      }}
+                      className={`border border-slate-300/60 dark:border-slate-700/80 text-[10px] font-mono font-semibold text-center cursor-pointer select-none ${
+                        rowSelected
+                          ? 'bg-[#2563EB]/20 text-[#2563EB] dark:text-blue-300'
+                          : isDark
+                            ? 'bg-[#0F141E] text-slate-400 hover:bg-white/5'
+                            : 'bg-[#F8FAFC] text-[#64748B] hover:bg-black/5'
+                      } ${isRowDropOver ? 'ring-2 ring-inset ring-amber-500' : ''}`}
                     >
-                      {rIdx + 1}
-                    </td>
+                      <div className="flex items-center justify-center gap-0.5">
+                        <span
+                          title="Drag to reorder row"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            setDragReorder({axis: 'row', fromIdx: r, overIdx: r});
+                          }}
+                          className="cursor-grab opacity-50 hover:opacity-100"
+                        >
+                          <GripVertical className="w-2.5 h-2.5" />
+                        </span>
+                        <span>{r + 1}</span>
+                      </div>
+                    </th>
                   )}
-                  {row.map((cell, cIdx) => {
+
+                  {row.map((cell, c) => {
                     if (cell.mergedInto) return null;
-                    const CellTag = isHeader ? 'th' : 'td';
-                    const isActive =
-                      activeCell?.r === rIdx && activeCell?.c === cIdx;
+                    const selected = isCellSelected(selection, r, c);
+                    const isAnchor =
+                      activeCoord?.row === r && activeCoord?.col === c;
                     const isEditing =
-                      editingCell?.r === rIdx && editingCell?.c === cIdx;
-                    const evaluated = evaluateTableCell(table, rIdx, cIdx);
-                    const displayValue = table.showFormulas
+                      editingCell?.row === r && editingCell?.col === c;
+                    const isFillCorner =
+                      !readOnly &&
+                      selectionBox !== null &&
+                      r === selectionBox.r2 &&
+                      c === selectionBox.c2;
+
+                    const isFillPreview =
+                      fillTarget !== null &&
+                      selectionBox !== null &&
+                      ((r > selectionBox.r2 &&
+                        r <= fillTarget.row &&
+                        c >= selectionBox.c1 &&
+                        c <= selectionBox.c2) ||
+                        (c > selectionBox.c2 &&
+                          c <= fillTarget.col &&
+                          r >= selectionBox.r1 &&
+                          r <= selectionBox.r2));
+
+                    const evaluated = evaluateTableCell(table, r, c);
+                    const displayStr = table.showFormulas
                       ? cell.text
                       : evaluated.displayValue;
 
+                    const cellBg =
+                      cell.bgColor ||
+                      (isHeader
+                        ? resolvedHeaderBg
+                        : isBanded
+                          ? bandBgColor
+                          : 'transparent');
+                    const cellColor =
+                      cell.textColor ||
+                      (isHeader ? resolvedHeaderText : resolvedInk);
+
                     const cellBorderCss =
-                      borderStyle === 'all'
-                        ? `1px solid ${resolvedBorder}`
-                        : borderStyle === 'horizontal'
-                          ? `1px solid transparent`
+                      borderStyleMode === 'all'
+                        ? `1px solid ${resolvedBorderColor}`
+                        : borderStyleMode === 'horizontal'
+                          ? undefined
                           : 'none';
 
                     return (
-                      <CellTag
-                        key={cIdx}
-                        colSpan={cell.colSpan && cell.colSpan > 1 ? cell.colSpan : undefined}
-                        rowSpan={cell.rowSpan && cell.rowSpan > 1 ? cell.rowSpan : undefined}
+                      <td
+                        key={`${r}-${c}`}
+                        rowSpan={cell.rowSpan}
+                        colSpan={cell.colSpan}
+                        data-cell-coord={`${r},${c}`}
+                        data-cell-selected={selected ? 'true' : undefined}
+                        onPointerDown={(e) => {
+                          if (readOnly) return;
+                          e.stopPropagation();
+                          containerRef.current?.focus();
+                          if (
+                            editingCell &&
+                            (editingCell.row !== r || editingCell.col !== c)
+                          ) {
+                            commitCellEdit(editingCell, editDraft);
+                          }
+                          if (e.shiftKey && selection) {
+                            setSelection(
+                              selectCellRange(selection.anchor, {row: r, col: c})
+                            );
+                          } else if (e.ctrlKey || e.metaKey) {
+                            const base =
+                              selection ?? selectCellRange({row: r, col: c});
+                            setSelection(toggleCtrlCell(base, {row: r, col: c}));
+                          } else {
+                            dragModeRef.current = {
+                              kind: 'cells',
+                              anchor: {row: r, col: c},
+                            };
+                            setSelection(selectCellRange({row: r, col: c}));
+                          }
+                        }}
+                        onPointerEnter={() => {
+                          const drag = dragModeRef.current;
+                          if (!drag) return;
+                          if (drag.kind === 'cells') {
+                            setSelection(
+                              selectCellRange(drag.anchor, {row: r, col: c})
+                            );
+                          } else if (drag.kind === 'fill') {
+                            setFillTarget({row: r, col: c});
+                          }
+                        }}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          startEditingCell({row: r, col: c});
+                        }}
                         style={{
+                          padding: `${cellPadPx}px`,
+                          backgroundColor: cellBg,
+                          color: cellColor,
+                          fontWeight: cell.bold || isHeader ? 600 : 400,
+                          fontStyle: cell.italic ? 'italic' : 'normal',
+                          textDecoration: cell.underline ? 'underline' : 'none',
+                          textAlign: cell.align ?? 'left',
+                          fontFamily: resolveFontFamilyCss(cell.fontFamily),
+                          fontSize: cell.fontSize ? `${cell.fontSize}px` : undefined,
+                          whiteSpace:
+                            cell.wrapText === false ? 'nowrap' : 'pre-wrap',
+                          overflow:
+                            cell.wrapText === false ? 'hidden' : 'visible',
+                          textOverflow:
+                            cell.wrapText === false ? 'ellipsis' : 'clip',
                           border: cellBorderCss,
                           borderBottom:
-                            borderStyle === 'horizontal'
-                              ? `1px solid ${resolvedBorder}`
-                              : borderStyle === 'all'
-                                ? `1px solid ${resolvedBorder}`
-                                : undefined,
-                          backgroundColor:
-                            cell.bgColor ||
-                            (isHeader ? resolvedHeaderBg : resolvedBodyBg),
-                          padding: `${padPx}px ${padPx + 2}px`,
-                          verticalAlign: 'top',
+                            borderStyleMode === 'horizontal'
+                              ? `1px solid ${resolvedBorderColor}`
+                              : undefined,
                         }}
-                        className={`align-top transition-shadow ${
-                          isActive
-                            ? 'ring-2 ring-inset ring-[#2563EB]/60'
+                        className={`relative align-top transition-colors ${
+                          selected
+                            ? 'ring-2 ring-inset ring-[#2563EB] bg-[#2563EB]/[0.08]'
+                            : ''
+                        } ${isAnchor ? 'ring-[#1D4ED8]' : ''} ${
+                          isFillPreview
+                            ? 'outline-2 outline-dashed outline-[#2563EB] -outline-offset-2'
                             : ''
                         }`}
                       >
-                        <AutoGrowCellInput
-                          rawValue={cell.text}
-                          displayValue={displayValue}
-                          isEditing={isEditing}
-                          bold={isHeader || cell.bold}
-                          italic={cell.italic}
-                          underline={cell.underline}
-                          align={cell.align}
-                          wrapText={cell.wrapText}
-                          fontFamily={
-                            cell.fontFamily === 'serif' || cell.fontFamily === 'mono'
-                              ? cell.fontFamily
-                              : 'sans'
-                          }
-                          textColor={
-                            evaluated.error
-                              ? '#D93025'
-                              : cell.textColor || resolvedInk
-                          }
-                          fontSizePx={cell.fontSize ?? fontSizePx}
-                          readOnly={readOnly}
-                          onFocusCell={() => {
-                            setActiveCell({r: rIdx, c: cIdx});
-                            setEditingCell({r: rIdx, c: cIdx});
-                          }}
-                          onBlurCell={() => {
-                            setEditingCell((prev) =>
-                              prev?.r === rIdx && prev?.c === cIdx ? null : prev
-                            );
-                          }}
-                          onChange={(nextText) =>
-                            onChange(
-                              updateTableCell(table, rIdx, cIdx, {
-                                text: nextText,
-                              })
-                            )
-                          }
-                        />
-                      </CellTag>
+                        {isEditing ? (
+                          <input
+                            autoFocus
+                            type="text"
+                            value={editDraft}
+                            onChange={(e) => setEditDraft(e.target.value)}
+                            onBlur={() => commitCellEdit({row: r, col: c}, editDraft)}
+                            onKeyDown={(e) => {
+                              e.stopPropagation();
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                commitCellEdit({row: r, col: c}, editDraft);
+                                const nextR = Math.min(rowCount - 1, r + 1);
+                                setSelection(selectCellRange({row: nextR, col: c}));
+                                containerRef.current?.focus();
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                setEditingCell(null);
+                                containerRef.current?.focus();
+                              } else if (e.key === 'Tab') {
+                                e.preventDefault();
+                                commitCellEdit({row: r, col: c}, editDraft);
+                                const nextC = Math.min(colCount - 1, c + 1);
+                                setSelection(selectCellRange({row: r, col: nextC}));
+                                containerRef.current?.focus();
+                              }
+                            }}
+                            className="w-full bg-transparent outline-none text-inherit font-inherit p-0 m-0"
+                          />
+                        ) : (
+                          <div className="min-h-[1.2em] break-words">
+                            {displayStr}
+                          </div>
+                        )}
+
+                        {/* Draggable Bottom-Right Corner Fill Handle (Fill Down / Fill Right) */}
+                        {isFillCorner && !isEditing && (
+                          <span
+                            data-table-fill-handle="true"
+                            title="Drag down or right to fill series / copy formulas"
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              if (!selectionBox) return;
+                              dragModeRef.current = {
+                                kind: 'fill',
+                                sourceRange: selectionBox,
+                              };
+                              setFillTarget({row: r, col: c});
+                            }}
+                            style={{touchAction: 'none'}}
+                            className="absolute -right-[4px] -bottom-[4px] w-2.5 h-2.5 bg-[#2563EB] border border-white dark:border-slate-900 rounded-[1px] cursor-crosshair z-20"
+                          />
+                        )}
+                      </td>
                     );
                   })}
                 </tr>

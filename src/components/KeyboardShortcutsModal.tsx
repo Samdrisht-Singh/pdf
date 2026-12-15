@@ -14,6 +14,19 @@ interface ShortcutGroup {
 
 export const KEYBOARD_SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
+    title: 'Tabs & Windows',
+    items: [
+      {keys: ['Alt', 'W'], label: 'Close only the current PDF tab (always works)'},
+      {keys: ['Ctrl', 'Alt', 'W'], label: 'Close only the current PDF tab (alternate)'},
+      {keys: ['Alt', 'Shift', 'T'], label: 'Reopen last closed PDF tab'},
+      {keys: ['Middle-Click'], label: 'Close a tab directly from the tab strip'},
+      {
+        keys: ['Ctrl', 'W'],
+        label: 'Closes active tab in Chrome/Edge fullscreen or installed PWA (browser-reserved in regular tabs)',
+      },
+    ],
+  },
+  {
     title: 'Navigation & Search',
     items: [
       {keys: ['Ctrl', 'K'], label: 'Find a tool (English + Hindi/Hinglish)'},
@@ -34,12 +47,15 @@ export const KEYBOARD_SHORTCUT_GROUPS: ShortcutGroup[] = [
     ],
   },
   {
-    title: 'Notes, Editing & Safety',
+    title: 'Notes, Tables, Text Editing & Safety',
     items: [
-      {keys: ['Ctrl', 'Z'], label: 'Undo last edit / annotation / restore'},
+      {keys: ['Ctrl', 'Z'], label: 'Undo last edit / annotation / table change'},
       {keys: ['Ctrl', 'Shift', 'Z'], label: 'Redo edit'},
+      {keys: ['Ctrl', 'A'], label: 'Select all text on page (Edit Text) or all table cells'},
+      {keys: ['Shift', 'Arrows'], label: 'Extend multi-cell selection in tables or multi-line text'},
+      {keys: ['Delete'], label: 'Clear selected table cells or delete marquee-selected text lines'},
       {keys: ['Ctrl', 'S'], label: 'Download / Save active edited PDF'},
-      {keys: ['Ctrl', 'V'], label: 'Paste image or structured table onto page'},
+      {keys: ['Ctrl', 'V'], label: 'Paste image, Excel/Word table, or text onto page'},
       {keys: ['/'], label: 'Open Slash block menu inside Study Notes'},
     ],
   },

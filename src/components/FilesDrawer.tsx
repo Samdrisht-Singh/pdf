@@ -90,6 +90,10 @@ import type {
 } from '../types/document';
 import {downloadBlob, formatBytes} from '../utils/download';
 import {PWAInstallButton} from './PWAInstallButton';
+import {
+  renderDiagnostics,
+  type RenderDiagnosticEntry,
+} from '../engines/pdfTabDocumentManager';
 
 interface FilesDrawerProps {
   open: boolean;
@@ -112,6 +116,9 @@ interface FilesDrawerProps {
   onVaultChanged?: () => void;
   onBackupSafetyVaultNow?: () => Promise<void>;
   onSafetyVaultDeleted?: () => void;
+  onRerenderAllPages?: () => void;
+  onReloadActiveDocument?: () => Promise<void> | void;
+  ctrlWCapabilityNotice?: string;
   onNotify: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
@@ -140,8 +147,20 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   onVaultChanged,
   onBackupSafetyVaultNow,
   onSafetyVaultDeleted,
+  onRerenderAllPages,
+  onReloadActiveDocument,
+  ctrlWCapabilityNotice,
   onNotify,
 }) => {
+  const [diagnosticEntries, setDiagnosticEntries] = useState<RenderDiagnosticEntry[]>(
+    () => renderDiagnostics.getEntries()
+  );
+  useEffect(() => {
+    setDiagnosticEntries(renderDiagnostics.getEntries());
+    return renderDiagnostics.subscribe(() => {
+      setDiagnosticEntries(renderDiagnostics.getEntries());
+    });
+  }, [open]);
   const [section, setSection] = useState<DrawerSection>('recent');
   const [blankSize, setBlankSize] = useState<Exclude<PageSizeKey, 'Fit'>>(
     preferences.defaultPageSize
@@ -2149,6 +2168,85 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>Reset</span>
                   </button>
+                </div>
+
+                <div className="border-t border-[#DDE2EA] dark:border-[#283347] pt-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold">Diagnostics · Page Renderer</div>
+                      <div className="text-[11px] text-[#5A6578] dark:text-slate-400">
+                        Automatic 1.5s blank-page watchdog &amp; per-tab document isolation.
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!activeTab || !onRerenderAllPages}
+                        onClick={() => {
+                          onRerenderAllPages?.();
+                          onNotify('info', 'Re-rendering all visible pages');
+                        }}
+                        className="rounded-md border border-[#DDE2EA] dark:border-[#283347] px-2.5 py-1 text-[11px] font-medium hover:border-[#2563EB] hover:text-[#2563EB] disabled:opacity-40 cursor-pointer"
+                      >
+                        Re-render all pages
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!activeTab || !onReloadActiveDocument}
+                        onClick={async () => {
+                          await onReloadActiveDocument?.();
+                          onNotify('info', 'Reloading active PDF document');
+                        }}
+                        className="rounded-md border border-[#DDE2EA] dark:border-[#283347] px-2.5 py-1 text-[11px] font-medium hover:border-[#D93025] hover:text-[#D93025] disabled:opacity-40 cursor-pointer"
+                      >
+                        Reload document
+                      </button>
+                      {diagnosticEntries.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => renderDiagnostics.clear()}
+                          className="rounded-md border border-[#DDE2EA] dark:border-[#283347] px-2 py-1 text-[11px] text-[#5A6578] hover:text-[#141B29] dark:hover:text-white cursor-pointer"
+                        >
+                          Clear log
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {ctrlWCapabilityNotice && (
+                    <div className="rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-[#F7F8FA] dark:bg-[#0F141E] px-2.5 py-1.5 text-[11px] text-[#5A6578] dark:text-slate-300">
+                      <span className="font-semibold text-[#141B29] dark:text-slate-100">
+                        Tab close shortcut (Ctrl+W):{' '}
+                      </span>
+                      {ctrlWCapabilityNotice}
+                    </div>
+                  )}
+                  <div className="max-h-36 overflow-y-auto rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-[#F7F8FA] dark:bg-[#0F141E] p-2 font-mono text-[10px]">
+                    {diagnosticEntries.length === 0 ? (
+                      <div className="text-[#5A6578] dark:text-slate-400">
+                        No render errors recorded in this session.
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        {diagnosticEntries.slice(0, 25).map((entry) => (
+                          <div
+                            key={entry.id}
+                            className="flex flex-wrap gap-x-2 text-[#141B29] dark:text-slate-200 border-b border-[#DDE2EA]/60 dark:border-[#283347]/60 pb-1 last:border-b-0"
+                          >
+                            <span className="text-[#5A6578] dark:text-slate-400">
+                              {new Date(entry.timestamp).toLocaleTimeString()}
+                            </span>
+                            <span className="font-semibold truncate max-w-[140px]">
+                              {entry.tabName}
+                            </span>
+                            <span className="text-[#D93025]">p.{entry.pageNumber}</span>
+                            <span className="text-[#5A6578] dark:text-slate-300">
+                              {entry.reason}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 <div className="border-t border-[#DDE2EA] dark:border-[#283347] pt-4 flex items-center justify-between gap-3">

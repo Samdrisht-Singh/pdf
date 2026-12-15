@@ -100,6 +100,14 @@ import type {NotebookCustomTheme} from '../types/document';
 import {DEFAULT_NOTEBOOK_THEME} from '../utils/notebookTheme';
 import {DEFAULT_STYLUS_SETTINGS} from '../utils/stylusStorage';
 import {TemplatePage} from './TemplatePage';
+import {
+  WATCHDOG_INITIAL_DELAY_MS,
+  WATCHDOG_MAX_RETRIES,
+  computeWatchdogBackoffMs,
+  getUniquePdfDocId,
+  renderDiagnostics,
+  shouldTriggerWatchdogRetry,
+} from '../engines/pdfTabDocumentManager';
 
 function hexToSelectionRgba(hex: string, alpha = 0.45): string {
   const clean = hex.replace('#', '');
@@ -125,6 +133,13 @@ interface PdfPageCanvasProps {
   renderQueue?: PdfRenderQueue;
   /** Lower number = higher priority in renderQueue (0 = currently visible) */
   renderPriority?: number;
+  /** Bumped on tab activation, focus, visibility, resize, or manual Re-render All */
+  renderEpoch?: number;
+  /** Tab identifiers for Settings -> Diagnostics render error logs */
+  tabId?: string;
+  tabName?: string;
+  /** True when page is inside the active viewport (enables 1.5s placeholder watchdog) */
+  isVisibleInViewport?: boolean;
   readingFilter: ReadingFilter;
   searchQuery?: string;
   activeMatchOnPage?: number | null;
@@ -269,6 +284,10 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   expectedHeight,
   renderQueue,
   renderPriority = 0,
+  renderEpoch = 0,
+  tabId = 'active-tab',
+  tabName = 'Document',
+  isVisibleInViewport = true,
   readingFilter,
   searchQuery = '',
   activeMatchOnPage = null,
@@ -505,6 +524,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
     h: expectedHeight && expectedHeight > 0 ? Math.floor(expectedHeight) : 842,
   }));
   const [canvasReady, setCanvasReady] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const [localRetryNonce, setLocalRetryNonce] = useState(0);
   const [viewport, setViewport] = useState<PageViewport | null>(null);
   const [hasTextLayer, setHasTextLayer] = useState<boolean | null>(null);
   const [groupedLines, setGroupedLines] = useState<GroupedPdfTextLine[]>([]);
@@ -513,6 +534,14 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
     useState<PendingTextSelection | null>(null);
   const [selectedMarkupId, setSelectedMarkupId] = useState<string | null>(null);
   const [ocrHintPulse, setOcrHintPulse] = useState(false);
+
+  const handleManualRetry = useCallback(() => {
+    lastRenderedKeyRef.current = null;
+    setError(null);
+    setCanvasReady(false);
+    setRetryCount(0);
+    setLocalRetryNonce((n) => n + 1);
+  }, []);
 
   // Sync reserved dimensions immediately when precomputed layout changes (e.g. zoom)
   useEffect(() => {
@@ -600,35 +629,104 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       groupedLinesLoadedForRef.current = null;
       lastRenderedKeyRef.current = null;
       setCanvasReady(false);
+      setRetryCount(0);
+      setError(null);
     }
   }, [pdfDoc, pageNumber]);
+
+  // Reset retry state whenever parent triggers a fresh renderEpoch (tab activation, focus, zoom, resize)
+  const prevRenderEpochRef = useRef(renderEpoch);
+  useEffect(() => {
+    if (prevRenderEpochRef.current !== renderEpoch) {
+      prevRenderEpochRef.current = renderEpoch;
+      if (!canvasReady || error) {
+        lastRenderedKeyRef.current = null;
+        setError(null);
+        setRetryCount(0);
+      }
+    }
+  }, [renderEpoch, canvasReady, error]);
+
+  // Self-healing watchdog: any visible page still a placeholder after ~1.5s auto-requeues up to 3x with backoff
+  useEffect(() => {
+    if (!shouldTriggerWatchdogRetry(retryCount, isVisibleInViewport, canvasReady)) {
+      return;
+    }
+    if (error) return;
+    const delayMs = computeWatchdogBackoffMs(retryCount);
+    const timer = window.setTimeout(() => {
+      const nextAttempt = retryCount + 1;
+      renderDiagnostics.log({
+        tabId,
+        tabName,
+        pageNumber,
+        reason: `Visible placeholder stayed unrendered after ${delayMs}ms (auto-retry ${nextAttempt}/${WATCHDOG_MAX_RETRIES})`,
+        attempt: nextAttempt,
+      });
+      lastRenderedKeyRef.current = null;
+      setRetryCount(nextAttempt);
+      setLocalRetryNonce((n) => n + 1);
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [
+    retryCount,
+    isVisibleInViewport,
+    canvasReady,
+    error,
+    tabId,
+    tabName,
+    pageNumber,
+    renderEpoch,
+    localRetryNonce,
+  ]);
 
   // 1. STATIC PDF CANVAS RENDER EFFECT:
   // Strictly isolated from annotations, stylus strokes, search queries, and callback identities.
   // Uses an offscreen backbuffer canvas and atomic blit so zoom/re-render NEVER flashes white.
   useEffect(() => {
-    const docId =
-      (pdfDoc as unknown as {fingerprints?: string[]}).fingerprints?.[0] ??
-      String(pdfDoc.numPages);
+    const docId = getUniquePdfDocId(pdfDoc);
     const renderKey = `${docId}-${pageNumber}-${scale}-${performanceMode ? 1 : 0}`;
     if (
       lastRenderedKeyRef.current === renderKey &&
       canvasRef.current &&
-      canvasRef.current.width > 0
+      canvasRef.current.width > 0 &&
+      canvasReady
     ) {
       return;
     }
 
     let cancelled = false;
+    let recoveryTimer: number | null = null;
     let renderTask: {cancel: () => void; promise: Promise<void>} | null = null;
     const taskKey = `pdf-page-${pageNumber}`;
 
+    const scheduleCancelRecovery = () => {
+      if (cancelled) return;
+      if (recoveryTimer !== null) return;
+      // External queue cancellation (e.g., transient windowRange shift) while page is still mounted & blank:
+      // re-queue cleanly after a brief settle instead of staying blank forever.
+      recoveryTimer = window.setTimeout(() => {
+        recoveryTimer = null;
+        if (!cancelled && lastRenderedKeyRef.current !== renderKey) {
+          setLocalRetryNonce((n) => n + 1);
+        }
+      }, 180);
+    };
+
     const runRender = async (signal: {cancelled: boolean}) => {
       try {
-        if (cancelled || signal.cancelled) return;
+        if (cancelled) return;
+        if (signal.cancelled) {
+          scheduleCancelRecovery();
+          return;
+        }
         setError(null);
         const page = await pdfDoc.getPage(pageNumber);
-        if (cancelled || signal.cancelled) return;
+        if (cancelled) return;
+        if (signal.cancelled) {
+          scheduleCancelRecovery();
+          return;
+        }
 
         const baseViewport = page.getViewport({scale: 1});
         onDimensionsRef.current?.(
@@ -660,7 +758,17 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         offscreen.width = pixelW;
         offscreen.height = pixelH;
         const offCtx = offscreen.getContext('2d');
-        if (!offCtx) return;
+        if (!offCtx) {
+          renderDiagnostics.log({
+            tabId,
+            tabName,
+            pageNumber,
+            reason: 'Could not acquire 2D offscreen canvas context (memory limit)',
+            attempt: retryCount + 1,
+          });
+          setError(`Canvas memory limit hit on page ${pageNumber}`);
+          return;
+        }
 
         offCtx.setTransform(1, 0, 0, 1, 0, 0);
         offCtx.fillStyle = '#ffffff';
@@ -679,6 +787,9 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         if (cancelled || signal.cancelled) {
           offscreen.width = 0;
           offscreen.height = 0;
+          if (!cancelled && signal.cancelled) {
+            scheduleCancelRecovery();
+          }
           return;
         }
 
@@ -716,17 +827,28 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           }
           lastRenderedKeyRef.current = renderKey;
           setCanvasReady(true);
+          setRetryCount(0);
+          setError(null);
         }
 
         // Immediately release temporary offscreen GPU buffer
         offscreen.width = 0;
         offscreen.height = 0;
       } catch (err) {
-        if (cancelled || signal.cancelled) return;
+        if (cancelled) return;
         const msg = err instanceof Error ? err.message : String(err);
-        if (!msg.includes('Rendering cancelled')) {
-          setError(`Unable to render page ${pageNumber}: ${msg}`);
+        if (signal.cancelled || msg.includes('Rendering cancelled')) {
+          scheduleCancelRecovery();
+          return;
         }
+        renderDiagnostics.log({
+          tabId,
+          tabName,
+          pageNumber,
+          reason: msg,
+          attempt: retryCount + 1,
+        });
+        setError(`Unable to render page ${pageNumber}: ${msg}`);
       }
     };
 
@@ -752,6 +874,9 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
 
     return () => {
       cancelled = true;
+      if (recoveryTimer !== null) {
+        window.clearTimeout(recoveryTimer);
+      }
       queueHandle?.cancel();
       if (renderTask) {
         try {
@@ -761,7 +886,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         }
       }
     };
-  }, [pdfDoc, pageNumber, scale, renderQueue, performanceMode]);
+  }, [pdfDoc, pageNumber, scale, renderQueue, performanceMode, renderEpoch, localRetryNonce]);
 
   // Run 2B: Repaint shifted canvas slices live on every keystroke when pageReflowShifts changes
   const totalReflowExpansionNorm = getTotalPageExpansionNorm(pageReflowShifts);
@@ -1885,16 +2010,39 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           className={`block transition-[filter] duration-150 ${filterClass}`}
         />
 
-        {/* Calm static exact-height placeholder while queued/rendering first frame (zero pulse blink) */}
-        {!canvasReady && !error && (
+        {/* Calm static exact-height placeholder while queued/rendering first frame (shows Retry after 3 auto-retries) */}
+        {!canvasReady && (
           <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-white/95 dark:bg-[#151C28]/95 text-[#64748B] dark:text-slate-400"
+            data-page-placeholder={pageNumber}
+            className={`absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-white/95 dark:bg-[#151C28]/95 text-[#64748B] dark:text-slate-400 ${
+              retryCount >= WATCHDOG_MAX_RETRIES || error
+                ? 'pointer-events-auto z-30'
+                : 'pointer-events-none'
+            }`}
           >
-            <div className="w-14 h-1 rounded-full bg-slate-200/80 dark:bg-slate-700/70 mb-2" />
+            <div className="w-14 h-1 rounded-full bg-slate-200/80 dark:bg-slate-700/70 mb-1" />
             <span className="text-[11px] font-mono tabular-nums">
               Page {pageNumber}
             </span>
+            {retryCount > 0 && retryCount < WATCHDOG_MAX_RETRIES && !error && (
+              <span className="text-[10px] text-slate-400">
+                Retrying ({retryCount}/{WATCHDOG_MAX_RETRIES})…
+              </span>
+            )}
+            {(retryCount >= WATCHDOG_MAX_RETRIES || error) && (
+              <div className="flex flex-col items-center gap-1.5 mt-1 px-3 text-center">
+                <span className="text-[11px] text-rose-600 dark:text-rose-400 max-w-[240px]">
+                  {error ?? `Page ${pageNumber} took longer than ${WATCHDOG_INITIAL_DELAY_MS / 1000}s to render.`}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleManualRetry}
+                  className="px-2.5 py-1 rounded-md bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29] text-[11px] font-medium hover:opacity-90 cursor-pointer shadow-sm"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
           </div>
         )}
 

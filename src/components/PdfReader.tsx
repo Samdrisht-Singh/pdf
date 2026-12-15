@@ -147,6 +147,10 @@ import {
 } from './NotebookReflowPage';
 import {PdfPageCanvas} from './PdfPageCanvas';
 import {StylusToolbar} from './StylusToolbar';
+import {
+  pdfTabDocumentManager,
+  renderDiagnostics,
+} from '../engines/pdfTabDocumentManager';
 
 interface PdfReaderProps {
   tab: DocumentTab;
@@ -373,6 +377,9 @@ interface PdfReaderProps {
   customTemplates?: TemplateDefinition[];
   onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
   onRepairPageLayout?: (pageNumber: number | null) => void;
+  /** Exposes manual "Re-render all pages" & "Reload document" actions for Settings -> Diagnostics */
+  rerenderAllPagesRef?: React.MutableRefObject<(() => void) | null>;
+  reloadDocumentRef?: React.MutableRefObject<(() => Promise<void>) | null>;
   onNotify: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -539,6 +546,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   customTemplates = [],
   onSaveTemplateInstance,
   onRepairPageLayout,
+  rerenderAllPagesRef,
+  reloadDocumentRef,
   onNotify,
 }) => {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -665,8 +674,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   // Keep raw scrollTop in a ref (NEVER React state) so intra-page scrolling causes 0 re-renders!
   const scrollTopRef = useRef(0);
 
-  // Bounded-concurrency priority render queue shared across visible pages
-  const renderQueue = useMemo(() => new PdfRenderQueue(2), []);
+  // Per-tab owned render queue (provided by pdfTabDocumentManager; fallback before doc loads)
+  const fallbackQueue = useMemo(() => new PdfRenderQueue(2), []);
+  const [tabRenderQueue, setTabRenderQueue] = useState<PdfRenderQueue>(fallbackQueue);
+  const renderQueue = tabRenderQueue;
+  const [renderEpoch, setRenderEpoch] = useState(0);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const forceReloadNextRef = useRef(false);
   const scrollGuardRef = useRef(new ScrollSyncGuard());
   const scrollAnchorRef = useRef<ScrollAnchor>({
     pageNumber: Math.max(1, tab.currentPage),
@@ -1012,8 +1026,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   useEffect(() => {
     let active = true;
-    let loadedDoc: PDFDocumentProxy | null = null;
     let probeTimer: number | null = null;
+    const forceReload = forceReloadNextRef.current;
+    forceReloadNextRef.current = false;
 
     const isSameTabReload = loadedTabIdRef.current === tab.id;
     loadedTabIdRef.current = tab.id;
@@ -1040,27 +1055,29 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     }
 
     async function init() {
-      if (!isSameTabReload) {
+      const cached = !forceReload ? pdfTabDocumentManager.getTabEntry(tab.id) : undefined;
+      if (!isSameTabReload && !cached) {
         setLoadingDoc(true);
       }
       setLoadError(null);
       try {
-        const doc = await loadPdfDocument(tab.bytes);
-        if (!active) {
-          await destroyPdfDocument(doc);
-          return;
-        }
-        loadedDoc = doc;
+        // Per-tab owned PDFDocumentProxy & PdfRenderQueue: switching tabs never destroys other tabs!
+        const resource = await pdfTabDocumentManager.acquireTab(
+          tab.id,
+          tab.bytes,
+          tab.name,
+          {forceReload}
+        );
+        if (!active) return;
+        const doc = resource.pdfDoc;
+        setTabRenderQueue(resource.renderQueue);
 
         // Read Page 1 base dimensions BEFORE first render so page heights & Fit-Width are exact immediately
         let firstSize: PageBaseSize = DEFAULT_A4_SIZE;
         if (doc.numPages >= 1) {
           try {
             const p1 = await doc.getPage(1);
-            if (!active) {
-              await destroyPdfDocument(doc);
-              return;
-            }
+            if (!active) return;
             const vp1 = p1.getViewport({scale: 1});
             if (vp1.width > 0 && vp1.height > 0) {
               firstSize = {width: vp1.width, height: vp1.height};
@@ -1073,12 +1090,12 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         const initialSizes = new Map<number, PageBaseSize>();
         initialSizes.set(1, firstSize);
 
-        renderQueue.clear();
         setBasePageSize(firstSize);
         setPageSizesMap(initialSizes);
         setNbMeasuredHeights(new Map());
         setPdfDoc(doc);
         setLoadingDoc(false);
+        setRenderEpoch((e) => e + 1);
 
         if (doc.numPages !== tab.numPages) {
           onUpdateTabRef.current({
@@ -1088,7 +1105,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         }
 
         // Probe pages 2..N in non-blocking batches, committing setPageSizesMap AT MOST ONCE
-        // at the end so multi-page / mixed-size PDFs never blink or shift layout every 16ms during load.
         if (doc.numPages > 1) {
           const BATCH_SIZE = 32;
           let nextPage = 2;
@@ -1131,6 +1147,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         if (!active) return;
         const message =
           err instanceof Error ? err.message : 'Failed to parse PDF document.';
+        renderDiagnostics.log({
+          tabId: tab.id,
+          tabName: tab.name,
+          pageNumber: tab.currentPage,
+          reason: `Document load failed: ${message}`,
+          attempt: 1,
+        });
         setLoadError(message);
         setPdfDoc(null);
         setLoadingDoc(false);
@@ -1144,13 +1167,51 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       if (probeTimer !== null) {
         window.clearTimeout(probeTimer);
       }
-      renderQueue.clear();
-      if (loadedDoc) {
-        void destroyPdfDocument(loadedDoc);
+      // Do NOT destroy loadedDoc on tab switch! pdfTabDocumentManager retains it and calls cleanup() when hidden.
+    };
+  }, [tab.id, tab.version, tab.bytes, tab.name, reloadNonce]);
+
+  // Self-healing render triggers: re-render any unready visible pages on focus, visibilitychange, zoom, resize
+  useEffect(() => {
+    const bump = () => setRenderEpoch((e) => e + 1);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        bump();
       }
     };
-    // Reload cleanly when switching tabs, incrementing version, or swapping Original <-> My copy bytes
-  }, [tab.id, tab.version, tab.bytes, renderQueue]);
+    window.addEventListener('focus', bump);
+    window.addEventListener('resize', bump);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', bump);
+      window.removeEventListener('resize', bump);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  useEffect(() => {
+    setRenderEpoch((e) => e + 1);
+  }, [tab.zoom, tab.fitMode, containerSize.w, containerSize.h]);
+
+  useEffect(() => {
+    if (rerenderAllPagesRef) {
+      rerenderAllPagesRef.current = () => {
+        renderQueue.clear();
+        setRenderEpoch((e) => e + 1);
+      };
+    }
+    if (reloadDocumentRef) {
+      reloadDocumentRef.current = async () => {
+        renderQueue.clear();
+        forceReloadNextRef.current = true;
+        setReloadNonce((n) => n + 1);
+      };
+    }
+    return () => {
+      if (rerenderAllPagesRef) rerenderAllPagesRef.current = null;
+      if (reloadDocumentRef) reloadDocumentRef.current = null;
+    };
+  }, [rerenderAllPagesRef, reloadDocumentRef, renderQueue]);
 
   useEffect(() => {
     setPageInput(String(tab.currentPage));
@@ -3020,6 +3081,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       expectedHeight={expectedH}
                       renderQueue={renderQueue}
                       renderPriority={priority}
+                      renderEpoch={renderEpoch}
+                      tabId={tab.id}
+                      tabName={tab.name}
+                      isVisibleInViewport={
+                        tab.viewMode !== 'continuous' ||
+                        (pNum >= windowRange.firstVisiblePage &&
+                          pNum <= windowRange.lastVisiblePage)
+                      }
                       readingFilter={tab.readingFilter}
                       searchQuery={searchOpen ? searchQuery : ''}
                       activeMatchOnPage={
