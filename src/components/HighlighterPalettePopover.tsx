@@ -4,9 +4,12 @@ import {createPortal} from 'react-dom';
 import {
   addCustomHighlighterSwatch,
   removeCustomHighlighterSwatch,
+  resetToolbarDotsToDefaults,
   saveHighlighterSettings,
+  setToolbarDotCount,
   type HighlighterIntensity,
   type HighlighterPaletteSettings,
+  type ToolbarDotCount,
 } from '../engines/highlighterPaletteEngine';
 import {MARKER_PRESETS} from '../engines/textSelectionGeometry';
 
@@ -211,6 +214,38 @@ export const HighlighterPalettePopover: React.FC<
               }`}
             >
               {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Dots in toolbar: 4 / 5 / 6 */}
+      <div className="space-y-1">
+        <div className="flex items-center justify-between">
+          <span className="text-[10.5px] font-medium text-[#5A6578] dark:text-slate-400">
+            Dots in toolbar
+          </span>
+          <button
+            type="button"
+            onClick={() => onUpdateSettings(resetToolbarDotsToDefaults(settings))}
+            className="text-[10px] text-[#5A6578] hover:text-[#D93025] cursor-pointer"
+          >
+            Reset defaults
+          </button>
+        </div>
+        <div className="grid grid-cols-3 gap-1">
+          {([4, 5, 6] as ToolbarDotCount[]).map((cnt) => (
+            <button
+              key={cnt}
+              type="button"
+              onClick={() => onUpdateSettings(setToolbarDotCount(settings, cnt))}
+              className={`py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                settings.toolbarDotCount === cnt
+                  ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025]'
+                  : 'border-[#E2E8F0] dark:border-[#243044] text-[#5A6578] dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              {cnt} dots
             </button>
           ))}
         </div>

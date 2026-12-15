@@ -31,7 +31,14 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {
+  loadHighlighterSettings,
+  resetToolbarDotsToDefaults,
+  setToolbarDotCount,
+  type HighlighterPaletteSettings,
+  type ToolbarDotCount,
+} from '../engines/highlighterPaletteEngine';
 import {bundleFilesAsZip, detectWebpEncodeSupport} from '../engines/imageEngine';
 import {mergePdfs, validatePdfBytes} from '../engines/pdfEngine';
 import {
@@ -57,11 +64,13 @@ import {
   listVaultFiles,
   moveVaultFile,
   moveVaultFiles,
+  registerPdfInVault,
   renameFolder,
   renameVaultFile,
   saveVaultFile,
   toggleFavoriteVaultFile,
 } from '../engines/vaultDb';
+import {computePdfSha256} from '../engines/workingCopyDb';
 import {
   formatRelativeDateTime,
   type RecentDocumentRecord,
@@ -180,12 +189,32 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
     latestAt: number | null;
   }>({totalCheckpoints: 0, pdfCount: 0, latestAt: null});
   const [confirmDeleteVault, setConfirmDeleteVault] = useState(false);
+  const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<{
+    id: string;
+    name: string;
+    count: number;
+  } | null>(null);
+  const [hlSettings, setHlSettings] = useState<HighlighterPaletteSettings>(() =>
+    loadHighlighterSettings()
+  );
+  const vaultRefreshSeqRef = useRef(0);
+
+  useEffect(() => {
+    const sync = () => setHlSettings(loadHighlighterSettings());
+    window.addEventListener('ff-highlighter-settings-changed', sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener('ff-highlighter-settings-changed', sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
 
   const isOnline = useOnlineStatus();
   const webpOk = detectWebpEncodeSupport();
   const dirPickerSupported = hasDirectoryPickerSupport();
 
   const refreshVault = useCallback(async () => {
+    const seq = ++vaultRefreshSeqRef.current;
     try {
       const [fList, fldList, histList, st, svStats] = await Promise.all([
         listVaultFiles(),
@@ -194,6 +223,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
         getVaultStorageStats(),
         getSafetyVaultStats(),
       ]);
+      if (seq !== vaultRefreshSeqRef.current) return;
       setFiles(fList);
       setFolders(fldList);
       setHistory(histList);
@@ -205,6 +235,19 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
       // ignore if IndexedDB is restricted
     }
   }, [onVaultChanged]);
+
+  const applyOptimisticMove = useCallback(
+    async (ids: string[], folderId: string | null) => {
+      const idSet = new Set(ids);
+      setFiles((prev) =>
+        prev.map((f) => (idSet.has(f.id) ? {...f, folderId} : f))
+      );
+      const moved = await moveVaultFiles(ids, folderId);
+      await refreshVault();
+      return moved;
+    },
+    [refreshVault]
+  );
 
   useEffect(() => {
     if (open) {
@@ -275,22 +318,34 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
         onNotify('error', `Skipped "${file.name}"`, 'File does not have a valid %PDF- header.');
         continue;
       }
-      await saveVaultFile({
-        name: file.name,
-        mimeType: file.type || (ext === 'pdf' ? 'application/pdf' : 'application/octet-stream'),
-        extension: ext,
-        size: bytes.byteLength,
-        folderId:
-          libFilter !== 'all' &&
-          libFilter !== 'recent' &&
-          libFilter !== 'favorites' &&
-          libFilter !== 'converted'
-            ? libFilter
-            : null,
-        isFavorite: false,
-        source: 'imported',
-        bytes,
-      });
+      const targetFolderId =
+        libFilter !== 'all' &&
+        libFilter !== 'recent' &&
+        libFilter !== 'favorites' &&
+        libFilter !== 'converted'
+          ? libFilter
+          : null;
+      if (ext === 'pdf') {
+        const contentHash = await computePdfSha256(bytes);
+        await registerPdfInVault({
+          name: file.name,
+          bytes,
+          contentHash,
+          source: 'imported',
+          folderId: targetFolderId,
+        });
+      } else {
+        await saveVaultFile({
+          name: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          extension: ext,
+          size: bytes.byteLength,
+          folderId: targetFolderId,
+          isFavorite: false,
+          source: 'imported',
+          bytes,
+        });
+      }
       added++;
     }
     if (added > 0) {
@@ -705,8 +760,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                       const raw = e.dataTransfer.getData('text/folioforge-file-ids');
                       const ids = raw ? raw.split(',').filter(Boolean) : [];
                       if (ids.length > 0) {
-                        await moveVaultFiles(ids, null);
-                        await refreshVault();
+                        await applyOptimisticMove(ids, null);
                         onNotify('success', `Moved ${ids.length} file${ids.length === 1 ? '' : 's'} to All Files`);
                       }
                     }}
@@ -819,8 +873,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                           const raw = e.dataTransfer.getData('text/folioforge-file-ids');
                           const ids = raw ? raw.split(',').filter(Boolean) : [];
                           if (ids.length > 0) {
-                            await moveVaultFiles(ids, fld.id);
-                            await refreshVault();
+                            await applyOptimisticMove(ids, fld.id);
                             onNotify(
                               'success',
                               `Moved ${ids.length} file${ids.length === 1 ? '' : 's'} to "${fld.name}"`
@@ -872,16 +925,13 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={async () => {
-                            await deleteFolder(fld.id);
-                            if (libFilter === fld.id) setLibFilter('all');
-                            await refreshVault();
-                            onNotify(
-                              'info',
-                              `Deleted folder "${fld.name}"`,
-                              'All PDFs inside were safely moved back to All Files.'
-                            );
-                          }}
+                          onClick={() =>
+                            setConfirmDeleteFolder({
+                              id: fld.id,
+                              name: fld.name,
+                              count,
+                            })
+                          }
                           className={`pr-1.5 pl-0.5 py-1 cursor-pointer ${
                             libFilter === fld.id
                               ? 'text-white/80 hover:text-white'
@@ -896,6 +946,46 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                     );
                   })}
                 </div>
+                {confirmDeleteFolder && (
+                  <div
+                    data-confirm-delete-folder="true"
+                    className="rounded-lg border border-amber-400/70 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-100"
+                  >
+                    <span>
+                      Delete folder <strong>&ldquo;{confirmDeleteFolder.name}&rdquo;</strong>?{' '}
+                      {confirmDeleteFolder.count > 0
+                        ? `Its ${confirmDeleteFolder.count} file${confirmDeleteFolder.count === 1 ? '' : 's'} will return to All Files (no files deleted).`
+                        : 'No files will be deleted.'}
+                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteFolder(null)}
+                        className="px-2.5 py-1 rounded border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F] text-[#141B29] dark:text-slate-200 font-medium cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const target = confirmDeleteFolder;
+                          setConfirmDeleteFolder(null);
+                          await deleteFolder(target.id);
+                          if (libFilter === target.id) setLibFilter('all');
+                          await refreshVault();
+                          onNotify(
+                            'info',
+                            `Deleted folder "${target.name}"`,
+                            'All files inside were safely moved back to All Files.'
+                          );
+                        }}
+                        className="px-2.5 py-1 rounded bg-[#DC2626] hover:bg-[#B91C1C] text-white font-semibold cursor-pointer"
+                      >
+                        Delete folder
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {folders.length > 0 && (
                   <p className="text-[10.5px] text-[#64748B] dark:text-slate-400">
                     Tip: Drag any file onto a folder above, use the folder selector on each card, or select multiple files to bulk move.
@@ -949,13 +1039,13 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                         const target = e.target.value;
                         if (target === '') return;
                         const destFolderId = target === '__all__' ? null : target;
-                        const moved = await moveVaultFiles(selectedIds, destFolderId);
+                        const idsToMove = selectedIds.slice();
+                        setSelectedIds([]);
+                        const moved = await applyOptimisticMove(idsToMove, destFolderId);
                         const destName =
                           destFolderId === null
                             ? 'All Files'
                             : folders.find((f) => f.id === destFolderId)?.name ?? 'folder';
-                        setSelectedIds([]);
-                        await refreshVault();
                         onNotify(
                           'success',
                           `Moved ${moved} file${moved === 1 ? '' : 's'} to ${destName}`
@@ -1139,6 +1229,11 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                           value={file.folderId ?? ''}
                           onChange={async (e) => {
                             const nextFolder = e.target.value || null;
+                            setFiles((prev) =>
+                              prev.map((f) =>
+                                f.id === file.id ? {...f, folderId: nextFolder} : f
+                              )
+                            );
                             await moveVaultFile(file.id, nextFolder);
                             await refreshVault();
                           }}
@@ -1573,6 +1668,45 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                       className="w-full accent-[#D93025] cursor-pointer"
                       aria-label="Shared notebook line height"
                     />
+                  </div>
+                </div>
+
+                {/* Highlighter Toolbar Dots Count (4 / 5 / 6) */}
+                <div className="rounded-lg border border-[#DDE2EA] dark:border-[#283347] p-3.5 bg-[#F8FAFC] dark:bg-[#111723]">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold">Dots in toolbar</div>
+                      <p className="text-[11px] text-[#5A6578] dark:text-slate-400">
+                        Choose how many live highlighter dots show in the desktop toolbar, selection pop-up, and mobile bar. Right-click or hold any dot to pin, replace, or reset.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {([4, 5, 6] as ToolbarDotCount[]).map((count) => (
+                        <button
+                          key={count}
+                          type="button"
+                          onClick={() =>
+                            setHlSettings(setToolbarDotCount(hlSettings, count))
+                          }
+                          className={`w-8 h-8 rounded-md text-xs font-semibold border cursor-pointer transition-colors ${
+                            hlSettings.toolbarDotCount === count
+                              ? 'border-[#D93025] bg-[#D93025] text-white'
+                              : 'border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F] hover:border-[#D93025]'
+                          }`}
+                        >
+                          {count}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setHlSettings(resetToolbarDotsToDefaults(hlSettings))
+                        }
+                        className="px-2.5 h-8 rounded-md text-[11px] font-medium border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F] hover:border-[#D93025] cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    </div>
                   </div>
                 </div>
 

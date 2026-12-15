@@ -18,6 +18,10 @@ import type {
 } from '../types/document';
 import {EMPTY_NOTEBOOK_DOC_STATE} from '../utils/notebookTheme';
 import {computeSha256InWorker} from './computeWorkerClient';
+import {
+  exportVaultFoldersSnapshot,
+  importVaultFoldersSnapshot,
+} from './vaultDb';
 
 interface WorkingCopyDBSchema extends DBSchema {
   originals: {
@@ -250,6 +254,7 @@ export function extractSnapshotPayload(
     ...(copy.pageReflowShifts
       ? {pageReflowShifts: cloneJson(copy.pageReflowShifts)}
       : {}),
+    ...(copy.pageIds ? {pageIds: copy.pageIds.slice()} : {}),
   };
 }
 
@@ -506,6 +511,12 @@ export async function createWorkingCopy(opts: {
       opts.initialPayload?.studyProgress ?? createEmptyStudyProgress()
     ),
     textEditHistory: cloneJson(opts.initialPayload?.textEditHistory ?? []),
+    ...(opts.initialPayload?.pageReflowShifts
+      ? {pageReflowShifts: cloneJson(opts.initialPayload.pageReflowShifts)}
+      : {}),
+    ...(opts.initialPayload?.pageIds
+      ? {pageIds: opts.initialPayload.pageIds.slice()}
+      : {}),
     ...(opts.mutatedPdfBytes
       ? {mutatedPdfBytes: opts.mutatedPdfBytes.slice()}
       : {}),
@@ -581,6 +592,7 @@ export async function saveWorkingCopyPatch(
     studyProgress: WorkingCopyStudyProgress;
     textEditHistory: TextEditHistoryEntry[];
     pageReflowShifts?: Record<number, OriginalPageReflowShift[]>;
+    pageIds?: string[];
     mutatedPdfBytes?: Uint8Array;
   }>
 ): Promise<WorkingCopyRecord | null> {
@@ -641,6 +653,7 @@ export async function saveWorkingCopyPatch(
             : cloneJson(patch.pageReflowShifts),
         }
       : {}),
+    ...(patch.pageIds !== undefined ? {pageIds: patch.pageIds.slice()} : {}),
     ...(patch.mutatedPdfBytes !== undefined
       ? {mutatedPdfBytes: patch.mutatedPdfBytes?.slice()}
       : {}),
@@ -835,12 +848,16 @@ export async function exportWorkingCopiesBackupJson(
     return rest;
   });
 
+  const {vaultFolders, fileFolderMap} = await exportVaultFoldersSnapshot();
+
   const bundle: WorkingCopyBackupBundle = {
     schemaVersion: 1,
     app: 'FolioForge',
     exportedAt: Date.now(),
     copies: strippedCopies,
     snapshots,
+    ...(vaultFolders.length > 0 ? {vaultFolders} : {}),
+    ...(Object.keys(fileFolderMap).length > 0 ? {fileFolderMap} : {}),
   };
   return JSON.stringify(bundle, null, 2);
 }
@@ -888,6 +905,7 @@ export async function importWorkingCopiesBackupJson(
       memSnapshots.set(snap.id, snap);
       importedSnapshots++;
     }
+    await importVaultFoldersSnapshot(bundle.vaultFolders, bundle.fileFolderMap);
     return {importedCopies, importedSnapshots};
   }
 
@@ -914,6 +932,8 @@ export async function importWorkingCopiesBackupJson(
     importedSnapshots++;
   }
   await tx.done;
+
+  await importVaultFoldersSnapshot(bundle.vaultFolders, bundle.fileFolderMap);
 
   return {importedCopies, importedSnapshots};
 }

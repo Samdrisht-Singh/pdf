@@ -97,7 +97,10 @@ function testStep5HighlighterColours() {
   // 4. Wiring checks across UI layers
   const appSrc = readProjectFile('src/App.tsx');
   assert.ok(appSrc.includes('HighlighterPalettePopover'), 'App wires HighlighterPalettePopover');
-  assert.ok(appSrc.includes('PRIMARY_MARKER_PRESETS'), 'Desktop toolbar stays compact via PRIMARY_MARKER_PRESETS');
+  assert.ok(
+    appSrc.includes('HighlighterDotBar') || appSrc.includes('PRIMARY_MARKER_PRESETS'),
+    'Desktop toolbar stays compact via HighlighterDotBar'
+  );
   const pdfCanvasSrc = readProjectFile('src/components/PdfPageCanvas.tsx');
   assert.ok(pdfCanvasSrc.includes('highlightOpacity'), 'PdfPageCanvas accepts & applies highlightOpacity');
   const popupSrc = readProjectFile('src/components/TextSelectionPopup.tsx');

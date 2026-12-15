@@ -318,6 +318,8 @@ export type TextCaseMode =
 export interface OriginalPageReflowShift {
   /** ID of the edited textEdit/text/table block causing this vertical expansion */
   sourceId: string;
+  /** Stable page ID (survives page insert/delete/reorder cleanly) */
+  pageId?: string;
   /** Original bottom Y of the block in normalized 0..1 base-page coordinates */
   anchorY: number;
   /** Extra vertical shift in normalized base-page height units (always > 0 when active) */
@@ -774,6 +776,8 @@ export interface StudyNotebook {
   blocks?: NoteBlock[];
   /** Run 5B: Infinite Canvas whiteboard state (used in 'canvas' template) */
   canvasState?: InfiniteCanvasState;
+  /** Optional stable folder ID when organized in Library folders */
+  folderId?: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -842,6 +846,8 @@ export interface NormalizedRect {
 export interface PdfAnnotation {
   id: string;
   pageNumber: number; // 1-based
+  /** Stable page identity (immune to page inserts/deletes/reorders) */
+  pageId?: string;
   tool: Exclude<AnnotationTool, 'select'>;
   // Normalized 0..1 coordinates relative to page top-left (fallback / bounding box)
   x: number;
@@ -1016,6 +1022,8 @@ export interface DocumentTab {
   isNotebookPdf?: boolean;
   /** Persisted Original-view push-down reflow shifts keyed by 1-based pageNumber */
   pageReflowShifts?: Record<number, OriginalPageReflowShift[]>;
+  /** Ordered stable page IDs for each 1-based page in this document */
+  pageIds?: string[];
   /** Run 3D: Hide stylus & ink drawings independently of highlights/notes */
   hideInk?: boolean;
   /** Run 3D: Lock working copy to read-only to prevent accidental edits */
@@ -1202,6 +1210,8 @@ export interface WorkingCopySnapshotPayload {
   textEditHistory: TextEditHistoryEntry[];
   /** Persisted Original-view push-down reflow shifts keyed by 1-based pageNumber */
   pageReflowShifts?: Record<number, OriginalPageReflowShift[]>;
+  /** Ordered stable page IDs matching pages 1..N */
+  pageIds?: string[];
 }
 
 export interface WorkingCopyRecord extends WorkingCopySnapshotPayload {
@@ -1250,6 +1260,10 @@ export interface WorkingCopyBackupBundle {
   exportedAt: number;
   copies: Array<Omit<WorkingCopyRecord, 'mutatedPdfBytes'>>;
   snapshots: WorkingCopySnapshot[];
+  /** Library folders preserved in backup */
+  vaultFolders?: VaultFolder[];
+  /** Stable contentHash -> folderId mapping preserved in backup */
+  fileFolderMap?: Record<string, string | null>;
 }
 
 export interface StorageQuotaStatus {

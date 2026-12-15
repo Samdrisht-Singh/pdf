@@ -32,11 +32,13 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import React, {useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import {
-  DEFAULT_MARKER_HEX,
-  MARKER_PRESETS,
-} from '../engines/textSelectionGeometry';
+  loadHighlighterSettings,
+  type HighlighterPaletteSettings,
+} from '../engines/highlighterPaletteEngine';
+import {DEFAULT_MARKER_HEX} from '../engines/textSelectionGeometry';
+import {HighlighterDotBar} from './HighlighterDotBar';
 import type {
   AnnotationTool,
   DocumentTab,
@@ -106,6 +108,18 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
   const [sheet, setSheet] = useState<'none' | 'annotate' | 'pages' | 'studios'>(
     'none'
   );
+  const [hlSettings, setHlSettings] = useState<HighlighterPaletteSettings>(() =>
+    loadHighlighterSettings()
+  );
+  useEffect(() => {
+    const sync = () => setHlSettings(loadHighlighterSettings());
+    window.addEventListener('ff-highlighter-settings-changed', sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener('ff-highlighter-settings-changed', sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
 
   const isReader =
     ribbonTab === 'home' ||
@@ -149,42 +163,30 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
                   </button>
                 </div>
 
-                {/* Notebook Marker Color Picker */}
-                <div className="flex items-center justify-between py-1">
-                  <span className="text-xs text-[#5A6578] dark:text-slate-400">
+                {/* Synced Dynamic Highlighter Color Dots */}
+                <div className="flex items-center justify-between gap-2 py-1">
+                  <span className="text-xs text-[#5A6578] dark:text-slate-400 shrink-0">
                     Marker color
                   </span>
-                  <div className="flex items-center gap-2">
-                    {MARKER_PRESETS.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          onChangeColor(preset.hex);
-                          onSelectTool('highlight', preset.hex);
-                          setSheet('none');
-                        }}
-                        className="w-8 h-8 rounded-full inline-flex items-center justify-center cursor-pointer"
-                        aria-label={`Highlight ${preset.label}`}
-                      >
-                        <span
-                          style={{backgroundColor: preset.hex}}
-                          className={`w-6 h-6 rounded-full border border-black/20 ${
-                            activeColor.toLowerCase() === preset.hex.toLowerCase()
-                              ? 'ring-2 ring-offset-2 ring-[#D93025]'
-                              : ''
-                          }`}
-                        />
-                      </button>
-                    ))}
-                  </div>
+                  <HighlighterDotBar
+                    activeColor={activeColor}
+                    settings={hlSettings}
+                    size="md"
+                    onSelectColor={(hex, next) => {
+                      setHlSettings(next);
+                      onChangeColor(hex);
+                      onSelectTool('highlight', hex);
+                      setSheet('none');
+                    }}
+                    onUpdateSettings={setHlSettings}
+                  />
                 </div>
 
                 <div className="grid grid-cols-4 gap-2">
                   {(
                     [
                       {id: 'select', label: 'Select', icon: MousePointer2},
-                      {id: 'highlight', label: 'Highlight', icon: Highlighter, color: DEFAULT_MARKER_HEX},
+                      {id: 'highlight', label: 'Highlight', icon: Highlighter, color: activeColor || hlSettings.toolbarDots[0]?.hex || DEFAULT_MARKER_HEX},
                       {id: 'underline', label: 'Underline', icon: Underline, color: '#16A34A'},
                       {id: 'strikethrough', label: 'Strike', icon: Strikethrough, color: '#D93025'},
                       {id: 'note', label: 'Note', icon: MessageSquarePlus, color: '#F59E0B'},
@@ -651,7 +653,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
             if (!isReader) onSelectStudio('home');
             onSelectTool(
               activeTool === 'highlight' ? 'select' : 'highlight',
-              DEFAULT_MARKER_HEX
+              activeColor || hlSettings.toolbarDots[0]?.hex || DEFAULT_MARKER_HEX
             );
           }}
           className={`h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium disabled:opacity-35 cursor-pointer ${

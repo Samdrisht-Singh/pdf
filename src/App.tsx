@@ -138,6 +138,7 @@ import {
 import {TemplateStudioModal} from './components/TemplateStudioModal';
 import {TextEditStudioBar} from './components/TextEditStudioBar';
 import {ToolFinderModal} from './components/ToolFinderModal';
+import {HighlighterDotBar} from './components/HighlighterDotBar';
 import {HighlighterPalettePopover} from './components/HighlighterPalettePopover';
 import {ToolsStudio, type ToolsSubMode} from './components/ToolsStudio';
 import {WorkingCopyBar} from './components/WorkingCopyBar';
@@ -201,7 +202,8 @@ import {
 import {
   intensityToOpacity,
   loadHighlighterSettings,
-  recordRecentHighlighterHex,
+  saveHighlighterSettings,
+  selectHighlighterColorIntoToolbar,
   type HighlighterPaletteSettings,
 } from './engines/highlighterPaletteEngine';
 import {
@@ -350,10 +352,7 @@ import {
   type TemplateDefinition,
   type TemplatePageInstance,
 } from './engines/templatesEngine';
-import {
-  DEFAULT_MARKER_HEX,
-  PRIMARY_MARKER_PRESETS,
-} from './engines/textSelectionGeometry';
+import {DEFAULT_MARKER_HEX} from './engines/textSelectionGeometry';
 import {
   buildSafetyBackupFolioJson,
   getSafetyVaultCheckpointById,
@@ -374,7 +373,9 @@ import {
   deleteFolder,
   deleteSignature,
   deleteStudyNoteFromDb,
+  exportVaultFoldersSnapshot,
   FOLDER_COLOR_PRESETS,
+  importVaultFoldersSnapshot,
   listFolders,
   listSignatures,
   listStudyNotesFromDb,
@@ -409,6 +410,15 @@ import {
   saveWorkingCopyPatch,
 } from './engines/workingCopyDb';
 import {arePageShiftsEqual} from './engines/pageReflowShiftEngine';
+import {
+  applyPageDeleteToDocumentState,
+  applyPageInsertToDocumentState,
+  applyPageReorderToDocumentState,
+  ensureDocumentPageIds,
+  recomputeShiftsFromCurrentEdits,
+  repairPageLayout,
+  stampMissingPageIds,
+} from './engines/pageIdentityEngine';
 import {useOnlineStatus} from './hooks/useOnlineStatus';
 import type {
   AnnotationTool,
@@ -621,9 +631,20 @@ export default function App() {
 
   // P2 Annotation, Edit & Fill/Sign state
   const [activeTool, setActiveTool] = useState<AnnotationTool>('select');
-  const [activeColor, setActiveColor] = useState(DEFAULT_MARKER_HEX);
   const [highlighterSettings, setHighlighterSettings] =
     useState<HighlighterPaletteSettings>(() => loadHighlighterSettings());
+  const [activeColor, setActiveColor] = useState(
+    () => loadHighlighterSettings().toolbarDots[0]?.hex || DEFAULT_MARKER_HEX
+  );
+  useEffect(() => {
+    const syncHl = () => setHighlighterSettings(loadHighlighterSettings());
+    window.addEventListener('ff-highlighter-settings-changed', syncHl);
+    window.addEventListener('storage', syncHl);
+    return () => {
+      window.removeEventListener('ff-highlighter-settings-changed', syncHl);
+      window.removeEventListener('storage', syncHl);
+    };
+  }, []);
   const [highlighterPaletteOpen, setHighlighterPaletteOpen] = useState(false);
   const [highlighterPaletteAnchor, setHighlighterPaletteAnchor] = useState<{
     left: number;
@@ -651,7 +672,9 @@ export default function App() {
     loadReadingAidsStore()
   );
   const [dictQuery, setDictQuery] = useState('');
-  const lastHighlightColorRef = useRef<string>(DEFAULT_MARKER_HEX);
+  const lastHighlightColorRef = useRef<string>(
+    loadHighlighterSettings().toolbarDots[0]?.hex || DEFAULT_MARKER_HEX
+  );
   const [strokeWidth, setStrokeWidth] = useState(2.5);
   const [fontSize, setFontSize] = useState(13);
   const [activeStamp, setActiveStamp] = useState<StampKind>('APPROVED');
@@ -817,12 +840,16 @@ export default function App() {
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
 
+  const vaultRefreshSeqRef = useRef(0);
+
   const refreshVaultLibrary = useCallback(async () => {
+    const seq = ++vaultRefreshSeqRef.current;
     try {
       const [fList, fldList] = await Promise.all([
         listVaultFiles(),
         listFolders(),
       ]);
+      if (seq !== vaultRefreshSeqRef.current) return;
       setVaultLibraryFiles(fList);
       setVaultLibraryFolders(fldList);
     } catch {
@@ -1035,6 +1062,12 @@ export default function App() {
 
         const now = Date.now();
         const newTabId = `doc-${now}-${Math.random().toString(36).slice(2, 7)}`;
+        const resolvedPageIds = ensureDocumentPageIds(targetCopy.pageIds, numPages);
+        const stamped = stampMissingPageIds(
+          resolvedPageIds,
+          targetCopy.annotations ?? [],
+          targetCopy.pageReflowShifts
+        );
         const newTab: DocumentTab = {
           id: newTabId,
           vaultFileId,
@@ -1045,6 +1078,7 @@ export default function App() {
           activeCopyId: targetCopy.id,
           copyViewMode: 'copy',
           numPages,
+          pageIds: resolvedPageIds,
           currentPage: startPage,
           initialScrollTop: startScrollTop,
           initialScrollOffsetRatio: startScrollRatio,
@@ -1058,8 +1092,11 @@ export default function App() {
             targetCopy.studyProgress?.bookmarks ?? [],
             targetCopy.studyProgress?.bookmarkItems
           ),
-          annotations: targetCopy.annotations ?? [],
-          pageReflowShifts: targetCopy.pageReflowShifts,
+          annotations: stamped.annotations,
+          pageReflowShifts:
+            Object.keys(stamped.pageReflowShifts).length > 0
+              ? stamped.pageReflowShifts
+              : undefined,
           undoStack: [],
           redoStack: [],
           hideAnnotations: false,
@@ -1742,26 +1779,98 @@ export default function App() {
       newBytes: Uint8Array,
       newNumPages: number,
       toastTitle: string,
-      clearAnnotations = false
+      clearAnnotations = false,
+      structuralOp?:
+        | {kind: 'insert'; afterPage: number; count: number}
+        | {kind: 'delete'; pages: number[]}
+        | {kind: 'reorder'; order: number[]},
+      toastOpts?: {actionLabel?: string; onAction?: () => void; durationMs?: number}
     ) => {
       if (!activeTabId) return;
-      let prevName = 'document.pdf';
-      let prevSize = 0;
+      const curTab = tabsRef.current.find((t) => t.id === activeTabId);
+      if (!curTab) return;
+      const prevName = curTab.name;
+      const prevSize = curTab.bytes.byteLength;
       if (clearAnnotations) {
         void captureSafetyVaultRef.current?.('before-clear-annotations');
       }
+
+      const oldDocKey = docPositionKey(curTab.name, curTab.bytes.byteLength);
+      const newDocKey = docPositionKey(curTab.name, newBytes.byteLength);
+      const currentPageIds = ensureDocumentPageIds(curTab.pageIds, curTab.numPages);
+
+      let nextPageIds = ensureDocumentPageIds(currentPageIds, newNumPages);
+      let nextAnnotations = clearAnnotations ? [] : curTab.annotations;
+      let nextPageReflowShifts = clearAnnotations ? undefined : curTab.pageReflowShifts;
+      let nextBookmarks = curTab.bookmarks.filter((b) => b <= newNumPages);
+      let nextBookmarkItems = curTab.bookmarkItems;
+
+      if (structuralOp && !clearAnnotations) {
+        const nbBefore = notebookDocStateRef.current ?? loadNotebookDocState(oldDocKey);
+        const boundState = {
+          pageIds: currentPageIds,
+          annotations: curTab.annotations,
+          pageReflowShifts: curTab.pageReflowShifts,
+          stylusStrokes: stylusHistory.strokes,
+          bookmarks: curTab.bookmarks,
+          bookmarkItems: curTab.bookmarkItems,
+          templateInstances: docTemplateInstances,
+          notebookDocState: nbBefore,
+        };
+        const reconciled =
+          structuralOp.kind === 'insert'
+            ? applyPageInsertToDocumentState(
+                boundState,
+                structuralOp.afterPage,
+                structuralOp.count
+              )
+            : structuralOp.kind === 'delete'
+              ? applyPageDeleteToDocumentState(boundState, structuralOp.pages)
+              : applyPageReorderToDocumentState(boundState, structuralOp.order);
+
+        nextPageIds = ensureDocumentPageIds(reconciled.pageIds, newNumPages);
+        nextAnnotations = reconciled.annotations;
+        nextPageReflowShifts =
+          Object.keys(reconciled.pageReflowShifts).length > 0
+            ? reconciled.pageReflowShifts
+            : undefined;
+        nextBookmarks = reconciled.bookmarks;
+        nextBookmarkItems = reconciled.bookmarkItems;
+
+        // Migrate stylus strokes, notebook state, and template instances onto the new docKey
+        saveDocumentStylusStrokes(newDocKey, reconciled.stylusStrokes);
+        setStylusHistory({
+          strokes: reconciled.stylusStrokes,
+          undoStack: [],
+          redoStack: [],
+        });
+        if (reconciled.notebookDocState) {
+          saveNotebookDocState(newDocKey, reconciled.notebookDocState);
+          notebookDocStateRef.current = reconciled.notebookDocState;
+          setNotebookStateRev((r) => r + 1);
+        }
+        const reboundTemplates = reconciled.templateInstances.map((inst) => ({
+          ...inst,
+          docKey: newDocKey,
+          updatedAt: Date.now(),
+        }));
+        setDocTemplateInstances(reboundTemplates);
+        void Promise.all(reboundTemplates.map((inst) => saveTemplateInstance(inst)));
+      }
+
       setTabs((prev) =>
         prev.map((t) => {
           if (t.id !== activeTabId) return t;
-          prevName = t.name;
-          prevSize = t.bytes.byteLength;
           return {
             ...t,
             bytes: newBytes,
             numPages: newNumPages,
+            pageIds: nextPageIds,
             currentPage: Math.min(t.currentPage, newNumPages),
-            bookmarks: t.bookmarks.filter((b) => b <= newNumPages),
-            annotations: clearAnnotations ? [] : t.annotations,
+            bookmarks: nextBookmarks,
+            bookmarkItems: nextBookmarkItems,
+            annotations: nextAnnotations,
+            pageReflowShifts: nextPageReflowShifts,
             undoStack: clearAnnotations ? [] : t.undoStack,
             redoStack: clearAnnotations ? [] : t.redoStack,
             isDirty: true,
@@ -1769,16 +1878,27 @@ export default function App() {
           };
         })
       );
+
+      if (curTab.activeCopyId && structuralOp) {
+        void saveWorkingCopyPatch(curTab.activeCopyId, {
+          mutatedPdfBytes: newBytes.slice(),
+          pageIds: nextPageIds,
+          annotations: nextAnnotations,
+          pageReflowShifts: nextPageReflowShifts ?? {},
+        });
+      }
+
       logHistory(toastTitle, prevName, prevName, prevSize, newBytes.byteLength);
       notify(
         'success',
         toastTitle,
         `${newNumPages} ${newNumPages === 1 ? 'page' : 'pages'} · ${formatBytes(
           newBytes.byteLength
-        )}`
+        )}`,
+        toastOpts
       );
     },
-    [activeTabId, logHistory, notify]
+    [activeTabId, docTemplateInstances, logHistory, notify, stylusHistory.strokes]
   );
 
   // Append or insert 1–20 pages of any paper style / study template into the active PDF
@@ -1832,10 +1952,14 @@ export default function App() {
         migrated.push(inst);
       }
       setDocTemplateInstances(migrated);
+      const insertAfter =
+        options.insertPosition === 'after-current' ? cur.currentPage : cur.numPages;
       replaceActiveTabBytes(
         res.bytes,
         res.pageCount,
-        `Added ${options.count} ${options.templateId} page${options.count === 1 ? '' : 's'}`
+        `Added ${options.count} ${options.templateId} page${options.count === 1 ? '' : 's'}`,
+        false,
+        {kind: 'insert', afterPage: insertAfter, count: options.count}
       );
       updateActiveTab({currentPage: res.insertedAtPage});
       if (cur.activeCopyId) {
@@ -1867,17 +1991,22 @@ export default function App() {
         return;
       }
       setTabs((prev) =>
-        prev.map((t) =>
-          t.id === activeTabId
-            ? {
-                ...t,
-                undoStack: [...t.undoStack.slice(-24), t.annotations],
-                redoStack: [],
-                annotations: [...t.annotations, ann],
-                isDirty: true,
-              }
-            : t
-        )
+        prev.map((t) => {
+          if (t.id !== activeTabId) return t;
+          const pageIds = ensureDocumentPageIds(t.pageIds, t.numPages);
+          const stampedAnn: PdfAnnotation = {
+            ...ann,
+            pageId: ann.pageId || pageIds[ann.pageNumber - 1],
+          };
+          return {
+            ...t,
+            pageIds,
+            undoStack: [...t.undoStack.slice(-24), t.annotations],
+            redoStack: [],
+            annotations: [...t.annotations, stampedAnn],
+            isDirty: true,
+          };
+        })
       );
     },
     [activeTabId, notify, tabs]
@@ -1911,17 +2040,33 @@ export default function App() {
       const cur = tabs.find((t) => t.id === activeTabId);
       if (cur?.copyViewMode === 'original') return;
       setTabs((prev) =>
-        prev.map((t) =>
-          t.id === activeTabId
-            ? {
-                ...t,
-                undoStack: [...t.undoStack.slice(-24), t.annotations],
-                redoStack: [],
-                annotations: t.annotations.filter((a) => a.id !== id),
-                isDirty: true,
-              }
-            : t
-        )
+        prev.map((t) => {
+          if (t.id !== activeTabId) return t;
+          const target = t.annotations.find((a) => a.id === id);
+          const nextAnns = t.annotations.filter((a) => a.id !== id);
+          let nextShifts = t.pageReflowShifts;
+          if (target && nextShifts && nextShifts[target.pageNumber]) {
+            const pageAnns = nextAnns.filter(
+              (a) => a.pageNumber === target.pageNumber
+            );
+            const recomputed = recomputeShiftsFromCurrentEdits(
+              pageAnns,
+              nextShifts[target.pageNumber]
+            );
+            const copy = {...nextShifts};
+            if (recomputed.length === 0) delete copy[target.pageNumber];
+            else copy[target.pageNumber] = recomputed;
+            nextShifts = Object.keys(copy).length > 0 ? copy : undefined;
+          }
+          return {
+            ...t,
+            undoStack: [...t.undoStack.slice(-24), t.annotations],
+            redoStack: [],
+            annotations: nextAnns,
+            pageReflowShifts: nextShifts,
+            isDirty: true,
+          };
+        })
       );
     },
     [activeTabId, tabs]
@@ -1934,28 +2079,87 @@ export default function App() {
       if (cur?.copyViewMode === 'original') return;
       const idSet = new Set(ids);
       setTabs((prev) =>
+        prev.map((t) => {
+          if (t.id !== activeTabId) return t;
+          const affectedPages = new Set<number>();
+          const nextAnns = t.annotations.flatMap((a) => {
+            if (!idSet.has(a.id)) return [a];
+            affectedPages.add(a.pageNumber);
+            // Original PDF text blocks stay in state as seamless background masks until Reset
+            if (a.tool === 'textEdit') {
+              return [{...a, deleted: true, text: ''}];
+            }
+            // Newly added custom text boxes and all other overlays are removed completely
+            return [];
+          });
+          let nextShifts = t.pageReflowShifts;
+          if (nextShifts && affectedPages.size > 0) {
+            const copy = {...nextShifts};
+            for (const pNum of affectedPages) {
+              if (!copy[pNum]) continue;
+              const pageAnns = nextAnns.filter((a) => a.pageNumber === pNum);
+              const recomputed = recomputeShiftsFromCurrentEdits(
+                pageAnns,
+                copy[pNum]
+              );
+              if (recomputed.length === 0) delete copy[pNum];
+              else copy[pNum] = recomputed;
+            }
+            nextShifts = Object.keys(copy).length > 0 ? copy : undefined;
+          }
+          return {
+            ...t,
+            undoStack: [...t.undoStack.slice(-24), t.annotations],
+            redoStack: [],
+            annotations: nextAnns,
+            pageReflowShifts: nextShifts,
+            isDirty: true,
+          };
+        })
+      );
+    },
+    [activeTabId, tabs]
+  );
+
+  const handleRepairPageLayout = useCallback(
+    (pageNumber: number | null) => {
+      if (!activeTabId) return;
+      const cur = tabsRef.current.find((t) => t.id === activeTabId);
+      if (!cur || cur.copyViewMode === 'original') return;
+      const pageIds = ensureDocumentPageIds(cur.pageIds, cur.numPages);
+      const repaired = repairPageLayout(
+        pageNumber,
+        pageIds,
+        cur.annotations,
+        cur.pageReflowShifts
+      );
+      setTabs((prev) =>
         prev.map((t) =>
           t.id === activeTabId
             ? {
                 ...t,
+                pageIds,
                 undoStack: [...t.undoStack.slice(-24), t.annotations],
                 redoStack: [],
-                annotations: t.annotations.flatMap((a) => {
-                  if (!idSet.has(a.id)) return [a];
-                  // Original PDF text blocks stay in state as seamless background masks until Reset
-                  if (a.tool === 'textEdit') {
-                    return [{...a, deleted: true, text: ''}];
-                  }
-                  // Newly added custom text boxes and all other overlays are removed completely
-                  return [];
-                }),
+                annotations: repaired.annotations,
+                pageReflowShifts:
+                  Object.keys(repaired.pageReflowShifts).length > 0
+                    ? repaired.pageReflowShifts
+                    : undefined,
                 isDirty: true,
               }
             : t
         )
       );
+      notify(
+        'success',
+        pageNumber ? `Repaired Page ${pageNumber} layout` : 'Repaired document layout',
+        repaired.removedOrphans > 0 || repaired.repairedShifts > 0
+          ? `Cleaned ${repaired.removedOrphans} orphan edit(s) and rebuilt ${repaired.repairedShifts} shift band(s).`
+          : 'All cover patches and shifts are cleanly aligned.'
+      );
     },
-    [activeTabId, tabs]
+    [activeTabId, notify]
   );
 
   const restoreFullPayloadToActiveTabRef = useRef<
@@ -2189,14 +2393,11 @@ export default function App() {
         (s) => s.surface === 'pdf'
       ).length;
       const finalBytes = await bakePendingAnnotations(activeTab);
-      const saved = await saveVaultFile({
-        id: activeTab.vaultFileId,
+      // Use registerPdfInVault so saving NEVER resets an existing folderId back to "All Files"
+      const saved = await registerPdfInVault({
+        vaultFileId: activeTab.vaultFileId,
+        contentHash: activeTab.contentHash,
         name: activeTab.name,
-        mimeType: 'application/pdf',
-        extension: 'pdf',
-        size: finalBytes.byteLength,
-        folderId: null,
-        isFavorite: false,
         source: activeTab.isDirty || pdfStrokeCount > 0 ? 'edited' : 'imported',
         bytes: finalBytes,
       });
@@ -2218,6 +2419,7 @@ export default function App() {
         );
       }
       updateActiveTab({vaultFileId: saved.id, isDirty: false});
+      void refreshVaultLibrary();
     } catch (err) {
       notify(
         'error',
@@ -2232,6 +2434,7 @@ export default function App() {
     migrateStylusAfterPdfBake,
     replaceActiveTabBytes,
     updateActiveTab,
+    refreshVaultLibrary,
     notify,
   ]);
 
@@ -2741,6 +2944,9 @@ export default function App() {
     }
     const targets = pendingDeletePages;
     setPendingDeletePages(null);
+    const prevBytesSnapshot = activeTab.bytes.slice();
+    const prevPayloadSnapshot = buildLiveWorkingCopyPayload();
+    const copyIdSnapshot = activeTab.activeCopyId;
     try {
       await captureSafetyVaultRef.current?.('before-delete-pages');
       const nextBytes = await deletePages(activeTab.bytes, targets);
@@ -2748,7 +2954,30 @@ export default function App() {
       replaceActiveTabBytes(
         nextBytes,
         activeTab.numPages - targets.length,
-        `Deleted ${targets.length} page${targets.length === 1 ? '' : 's'} (Safety Vault checkpoint saved)`
+        `Deleted ${targets.length} page${targets.length === 1 ? '' : 's'} (Safety Vault checkpoint saved)`,
+        false,
+        {kind: 'delete', pages: targets},
+        copyIdSnapshot && prevPayloadSnapshot
+          ? {
+              actionLabel: 'Undo',
+              durationMs: 15_000,
+              onAction: () => {
+                void (async () => {
+                  const restored = await saveWorkingCopyPatch(copyIdSnapshot, {
+                    ...prevPayloadSnapshot,
+                    mutatedPdfBytes: prevBytesSnapshot,
+                  });
+                  if (restored) {
+                    await applyWorkingCopyToActiveTab(
+                      restored,
+                      'Restored deleted page(s)',
+                      {skipCrashRecovery: true}
+                    );
+                  }
+                })();
+              },
+            }
+          : undefined
       );
     } catch (err) {
       notify('error', 'Delete failed', err instanceof Error ? err.message : String(err));
@@ -2770,7 +2999,9 @@ export default function App() {
       replaceActiveTabBytes(
         nextBytes,
         activeTab.numPages + 1,
-        `Inserted blank ${preferences.defaultPageSize} page after page ${afterPage}`
+        `Inserted blank ${preferences.defaultPageSize} page after page ${afterPage}`,
+        false,
+        {kind: 'insert', afterPage, count: 1}
       );
     } catch (err) {
       notify('error', 'Insert failed', err instanceof Error ? err.message : String(err));
@@ -2790,7 +3021,9 @@ export default function App() {
       replaceActiveTabBytes(
         nextBytes,
         activeTab.numPages + addedCount,
-        `Inserted ${addedCount} page${addedCount === 1 ? '' : 's'} from ${file.name}`
+        `Inserted ${addedCount} page${addedCount === 1 ? '' : 's'} from ${file.name}`,
+        false,
+        {kind: 'insert', afterPage, count: addedCount}
       );
     } catch (err) {
       notify('error', 'Insert PDF failed', err instanceof Error ? err.message : String(err));
@@ -4170,6 +4403,7 @@ export default function App() {
         },
         textEditHistory,
         pageReflowShifts: activeTab.pageReflowShifts,
+        pageIds: activeTab.pageIds,
       })
         .then(async (saved) => {
           if (!saved) return;
@@ -4285,7 +4519,10 @@ export default function App() {
   }, []);
 
   const buildLocalSyncPayload = useCallback(async (): Promise<SyncPayload> => {
-    const copies = await listAllWorkingCopies();
+    const [copies, folderSnap] = await Promise.all([
+      listAllWorkingCopies(),
+      exportVaultFoldersSnapshot(),
+    ]);
     const now = Date.now();
     const thisDevice = {
       deviceId: syncSettings.deviceId,
@@ -4306,9 +4543,13 @@ export default function App() {
       ),
       customTemplates: customTemplates as unknown as SyncPayload['customTemplates'],
       preferences,
+      highlighterSettings,
+      vaultFolders: folderSnap.vaultFolders,
+      fileFolderMap: folderSnap.fileFolderMap,
     };
   }, [
     customTemplates,
+    highlighterSettings,
     preferences,
     syncSettings.deviceId,
     syncSettings.deviceName,
@@ -4325,6 +4566,17 @@ export default function App() {
           studyNotebooks: bundle.studyNotebooks,
         });
       }
+      if (merged.highlighterSettings) {
+        const savedHl = saveHighlighterSettings(merged.highlighterSettings);
+        setHighlighterSettings(savedHl);
+      }
+      if (merged.vaultFolders || merged.fileFolderMap) {
+        await importVaultFoldersSnapshot(
+          merged.vaultFolders,
+          merged.fileFolderMap
+        );
+        await refreshVaultLibrary();
+      }
       if (activeTab?.activeCopyId) {
         const activeBundle = merged.workingCopies.find(
           (b) => b.id === activeTab.activeCopyId
@@ -4338,7 +4590,7 @@ export default function App() {
       }
       recordSyncVersionHistory(merged);
     },
-    [activeTab?.activeCopyId, updateActiveTab]
+    [activeTab?.activeCopyId, refreshVaultLibrary, updateActiveTab]
   );
 
   const handleSyncNow = useCallback(async () => {
@@ -4545,6 +4797,7 @@ export default function App() {
       },
       textEditHistory,
       pageReflowShifts: activeTab.pageReflowShifts,
+      pageIds: activeTab.pageIds,
     });
   }, [
     activeTab,
@@ -4697,12 +4950,19 @@ export default function App() {
         preRestoreUndoRef.current = null;
       }
 
+      const restoredPageIds = ensureDocumentPageIds(copy.pageIds, numPages);
+      const stampedRestored = stampMissingPageIds(
+        restoredPageIds,
+        copy.annotations ?? [],
+        copy.pageReflowShifts
+      );
       skipNextCopyAutosaveRef.current = true;
       updateActiveTab({
         activeCopyId: copy.id,
         copyViewMode: 'copy',
         bytes: workingBytes,
         numPages,
+        pageIds: restoredPageIds,
         currentPage: Math.max(
           1,
           Math.min(numPages, copy.studyProgress?.lastPage ?? activeTab.currentPage)
@@ -4712,8 +4972,11 @@ export default function App() {
           copy.studyProgress?.bookmarks ?? [],
           copy.studyProgress?.bookmarkItems
         ),
-        annotations: copy.annotations ?? [],
-        pageReflowShifts: copy.pageReflowShifts,
+        annotations: stampedRestored.annotations,
+        pageReflowShifts:
+          Object.keys(stampedRestored.pageReflowShifts).length > 0
+            ? stampedRestored.pageReflowShifts
+            : undefined,
         undoStack: nextUndoStack,
         redoStack: [],
         version: activeTab.version + 1,
@@ -4844,7 +5107,9 @@ export default function App() {
       replaceActiveTabBytes(
         nextBytes,
         nextNumPages,
-        `Inserted writable "${inst.title}" after Page ${activeTab.currentPage}`
+        `Inserted writable "${inst.title}" after Page ${activeTab.currentPage}`,
+        false,
+        {kind: 'insert', afterPage: activeTab.currentPage, count: 1}
       );
       updateActiveTab({currentPage: insertedPage});
       if (activeTab.activeCopyId) {
@@ -7316,34 +7581,20 @@ export default function App() {
                     }
                   />
 
-                  {/* Inline notebook marker colors (4 quick + expandable 12-colour/custom palette) */}
+                  {/* Dynamic Highlighter Color Dots (4 / 5 / 6 LRU + pin + drag-reorder + expandable palette) */}
                   {activeTool === 'highlight' && (
                     <div className="relative flex items-center gap-1 px-1.5 py-1 mx-0.5 rounded-lg bg-[#F1F5F9] dark:bg-[#0F141E] border border-[#E2E8F0] dark:border-[#243044] shrink-0">
-                      {PRIMARY_MARKER_PRESETS.map((preset) => {
-                        const selected =
-                          activeColor.toLowerCase() === preset.hex.toLowerCase();
-                        return (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            onClick={() => {
-                              lastHighlightColorRef.current = preset.hex;
-                              setActiveColor(preset.hex);
-                              setHighlighterSettings((prev) =>
-                                recordRecentHighlighterHex(prev, preset.hex)
-                              );
-                            }}
-                            style={{backgroundColor: preset.hex}}
-                            className={`w-4 h-4 rounded-full border border-black/20 transition-transform cursor-pointer ${
-                              selected
-                                ? 'ring-2 ring-offset-1 ring-[#D93025] dark:ring-offset-[#0F141E] scale-110'
-                                : 'hover:scale-110'
-                            }`}
-                            title={`${preset.label} — ${highlighterSettings.customMeanings[preset.id] || preset.meaning}`}
-                            aria-label={`${preset.label} marker`}
-                          />
-                        );
-                      })}
+                      <HighlighterDotBar
+                        activeColor={activeColor}
+                        settings={highlighterSettings}
+                        size="sm"
+                        onSelectColor={(hex, next) => {
+                          lastHighlightColorRef.current = hex;
+                          setActiveColor(hex);
+                          setHighlighterSettings(next);
+                        }}
+                        onUpdateSettings={setHighlighterSettings}
+                      />
                       <button
                         ref={highlighterPaletteBtnRef}
                         type="button"
@@ -7360,12 +7611,12 @@ export default function App() {
                           setHighlighterPaletteOpen((v) => !v);
                         }}
                         data-more-highlighter-colors="true"
-                        className={`w-4 h-4 rounded-full border text-[10px] font-bold inline-flex items-center justify-center transition-colors cursor-pointer ${
+                        className={`w-4 h-4 rounded-full border text-[10px] font-bold inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                           highlighterPaletteOpen
                             ? 'border-[#D93025] bg-[#D93025] text-white'
                             : 'border-slate-400 dark:border-slate-500 text-slate-600 dark:text-slate-300 hover:border-[#D93025]'
                         }`}
-                        title="More highlighter colours (12 presets, custom colour & intensity)"
+                        title="More highlighter colours (12 presets, custom colour, dot count & intensity)"
                         aria-label="More highlighter colours"
                       >
                         +
@@ -7380,7 +7631,7 @@ export default function App() {
                             setActiveColor(hex);
                             setActiveTool('highlight');
                             setHighlighterSettings((prev) =>
-                              recordRecentHighlighterHex(prev, hex)
+                              selectHighlighterColorIntoToolbar(prev, hex)
                             );
                           }}
                           onUpdateSettings={setHighlighterSettings}
@@ -9199,6 +9450,10 @@ export default function App() {
               notify('info', `Deleted folder "${name}"`, 'All PDFs moved safely back to All Files.');
             }}
             onMoveVaultFiles={async (ids, folderId) => {
+              const idSet = new Set(ids);
+              setVaultLibraryFiles((prev) =>
+                prev.map((f) => (idSet.has(f.id) ? {...f, folderId} : f))
+              );
               const moved = await moveVaultFiles(ids, folderId);
               await refreshVaultLibrary();
               if (moved > 0) {
@@ -9392,6 +9647,10 @@ export default function App() {
               notify('info', `Deleted folder "${name}"`, 'All PDFs moved safely back to All Files.');
             }}
             onMoveVaultFiles={async (ids, folderId) => {
+              const idSet = new Set(ids);
+              setVaultLibraryFiles((prev) =>
+                prev.map((f) => (idSet.has(f.id) ? {...f, folderId} : f))
+              );
               const moved = await moveVaultFiles(ids, folderId);
               await refreshVaultLibrary();
               if (moved > 0) {
@@ -9617,6 +9876,9 @@ export default function App() {
             }
             onPageReflowShiftsChange={
               isViewingOriginal ? undefined : handlePageReflowShiftsChange
+            }
+            onRepairPageLayout={
+              isViewingOriginal ? undefined : handleRepairPageLayout
             }
             onUpsertBookmark={handleUpsertBookmark}
             onRemoveBookmark={handleRemoveBookmark}
@@ -9874,7 +10136,9 @@ export default function App() {
             allTabs={tabs}
             selectedPages={selectedPages}
             onChangeSelectedPages={setSelectedPages}
-            onReplaceTabBytes={(b, n, title) => replaceActiveTabBytes(b, n, title)}
+            onReplaceTabBytes={(b, n, title, structuralOp) =>
+              replaceActiveTabBytes(b, n, title, false, structuralOp)
+            }
             onOpenNewTab={(name, bytes) => openPdfBytesInTab(name, bytes, true)}
             onJumpToReaderPage={(p) => {
               updateActiveTab({currentPage: p});
@@ -10245,9 +10509,9 @@ export default function App() {
           tab={activeTab}
           allTabs={tabs}
           defaultPageSize={preferences.defaultPageSize}
-          onReplaceTabBytes={(newBytes, newNumPages, toastTitle) => {
+          onReplaceTabBytes={(newBytes, newNumPages, toastTitle, structuralOp) => {
             setSelectedPages([]);
-            replaceActiveTabBytes(newBytes, newNumPages, toastTitle);
+            replaceActiveTabBytes(newBytes, newNumPages, toastTitle, false, structuralOp);
           }}
           onOpenNewTab={async (name, bytes) => {
             await openPdfBytesInTab(name, bytes, true);
@@ -11125,6 +11389,11 @@ const StartScreen: React.FC<{
   );
   const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
   const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
+  const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<{
+    id: string;
+    name: string;
+    count: number;
+  } | null>(null);
 
   const pdfVaultFiles = useMemo(
     () => vaultFiles.filter((f) => f.extension === 'pdf'),
@@ -11446,10 +11715,13 @@ const StartScreen: React.FC<{
                     </button>
                     <button
                       type="button"
-                      onClick={async () => {
-                        await onDeleteFolder(fld.id, fld.name);
-                        if (activeFolderId === fld.id) setActiveFolderId('all');
-                      }}
+                      onClick={() =>
+                        setConfirmDeleteFolder({
+                          id: fld.id,
+                          name: fld.name,
+                          count,
+                        })
+                      }
                       className={`pr-1.5 pl-0.5 py-1 cursor-pointer ${
                         activeFolderId === fld.id
                           ? 'text-white/80 hover:text-white'
@@ -11464,6 +11736,41 @@ const StartScreen: React.FC<{
                 );
               })}
             </div>
+
+            {confirmDeleteFolder && (
+              <div
+                data-confirm-delete-folder="true"
+                className="rounded-lg border border-amber-400/70 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-100"
+              >
+                <span>
+                  Delete folder <strong>&ldquo;{confirmDeleteFolder.name}&rdquo;</strong>?{' '}
+                  {confirmDeleteFolder.count > 0
+                    ? `Its ${confirmDeleteFolder.count} file${confirmDeleteFolder.count === 1 ? '' : 's'} will return to All Files (no files deleted).`
+                    : 'No files will be deleted.'}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteFolder(null)}
+                    className="px-2.5 py-1 rounded border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-200 font-medium cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const target = confirmDeleteFolder;
+                      setConfirmDeleteFolder(null);
+                      await onDeleteFolder(target.id, target.name);
+                      if (activeFolderId === target.id) setActiveFolderId('all');
+                    }}
+                    className="px-2.5 py-1 rounded bg-[#DC2626] hover:bg-[#B91C1C] text-white font-semibold cursor-pointer"
+                  >
+                    Delete folder
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Bulk Move Bar when files selected on Start Screen */}
             {selectedFileIds.length > 0 && (

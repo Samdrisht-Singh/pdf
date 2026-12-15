@@ -48,7 +48,11 @@ interface OrganisePagesModalProps {
   onReplaceTabBytes: (
     newBytes: Uint8Array,
     newNumPages: number,
-    toastTitle: string
+    toastTitle: string,
+    structuralOp?:
+      | {kind: 'insert'; afterPage: number; count: number}
+      | {kind: 'delete'; pages: number[]}
+      | {kind: 'reorder'; order: number[]}
   ) => void;
   onOpenNewTab: (name: string, bytes: Uint8Array) => Promise<void>;
   onJumpToPage: (pageNumber: number) => void;
@@ -209,7 +213,8 @@ export const OrganisePagesModal: React.FC<OrganisePagesModalProps> = ({
       onReplaceTabBytes(
         nextBytes,
         tab.numPages,
-        `Moved page ${dragPage} to position ${targetPage}`
+        `Moved page ${dragPage} to position ${targetPage}`,
+        {kind: 'reorder', order}
       );
     } catch (err) {
       onNotify(
@@ -265,12 +270,14 @@ export const OrganisePagesModal: React.FC<OrganisePagesModalProps> = ({
       await onSaveSafetyCheckpoint('before-delete-pages');
       const nextBytes = await deletePages(tab.bytes, confirmDeletePages);
       const removedCount = confirmDeletePages.length;
+      const deletedList = [...confirmDeletePages];
       setSelectedPages([]);
       setConfirmDeletePages(null);
       onReplaceTabBytes(
         nextBytes,
         tab.numPages - removedCount,
-        `Deleted ${removedCount} page${removedCount === 1 ? '' : 's'} (Safety Vault saved)`
+        `Deleted ${removedCount} page${removedCount === 1 ? '' : 's'} (Safety Vault saved)`,
+        {kind: 'delete', pages: deletedList}
       );
     } catch (err) {
       onNotify(
@@ -338,7 +345,8 @@ export const OrganisePagesModal: React.FC<OrganisePagesModalProps> = ({
       onReplaceTabBytes(
         nextBytes,
         tab.numPages + addedCount,
-        `Inserted ${addedCount} ${insertKind} page${addedCount === 1 ? '' : 's'} after p.${afterPage}`
+        `Inserted ${addedCount} ${insertKind} page${addedCount === 1 ? '' : 's'} after p.${afterPage}`,
+        {kind: 'insert', afterPage, count: addedCount}
       );
       setSubPanel('grid');
     } catch (err) {

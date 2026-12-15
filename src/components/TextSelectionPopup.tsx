@@ -16,13 +16,17 @@ import {
   X,
 } from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
-import {loadHighlighterSettings} from '../engines/highlighterPaletteEngine';
+import {
+  loadHighlighterSettings,
+  selectHighlighterColorIntoToolbar,
+  type HighlighterPaletteSettings,
+} from '../engines/highlighterPaletteEngine';
 import {
   computeSelectionPopupPosition,
   DEFAULT_MARKER_HEX,
   MARKER_PRESETS,
-  PRIMARY_MARKER_PRESETS,
 } from '../engines/textSelectionGeometry';
+import {HighlighterDotBar} from './HighlighterDotBar';
 import {
   classifySelectionInput,
   detectPlatform,
@@ -107,7 +111,23 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
     'bar' | 'colors' | 'more' | 'comment' | 'editText'
   >('bar');
   const [showAllColors, setShowAllColors] = useState(false);
-  const hlSettings = loadHighlighterSettings();
+  const [hlSettings, setHlSettings] = useState<HighlighterPaletteSettings>(() =>
+    loadHighlighterSettings()
+  );
+  useEffect(() => {
+    const sync = () => setHlSettings(loadHighlighterSettings());
+    window.addEventListener('ff-highlighter-settings-changed', sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener('ff-highlighter-settings-changed', sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+  const applyHighlightColor = (hex: string) => {
+    const next = selectHighlighterColorIntoToolbar(hlSettings, hex);
+    setHlSettings(next);
+    onHighlight(hex);
+  };
   const [commentValue, setCommentValue] = useState('');
   const [commentColor, setCommentColor] = useState(
     defaultHighlightColor || DEFAULT_MARKER_HEX
@@ -218,7 +238,10 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
       if (showAllColors) {
         return {w: 248, h: 112};
       }
-      return useTouchLayout ? {w: 256, h: 44} : {w: 212, h: 36};
+      const extraDots = Math.max(0, hlSettings.toolbarDots.length - 4);
+      return useTouchLayout
+        ? {w: 256 + extraDots * 28, h: 44}
+        : {w: 212 + extraDots * 22, h: 36};
     }
     if (panel === 'more') {
       const extraRows = (onReadAloud ? 34 : 0) + (onDefineWord ? 34 : 0);
@@ -349,25 +372,16 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
         <div className={showAllColors ? 'w-[248px] p-2 space-y-1.5' : `${barHeightClass} px-1.5 flex items-center gap-1`}>
           {!showAllColors ? (
             <>
-              {PRIMARY_MARKER_PRESETS.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => onHighlight(preset.hex)}
-                  className={`${
-                    useTouchLayout ? 'w-8 h-8' : 'w-6 h-6'
-                  } rounded-full inline-flex items-center justify-center hover:scale-110 active:scale-95 transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93025]`}
-                  title={`${preset.label} — ${hlSettings.customMeanings[preset.id] || preset.meaning}`}
-                  aria-label={`Highlight ${preset.label}`}
-                >
-                  <span
-                    className={`${
-                      useTouchLayout ? 'w-5 h-5' : 'w-4 h-4'
-                    } rounded-full border border-black/20 shadow-xs`}
-                    style={{backgroundColor: preset.hex}}
-                  />
-                </button>
-              ))}
+              <HighlighterDotBar
+                activeColor={defaultHighlightColor || DEFAULT_MARKER_HEX}
+                settings={hlSettings}
+                size={useTouchLayout ? 'md' : 'sm'}
+                onSelectColor={(hex, next) => {
+                  setHlSettings(next);
+                  onHighlight(hex);
+                }}
+                onUpdateSettings={setHlSettings}
+              />
               <button
                 type="button"
                 onClick={() => setShowAllColors(true)}
@@ -415,7 +429,7 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
                   <button
                     key={preset.id}
                     type="button"
-                    onClick={() => onHighlight(preset.hex)}
+                    onClick={() => applyHighlightColor(preset.hex)}
                     className="h-6 rounded-md border border-black/20 hover:scale-105 transition-transform cursor-pointer"
                     style={{backgroundColor: preset.hex}}
                     title={`${preset.label} — ${hlSettings.customMeanings[preset.id] || preset.meaning}`}
@@ -428,7 +442,7 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
                   <button
                     key={sw.id}
                     type="button"
-                    onClick={() => onHighlight(sw.hex)}
+                    onClick={() => applyHighlightColor(sw.hex)}
                     className="w-5 h-5 rounded-full border border-black/20 hover:scale-110 transition-transform cursor-pointer shrink-0"
                     style={{backgroundColor: sw.hex}}
                     title={sw.label}
@@ -444,7 +458,7 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
                   <input
                     type="color"
                     defaultValue={defaultHighlightColor || DEFAULT_MARKER_HEX}
-                    onChange={(e) => onHighlight(e.target.value)}
+                    onChange={(e) => applyHighlightColor(e.target.value)}
                     className="sr-only"
                   />
                 </label>
@@ -560,19 +574,19 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
           />
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5">
-              {PRIMARY_MARKER_PRESETS.map((preset) => (
+              {hlSettings.toolbarDots.map((dot) => (
                 <button
-                  key={preset.id}
+                  key={dot.id}
                   type="button"
-                  onClick={() => setCommentColor(preset.hex)}
-                  style={{backgroundColor: preset.hex}}
+                  onClick={() => setCommentColor(dot.hex)}
+                  style={{backgroundColor: dot.hex}}
                   className={`w-4 h-4 rounded-full border border-black/20 cursor-pointer ${
-                    commentColor === preset.hex
+                    commentColor.toLowerCase() === dot.hex.toLowerCase()
                       ? 'ring-2 ring-offset-1 ring-[#D93025]'
                       : ''
                   }`}
-                  title={preset.label}
-                  aria-label={preset.label}
+                  title={dot.label || dot.hex}
+                  aria-label={dot.label || dot.hex}
                 />
               ))}
             </div>

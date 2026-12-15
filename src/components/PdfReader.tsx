@@ -372,6 +372,7 @@ interface PdfReaderProps {
   templateInstances?: TemplatePageInstance[];
   customTemplates?: TemplateDefinition[];
   onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
+  onRepairPageLayout?: (pageNumber: number | null) => void;
   onNotify: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -537,6 +538,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   templateInstances = [],
   customTemplates = [],
   onSaveTemplateInstance,
+  onRepairPageLayout,
   onNotify,
 }) => {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -2407,6 +2409,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 }
                 onDeleteStylusStroke={onDeleteStylusStroke}
                 onToggleBookmark={onToggleBookmark}
+                pageIds={tab.pageIds}
+                pageReflowShifts={pageReflowShifts}
+                onRepairPageLayout={onRepairPageLayout}
                 onNotify={onNotify}
               />
             )}

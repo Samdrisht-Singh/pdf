@@ -5,8 +5,10 @@ import type {
   PdfAnnotation,
   StudyNotebook,
   StylusStroke,
+  VaultFolder,
   WorkingCopyRecord,
 } from '../types/document';
+import type {HighlighterPaletteSettings} from './highlighterPaletteEngine';
 
 export type SyncBackendKind = 'file';
 
@@ -53,6 +55,9 @@ export interface SyncPayload {
   workingCopies: SyncWorkingCopyBundle[];
   customTemplates: Array<{id: string; name?: string; updatedAt?: number; createdAt?: number; [k: string]: unknown}>;
   preferences?: Partial<AppPreferences>;
+  highlighterSettings?: HighlighterPaletteSettings;
+  vaultFolders?: VaultFolder[];
+  fileFolderMap?: Record<string, string | null>;
 }
 
 export interface EncryptedSyncEnvelope {
@@ -387,6 +392,38 @@ export function mergeSyncPayloads(
       ? {...local.preferences, ...remote.preferences}
       : {...remote.preferences, ...local.preferences};
 
+  const mergedHighlighterSettings =
+    remote.updatedAt > local.updatedAt
+      ? remote.highlighterSettings ?? local.highlighterSettings
+      : local.highlighterSettings ?? remote.highlighterSettings;
+
+  // Merge vault folders by stable ID (never drop folders)
+  const folderMap = new Map<string, VaultFolder>();
+  for (const fld of [...(local.vaultFolders ?? []), ...(remote.vaultFolders ?? [])]) {
+    if (!fld?.id) continue;
+    const prev = folderMap.get(fld.id);
+    if (!prev || remote.updatedAt > local.updatedAt) {
+      folderMap.set(fld.id, fld);
+    }
+  }
+  const mergedVaultFolders = Array.from(folderMap.values());
+
+  // Merge contentHash -> folderId map without resetting assigned folders to null accidentally
+  const mergedFileFolderMap: Record<string, string | null> = {};
+  const allHashes = new Set([
+    ...Object.keys(local.fileFolderMap ?? {}),
+    ...Object.keys(remote.fileFolderMap ?? {}),
+  ]);
+  for (const h of allHashes) {
+    const lf = local.fileFolderMap?.[h] ?? null;
+    const rf = remote.fileFolderMap?.[h] ?? null;
+    if (lf && rf) {
+      mergedFileFolderMap[h] = remote.updatedAt > local.updatedAt ? rf : lf;
+    } else {
+      mergedFileFolderMap[h] = lf ?? rf ?? null;
+    }
+  }
+
   return {
     merged: {
       schemaVersion: 1,
@@ -395,6 +432,11 @@ export function mergeSyncPayloads(
       workingCopies: Array.from(copyMap.values()),
       customTemplates: mergedTemplates,
       preferences: mergedPrefs,
+      ...(mergedHighlighterSettings ? {highlighterSettings: mergedHighlighterSettings} : {}),
+      ...(mergedVaultFolders.length > 0 ? {vaultFolders: mergedVaultFolders} : {}),
+      ...(Object.keys(mergedFileFolderMap).length > 0
+        ? {fileFolderMap: mergedFileFolderMap}
+        : {}),
     },
     conflicts,
   };

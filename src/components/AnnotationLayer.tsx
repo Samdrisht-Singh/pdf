@@ -2026,6 +2026,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               return (
                 <div
                   key={ann.id}
+                  data-text-cover-patch="true"
                   data-text-mask-only={ann.id}
                   data-deleted-pdf-block="true"
                   style={{
@@ -2038,6 +2039,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     outline: 'none',
                     boxShadow: 'none',
                     padding: 0,
+                    overflow: 'hidden',
                     pointerEvents: 'none',
                     zIndex: 2,
                   }}
@@ -2095,9 +2097,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
             return (
               <React.Fragment key={ann.id}>
-                {/* Single solid opaque union mask covering the ENTIRE original paragraph whenever the editable block is moved or pushed down */}
+                {/* Single solid opaque union cover patch clipped tightly to its own line box and strictly below all edits */}
                 {(isMovedByUser || pushDownY > 0.5) && (
                   <div
+                    data-text-cover-patch="true"
                     data-text-union-mask={ann.id}
                     style={{
                       left: unionLeft,
@@ -2109,6 +2112,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       outline: 'none',
                       boxShadow: 'none',
                       padding: 0,
+                      overflow: 'hidden',
                       pointerEvents: 'none',
                       zIndex: 2,
                     }}
@@ -2143,7 +2147,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     height: 'auto',
                     minHeight: boxH,
                     backgroundColor: coverBg,
-                    zIndex: isInline ? 18 : isSel ? 14 : 6,
+                    zIndex: isInline ? 18 : isSel ? 14 : 8,
                     transform:
                       ann.rotation && Math.abs(ann.rotation) > 0.2
                         ? `rotate(${ann.rotation}deg)`

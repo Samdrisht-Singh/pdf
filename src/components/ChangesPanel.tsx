@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   Bookmark,
   ChevronDown,
   ChevronLeft,
@@ -19,6 +20,7 @@ import {
   Type,
   Underline,
   Undo2,
+  Wrench,
 } from 'lucide-react';
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
@@ -32,11 +34,16 @@ import {
   type ChangeItem,
   type ChangeSectionId,
 } from '../engines/changesEngine';
+import {
+  ensureDocumentPageIds,
+  findOrphanEdits,
+} from '../engines/pageIdentityEngine';
 import {MARKER_PRESETS} from '../engines/textSelectionGeometry';
 import type {
   HistoryEntry,
   NotebookBookmark,
   NotebookStickyNote,
+  OriginalPageReflowShift,
   PdfAnnotation,
   StylusStroke,
   TextEditHistoryEntry,
@@ -66,6 +73,9 @@ interface ChangesPanelProps {
   onDeleteNotebookSticky: (id: string) => void;
   onDeleteStylusStroke?: (id: string) => void;
   onToggleBookmark: (pageNumber: number) => void;
+  pageIds?: string[];
+  pageReflowShifts?: Record<number, OriginalPageReflowShift[]>;
+  onRepairPageLayout?: (pageNumber: number | null) => void;
   onNotify?: (
     tone: 'success' | 'info' | 'error',
     title: string,
@@ -128,6 +138,9 @@ export const ChangesPanel: React.FC<ChangesPanelProps> = ({
   onDeleteNotebookSticky,
   onDeleteStylusStroke,
   onToggleBookmark,
+  pageIds,
+  pageReflowShifts,
+  onRepairPageLayout,
   onNotify,
 }) => {
   const [search, setSearch] = useState('');
@@ -247,6 +260,16 @@ export const ChangesPanel: React.FC<ChangesPanelProps> = ({
     }
     return Array.from(map.values());
   }, [allChanges]);
+
+  const resolvedPageIds = useMemo(
+    () => ensureDocumentPageIds(pageIds, numPages),
+    [pageIds, numPages]
+  );
+
+  const orphanEdits = useMemo(
+    () => findOrphanEdits(resolvedPageIds, numPages, annotations, pageReflowShifts),
+    [resolvedPageIds, numPages, annotations, pageReflowShifts]
+  );
 
   // Group filtered changes into the 10 strictly separate sections
   const groupedSections = useMemo(() => {
@@ -503,6 +526,80 @@ export const ChangesPanel: React.FC<ChangesPanelProps> = ({
       className="flex-1 flex flex-col min-h-0 overflow-hidden text-xs focus:outline-none"
       aria-label="Changes Panel"
     >
+      {/* Layout Repair & Orphan Edits Guard (B1) */}
+      {(onRepairPageLayout || orphanEdits.length > 0) && (
+        <div className="px-2.5 py-2 border-b border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#151C28] space-y-1.5 shrink-0">
+          {onRepairPageLayout && (
+            <div className="flex items-center justify-between gap-1.5">
+              <button
+                type="button"
+                data-repair-layout-btn="true"
+                onClick={() => onRepairPageLayout(currentPage)}
+                className="flex-1 inline-flex items-center justify-center gap-1 rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] hover:border-[#D93025] hover:text-[#D93025] px-2 py-1 text-[10.5px] font-medium text-[#141B29] dark:text-slate-200 cursor-pointer"
+                title={`Rebuild cover patches and shifts on Page ${currentPage} from current edits`}
+              >
+                <Wrench className="w-3 h-3" />
+                <span>Repair layout (p.{currentPage})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onRepairPageLayout(null)}
+                className="rounded-md border border-[#DDE2EA] dark:border-[#283347] px-2 py-1 text-[10px] text-[#5A6578] dark:text-slate-300 hover:border-[#D93025] hover:text-[#D93025] cursor-pointer"
+                title="Rebuild patches and shifts across all pages"
+              >
+                All
+              </button>
+            </div>
+          )}
+
+          {orphanEdits.length > 0 && (
+            <div
+              data-orphan-edits-section="true"
+              className="rounded-md border border-amber-400/70 bg-amber-50/80 dark:bg-amber-950/30 p-2 space-y-1"
+            >
+              <div className="flex items-center justify-between gap-1 text-[10.5px] font-semibold text-amber-900 dark:text-amber-200">
+                <span className="inline-flex items-center gap-1">
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span>Orphan edits ({orphanEdits.length})</span>
+                </span>
+                {onRepairPageLayout && (
+                  <button
+                    type="button"
+                    onClick={() => onRepairPageLayout(null)}
+                    className="px-1.5 py-0.5 rounded bg-amber-600 text-white text-[9.5px] font-medium hover:bg-amber-700 cursor-pointer"
+                  >
+                    Clean all
+                  </button>
+                )}
+              </div>
+              <div className="max-h-24 overflow-y-auto space-y-1">
+                {orphanEdits.slice(0, 12).map((o) => (
+                  <div
+                    key={o.id}
+                    className="flex items-center justify-between gap-1 text-[10px] text-amber-950/90 dark:text-amber-100/90"
+                  >
+                    <span className="truncate" title={`${o.label} — ${o.reason}`}>
+                      {o.label} · {o.reason}
+                    </span>
+                    {o.kind === 'annotation' && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteAnnotation(o.id)}
+                        className="p-0.5 text-amber-800 hover:text-[#DC2626] cursor-pointer shrink-0"
+                        title="Remove orphan edit"
+                        aria-label={`Remove orphan ${o.label}`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Mini Timeline of Recent Changes */}
       {timeline.length > 0 && (
         <div className="px-2.5 py-1.5 border-b border-[#E2E8F0] dark:border-[#243044] bg-white/70 dark:bg-[#151C28]/70 space-y-1 shrink-0">

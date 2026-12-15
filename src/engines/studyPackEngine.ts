@@ -7,6 +7,7 @@ import type {
   StudyNotebook,
   StylusStroke,
   TextEditHistoryEntry,
+  VaultFolder,
   WorkingCopyStudyProgress,
 } from '../types/document';
 import type {ScannedSnipRecord} from './examPowerEngine';
@@ -69,6 +70,9 @@ export interface StudyPackDataPayload {
   snips: ScannedSnipRecord[];
   templateInstances: TemplatePageInstance[];
   customTemplates: TemplateDefinition[];
+  pageIds?: string[];
+  folderId?: string | null;
+  vaultFolders?: VaultFolder[];
 }
 
 export interface ExportStudyPackInput {
@@ -173,6 +177,11 @@ export function normalizeStudyPackPayload(
     customTemplates: Array.isArray(safe.customTemplates)
       ? cloneJson(safe.customTemplates)
       : [],
+    ...(Array.isArray(safe.pageIds) ? {pageIds: safe.pageIds.slice()} : {}),
+    ...(safe.folderId !== undefined ? {folderId: safe.folderId} : {}),
+    ...(Array.isArray(safe.vaultFolders)
+      ? {vaultFolders: cloneJson(safe.vaultFolders)}
+      : {}),
   };
 }
 

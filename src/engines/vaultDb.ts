@@ -115,19 +115,35 @@ export async function listVaultFiles(): Promise<VaultFile[]> {
 }
 
 export async function saveVaultFile(
-  input: Omit<VaultFile, 'id' | 'createdAt' | 'updatedAt'> & {id?: string}
+  input: Omit<VaultFile, 'id' | 'createdAt' | 'updatedAt'> & {
+    id?: string;
+    /** Only explicitly reset an existing file's folderId when true (used by move operations). */
+    explicitFolderUpdate?: boolean;
+  }
 ): Promise<VaultFile> {
   const now = Date.now();
+  const findExistingByHash = (list: VaultFile[]): VaultFile | undefined => {
+    if (!input.contentHash) return undefined;
+    return list.find((f) => f.contentHash && f.contentHash === input.contentHash);
+  };
+
   if (!hasIndexedDb()) {
-    const existing = input.id ? memFiles.get(input.id) : undefined;
+    const existing =
+      (input.id ? memFiles.get(input.id) : undefined) ??
+      findExistingByHash(Array.from(memFiles.values()));
+    const resolvedFolderId = existing
+      ? input.explicitFolderUpdate
+        ? input.folderId
+        : existing.folderId ?? input.folderId ?? null
+      : input.folderId ?? null;
     const record: VaultFile = {
-      id: input.id ?? `file-${now}-${Math.random().toString(36).slice(2, 7)}`,
+      id: existing?.id ?? input.id ?? `file-${now}-${Math.random().toString(36).slice(2, 7)}`,
       name: input.name,
       mimeType: input.mimeType,
       extension: input.extension,
       size: input.bytes.byteLength,
-      folderId: input.folderId,
-      isFavorite: input.isFavorite,
+      folderId: resolvedFolderId,
+      isFavorite: existing ? existing.isFavorite || input.isFavorite : input.isFavorite,
       source: input.source,
       contentHash: input.contentHash ?? existing?.contentHash,
       bytes: input.bytes.slice(),
@@ -139,15 +155,24 @@ export async function saveVaultFile(
   }
 
   const db = await getDb();
-  const existing = input.id ? await db.get('files', input.id) : undefined;
+  let existing = input.id ? await db.get('files', input.id) : undefined;
+  if (!existing && input.contentHash) {
+    const all = await db.getAll('files');
+    existing = findExistingByHash(all);
+  }
+  const resolvedFolderId = existing
+    ? input.explicitFolderUpdate
+      ? input.folderId
+      : existing.folderId ?? input.folderId ?? null
+    : input.folderId ?? null;
   const record: VaultFile = {
-    id: input.id ?? `file-${now}-${Math.random().toString(36).slice(2, 7)}`,
+    id: existing?.id ?? input.id ?? `file-${now}-${Math.random().toString(36).slice(2, 7)}`,
     name: input.name,
     mimeType: input.mimeType,
     extension: input.extension,
     size: input.bytes.byteLength,
-    folderId: input.folderId,
-    isFavorite: input.isFavorite,
+    folderId: resolvedFolderId,
+    isFavorite: existing ? existing.isFavorite || input.isFavorite : input.isFavorite,
     source: input.source,
     contentHash: input.contentHash ?? existing?.contentHash,
     bytes: input.bytes.slice(),
@@ -161,7 +186,8 @@ export async function saveVaultFile(
 /**
  * Registers any uploaded, dragged-in, opened, or newly created PDF in vaultDb
  * immediately so it appears on both the Start screen and Files → Library.
- * Deduplicates by contentHash (or exact name+size) while preserving existing folderId & favorite state.
+ * Deduplicates by vaultFileId, contentHash, or exact name+size while ALWAYS
+ * preserving an existing folderId & favorite state (never jumping back to All Files).
  */
 export async function registerPdfInVault(opts: {
   name: string;
@@ -189,14 +215,19 @@ export async function registerPdfInVault(opts: {
     );
 
   if (matched) {
+    // Never overwrite a file's existing folder assignment when re-registering/re-opening/autosaving!
+    const preservedFolderId =
+      matched.folderId !== null && matched.folderId !== undefined
+        ? matched.folderId
+        : opts.folderId ?? null;
     return saveVaultFile({
       id: matched.id,
       name: opts.name || matched.name,
       mimeType: 'application/pdf',
       extension: 'pdf',
       size: opts.bytes.byteLength,
-      folderId:
-        opts.folderId !== undefined ? opts.folderId : matched.folderId,
+      folderId: preservedFolderId,
+      explicitFolderUpdate: false,
       isFavorite: matched.isFavorite,
       source: opts.source ?? matched.source,
       contentHash: opts.contentHash ?? matched.contentHash,
@@ -400,18 +431,102 @@ export async function deleteFolder(folderId: string): Promise<void> {
         memFiles.set(fid, {...f, folderId: null});
       }
     }
+    for (const [nid, n] of memStudyNotes.entries()) {
+      if (n.folderId === folderId) {
+        memStudyNotes.set(nid, {...n, folderId: null});
+      }
+    }
     memFolders.delete(folderId);
     return;
   }
   const db = await getDb();
-  const files = await db.getAll('files');
-  const tx = db.transaction(['files', 'folders'], 'readwrite');
+  const [files, studyNotes] = await Promise.all([
+    db.getAll('files'),
+    db.getAll('studyNotes'),
+  ]);
+  const tx = db.transaction(['files', 'folders', 'studyNotes'], 'readwrite');
   for (const f of files) {
     if (f.folderId === folderId) {
       await tx.objectStore('files').put({...f, folderId: null});
     }
   }
+  for (const n of studyNotes) {
+    if (n.folderId === folderId) {
+      await tx.objectStore('studyNotes').put({...n, folderId: null});
+    }
+  }
   await tx.objectStore('folders').delete(folderId);
+  await tx.done;
+}
+
+/**
+ * Exports all folders and a contentHash -> folderId assignment map for JSON backups,
+ * .folio study packs, and cross-device sync.
+ */
+export async function exportVaultFoldersSnapshot(): Promise<{
+  vaultFolders: VaultFolder[];
+  fileFolderMap: Record<string, string | null>;
+}> {
+  const [vaultFolders, files] = await Promise.all([
+    listFolders(),
+    listVaultFiles(),
+  ]);
+  const fileFolderMap: Record<string, string | null> = {};
+  for (const f of files) {
+    if (f.contentHash) {
+      fileFolderMap[f.contentHash] = f.folderId ?? null;
+    }
+  }
+  return {vaultFolders, fileFolderMap};
+}
+
+/**
+ * Restores folders (by stable ID) and re-applies contentHash -> folderId assignments
+ * onto matching local vault files without losing existing folders.
+ */
+export async function importVaultFoldersSnapshot(
+  vaultFolders?: VaultFolder[],
+  fileFolderMap?: Record<string, string | null>
+): Promise<void> {
+  const foldersToRestore = Array.isArray(vaultFolders) ? vaultFolders : [];
+  const mapToRestore = fileFolderMap && typeof fileFolderMap === 'object' ? fileFolderMap : {};
+
+  if (!hasIndexedDb()) {
+    for (const fld of foldersToRestore) {
+      if (!fld?.id || !fld?.name) continue;
+      if (!memFolders.has(fld.id)) {
+        memFolders.set(fld.id, {...fld});
+      }
+    }
+    for (const [id, f] of memFiles.entries()) {
+      if (!f.contentHash) continue;
+      const targetFolder = mapToRestore[f.contentHash];
+      if (targetFolder && (!f.folderId || f.folderId !== targetFolder)) {
+        memFiles.set(id, {...f, folderId: targetFolder});
+      }
+    }
+    return;
+  }
+
+  const db = await getDb();
+  const existingFolders = await db.getAll('folders');
+  const existingFolderIds = new Set(existingFolders.map((f) => f.id));
+  const files = await db.getAll('files');
+  const tx = db.transaction(['folders', 'files'], 'readwrite');
+  for (const fld of foldersToRestore) {
+    if (!fld?.id || !fld?.name) continue;
+    if (!existingFolderIds.has(fld.id)) {
+      await tx.objectStore('folders').put({...fld});
+      existingFolderIds.add(fld.id);
+    }
+  }
+  for (const f of files) {
+    if (!f.contentHash) continue;
+    const targetFolder = mapToRestore[f.contentHash];
+    if (targetFolder && (!f.folderId || f.folderId !== targetFolder)) {
+      await tx.objectStore('files').put({...f, folderId: targetFolder});
+    }
+  }
   await tx.done;
 }
 
@@ -524,6 +639,22 @@ export async function deleteStudyNoteFromDb(id: string): Promise<void> {
   }
   const db = await getDb();
   await db.delete('studyNotes', id);
+}
+
+export async function moveStudyNoteToFolder(
+  id: string,
+  folderId: string | null
+): Promise<void> {
+  if (!hasIndexedDb()) {
+    const existing = memStudyNotes.get(id);
+    if (!existing) return;
+    memStudyNotes.set(id, {...existing, folderId, updatedAt: Date.now()});
+    return;
+  }
+  const db = await getDb();
+  const existing = await db.get('studyNotes', id);
+  if (!existing) return;
+  await db.put('studyNotes', {...existing, folderId, updatedAt: Date.now()});
 }
 
 export async function bulkPutStudyNotesToDb(

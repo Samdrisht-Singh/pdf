@@ -31,7 +31,15 @@ interface PageOrganizerProps {
   allTabs: DocumentTab[];
   selectedPages: number[];
   onChangeSelectedPages: (pages: number[]) => void;
-  onReplaceTabBytes: (newBytes: Uint8Array, newNumPages: number, toastTitle: string) => void;
+  onReplaceTabBytes: (
+    newBytes: Uint8Array,
+    newNumPages: number,
+    toastTitle: string,
+    structuralOp?:
+      | {kind: 'insert'; afterPage: number; count: number}
+      | {kind: 'delete'; pages: number[]}
+      | {kind: 'reorder'; order: number[]}
+  ) => void;
   onOpenNewTab: (name: string, bytes: Uint8Array) => Promise<void>;
   onJumpToReaderPage: (pageNumber: number) => void;
   onNotify: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void;
@@ -119,7 +127,8 @@ export const PageOrganizer: React.FC<PageOrganizerProps> = ({
       onReplaceTabBytes(
         newBytes,
         tab.numPages,
-        `Moved page ${dragPage} to position ${targetPage}`
+        `Moved page ${dragPage} to position ${targetPage}`,
+        {kind: 'reorder', order}
       );
     } catch (err) {
       onNotify(
