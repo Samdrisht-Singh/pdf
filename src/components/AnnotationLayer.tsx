@@ -1,4 +1,5 @@
 import {
+  BookPlus,
   Check,
   ExternalLink,
   MessageSquare,
@@ -125,6 +126,7 @@ interface AnnotationLayerProps {
   onEditChartAnnotation?: (ann: PdfAnnotation) => void;
   onEditDiagramAnnotation?: (ann: PdfAnnotation) => void;
   onCreateChartFromTable?: (chart: ChartData, pageNumber: number) => void;
+  onSendHighlightToNote?: (text: string, pageNumber: number) => void;
   onNotify?: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -220,6 +222,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   onEditChartAnnotation,
   onEditDiagramAnnotation,
   onCreateChartFromTable,
+  onSendHighlightToNote,
   onNotify,
 }) => {
   const layerRef = useRef<HTMLDivElement | null>(null);
@@ -2719,9 +2722,15 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   width: Math.max(96, w),
                   height: Math.max(28, h),
                   borderColor: ann.color,
+                  borderStyle:
+                    ann.customStampBorder === 'dashed'
+                      ? 'dashed'
+                      : ann.customStampBorder === 'double'
+                        ? 'double'
+                        : 'solid',
                   color: ann.color,
                 }}
-                className={`absolute border-2 rounded-xs flex items-center justify-center font-bold tracking-wider text-xs bg-white/40 ${
+                className={`absolute border-2 rounded-xs flex items-center justify-center font-bold tracking-wider text-xs bg-white/55 px-2 whitespace-nowrap ${
                   activeTool === 'select'
                     ? 'pointer-events-auto cursor-move'
                     : 'pointer-events-none'
@@ -2733,7 +2742,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       : ''
                 } ${highlightedChangeId === ann.id ? 'ff-change-flash' : ''}`}
               >
-                {ann.stampKind ?? 'APPROVED'}
+                {ann.customStampText ?? ann.stampKind ?? 'APPROVED'}
                 {isSel && multiSelectedIds.length < 2 && (
                   <button
                     type="button"
@@ -3525,6 +3534,26 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 >
                   <MessageSquare className="w-3.5 h-3.5" />
                 </button>
+
+                {onSendHighlightToNote && (
+                  <button
+                    type="button"
+                    data-send-highlight-to-note="true"
+                    onClick={() => {
+                      const snippet =
+                        selectedMarkupAnn.selectedText?.trim() ||
+                        selectedMarkupAnn.comment?.trim() ||
+                        `Highlight on Page ${pageNumber}`;
+                      onSendHighlightToNote(snippet, pageNumber);
+                      onSelectMarkup(null);
+                    }}
+                    className="w-9 h-9 sm:w-7 sm:h-7 rounded-lg inline-flex items-center justify-center text-[#D93025] hover:bg-[#D93025]/10 cursor-pointer transition-colors"
+                    title="Send to Note with [[p.N]] citation"
+                    aria-label="Send highlight to note"
+                  >
+                    <BookPlus className="w-3.5 h-3.5" />
+                  </button>
+                )}
 
                 <button
                   type="button"

@@ -528,12 +528,14 @@ export type InlineRecallToken =
   | {kind: 'text'; text: string}
   | {kind: 'cloze'; text: string; clozeIndex: number}
   | {kind: 'page-link'; pageNumber: number; raw: string}
+  | {kind: 'pdf-page-link'; pdfName: string; pageNumber: number; raw: string}
+  | {kind: 'note-link'; noteTitle: string; raw: string}
   | {kind: 'bold'; text: string}
   | {kind: 'highlight'; text: string}
   | {kind: 'code'; text: string};
 
 const INLINE_TOKEN_RE =
-  /(\{\{([^}]+)\}\}|\[\[p\.?\s*(\d+)\]\]|\*\*([^*]+)\*\*|==([^=]+)==|`([^`]+)`)/g;
+  /(\{\{([^}]+)\}\}|\[\[([^\[\]]+)\]\]|\*\*([^*]+)\*\*|==([^=]+)==|`([^`]+)`)/g;
 
 export function parseInlineRecallTokens(text: string): InlineRecallToken[] {
   const tokens: InlineRecallToken[] = [];
@@ -549,8 +551,25 @@ export function parseInlineRecallTokens(text: string): InlineRecallToken[] {
     if (m[2] !== undefined) {
       tokens.push({kind: 'cloze', text: m[2], clozeIndex: clozeIdx++});
     } else if (m[3] !== undefined) {
-      const pNum = Math.max(1, parseInt(m[3], 10) || 1);
-      tokens.push({kind: 'page-link', pageNumber: pNum, raw: m[1]});
+      const inner = m[3].trim();
+      const pageOnly = inner.match(/^p\.?\s*(\d+)$/i);
+      const pdfPage = inner.match(/^(.+?)#p\.?\s*(\d+)$/i);
+      if (pageOnly) {
+        const pNum = Math.max(1, parseInt(pageOnly[1], 10) || 1);
+        tokens.push({kind: 'page-link', pageNumber: pNum, raw: m[1]});
+      } else if (pdfPage && pdfPage[1].trim()) {
+        const pNum = Math.max(1, parseInt(pdfPage[2], 10) || 1);
+        tokens.push({
+          kind: 'pdf-page-link',
+          pdfName: pdfPage[1].trim(),
+          pageNumber: pNum,
+          raw: m[1],
+        });
+      } else if (inner) {
+        tokens.push({kind: 'note-link', noteTitle: inner, raw: m[1]});
+      } else {
+        tokens.push({kind: 'text', text: m[1]});
+      }
     } else if (m[4] !== undefined) {
       tokens.push({kind: 'bold', text: m[4]});
     } else if (m[5] !== undefined) {

@@ -1,5 +1,6 @@
-import {Move, Trash2, X} from 'lucide-react';
+import {BookPlus, Move, ScanText, Trash2, X} from 'lucide-react';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {computeNormalizedRectFromLassoPoints} from '../engines/lassoOcrEngine';
 import {computeSafeCanvasDimensions} from '../engines/pdfViewportLayout';
 import {
   applyAreaEraseToStrokes,
@@ -21,6 +22,7 @@ import {
   type PalmRejectionTracker,
 } from '../engines/stylusInkEngine';
 import type {
+  NormalizedRect,
   StraightenedShapeKind,
   StylusBrushTool,
   StylusSettings,
@@ -56,6 +58,12 @@ export interface StylusInkLayerProps {
   onAutoActivateStylus?: () => void;
   /** Optional subtle feedback callback (e.g. shape snapped) */
   onHint?: (message: string) => void;
+  /** Run 6C: Lasso any PDF region -> Offline OCR (eng+hin) into editable text box or note block */
+  onLassoOcrRequest?: (payload: {
+    pageNumber: number;
+    rect: NormalizedRect;
+    target: 'textbox' | 'note';
+  }) => void;
 }
 
 function hashStrokeSeed(id: string): number {
@@ -84,6 +92,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   onPreviewPageStrokes,
   onAutoActivateStylus,
   onHint,
+  onLassoOcrRequest,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -138,6 +147,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   });
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [lassoOcrRect, setLassoOcrRect] = useState<NormalizedRect | null>(null);
   const [snappedBadge, setSnappedBadge] = useState<string | null>(null);
 
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
@@ -150,6 +160,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   useEffect(() => {
     if (!active || settings.tool !== 'lasso') {
       setSelectedIds((prev) => (prev.length === 0 ? prev : []));
+      setLassoOcrRect(null);
     }
   }, [active, settings.tool]);
 
@@ -538,6 +549,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       mode = 'lasso-drag';
     } else if (mode === 'lasso') {
       setSelectedIds([]);
+      setLassoOcrRect(null);
     }
 
     liveDrawnCountRef.current = 0;
@@ -818,6 +830,12 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
           map
         );
         setSelectedIds(found);
+        const normRect = computeNormalizedRectFromLassoPoints(
+          draw.points,
+          width,
+          height
+        );
+        setLassoOcrRect(normRect);
       }
       scheduleLivePaint();
       return;
@@ -958,7 +976,84 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         </div>
       )}
 
-      {/* Lasso Selection Action Bar (drag inside box to move, recolor, or delete) */}
+      {/* Run 6C: Lasso Region -> Offline OCR (eng+hin) overlay when user lassos any region on PDF */}
+      {active &&
+        settings.tool === 'lasso' &&
+        lassoOcrRect &&
+        onLassoOcrRequest &&
+        selectedIds.length === 0 && (
+          <>
+            <div
+              style={{
+                left: lassoOcrRect.x * width,
+                top: lassoOcrRect.y * height,
+                width: lassoOcrRect.w * width,
+                height: lassoOcrRect.h * height,
+              }}
+              className="absolute z-30 pointer-events-none border-2 border-dashed border-[#D93025] bg-[#D93025]/6 rounded-sm"
+            />
+            <div
+              data-lasso-ocr-bar="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{
+                left: Math.max(8, Math.min(width - 290, lassoOcrRect.x * width)),
+                top: Math.max(
+                  8,
+                  lassoOcrRect.y * height > 46
+                    ? lassoOcrRect.y * height - 42
+                    : Math.min(
+                        height - 44,
+                        (lassoOcrRect.y + lassoOcrRect.h) * height + 8
+                      )
+                ),
+              }}
+              className="absolute z-40 pointer-events-auto h-9 px-2 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-md flex items-center gap-1.5 ff-popup-enter text-[11px]"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  onLassoOcrRequest({
+                    pageNumber,
+                    rect: lassoOcrRect,
+                    target: 'textbox',
+                  });
+                  setLassoOcrRect(null);
+                }}
+                className="h-7 px-2 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                title="Run offline EN + Hindi OCR and insert editable text box"
+              >
+                <ScanText className="w-3.5 h-3.5" />
+                <span>OCR → Text Box</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onLassoOcrRequest({
+                    pageNumber,
+                    rect: lassoOcrRect,
+                    target: 'note',
+                  });
+                  setLassoOcrRect(null);
+                }}
+                className="h-7 px-2 rounded-lg border border-[#DCE1EA] dark:border-[#2A364B] text-[#141B29] dark:text-slate-100 hover:border-[#D93025] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                title="Run offline EN + Hindi OCR and send to Study Note with [[p.N]]"
+              >
+                <BookPlus className="w-3.5 h-3.5 text-[#D93025]" />
+                <span>OCR → Note</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLassoOcrRect(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+                aria-label="Cancel lasso OCR"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </>
+        )}
+
+      {/* Lasso Selection Action Bar (drag inside box to move, recolor, OCR, or delete) */}
       {active &&
         settings.tool === 'lasso' &&
         selectedIds.length > 0 &&
@@ -966,7 +1061,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
           <div
             onPointerDown={(e) => e.stopPropagation()}
             style={{
-              left: Math.max(8, Math.min(width - 248, selectionBounds.x)),
+              left: Math.max(8, Math.min(width - 320, selectionBounds.x)),
               top: Math.max(
                 8,
                 selectionBounds.y > 46
@@ -978,7 +1073,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
           >
             <span className="inline-flex items-center gap-1 text-[11px] text-[#5A6578] dark:text-slate-300 pr-1.5 border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
               <Move className="w-3 h-3 text-[#D93025]" />
-              <span>Drag to move ({selectedIds.length})</span>
+              <span>Drag ({selectedIds.length})</span>
             </span>
 
             {STYLUS_PEN_COLORS.slice(0, 4).map((c) => (
@@ -998,6 +1093,26 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
               />
             ))}
 
+            {onLassoOcrRequest && lassoOcrRect && (
+              <button
+                type="button"
+                onClick={() => {
+                  onLassoOcrRequest({
+                    pageNumber,
+                    rect: lassoOcrRect,
+                    target: 'note',
+                  });
+                  setSelectedIds([]);
+                  setLassoOcrRect(null);
+                }}
+                className="h-7 px-1.5 rounded-lg border border-[#DCE1EA] dark:border-[#2A364B] text-[10.5px] font-semibold text-[#141B29] dark:text-slate-100 hover:border-[#D93025] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                title="Run offline EN + Hindi OCR on lassoed region"
+              >
+                <ScanText className="w-3 h-3 text-[#D93025]" />
+                <span>OCR</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -1016,7 +1131,10 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
 
             <button
               type="button"
-              onClick={() => setSelectedIds([])}
+              onClick={() => {
+                setSelectedIds([]);
+                setLassoOcrRect(null);
+              }}
               className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
               title="Clear selection"
               aria-label="Clear selection"

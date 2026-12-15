@@ -193,6 +193,8 @@ interface PdfReaderProps {
   onChangeNotebookLineHeight: (px: number) => void;
   onAddSelectionToNotes: (selectedText: string, pageNumber: number) => void;
   onMakeSelectionQuestion: (selectedText: string, pageNumber: number) => void;
+  onLassoOcrToNote?: (text: string, pageNumber: number) => void;
+  onOpenRegisterDesigner?: () => void;
   stylusActive?: boolean;
   stylusSettings?: StylusSettings;
   stylusStrokes?: StylusStroke[];
@@ -426,6 +428,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onChangeNotebookLineHeight,
   onAddSelectionToNotes,
   onMakeSelectionQuestion,
+  onLassoOcrToNote,
+  onOpenRegisterDesigner,
   stylusActive = false,
   stylusSettings,
   stylusStrokes = [],
@@ -2649,6 +2653,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               onApplyPreset={(preset) => onApplyNotebookPreset?.(preset)}
               onDeletePreset={(id) => onDeleteNotebookPreset?.(id)}
               onResetDefault={() => onResetNotebookTheme?.()}
+              onOpenRegisterDesigner={onOpenRegisterDesigner}
             />
           )}
 
@@ -3023,6 +3028,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       notebookPaper={notebookPaper}
                       onAddSelectionToNotes={onAddSelectionToNotes}
                       onMakeSelectionQuestion={onMakeSelectionQuestion}
+                      onLassoOcrToNote={onLassoOcrToNote}
                       stylusActive={stylusActive}
                       stylusSettings={stylusSettings}
                       stylusStrokes={pagePdfStrokes}

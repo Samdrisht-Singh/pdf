@@ -37,6 +37,7 @@ interface NotebookCustomisePanelProps {
   onApplyPreset: (preset: NotebookPreset) => void;
   onDeletePreset: (id: string) => void;
   onResetDefault: () => void;
+  onOpenRegisterDesigner?: () => void;
   onClose: () => void;
 }
 
@@ -74,6 +75,7 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
   onApplyPreset,
   onDeletePreset,
   onResetDefault,
+  onOpenRegisterDesigner,
   onClose,
 }) => {
   const [section, setSection] = useState<'paper' | 'layout' | 'presets'>('paper');
@@ -657,19 +659,33 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
         )}
       </div>
 
-      {/* Footer: Reset to Default */}
-      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-t border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E]/80 shrink-0">
-        <button
-          type="button"
-          onClick={onResetDefault}
-          className="h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-medium text-[#5A6578] dark:text-slate-300 hover:text-[#D93025] hover:bg-white dark:hover:bg-[#1E293B] transition-colors cursor-pointer"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>Reset to default</span>
-        </button>
-        <span className="text-[10.5px] text-[#64748B] dark:text-slate-400 tabular-nums">
-          Contrast {contrast.ratio.toFixed(1)}:1
-        </span>
+      {/* Footer: Register Designer + Reset to Default */}
+      <div className="px-3.5 py-2.5 border-t border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E]/80 shrink-0 space-y-2">
+        {onOpenRegisterDesigner && (
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onOpenRegisterDesigner();
+            }}
+            className="w-full h-8 px-2.5 rounded-lg border border-[#D93025]/40 bg-[#D93025]/8 hover:bg-[#D93025]/14 text-[#D93025] text-[11px] font-semibold cursor-pointer"
+          >
+            Open Register Designer (mm · double-margin · stamps)
+          </button>
+        )}
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onResetDefault}
+            className="h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-medium text-[#5A6578] dark:text-slate-300 hover:text-[#D93025] hover:bg-white dark:hover:bg-[#1E293B] transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Reset to default</span>
+          </button>
+          <span className="text-[10.5px] text-[#64748B] dark:text-slate-400 tabular-nums">
+            Contrast {contrast.ratio.toFixed(1)}:1
+          </span>
+        </div>
       </div>
     </div>
     </FloatingPanel>

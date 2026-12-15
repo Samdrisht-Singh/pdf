@@ -1039,8 +1039,15 @@ export async function bakeAnnotationsToPdf(
       }
 
       case 'stamp': {
-        const label = ann.stampKind ?? 'APPROVED';
-        const stampW = Math.max(108, rectW);
+        const rawLabel = ann.customStampText ?? ann.stampKind ?? 'APPROVED';
+        const hasCheck = /✓|✔/.test(rawLabel);
+        const label =
+          rawLabel
+            .replace(/✓|✔/g, '')
+            .replace(/[^\x20-\x7E\xA0-\xFF]/g, '')
+            .trim() || 'STAMP';
+        const textW = fontBold.widthOfTextAtSize(label, 12);
+        const stampW = Math.max(108, rectW, textW + (hasCheck ? 32 : 22));
         const stampH = Math.max(30, rectH);
         const yBottom = pageH - ann.y * pageH - stampH;
         page.drawRectangle({
@@ -1053,14 +1060,40 @@ export async function bakeAnnotationsToPdf(
           color,
           opacity: 0.08,
         });
-        const textW = fontBold.widthOfTextAtSize(label, 12);
+        if (ann.customStampBorder === 'double') {
+          page.drawRectangle({
+            x: rectX + 3,
+            y: yBottom + 3,
+            width: stampW - 6,
+            height: stampH - 6,
+            borderColor: color,
+            borderWidth: 0.85,
+          });
+        }
+        const textX = rectX + (stampW - textW - (hasCheck ? 14 : 0)) / 2;
         page.drawText(label, {
-          x: rectX + (stampW - textW) / 2,
+          x: textX,
           y: yBottom + (stampH - 12) / 2 + 2,
           size: 12,
           font: fontBold,
           color,
         });
+        if (hasCheck) {
+          const cx = textX + textW + 5;
+          const cy = yBottom + stampH / 2;
+          page.drawLine({
+            start: {x: cx, y: cy},
+            end: {x: cx + 3.5, y: cy - 4},
+            thickness: 2,
+            color,
+          });
+          page.drawLine({
+            start: {x: cx + 3.5, y: cy - 4},
+            end: {x: cx + 10.5, y: cy + 5},
+            thickness: 2,
+            color,
+          });
+        }
         break;
       }
 

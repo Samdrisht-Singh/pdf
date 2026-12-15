@@ -78,6 +78,8 @@ interface NoteBlockEditorProps {
   currentPage?: number;
   numPages?: number;
   onJumpToPage?: (pageNumber: number) => void;
+  onOpenNoteLink?: (noteTitle: string) => void;
+  onOpenPdfLink?: (pdfName: string, pageNumber: number) => void;
   darkSurface?: boolean;
   notebookMode?: boolean;
   readOnly?: boolean;
@@ -179,6 +181,8 @@ const RecallRichText: React.FC<{
   revealedClozes: Record<string, boolean>;
   onToggleCloze: (key: string) => void;
   onJumpToPage?: (p: number) => void;
+  onOpenNoteLink?: (noteTitle: string) => void;
+  onOpenPdfLink?: (pdfName: string, pageNumber: number) => void;
 }> = ({
   text,
   blockId,
@@ -186,6 +190,8 @@ const RecallRichText: React.FC<{
   revealedClozes,
   onToggleCloze,
   onJumpToPage,
+  onOpenNoteLink,
+  onOpenPdfLink,
 }) => {
   const lines = text.split('\n');
   return (
@@ -234,6 +240,40 @@ const RecallRichText: React.FC<{
                     title={`Jump to Page ${tok.pageNumber}`}
                   >
                     {`[[p.${tok.pageNumber}]]`}
+                  </button>
+                );
+              }
+              if (tok.kind === 'pdf-page-link') {
+                return (
+                  <button
+                    key={tIdx}
+                    type="button"
+                    data-pdf-link-token={`${tok.pdfName}#p.${tok.pageNumber}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenPdfLink?.(tok.pdfName, tok.pageNumber);
+                    }}
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 mx-0.5 rounded bg-[#FEF2F2] dark:bg-[#7F1D1D]/40 text-[#B91C1C] dark:text-[#FCA5A5] font-mono text-[0.85em] font-semibold hover:underline cursor-pointer"
+                    title={`Open ${tok.pdfName} at Page ${tok.pageNumber}`}
+                  >
+                    {tok.raw}
+                  </button>
+                );
+              }
+              if (tok.kind === 'note-link') {
+                return (
+                  <button
+                    key={tIdx}
+                    type="button"
+                    data-note-link-token={tok.noteTitle}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenNoteLink?.(tok.noteTitle);
+                    }}
+                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 mx-0.5 rounded bg-[#F5F3FF] dark:bg-[#4C1D95]/45 text-[#6D28D9] dark:text-[#C4B5FD] text-[0.9em] font-semibold hover:underline cursor-pointer"
+                    title={`Open note "${tok.noteTitle}"`}
+                  >
+                    {tok.raw}
                   </button>
                 );
               }
@@ -287,6 +327,8 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
   currentPage = 1,
   numPages = 1,
   onJumpToPage,
+  onOpenNoteLink,
+  onOpenPdfLink,
   darkSurface = false,
   notebookMode = false,
   readOnly = false,
@@ -725,7 +767,7 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
         {blocks.map((block, idx) => {
           const isBlockBlurred = blurRecall && !revealedBlocks[block.id];
           const hasInlineTokens =
-            block.text.includes('{{') || block.text.includes('[[p.');
+            block.text.includes('{{') || block.text.includes('[[');
 
           return (
             <div
@@ -929,6 +971,8 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
                           revealedClozes={revealedClozes}
                           onToggleCloze={handleToggleCloze}
                           onJumpToPage={onJumpToPage}
+                          onOpenNoteLink={onOpenNoteLink}
+                          onOpenPdfLink={onOpenPdfLink}
                         />
                       </div>
                     ) : (

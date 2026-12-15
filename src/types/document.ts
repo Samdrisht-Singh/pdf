@@ -59,6 +59,36 @@ export interface NotebookCustomTheme {
   showMarginLine: boolean;
   marginLineUnits: number; // 1.2..5.0
   spineStyle: NotebookSpineStyle;
+  /** Run 6D: Line spacing in mm (6..12) */
+  lineSpacingMm?: number;
+  /** Run 6D: Indian double-margin register layout */
+  indianDoubleMargin?: boolean;
+  /** Run 6D: Auto header & footer ("Subject · Date · Page X of Y") */
+  autoHeaderFooter?: boolean;
+  headerTemplate?: string;
+  footerTemplate?: string;
+}
+
+export interface CustomStampPreset {
+  id: string;
+  label: string;
+  color: string;
+  borderStyle: 'solid' | 'double' | 'dashed';
+  builtIn?: boolean;
+}
+
+export interface RegisterLayoutConfig {
+  lineSpacingMm: number; // 6..12 mm
+  indianDoubleMargin: boolean;
+  autoHeaderFooter: boolean;
+  subject: string;
+  date: string;
+  headerTemplate: string;
+  footerTemplate: string;
+  paperColor: string;
+  lineColor: string;
+  marginColor: string;
+  pageCount: number;
 }
 
 export interface NotebookPreset {
@@ -868,6 +898,9 @@ export interface PdfAnnotation {
   fontSize?: number;
   text?: string;
   stampKind?: StampKind;
+  /** Run 6D: Custom academic stamp label ("Revised ✓", "Ask Teacher", "VIP", etc.) */
+  customStampText?: string;
+  customStampBorder?: 'solid' | 'double' | 'dashed';
   imageDataUrl?: string; // PNG/JPG data URL for image & signature
   /** Rich sticky note & comment enhancements */
   title?: string;

@@ -196,6 +196,25 @@ export function sanitizeNotebookTheme(
     spineStyle: VALID_SPINES.includes(src.spineStyle as NotebookSpineStyle)
       ? (src.spineStyle as NotebookSpineStyle)
       : DEFAULT_NOTEBOOK_THEME.spineStyle,
+    ...(typeof src.lineSpacingMm === 'number' && Number.isFinite(src.lineSpacingMm)
+      ? {
+          lineSpacingMm: Number(
+            Math.max(6, Math.min(12, src.lineSpacingMm)).toFixed(1)
+          ),
+        }
+      : {}),
+    ...(typeof src.indianDoubleMargin === 'boolean'
+      ? {indianDoubleMargin: src.indianDoubleMargin}
+      : {}),
+    ...(typeof src.autoHeaderFooter === 'boolean'
+      ? {autoHeaderFooter: src.autoHeaderFooter}
+      : {}),
+    ...(typeof src.headerTemplate === 'string' && src.headerTemplate.trim()
+      ? {headerTemplate: src.headerTemplate.trim().slice(0, 120)}
+      : {}),
+    ...(typeof src.footerTemplate === 'string' && src.footerTemplate.trim()
+      ? {footerTemplate: src.footerTemplate.trim().slice(0, 120)}
+      : {}),
   };
 }
 

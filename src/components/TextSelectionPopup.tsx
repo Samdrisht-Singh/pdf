@@ -464,7 +464,7 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
               className="w-full h-9 sm:h-8 px-2.5 rounded-lg flex items-center gap-2 text-xs font-medium hover:bg-slate-900/[0.06] dark:hover:bg-white/10 transition-colors cursor-pointer"
             >
               <BookPlus className="w-3.5 h-3.5 shrink-0 text-[#D93025]" />
-              <span>Add to notes</span>
+              <span>Send to Note</span>
             </button>
           )}
           {onMakeQuestion && (

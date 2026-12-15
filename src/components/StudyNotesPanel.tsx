@@ -6,6 +6,10 @@ import {buildStructuredNoteFromHighlights} from '../engines/highlightsToNoteEngi
 import {createEmptyInfiniteCanvas} from '../engines/infiniteCanvasEngine';
 import {createNoteBlock} from '../engines/noteBlocksEngine';
 import {
+  findBacklinksForNotebook,
+  type PdfBacklinkSource,
+} from '../engines/crossLinkEngine';
+import {
   Bold,
   BookOpen,
   Check,
@@ -18,8 +22,10 @@ import {
   ImagePlus,
   IndentDecrease,
   IndentIncrease,
+  Link2,
   List,
   Plus,
+  Presentation,
   Search,
   Trash2,
   Type,
@@ -76,6 +82,11 @@ interface StudyNotesPanelProps {
   /** Run 5C: Active PDF annotations for 1-click Highlights → Structured Note */
   pdfAnnotations?: PdfAnnotation[];
   onCreateNotebookWithBlocks?: (title: string, blocks: NoteBlock[]) => void;
+  /** Run 6B/6E: Cross-links, Backlinks & One-Click Revision Slides */
+  pdfBacklinkSources?: PdfBacklinkSource[];
+  onOpenNoteLink?: (noteTitle: string) => void;
+  onOpenPdfLink?: (pdfName: string, pageNumber: number) => void;
+  onOpenRevisionSlides?: (notebook: StudyNotebook) => void;
   onNotify: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -119,9 +130,14 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
   onOpenExportedPdfTab,
   pdfAnnotations = [],
   onCreateNotebookWithBlocks,
+  pdfBacklinkSources = [],
+  onOpenNoteLink,
+  onOpenPdfLink,
+  onOpenRevisionSlides,
   onNotify,
 }) => {
   const [revisionMode, setRevisionMode] = useState(false);
+  const [backlinksExpanded, setBacklinksExpanded] = useState(false);
   const [previewMode, setPreviewMode] = useState(false);
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [summaryRevealed, setSummaryRevealed] = useState(false);
@@ -186,6 +202,14 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
   const searchHits = useMemo(
     () => (searchOpen ? searchStudyNotebooks(notebooks, searchQuery) : []),
     [notebooks, searchOpen, searchQuery]
+  );
+
+  const backlinks = useMemo(
+    () =>
+      activeNotebook
+        ? findBacklinksForNotebook(activeNotebook, notebooks, pdfBacklinkSources)
+        : null,
+    [activeNotebook, notebooks, pdfBacklinkSources]
   );
 
   if (!open || !activeNotebook) return null;
@@ -647,6 +671,19 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
             <span>Revise</span>
           </button>
 
+          {onOpenRevisionSlides && (
+            <button
+              type="button"
+              data-revision-slides-btn="true"
+              onClick={() => onOpenRevisionSlides(activeNotebook)}
+              className="h-8 px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-semibold text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] hover:text-[#D93025] transition-colors cursor-pointer whitespace-nowrap"
+              title="One-Click Revision Slides (auto-splits by H1/H2 with laser pointer)"
+            >
+              <Presentation className="w-3.5 h-3.5 text-[#D93025]" />
+              <span>Slides</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setSearchOpen((v) => !v)}
@@ -1066,6 +1103,8 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
               currentPage={currentPage}
               numPages={numPages}
               onJumpToPage={handleJump}
+              onOpenNoteLink={onOpenNoteLink}
+              onOpenPdfLink={onOpenPdfLink}
               notebookMode={notebookMode}
               onNotify={onNotify}
             />
@@ -1588,6 +1627,8 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
                   currentPage={currentPage}
                   numPages={numPages}
                   onJumpToPage={handleJump}
+                  onOpenNoteLink={onOpenNoteLink}
+                  onOpenPdfLink={onOpenPdfLink}
                   notebookMode={notebookMode}
                   onNotify={onNotify}
                   placeholder="Type / to add heading, callout, toggle quiz, code, math, columns…"
@@ -1675,6 +1716,76 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
           />
         )}
       </div>
+      )}
+
+      {/* Run 6B: Live Backlinks Footer ("Linked from X notes & Y PDFs") */}
+      {backlinks && (
+        <div
+          data-backlinks-footer="true"
+          className="border-t border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#101622] px-3 py-1.5 text-[11px] shrink-0"
+        >
+          <button
+            type="button"
+            onClick={() => setBacklinksExpanded((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 text-left text-[#475569] dark:text-slate-300 hover:text-[#141B29] dark:hover:text-white cursor-pointer"
+            aria-expanded={backlinksExpanded}
+          >
+            <span className="inline-flex items-center gap-1.5 font-medium truncate">
+              <Link2 className="w-3.5 h-3.5 text-[#D93025] shrink-0" />
+              <span className="truncate">{backlinks.summaryLabel}</span>
+            </span>
+            {backlinks.totalCount > 0 && (
+              <span className="text-[10px] font-mono text-[#64748B] dark:text-slate-400 shrink-0">
+                {backlinksExpanded ? 'Hide' : 'Show'}
+              </span>
+            )}
+          </button>
+
+          {backlinksExpanded && backlinks.totalCount > 0 && (
+            <div className="mt-1.5 max-h-36 overflow-y-auto space-y-1 border-t border-[#E2E8F0] dark:border-[#243044] pt-1.5">
+              {backlinks.noteBacklinks.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSelectNotebook(item.sourceId)}
+                  className="w-full px-2 py-1 rounded-md text-left hover:bg-white dark:hover:bg-[#182030] transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2 font-semibold text-[#6D28D9] dark:text-[#C4B5FD]">
+                    <span className="truncate">{item.sourceTitle}</span>
+                    <span className="text-[10px] font-normal text-[#64748B] shrink-0">Note</span>
+                  </div>
+                  <div className="text-[10px] text-[#64748B] dark:text-slate-400 truncate">
+                    {item.snippet}
+                  </div>
+                </button>
+              ))}
+              {backlinks.pdfBacklinks.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    if (onOpenPdfLink) {
+                      onOpenPdfLink(item.sourceTitle, item.pageNumber ?? 1);
+                    } else if (item.pageNumber) {
+                      handleJump(item.pageNumber);
+                    }
+                  }}
+                  className="w-full px-2 py-1 rounded-md text-left hover:bg-white dark:hover:bg-[#182030] transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2 font-semibold text-[#1D4ED8] dark:text-[#93C5FD]">
+                    <span className="truncate">{item.sourceTitle}</span>
+                    <span className="text-[10px] font-mono shrink-0">
+                      p.{item.pageNumber ?? 1}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-[#64748B] dark:text-slate-400 truncate">
+                    {item.snippet}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       )}
 
       {/* Subtle footer status on desktop */}

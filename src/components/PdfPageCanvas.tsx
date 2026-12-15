@@ -84,6 +84,10 @@ import {
 import {RegionSnipOverlay} from './RegionSnipOverlay';
 import {StylusInkLayer} from './StylusInkLayer';
 import {
+  cropNormalizedRectFromCanvas,
+  runLassoOfflineOcr,
+} from '../engines/lassoOcrEngine';
+import {
   TextSelectionPopup,
   type TextSelectionPopupAnchor,
 } from './TextSelectionPopup';
@@ -147,6 +151,7 @@ interface PdfPageCanvasProps {
   notebookPaper?: NotebookPaperStyle;
   onAddSelectionToNotes?: (selectedText: string, pageNumber: number) => void;
   onMakeSelectionQuestion?: (selectedText: string, pageNumber: number) => void;
+  onLassoOcrToNote?: (text: string, pageNumber: number) => void;
   stylusActive?: boolean;
   stylusSettings?: StylusSettings;
   stylusStrokes?: StylusStroke[];
@@ -285,6 +290,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   notebookPaper = 'ruled',
   onAddSelectionToNotes,
   onMakeSelectionQuestion,
+  onLassoOcrToNote,
   stylusActive = false,
   stylusSettings,
   stylusStrokes = [],
@@ -377,6 +383,94 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       onNotify?.('info', msg);
     },
     [onNotify]
+  );
+
+  const handleLassoOcrRequest = useCallback(
+    async (payload: {
+      pageNumber: number;
+      rect: {x: number; y: number; w: number; h: number};
+      target: 'textbox' | 'note';
+    }) => {
+      const {rect, target} = payload;
+      const canvas = canvasRef.current;
+      if (!canvas || canvas.width === 0 || canvas.height === 0) {
+        onNotify?.('error', 'Page canvas is still rendering. Try lassoing again.');
+        return;
+      }
+      onNotify?.(
+        'info',
+        'Running offline EN + हिन्दी OCR on lassoed region…',
+        '100% local on-device recognition'
+      );
+      try {
+        const cropped = await cropNormalizedRectFromCanvas(canvas, rect);
+        const result = await runLassoOfflineOcr({
+          imageBytes: cropped.imageBytes,
+          width: cropped.width,
+          height: cropped.height,
+          pageNumber,
+          rect,
+          language: 'eng+hin',
+        });
+        const recognized = result.text.trim();
+        if (!recognized) {
+          onNotify?.(
+            'info',
+            'No readable text detected in the lassoed region.',
+            'Try zooming in or lassoing a clearer area.'
+          );
+          return;
+        }
+        if (target === 'textbox') {
+          const newId = `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+          onAddAnnotation({
+            id: newId,
+            pageNumber,
+            tool: 'text',
+            x: rect.x,
+            y: rect.y,
+            w: Math.max(0.18, Math.min(0.92, rect.w)),
+            h: Math.max(0.05, Math.min(0.5, rect.h)),
+            text: recognized,
+            fontSize: Math.max(10, Math.min(18, fontSize || 12)),
+            color: '#141B29',
+            coverBgColor: '#FFFFFF',
+            strokeWidth: 1,
+            createdAt: Date.now(),
+          });
+          onSelectTextAnnotation?.(newId);
+          onNotify?.(
+            'success',
+            `Lasso OCR added editable text box (${Math.round(result.confidence)}% conf.)`
+          );
+        } else {
+          if (onLassoOcrToNote) {
+            onLassoOcrToNote(recognized, pageNumber);
+          } else {
+            onAddSelectionToNotes?.(recognized, pageNumber);
+          }
+          onNotify?.(
+            'success',
+            `Lasso OCR sent to Study Notes [[p.${pageNumber}]] (${Math.round(result.confidence)}% conf.)`
+          );
+        }
+      } catch (err) {
+        onNotify?.(
+          'error',
+          'Offline OCR failed for the lassoed area.',
+          err instanceof Error ? err.message : undefined
+        );
+      }
+    },
+    [
+      fontSize,
+      onAddAnnotation,
+      onAddSelectionToNotes,
+      onLassoOcrToNote,
+      onNotify,
+      onSelectTextAnnotation,
+      pageNumber,
+    ]
   );
 
   // Cache PDF text content per (pdfDoc, pageNumber) so search/zoom never re-extracts
@@ -2026,6 +2120,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         onEditChartAnnotation={onEditChartAnnotation}
         onEditDiagramAnnotation={onEditDiagramAnnotation}
         onCreateChartFromTable={onCreateChartFromTable}
+        onSendHighlightToNote={onAddSelectionToNotes}
         onNotify={onNotify}
       />
 
@@ -2065,6 +2160,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           }
           onAutoActivateStylus={onAutoActivateStylus}
           onHint={handleStylusHint}
+          onLassoOcrRequest={handleLassoOcrRequest}
         />
       )}
 

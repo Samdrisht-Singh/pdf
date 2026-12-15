@@ -9,11 +9,13 @@ import {
   BookOpenCheck,
   BookPlus,
   BrainCircuit,
+  CalendarClock,
   Check,
   CheckCircle2,
   ChevronDown,
   Circle,
   CircleDot,
+  Columns2,
   Contrast,
   Diamond,
   Download,
@@ -59,6 +61,7 @@ import {
   PenLine,
   PenTool,
   Plus,
+  Presentation,
   Printer,
   Redo2,
   RotateCcw,
@@ -87,6 +90,7 @@ import {
   WifiOff,
   Wrench,
   X,
+  Zap,
 } from 'lucide-react';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {ConvertStudio, type ConvertSubMode} from './components/ConvertStudio';
@@ -146,14 +150,30 @@ import {
   type InsertExtrasTab,
 } from './components/InsertExtrasModal';
 import {DocumentStatsModal} from './components/DocumentStatsModal';
+import {
+  QuickCaptureModal,
+  type QuickCaptureKind,
+} from './components/QuickCaptureModal';
+import {RevisionSlidesModal} from './components/RevisionSlidesModal';
+import {DueTodayPanel} from './components/DueTodayPanel';
+import {RegisterDesignerModal} from './components/RegisterDesignerModal';
 import {resetAllFloatingPanelPositions} from './components/FloatingPanel';
+import {findNotebookByTitle, normalizeLinkTitle} from './engines/crossLinkEngine';
+import {createNoteBlock} from './engines/noteBlocksEngine';
 import {createEmptyTable} from './engines/tableFormulaEngine';
 import {
   toggleBulletList,
   toggleNumberedList,
   transformTextCase,
 } from './engines/insertExtrasEngine';
-import type {ChartData, DiagramData, NoteBlock, TextCaseMode} from './types/document';
+import type {
+  CalloutKind,
+  ChartData,
+  CustomStampPreset,
+  DiagramData,
+  NoteBlock,
+  TextCaseMode,
+} from './types/document';
 import {
   appendTemplatePageToPdf,
   createNotebookPdf,
@@ -194,6 +214,9 @@ import {
 } from './engines/focusToolsEngine';
 import {
   loadRevisionMemoryStore,
+  rateFlashcard,
+  reviewSpacedReminder,
+  toggleMistakeResolved,
   type RevisionMemoryStore,
 } from './engines/revisionMemoryEngine';
 import {
@@ -545,6 +568,12 @@ export default function App() {
     null
   );
   const [docStatsOpen, setDocStatsOpen] = useState(false);
+  // Run 6: Quick Capture (Alt+N), Revision Slides, Unified Due Today, Register Designer
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [revisionSlidesNotebook, setRevisionSlidesNotebook] =
+    useState<StudyNotebook | null>(null);
+  const [dueTodayOpen, setDueTodayOpen] = useState(false);
+  const [registerDesignerOpen, setRegisterDesignerOpen] = useState(false);
   const [syncSplitScroll, setSyncSplitScroll] = useState(false);
   const [primaryScrollRatio, setPrimaryScrollRatio] = useState(0);
   const [externalSyncScrollRatio, setExternalSyncScrollRatio] = useState<
@@ -2405,6 +2434,16 @@ export default function App() {
           return next;
         });
       } else if (
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        activeTab &&
+        !showStartScreen &&
+        e.key.toLowerCase() === 'n'
+      ) {
+        e.preventDefault();
+        setQuickCaptureOpen(true);
+      } else if (
         !e.ctrlKey &&
         !e.metaKey &&
         !e.altKey &&
@@ -2426,6 +2465,9 @@ export default function App() {
         setEditModal('none');
         setTemplateModalOpen(false);
         setExamModalTab('none');
+        setQuickCaptureOpen(false);
+        setRegisterDesignerOpen(false);
+        setRevisionSlidesNotebook(null);
         setActiveTool('select');
         setStylusActive(false);
         setLaserActive(false);
@@ -3512,11 +3554,26 @@ export default function App() {
   }, [activeNotebook, activeTab, preferences.notesFont]);
 
   const appendSelectionEntryToNotes = useCallback(
-    (selectedText: string, pageNumber: number, asQuestion: boolean) => {
+    (
+      selectedText: string,
+      pageNumber: number,
+      asQuestion: boolean,
+      opts?: {
+        calloutKind?: CalloutKind;
+        includePageCitation?: boolean;
+        openSplitNotes?: boolean;
+        imageDataUrl?: string;
+        imageCaption?: string;
+      }
+    ) => {
       const clean = selectedText.replace(/\s+/g, ' ').trim();
-      if (!clean) return;
+      if (!clean && !opts?.imageDataUrl) return;
+      const includeCitation = opts?.includePageCitation ?? true;
+      const citationTag = includeCitation && pageNumber >= 1 ? ` [[p.${pageNumber}]]` : '';
+      const hasCitationAlready = /\[\[p\.\d+\]\]/i.test(clean);
+      const citedText =
+        clean && citationTag && !hasCitationAlready ? `${clean}${citationTag}` : clean;
       const cue = asQuestion ? makeQuestionFromSelection(clean) : '';
-      const note = clean;
 
       setStudyNotebooks((prev) => {
         let target =
@@ -3530,32 +3587,86 @@ export default function App() {
           target = createEmptyNotebook({
             docKey: activeDocKey || 'standalone',
             docName: activeTab?.name ?? 'General Study',
-            template: 'cornell',
+            template: 'blocks',
             font: preferences.notesFont,
             initialPage: pageNumber,
           });
           baseList = [target, ...prev];
         }
 
-        const newEntry = createNoteEntry({
-          pageNumber,
-          cue,
-          note,
-          sourceQuote: clean,
-        });
-        // Replace a single pristine blank starter entry instead of leaving an empty row above
-        const hasOnlyBlankStarter =
-          target.entries.length === 1 &&
-          !target.entries[0].cue.trim() &&
-          !target.entries[0].note.trim();
+        const isBlocksNote =
+          target.template === 'blocks' ||
+          (Array.isArray(target.blocks) && target.blocks.length > 0);
 
-        const updatedTarget: StudyNotebook = {
-          ...target,
-          entries: hasOnlyBlankStarter
-            ? [newEntry]
-            : [...target.entries, newEntry],
-          updatedAt: Date.now(),
-        };
+        let updatedTarget: StudyNotebook;
+        if (isBlocksNote) {
+          const existingBlocks = target.blocks ?? [];
+          const hasOnlyBlankStarter =
+            existingBlocks.length === 1 &&
+            !existingBlocks[0].text.trim() &&
+            !existingBlocks[0].imageDataUrl;
+          const newBlocks: NoteBlock[] = [];
+          if (opts?.imageDataUrl) {
+            newBlocks.push(
+              createNoteBlock('image', {
+                imageDataUrl: opts.imageDataUrl,
+                caption: opts.imageCaption || citedText || `Snip [[p.${pageNumber}]]`,
+                pageNumber,
+              })
+            );
+          }
+          if (citedText) {
+            if (opts?.calloutKind) {
+              newBlocks.push(
+                createNoteBlock('callout', {
+                  text: citedText,
+                  calloutKind: opts.calloutKind,
+                  pageNumber,
+                })
+              );
+            } else if (asQuestion) {
+              newBlocks.push(
+                createNoteBlock('toggle', {
+                  toggleTitle: cue || `Question (p.${pageNumber})`,
+                  text: citedText,
+                  pageNumber,
+                })
+              );
+            } else {
+              newBlocks.push(
+                createNoteBlock('paragraph', {
+                  text: citedText,
+                  pageNumber,
+                })
+              );
+            }
+          }
+          updatedTarget = {
+            ...target,
+            blocks: hasOnlyBlankStarter
+              ? newBlocks
+              : [...existingBlocks, ...newBlocks],
+            updatedAt: Date.now(),
+          };
+        } else {
+          const newEntry = createNoteEntry({
+            pageNumber,
+            cue,
+            note: citedText || opts?.imageCaption || '',
+            sourceQuote: clean,
+          });
+          const hasOnlyBlankStarter =
+            target.entries.length === 1 &&
+            !target.entries[0].cue.trim() &&
+            !target.entries[0].note.trim();
+          updatedTarget = {
+            ...target,
+            entries: hasOnlyBlankStarter
+              ? [newEntry]
+              : [...target.entries, newEntry],
+            updatedAt: Date.now(),
+          };
+        }
 
         const nextList = baseList.map((n) =>
           n.id === updatedTarget.id ? updatedTarget : n
@@ -3565,13 +3676,16 @@ export default function App() {
         return nextList;
       });
 
-      setNotesOpen(true);
+      if (opts?.openSplitNotes ?? true) {
+        setNotesOpen(true);
+        setStudyModeOpen(false);
+      }
       setNotesSaveStatus('saved');
       notify(
         'success',
         asQuestion
-          ? `Added question linked to Page ${pageNumber}`
-          : `Added selection to notes (Page ${pageNumber})`
+          ? `Added question linked to [[p.${pageNumber}]]`
+          : `Sent to Study Note with [[p.${pageNumber}]]`
       );
     },
     [activeDocKey, activeNotebookId, activeTab, notify, preferences.notesFont]
@@ -3589,6 +3703,148 @@ export default function App() {
       appendSelectionEntryToNotes(selectedText, pageNumber, true);
     },
     [appendSelectionEntryToNotes]
+  );
+
+  // Run 6A: Global Alt+N Quick Capture handler
+  const handleQuickCapture = useCallback(
+    (payload: {
+      text: string;
+      kind: QuickCaptureKind;
+      includePageCitation: boolean;
+      openSplitNotes: boolean;
+    }) => {
+      const pageNum = activeTab?.currentPage ?? 1;
+      if (payload.kind === 'doubt') {
+        handleParkDoubt(payload.text);
+        setQuickCaptureOpen(false);
+        return;
+      }
+      const calloutKind: CalloutKind | undefined =
+        payload.kind === 'definition' ||
+        payload.kind === 'formula' ||
+        payload.kind === 'exam' ||
+        payload.kind === 'mistake'
+          ? payload.kind
+          : undefined;
+      appendSelectionEntryToNotes(payload.text, pageNum, false, {
+        calloutKind,
+        includePageCitation: payload.includePageCitation,
+        openSplitNotes: payload.openSplitNotes,
+      });
+      setQuickCaptureOpen(false);
+    },
+    [activeTab?.currentPage, appendSelectionEntryToNotes, handleParkDoubt]
+  );
+
+  // Run 6B: Cross-link jump handlers ([[Note Title]] & [[PDF Name#p.N]])
+  const handleOpenNoteLink = useCallback(
+    (noteTitle: string) => {
+      const existing = findNotebookByTitle(studyNotebooks, noteTitle);
+      if (existing) {
+        setActiveNotebookId(existing.id);
+        setNotesOpen(true);
+        setStudyModeOpen(false);
+        notify('info', `Opened note "${existing.title}"`);
+        return;
+      }
+      const created = createEmptyNotebook({
+        docKey: activeDocKey || 'standalone',
+        docName: activeTab?.name ?? noteTitle,
+        template: 'blocks',
+        font: preferences.notesFont,
+        initialPage: activeTab?.currentPage ?? 1,
+      });
+      created.title = noteTitle.trim() || created.title;
+      setStudyNotebooks((prev) => {
+        const next = [created, ...prev];
+        void persistStudyNotebook(created, next, saveStudyNoteToDb);
+        return next;
+      });
+      setActiveNotebookId(created.id);
+      setNotesOpen(true);
+      setStudyModeOpen(false);
+      notify('success', `Created & opened linked note "${created.title}"`);
+    },
+    [
+      activeDocKey,
+      activeTab?.currentPage,
+      activeTab?.name,
+      notify,
+      preferences.notesFont,
+      studyNotebooks,
+    ]
+  );
+
+  const handleOpenPdfLink = useCallback(
+    (pdfName: string, pageNumber: number) => {
+      const targetNorm = normalizeLinkTitle(pdfName);
+      const matched =
+        tabs.find((t) => normalizeLinkTitle(t.name) === targetNorm) ??
+        tabs.find((t) => normalizeLinkTitle(t.name).includes(targetNorm)) ??
+        null;
+      if (matched) {
+        setActiveTabId(matched.id);
+        setShowStartScreen(false);
+        setRibbonTab('home');
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === matched.id
+              ? {
+                  ...t,
+                  currentPage: Math.max(1, Math.min(t.numPages, pageNumber)),
+                }
+              : t
+          )
+        );
+        notify('info', `Jumped to ${matched.name} · Page ${pageNumber}`);
+      } else {
+        notify(
+          'info',
+          `Open "${pdfName}" to jump to Page ${pageNumber}`,
+          'PDF is not currently open in a tab.'
+        );
+      }
+    },
+    [notify, tabs]
+  );
+
+  const pdfBacklinkSources = useMemo(
+    () =>
+      tabs.map((t) => ({
+        docKey: docPositionKey(t.name, t.bytes.byteLength),
+        docName: t.name,
+        annotations: t.annotations,
+      })),
+    [tabs]
+  );
+
+  // Run 6D: Place a Custom Register Stamp directly on the active PDF page
+  const handlePlaceCustomStamp = useCallback(
+    (stamp: CustomStampPreset) => {
+      if (!activeTab) return;
+      handleAddAnnotation({
+        id: `ann-stamp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        pageNumber: activeTab.currentPage,
+        tool: 'stamp',
+        x: 0.64,
+        y: 0.08,
+        w: 0.24,
+        h: 0.06,
+        color: stamp.color,
+        strokeWidth: 2,
+        stampKind: 'APPROVED',
+        customStampText: stamp.label,
+        customStampBorder: stamp.borderStyle,
+        createdAt: Date.now(),
+      });
+      setRegisterDesignerOpen(false);
+      notify(
+        'success',
+        `Placed "${stamp.label}" stamp on Page ${activeTab.currentPage}`,
+        'Drag it anywhere; it bakes cleanly into exported PDFs.'
+      );
+    },
+    [activeTab, handleAddAnnotation, notify]
   );
 
   const isReaderRibbon =
@@ -4480,6 +4736,28 @@ export default function App() {
     );
   }, [activeTab, isViewingOriginal, preferences.notebookMode, handleToggleNotebookMode, notify]);
 
+  const handleSendSnipToNotes = useCallback(
+    (snip: ScannedSnipRecord) => {
+      const pinSummary =
+        snip.pins.length > 0
+          ? ' · Labels: ' + snip.pins.map((p, i) => `${i + 1}) ${p.label}`).join('; ')
+          : '';
+      appendSelectionEntryToNotes(
+        `${snip.title}${pinSummary}`,
+        snip.pageNumber,
+        false,
+        {
+          imageDataUrl: snip.dataUrl,
+          imageCaption: `${snip.title} [[p.${snip.pageNumber}]]`,
+          includePageCitation: true,
+          openSplitNotes: true,
+        }
+      );
+      setExamModalTab('none');
+    },
+    [appendSelectionEntryToNotes]
+  );
+
   const handleCaptureSnip = useCallback(
     (payload: {
       pageNumber: number;
@@ -4510,10 +4788,15 @@ export default function App() {
       notify(
         'success',
         `Captured snip from Page ${payload.pageNumber}`,
-        'Tap anywhere on the image to place manual label pins.'
+        'Send directly to Study Notes with [[p.' + payload.pageNumber + ']] or place label pins.',
+        {
+          actionLabel: 'Send to Note',
+          onAction: () => handleSendSnipToNotes(snip),
+          durationMs: 6500,
+        }
       );
     },
-    [activeDocKey, notify]
+    [activeDocKey, handleSendSnipToNotes, notify]
   );
 
   const handleJumpToGlobalResult = useCallback(
@@ -4568,22 +4851,6 @@ export default function App() {
       }
     },
     [tabs, openPdfBytesInTab, updateActiveTab, notify]
-  );
-
-  const handleSendSnipToNotes = useCallback(
-    (snip: ScannedSnipRecord) => {
-      const pinSummary =
-        snip.pins.length > 0
-          ? ' | Labels: ' + snip.pins.map((p, i) => `${i + 1}) ${p.label}`).join('; ')
-          : '';
-      appendSelectionEntryToNotes(
-        `[Diagram Snip] ${snip.title}${pinSummary}`,
-        snip.pageNumber,
-        false
-      );
-      setExamModalTab('none');
-    },
-    [appendSelectionEntryToNotes]
   );
 
   const handleChangeCopyViewMode = useCallback(
@@ -8019,6 +8286,63 @@ export default function App() {
                                     setMoreMenuOpen(false);
                                   }}
                                 />
+                                <div className="col-span-2 my-1 border-t border-[#E2E8F0] dark:border-[#243044]" />
+                                <DropdownItem
+                                  icon={CalendarClock}
+                                  label="Due Today Queue"
+                                  active={dueTodayOpen}
+                                  onClick={() => {
+                                    setDueTodayOpen((v) => !v);
+                                    setMoreMenuOpen(false);
+                                  }}
+                                />
+                                <DropdownItem
+                                  icon={Zap}
+                                  label="Quick Capture (Alt+N)"
+                                  active={quickCaptureOpen}
+                                  onClick={() => {
+                                    setQuickCaptureOpen(true);
+                                    setMoreMenuOpen(false);
+                                  }}
+                                />
+                                <DropdownItem
+                                  icon={Columns2}
+                                  label="Split PDF + Note"
+                                  active={notesOpen}
+                                  onClick={() => {
+                                    setNotesOpen(true);
+                                    setStudyModeOpen(false);
+                                    setMoreMenuOpen(false);
+                                  }}
+                                />
+                                <DropdownItem
+                                  icon={Ruler}
+                                  label="Register & Stamps"
+                                  active={registerDesignerOpen}
+                                  onClick={() => {
+                                    setRegisterDesignerOpen(true);
+                                    setMoreMenuOpen(false);
+                                  }}
+                                />
+                                <DropdownItem
+                                  icon={Presentation}
+                                  label="Revision Slides"
+                                  active={Boolean(revisionSlidesNotebook)}
+                                  onClick={() => {
+                                    const nb =
+                                      activeNotebook ?? studyNotebooks[0] ?? null;
+                                    if (nb) {
+                                      setRevisionSlidesNotebook(nb);
+                                    } else {
+                                      setNotesOpen(true);
+                                      notify(
+                                        'info',
+                                        'Create a Study Note first to launch Revision Slides.'
+                                      );
+                                    }
+                                    setMoreMenuOpen(false);
+                                  }}
+                                />
                               </>
                             )}
 
@@ -8944,6 +9268,8 @@ export default function App() {
             onChangeNotebookLineHeight={handleChangeNotebookLineHeight}
             onAddSelectionToNotes={handleAddSelectionToNotes}
             onMakeSelectionQuestion={handleMakeSelectionQuestion}
+            onLassoOcrToNote={handleAddSelectionToNotes}
+            onOpenRegisterDesigner={() => setRegisterDesignerOpen(true)}
             stylusActive={isViewingOriginal ? false : stylusActive}
             stylusSettings={stylusSettings}
             stylusStrokes={
@@ -9215,6 +9541,10 @@ export default function App() {
                     setRibbonTab('home');
                   }}
                   pdfAnnotations={activeTab.annotations}
+                  pdfBacklinkSources={pdfBacklinkSources}
+                  onOpenNoteLink={handleOpenNoteLink}
+                  onOpenPdfLink={handleOpenPdfLink}
+                  onOpenRevisionSlides={(nb) => setRevisionSlidesNotebook(nb)}
                   onCreateNotebookWithBlocks={handleCreateNotebookWithBlocks}
                   onNotify={notify}
                 />
@@ -9564,6 +9894,108 @@ export default function App() {
           onJumpToGlobalResult={handleJumpToGlobalResult}
           onSendSnipToNotes={handleSendSnipToNotes}
           onNotify={notify}
+        />
+      )}
+
+      {/* Run 6A: Global Quick Capture (Alt+N) */}
+      {activeTab && quickCaptureOpen && (
+        <QuickCaptureModal
+          open={quickCaptureOpen}
+          docName={activeTab.name}
+          currentPage={activeTab.currentPage}
+          activeNoteTitle={activeNotebook?.title ?? 'Study Note'}
+          onCapture={handleQuickCapture}
+          onClose={() => setQuickCaptureOpen(false)}
+        />
+      )}
+
+      {/* Run 6E: One-Click Revision Slides with Laser Pointer */}
+      {revisionSlidesNotebook && (
+        <RevisionSlidesModal
+          open={Boolean(revisionSlidesNotebook)}
+          notebook={revisionSlidesNotebook}
+          onJumpToPage={(pageNumber) => {
+            if (activeTab) {
+              updateActiveTab({
+                currentPage: Math.max(1, Math.min(activeTab.numPages, pageNumber)),
+              });
+            }
+            setRevisionSlidesNotebook(null);
+          }}
+          onClose={() => setRevisionSlidesNotebook(null)}
+        />
+      )}
+
+      {/* Run 6F: Unified "Due Today" Queue */}
+      {activeTab && dueTodayOpen && (
+        <DueTodayPanel
+          open={dueTodayOpen}
+          revisionStore={revisionStore}
+          studyState={studyState}
+          annotations={activeTab.annotations}
+          activeDocKey={activeDocKey}
+          activeDocName={activeTab.name}
+          onReviewReminder={(reminderId, remembered) =>
+            setRevisionStore((prev) =>
+              reviewSpacedReminder(prev, reminderId, remembered)
+            )
+          }
+          onRateFlashcard={(cardId, outcome) =>
+            setRevisionStore((prev) => rateFlashcard(prev, cardId, outcome))
+          }
+          onGradeStudyReview={(reviewId, kind, result) =>
+            handleGradeStudyCard(reviewId, kind, result)
+          }
+          onResolveDoubt={(doubtId) =>
+            patchStudyState((prev) => ({
+              ...prev,
+              doubts: prev.doubts.map((d) =>
+                d.id === doubtId ? {...d, resolved: true} : d
+              ),
+            }))
+          }
+          onResolveMistake={(mistakeId) =>
+            setRevisionStore((prev) => toggleMistakeResolved(prev, mistakeId))
+          }
+          onJumpToPage={(pageNumber) =>
+            updateActiveTab({
+              currentPage: Math.max(1, Math.min(activeTab.numPages, pageNumber)),
+            })
+          }
+          onClose={() => setDueTodayOpen(false)}
+        />
+      )}
+
+      {/* Run 6D: Custom Paper & Indian Register Designer + Custom Stamps */}
+      {registerDesignerOpen && (
+        <RegisterDesignerModal
+          open={registerDesignerOpen}
+          currentTheme={activeNotebookTheme}
+          defaultSubject={
+            activeTab?.name?.replace(/\.pdf$/i, '') || 'Study Register'
+          }
+          onApplyToNotebookTheme={(patch) => {
+            handlePatchNotebookTheme(patch);
+            setRegisterDesignerOpen(false);
+            notify(
+              'success',
+              'Applied register layout to Notebook View',
+              patch.lineSpacingMm
+                ? `${patch.lineSpacingMm} mm spacing${patch.indianDoubleMargin ? ' · Indian double margin' : ''}`
+                : undefined
+            );
+          }}
+          onPlaceStampOnPdf={activeTab ? handlePlaceCustomStamp : undefined}
+          onCreateRegisterPdf={async (bytes, fileName) => {
+            await openPdfBytesInTab(fileName, bytes, false, undefined, {
+              isNotebookPdf: true,
+              initialPage: 1,
+            });
+            setRibbonTab('home');
+            setRegisterDesignerOpen(false);
+            notify('success', `Created custom register "${fileName}"`);
+          }}
+          onClose={() => setRegisterDesignerOpen(false)}
         />
       )}
 

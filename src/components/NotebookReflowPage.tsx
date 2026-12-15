@@ -61,6 +61,7 @@ import {
   type CustomSelectionResult,
   type SelectionInputKind,
 } from '../engines/touchSelectionEngine';
+import {formatRegisterHeaderFooter} from '../engines/registerDesignerEngine';
 import type {
   AnnotationTool,
   NotebookBookmark,
@@ -2977,10 +2978,31 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             paddingLeft: `${metrics.marginLeftPx}px`,
             paddingRight: `${metrics.marginRightPx}px`,
             color: mutedTextColor,
+            ...(effectiveTheme.indianDoubleMargin
+              ? {
+                  borderBottom: `3px double ${resolvedMarginRgba}`,
+                }
+              : {}),
           }}
           className="relative shrink-0 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums select-none"
         >
-          <span className="truncate">Page {pageNumber} · Notebook Reflow</span>
+          <span className="truncate">
+            {effectiveTheme.autoHeaderFooter
+              ? formatRegisterHeaderFooter(
+                  effectiveTheme.headerTemplate || '{subject} · {date} · Page {page} of {total}',
+                  {
+                    subject: 'Study Register',
+                    date: new Date().toLocaleDateString('en-IN', {
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric',
+                    }),
+                    page: pageNumber,
+                    totalPages: Math.max(pageNumber, numPages ?? pageNumber),
+                  }
+                )
+              : `Page ${pageNumber} · Notebook Reflow`}
+          </span>
           <div className="flex items-center gap-2 shrink-0">
             {/* Hidden headers / footers / watermarks toggle */}
             {hiddenChrome.length > 0 && onPatchDocState && (
