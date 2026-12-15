@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {renderChartToSvg} from '../engines/chartEngine';
+import {renderDiagramToSvg} from '../engines/diagramEngine';
 import {
   DEFAULT_IMAGE_FORMAT,
   buildImageCssFilter,
@@ -122,6 +123,7 @@ interface AnnotationLayerProps {
   selectedImageId?: string | null;
   onSelectImageAnnotation?: (id: string | null) => void;
   onEditChartAnnotation?: (ann: PdfAnnotation) => void;
+  onEditDiagramAnnotation?: (ann: PdfAnnotation) => void;
   onCreateChartFromTable?: (chart: ChartData, pageNumber: number) => void;
   onNotify?: (
     kind: 'success' | 'error' | 'info',
@@ -216,6 +218,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   selectedImageId = null,
   onSelectImageAnnotation,
   onEditChartAnnotation,
+  onEditDiagramAnnotation,
   onCreateChartFromTable,
   onNotify,
 }) => {
@@ -2758,9 +2761,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             const baseZ = isBehindText
               ? 1
               : fmt.wrapMode === 'in-front'
-                ? 14
-                : 8;
-            const zIndex = Math.max(1, baseZ + (ann.zOrder ?? 0));
+                ? 24
+                : 14;
+            const zIndex = isBehindText
+              ? Math.max(1, 1 + (ann.zOrder ?? 0))
+              : fmt.wrapMode === 'in-front'
+                ? Math.max(20, baseZ + (ann.zOrder ?? 0))
+                : Math.max(1, baseZ + (ann.zOrder ?? 0));
             const rotDeg = effRot ?? (ann.imageFormat?.rotation ?? ann.rotation ?? 0);
             const transformParts: string[] = [];
             if (Math.abs(rotDeg) > 0.2) transformParts.push(`rotate(${rotDeg}deg)`);
@@ -2843,40 +2850,50 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   </button>
                 )}
 
-                <div
-                  style={{
-                    width: w,
-                    height: h,
-                    border: frame.border,
-                    borderRadius: frame.borderRadius,
-                    boxShadow: frame.boxShadow,
-                    padding: frame.padding,
-                    background: frame.backgroundColor,
-                    opacity: fmt.opacity,
-                    mixBlendMode: isBehindText
-                      ? readingFilter === 'dark'
-                        ? 'screen'
-                        : 'multiply'
-                      : undefined,
-                    transform:
-                      transformParts.length > 0
-                        ? transformParts.join(' ')
-                        : undefined,
-                    overflow: 'hidden',
-                  }}
-                >
-                  <img
-                    src={ann.imageDataUrl}
-                    alt={fmt.altText || ann.tool}
-                    draggable={false}
-                    onDragStart={(e) => e.preventDefault()}
+                {/* Behind-text pixels are rendered directly inside PdfPageCanvas's multiply blend layer;
+                    inside AnnotationLayer render transparent box unless actively dragging/resizing/rotating */}
+                {isBehindText && !isLiveTarget ? (
+                  <div
                     style={{
-                      filter: cssFilter === 'none' ? undefined : cssFilter,
-                      clipPath,
+                      width: w,
+                      height: h,
                     }}
-                    className="w-full h-full object-contain pointer-events-none select-none"
+                    className="pointer-events-none"
                   />
-                </div>
+                ) : (
+                  <div
+                    style={{
+                      width: w,
+                      height: h,
+                      border: frame.border,
+                      borderRadius: frame.borderRadius,
+                      boxShadow: frame.boxShadow,
+                      padding: frame.padding,
+                      background:
+                        fmt.wrapMode === 'in-front' && frame.backgroundColor === 'transparent'
+                          ? '#FFFFFF'
+                          : frame.backgroundColor,
+                      opacity: isBehindText ? Math.min(0.45, fmt.opacity) : fmt.opacity,
+                      transform:
+                        transformParts.length > 0
+                          ? transformParts.join(' ')
+                          : undefined,
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <img
+                      src={ann.imageDataUrl}
+                      alt={fmt.altText || ann.tool}
+                      draggable={false}
+                      onDragStart={(e) => e.preventDefault()}
+                      style={{
+                        filter: cssFilter === 'none' ? undefined : cssFilter,
+                        clipPath,
+                      }}
+                      className="w-full h-full object-contain pointer-events-none select-none"
+                    />
+                  </div>
+                )}
                 {fmt.caption && (
                   <div className="mt-1 text-center text-[10px] italic text-[#475569] dark:text-slate-300 bg-white/85 dark:bg-[#151C28]/85 rounded px-1 py-0.5 truncate pointer-events-none">
                     {fmt.caption}
@@ -3042,6 +3059,95 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       }}
                       title="Drag to resize chart"
                       className="absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-xs bg-[#2563EB] border border-white cursor-nwse-resize"
+                    />
+                  </>
+                )}
+              </div>
+            );
+          }
+
+          if (ann.tool === 'diagram' && ann.diagramData) {
+            const diagW = Math.max(200, w);
+            const diagH = Math.max(135, h);
+            const diagSvg = renderDiagramToSvg(
+              ann.diagramData,
+              diagW,
+              diagH,
+              readingFilter === 'dark'
+            );
+            const diagSrc = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(diagSvg)}`;
+            return (
+              <div
+                key={ann.id}
+                data-diagram-annotation-id={ann.id}
+                onPointerDown={startDrag}
+                style={{
+                  left,
+                  top,
+                  width: diagW,
+                  height: diagH,
+                  zIndex: isSel ? 16 : 9,
+                }}
+                className={`absolute rounded-lg overflow-hidden shadow-xs bg-white dark:bg-[#18202F] ${
+                  activeTool === 'select'
+                    ? 'pointer-events-auto cursor-move'
+                    : 'pointer-events-none'
+                } ${
+                  isSel
+                    ? 'ring-2 ring-[#D93025]'
+                    : 'ring-1 ring-slate-300/70 dark:ring-slate-600/70'
+                } ${highlightedChangeId === ann.id ? 'ff-change-flash' : ''}`}
+              >
+                <img
+                  src={diagSrc}
+                  alt={ann.diagramData.title || 'Diagram'}
+                  className="w-full h-full object-contain pointer-events-none select-none"
+                />
+                {isSel && multiSelectedIds.length < 2 && (
+                  <>
+                    <div
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="absolute -top-7 left-0 z-20 flex items-center gap-1 bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] rounded-md shadow px-1 py-0.5 text-[10px] font-sans text-[#141B29] dark:text-slate-100 whitespace-nowrap"
+                    >
+                      {onEditDiagramAnnotation && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEditDiagramAnnotation(ann);
+                          }}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          title="Edit diagram in Diagram Studio"
+                        >
+                          <Pencil className="w-2.5 h-2.5 text-[#D93025]" />
+                          <span>Edit Diagram</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          deleteSelectedItems([ann.id]);
+                        }}
+                        className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#D93025] text-white cursor-pointer"
+                        aria-label="Delete diagram"
+                      >
+                        <Trash2 className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                    <div
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setResizing({
+                          id: ann.id,
+                          startClientX: e.clientX,
+                          startClientY: e.clientY,
+                          origW: Math.max(0.24, ann.w),
+                          origH: Math.max(0.16, ann.h),
+                        });
+                      }}
+                      title="Drag to resize diagram"
+                      className="absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-xs bg-[#D93025] border border-white cursor-nwse-resize"
                     />
                   </>
                 )}

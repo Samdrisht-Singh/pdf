@@ -118,8 +118,9 @@ check('3. Layout rotation, Behind-Text blending/click-through, alignment & safe 
 
   // Rotation reads imageFormat.rotation and syncs both fields
   assert.ok(annSrc.includes('ann.imageFormat?.rotation ?? ann.rotation ?? 0'), 'Reads imageFormat.rotation on canvas');
-  assert.ok(annSrc.includes("mixBlendMode: isBehindText"), 'Applies blend mode for Behind Text');
+  assert.ok(canvasSrc.includes('data-behind-text-image-layer'), 'Renders Behind-Text images as direct sibling of canvas with multiply blend');
   assert.ok(annSrc.includes('Behind text'), 'Provides unobtrusive select handle for Behind Text images');
+  assert.ok(annSrc.includes('Math.max(20, baseZ'), 'Raises In-Front image zIndex above text edits');
 
   // PictureFormatPanel has Align on Page, rotation sync, and stops keydown propagation on inputs
   assert.ok(panelSrc.includes('Align on Page'), 'Layout tab includes Align on Page buttons');

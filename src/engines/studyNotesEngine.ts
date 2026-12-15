@@ -1,5 +1,6 @@
 import {PDFDocument, PageSizes, StandardFonts, rgb, type PDFFont, type PDFPage} from '@cantoo/pdf-lib';
 import * as fontkit from 'fontkit';
+import {exportInfiniteCanvasToPdf} from './infiniteCanvasEngine';
 import {exportBlocksToMarkdown} from './noteBlocksEngine';
 import {exportNoteBlocksStandalonePdf} from './noteBlocksPdfEngine';
 import type {
@@ -446,6 +447,26 @@ export function searchStudyNotebooks(
         }
       }
     }
+
+    if (nb.canvasState && nb.canvasState.items.length > 0) {
+      for (const ci of nb.canvasState.items) {
+        const combined = [ci.title ?? '', ci.text ?? '', ci.codeFilename ?? '']
+          .filter(Boolean)
+          .join(' ');
+        if (combined.toLowerCase().includes(q)) {
+          hits.push({
+            notebookId: nb.id,
+            notebookTitle: nb.title,
+            subject: nb.subject,
+            docName: nb.docName,
+            entryId: ci.id,
+            pageNumber: ci.pageNumber,
+            snippet: excerptAround(combined, q),
+            matchField: 'note',
+          });
+        }
+      }
+    }
   }
 
   return hits;
@@ -523,6 +544,7 @@ const TEMPLATE_LABELS: Record<StudyNoteTemplate, string> = {
   cornell: 'Cornell Notes',
   sketch: 'Visual Sketch Notes',
   blocks: 'Block Notes',
+  canvas: 'Infinite Canvas',
   blank: 'Blank Notes',
   outline: 'Outline',
   qa: 'Q&A Revision',
@@ -611,6 +633,14 @@ export function exportNotebookToMarkdown(notebook: StudyNotebook): string {
     lines.push('');
   } else if (notebook.template === 'blocks' && notebook.blocks && notebook.blocks.length > 0) {
     lines.push(exportBlocksToMarkdown(notebook.blocks));
+    lines.push('');
+  } else if (notebook.template === 'canvas' && notebook.canvasState) {
+    lines.push('## Infinite Canvas Items');
+    lines.push('');
+    for (const ci of notebook.canvasState.items) {
+      const pTag = ci.pageNumber ? ` [[p.${ci.pageNumber}]]` : '';
+      lines.push(`- **${ci.title || ci.kind}**${pTag}${ci.text ? `: ${ci.text.replace(/\n+/g, ' ')}` : ''}`);
+    }
     lines.push('');
   } else {
     lines.push('## Notes');
@@ -771,6 +801,14 @@ export async function exportNotebookToPdf(
       date: notebook.date,
       blocks: notebook.blocks,
       includeToc: true,
+    });
+  }
+
+  if (notebook.template === 'canvas' && notebook.canvasState) {
+    return exportInfiniteCanvasToPdf({
+      title: notebook.title || 'Infinite Canvas',
+      state: notebook.canvasState,
+      mode: 'region',
     });
   }
 

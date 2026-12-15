@@ -97,6 +97,7 @@ import type {
   AnnotationTool,
   BookmarkCategory,
   ChartData,
+  DiagramData,
   DocumentTab,
   HistoryEntry,
   LaserPointerSettings,
@@ -355,8 +356,10 @@ interface PdfReaderProps {
   selectedImageId?: string | null;
   onSelectImageAnnotation?: (id: string | null) => void;
   onEditChartAnnotation?: (ann: PdfAnnotation) => void;
+  onEditDiagramAnnotation?: (ann: PdfAnnotation) => void;
   onCreateChartFromTable?: (chart: ChartData, pageNumber: number) => void;
   onEditNotebookChart?: (pageNumber: number, chart: ChartData) => void;
+  onEditNotebookDiagram?: (pageNumber: number, diagram: DiagramData) => void;
   onDropOrPasteImage?: (dataUrl: string, aspect: number, pageNumber: number) => void;
   onPrimaryScrollRatio?: (ratio: number, pageNumber: number) => void;
   externalSyncScrollRatio?: number | null;
@@ -513,8 +516,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   selectedImageId = null,
   onSelectImageAnnotation,
   onEditChartAnnotation,
+  onEditDiagramAnnotation,
   onCreateChartFromTable,
   onEditNotebookChart,
+  onEditNotebookDiagram,
   onDropOrPasteImage,
   onPrimaryScrollRatio,
   externalSyncScrollRatio = null,
@@ -2975,6 +2980,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       hideInk={Boolean(tab.hideInk)}
                       onCreateChartFromTable={onCreateChartFromTable}
                       onEditNotebookChart={onEditNotebookChart}
+                      onEditNotebookDiagram={onEditNotebookDiagram}
                       numPages={pdfDoc?.numPages ?? tab.numPages}
                       onJumpToPage={goToPage}
                       onNotify={onNotify}
@@ -3063,6 +3069,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       selectedImageId={selectedImageId}
                       onSelectImageAnnotation={onSelectImageAnnotation}
                       onEditChartAnnotation={onEditChartAnnotation}
+                      onEditDiagramAnnotation={onEditDiagramAnnotation}
                       onCreateChartFromTable={onCreateChartFromTable}
                       onCaptureSnip={onCaptureSnip}
                       onNotify={onNotify}

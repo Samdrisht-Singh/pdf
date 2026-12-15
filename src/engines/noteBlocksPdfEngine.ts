@@ -19,6 +19,7 @@ import {
   type PDFPage,
 } from '@cantoo/pdf-lib';
 import {drawVectorChartOnPdfPage} from './chartEngine';
+import {drawVectorDiagramOnPdfPage} from './diagramEngine';
 import {formatEquationExpression} from './insertExtrasEngine';
 import {CALLOUT_PRESETS, extractBlocksToc} from './noteBlocksEngine';
 import {drawVectorTableOnPdfPage} from './tablePasteEngine';
@@ -480,6 +481,21 @@ export async function drawNoteBlocksOnPdf(
           fontBold
         );
         y -= chartH + 10;
+        break;
+      }
+
+      case 'diagram': {
+        if (!b.diagramData) break;
+        const diagH = 190;
+        ensureSpace(diagH + 12);
+        drawVectorDiagramOnPdfPage(
+          page,
+          b.diagramData,
+          {x: marginX, topY: y, width: Math.min(contentW, 460), height: diagH},
+          fontRegular,
+          fontBold
+        );
+        y -= diagH + 10;
         break;
       }
 

@@ -12,6 +12,7 @@
  *     Worked Example, Summary) with Light, Dark, Notebook, and Vector PDF palettes
  */
 import {createDefaultChart} from './chartEngine';
+import {createDefaultDiagram} from './diagramEngine';
 import {createEmptyTable} from './tableFormulaEngine';
 import type {
   CalloutKind,
@@ -212,6 +213,14 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
     blockType: 'chart',
   },
   {
+    id: 'diagram',
+    command: '/diagram',
+    label: 'Vector Diagram',
+    description: 'Flowchart, mind map, tree, UML, cycle, timeline, or Venn diagram',
+    keywords: ['diagram', 'flowchart', 'mindmap', 'tree', 'uml', 'cycle', 'timeline', 'venn'],
+    blockType: 'diagram',
+  },
+  {
     id: 'image',
     command: '/image',
     label: 'Image',
@@ -348,6 +357,11 @@ export function createNoteBlock(
       return {
         ...base,
         chartData: createDefaultChart('column-clustered'),
+      };
+    case 'diagram':
+      return {
+        ...base,
+        diagramData: createDefaultDiagram('flowchart'),
       };
     case 'image':
       return {
@@ -639,6 +653,9 @@ export function exportBlocksToMarkdown(blocks: NoteBlock[]): string {
         break;
       case 'chart':
         lines.push(`[Chart: ${b.chartData?.title || 'Untitled Chart'}]`);
+        break;
+      case 'diagram':
+        lines.push(`[Diagram (${b.diagramData?.kind || 'flowchart'}): ${b.diagramData?.title || 'Untitled Diagram'}]`);
         break;
       case 'image':
         lines.push(`![${b.caption || 'Image'}](embedded-image)`);

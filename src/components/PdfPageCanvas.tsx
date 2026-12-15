@@ -14,6 +14,11 @@ import {
   type GroupedPdfTextLine,
 } from '../engines/pdfTextEditEngine';
 import {
+  buildImageCssFilter,
+  getImageFrameStyles,
+  normalizeImageFormat,
+} from '../engines/imageFormatEngine';
+import {
   getCumulativeShiftAtY,
   getTotalPageExpansionNorm,
   paintShiftedCanvasFromSnapshot,
@@ -207,6 +212,7 @@ interface PdfPageCanvasProps {
   selectedImageId?: string | null;
   onSelectImageAnnotation?: (id: string | null) => void;
   onEditChartAnnotation?: (ann: PdfAnnotation) => void;
+  onEditDiagramAnnotation?: (ann: PdfAnnotation) => void;
   onCreateChartFromTable?: (chart: ChartData, pageNumber: number) => void;
 }
 
@@ -312,6 +318,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   selectedImageId = null,
   onSelectImageAnnotation,
   onEditChartAnnotation,
+  onEditDiagramAnnotation,
   onCreateChartFromTable,
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -1668,6 +1675,14 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   const pageHighlights = annotations.filter(
     (a) => a.pageNumber === pageNumber && a.tool === 'highlight'
   );
+  const pageBehindImages = annotations.filter(
+    (a) =>
+      !a.deleted &&
+      a.pageNumber === pageNumber &&
+      a.tool === 'image' &&
+      Boolean(a.imageDataUrl) &&
+      a.imageFormat?.wrapMode === 'behind'
+  );
 
   const filterClass = notebookMode
     ? readingFilter === 'dark'
@@ -1767,6 +1782,79 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             <span className="text-[11px] font-mono tabular-nums">
               Page {pageNumber}
             </span>
+          </div>
+        )}
+
+        {/* 1b. Behind-Text Image Layer — direct sibling of canvas with NO z-index so mix-blend-mode blends directly with PDF text */}
+        {!hideAnnotations && pageBehindImages.length > 0 && (
+          <div
+            aria-hidden="true"
+            data-behind-text-image-layer="true"
+            className="absolute inset-0 pointer-events-none overflow-hidden"
+            style={{
+              mixBlendMode: readingFilter === 'dark' ? 'screen' : 'multiply',
+            }}
+          >
+            {pageBehindImages.map((ann) => {
+              const fmt = normalizeImageFormat(ann.imageFormat);
+              const cssFilter = buildImageCssFilter(fmt);
+              const frame = getImageFrameStyles(fmt);
+              const shiftPx =
+                getCumulativeShiftAtY(pageReflowShifts, ann.y, ann.id) * size.h;
+              const left = ann.x * size.w;
+              const top = ann.y * size.h + shiftPx;
+              const w = ann.w * size.w;
+              const h = ann.h * size.h;
+              const rotDeg = ann.imageFormat?.rotation ?? ann.rotation ?? 0;
+              const tf: string[] = [];
+              if (Math.abs(rotDeg) > 0.2) tf.push(`rotate(${rotDeg}deg)`);
+              if (fmt.flipH) tf.push('scaleX(-1)');
+              if (fmt.flipV) tf.push('scaleY(-1)');
+              const crop = fmt.crop;
+              const hasCrop =
+                crop &&
+                (crop.x > 0.002 ||
+                  crop.y > 0.002 ||
+                  crop.w < 0.998 ||
+                  crop.h < 0.998);
+              const clipPath =
+                fmt.framePreset === 'circle-crop'
+                  ? 'circle(50% at 50% 50%)'
+                  : hasCrop && crop
+                    ? `inset(${(crop.y * 100).toFixed(2)}% ${((1 - crop.x - crop.w) * 100).toFixed(2)}% ${((1 - crop.y - crop.h) * 100).toFixed(2)}% ${(crop.x * 100).toFixed(2)}%)`
+                    : undefined;
+              return (
+                <div
+                  key={ann.id}
+                  style={{
+                    position: 'absolute',
+                    left,
+                    top,
+                    width: w,
+                    height: h,
+                    border: frame.border,
+                    borderRadius: frame.borderRadius,
+                    boxShadow: frame.boxShadow,
+                    padding: frame.padding,
+                    background: frame.backgroundColor,
+                    opacity: Math.min(0.88, Math.max(0.15, fmt.opacity)),
+                    transform: tf.length > 0 ? tf.join(' ') : undefined,
+                    overflow: 'hidden',
+                  }}
+                >
+                  <img
+                    src={ann.imageDataUrl}
+                    alt=""
+                    draggable={false}
+                    style={{
+                      filter: cssFilter === 'none' ? undefined : cssFilter,
+                      clipPath,
+                    }}
+                    className="w-full h-full object-contain pointer-events-none select-none"
+                  />
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -1936,6 +2024,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         selectedImageId={selectedImageId}
         onSelectImageAnnotation={onSelectImageAnnotation}
         onEditChartAnnotation={onEditChartAnnotation}
+        onEditDiagramAnnotation={onEditDiagramAnnotation}
         onCreateChartFromTable={onCreateChartFromTable}
         onNotify={onNotify}
       />

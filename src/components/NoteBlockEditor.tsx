@@ -14,6 +14,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  GitBranch,
   GripVertical,
   Heading1,
   Heading2,
@@ -34,10 +35,12 @@ import {
 } from 'lucide-react';
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {EditableTableBlock} from './EditableTableBlock';
+import {DiagramStudioModal} from './DiagramStudioModal';
 import {
   CHART_PALETTES,
   renderChartToSvg,
 } from '../engines/chartEngine';
+import {renderDiagramToSvg} from '../engines/diagramEngine';
 import {formatEquationExpression} from '../engines/insertExtrasEngine';
 import {
   CALLOUT_KINDS,
@@ -64,6 +67,7 @@ import type {
   CalloutKind,
   ChartType,
   CodeLanguage,
+  DiagramData,
   NoteBlock,
   NoteBlockType,
 } from '../types/document';
@@ -124,6 +128,8 @@ function SlashCommandIcon({type, className}: {type: NoteBlockType; className?: s
       return <Table2 className={className} />;
     case 'chart':
       return <BarChart3 className={className} />;
+    case 'diagram':
+      return <GitBranch className={className} />;
     case 'image':
       return <ImagePlus className={className} />;
     case 'checklist':
@@ -306,6 +312,7 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
   const [editingCodeIds, setEditingCodeIds] = useState<Record<string, boolean>>({});
   const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
   const [editingChartIds, setEditingChartIds] = useState<Record<string, boolean>>({});
+  const [editingDiagramBlockId, setEditingDiagramBlockId] = useState<string | null>(null);
 
   const imageUploadBlockIdRef = useRef<string | null>(null);
   const imageFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1474,6 +1481,39 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
                   );
                 })()}
 
+                {/* DIAGRAM BLOCK (Run 5A Offline Vector Diagram Studio) */}
+                {block.type === 'diagram' && block.diagramData && (() => {
+                  const diag = block.diagramData;
+                  const svg = renderDiagramToSvg(diag, 520, 290, darkSurface);
+                  const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+                  return (
+                    <div
+                      data-note-diagram-block="true"
+                      className="rounded-xl border border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#151C28] p-2.5 space-y-2"
+                    >
+                      <img
+                        src={src}
+                        alt={diag.title || 'Diagram'}
+                        className="w-full h-auto block rounded-lg"
+                      />
+                      {!readOnly && (
+                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#E2E8F0] dark:border-[#243044] text-[11px]">
+                          <span className="text-[#64748B] dark:text-slate-400 capitalize">
+                            {diag.kind} · {diag.nodes.length} nodes
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setEditingDiagramBlockId(block.id)}
+                            className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:text-[#D93025] font-medium cursor-pointer"
+                          >
+                            Edit Diagram
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {/* IMAGE BLOCK */}
                 {block.type === 'image' && (
                   <div className="rounded-xl border border-[#E2E8F0] dark:border-[#243044] bg-white/85 dark:bg-[#151C28]/85 p-2.5 space-y-2">
@@ -1818,6 +1858,21 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
           {renderSlashMenuPopover(null)}
         </div>
       )}
+
+      <DiagramStudioModal
+        open={editingDiagramBlockId !== null}
+        initialDiagram={
+          blocks.find((b) => b.id === editingDiagramBlockId)?.diagramData ?? null
+        }
+        darkMode={darkSurface}
+        onClose={() => setEditingDiagramBlockId(null)}
+        onInsert={(updated: DiagramData) => {
+          if (editingDiagramBlockId) {
+            updateBlock(editingDiagramBlockId, {diagramData: updated});
+          }
+          setEditingDiagramBlockId(null);
+        }}
+      />
     </div>
   );
 };

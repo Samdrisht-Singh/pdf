@@ -1,6 +1,9 @@
 import {VisualCornellSheet} from './VisualCornellSheet';
 import {VisualSketchCanvas} from './VisualSketchCanvas';
 import {NoteBlockEditor} from './NoteBlockEditor';
+import {InfiniteCanvasView} from './InfiniteCanvasView';
+import {buildStructuredNoteFromHighlights} from '../engines/highlightsToNoteEngine';
+import {createEmptyInfiniteCanvas} from '../engines/infiniteCanvasEngine';
 import {createNoteBlock} from '../engines/noteBlocksEngine';
 import {
   Bold,
@@ -42,7 +45,9 @@ import {
   serializeStudyNotesBackup,
 } from '../engines/studyNotesEngine';
 import type {
+  NoteBlock,
   NotebookPaperStyle,
+  PdfAnnotation,
   StudyNoteEntry,
   StudyNoteImage,
   StudyNoteTemplate,
@@ -68,6 +73,9 @@ interface StudyNotesPanelProps {
   onRestoreBackup: (restored: StudyNotebook[]) => Promise<void>;
   onJumpToPage: (pageNumber: number) => void;
   onOpenExportedPdfTab?: (bytes: Uint8Array, fileName: string) => Promise<void>;
+  /** Run 5C: Active PDF annotations for 1-click Highlights → Structured Note */
+  pdfAnnotations?: PdfAnnotation[];
+  onCreateNotebookWithBlocks?: (title: string, blocks: NoteBlock[]) => void;
   onNotify: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -78,6 +86,7 @@ interface StudyNotesPanelProps {
 const TEMPLATES: {id: StudyNoteTemplate; label: string}[] = [
   {id: 'cornell', label: 'Cornell'},
   {id: 'blocks', label: 'Blocks'},
+  {id: 'canvas', label: 'Canvas'},
   {id: 'sketch', label: 'Visual Sketch'},
   {id: 'blank', label: 'Blank'},
   {id: 'outline', label: 'Outline'},
@@ -108,6 +117,8 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
   onRestoreBackup,
   onJumpToPage,
   onOpenExportedPdfTab,
+  pdfAnnotations = [],
+  onCreateNotebookWithBlocks,
   onNotify,
 }) => {
   const [revisionMode, setRevisionMode] = useState(false);
@@ -851,6 +862,44 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
           ))}
         </div>
 
+        <button
+          type="button"
+          data-highlights-to-note-btn="true"
+          onClick={() => {
+            const res = buildStructuredNoteFromHighlights({
+              docName: activeNotebook.docName || activeNotebook.title || 'PDF',
+              annotations: pdfAnnotations,
+              groupBy: 'colour',
+            });
+            if (res.highlightCount === 0) {
+              onNotify(
+                'info',
+                'No text highlights found yet',
+                'Highlight text in the PDF (Blue=Definition, Purple=Formula, Red=Trap, Yellow=Key, Green=Example), then click again.'
+              );
+              return;
+            }
+            if (onCreateNotebookWithBlocks) {
+              onCreateNotebookWithBlocks(res.title, res.blocks);
+            } else {
+              patchNotebook({
+                template: 'blocks',
+                blocks: res.blocks,
+              });
+            }
+            onNotify(
+              'success',
+              `Built structured note from ${res.highlightCount} highlight${res.highlightCount === 1 ? '' : 's'}`,
+              'Mapped by colour with clickable [[p.N]] page citations.'
+            );
+          }}
+          title="One-click rule-based Highlights → Structured Note (Blue=Definition, Purple=Formula, Red=Exam Trap, Yellow=Key, Green=Example)"
+          className="h-6 px-2 rounded-md border border-[#DCE1EA] dark:border-[#2C3548] bg-white dark:bg-[#1B2230] text-[11px] font-semibold text-[#141B29] dark:text-[#EDF1F7] hover:border-[#D93025] hover:text-[#D93025] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <Highlighter className="w-3 h-3 text-[#D93025]" />
+          <span>Highlights → Note</span>
+        </button>
+
         {!revisionMode && (
           <div className="flex items-center gap-0.5 shrink-0">
             <button
@@ -1019,6 +1068,19 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
               onJumpToPage={handleJump}
               notebookMode={notebookMode}
               onNotify={onNotify}
+            />
+          ) : activeNotebook.template === 'canvas' ? (
+            <InfiniteCanvasView
+              title={activeNotebook.title || 'Infinite Canvas'}
+              state={activeNotebook.canvasState ?? createEmptyInfiniteCanvas()}
+              currentPdfPage={currentPage}
+              darkMode={
+                typeof document !== 'undefined' &&
+                document.documentElement.classList.contains('dark')
+              }
+              onChange={(nextCanvas) => patchNotebook({canvasState: nextCanvas})}
+              onJumpToPage={handleJump}
+              onNotify={(msg) => onNotify('success', msg)}
             />
           ) : (
             <>
@@ -1541,7 +1603,8 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
       {/* Bottom Cornell Summary Section — locked to the exact same --nb-unit line grid */}
       {!(
         (activeNotebook.template === 'cornell' && !revisionMode) ||
-        activeNotebook.template === 'sketch'
+        activeNotebook.template === 'sketch' ||
+        activeNotebook.template === 'canvas'
       ) && (
       <div
         className={`shrink-0 border-t-2 border-[#D93025]/35 dark:border-red-400/30 px-3.5 py-2 ${

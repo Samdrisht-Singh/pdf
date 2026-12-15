@@ -31,6 +31,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   Grid3x3,
   Hash,
   Highlighter,
@@ -139,6 +140,7 @@ import {NewNotebookPdfModal} from './components/NewNotebookPdfModal';
 import {PictureFormatPanel} from './components/PictureFormatPanel';
 import {TableGridPickerModal} from './components/TableGridPicker';
 import {ChartStudioModal} from './components/ChartStudioModal';
+import {DiagramStudioModal} from './components/DiagramStudioModal';
 import {
   InsertExtrasModal,
   type InsertExtrasTab,
@@ -151,7 +153,7 @@ import {
   toggleNumberedList,
   transformTextCase,
 } from './engines/insertExtrasEngine';
-import type {ChartData, TextCaseMode} from './types/document';
+import type {ChartData, DiagramData, NoteBlock, TextCaseMode} from './types/document';
 import {
   appendTemplatePageToPdf,
   createNotebookPdf,
@@ -532,6 +534,12 @@ export default function App() {
     editingAnnotationId?: string;
     editingNotebookPage?: number;
     initialChart?: ChartData | null;
+  }>({open: false});
+  const [diagramModalState, setDiagramModalState] = useState<{
+    open: boolean;
+    editingAnnotationId?: string;
+    editingNotebookPage?: number;
+    initialDiagram?: DiagramData | null;
   }>({open: false});
   const [insertExtrasTab, setInsertExtrasTab] = useState<InsertExtrasTab | null>(
     null
@@ -3392,6 +3400,35 @@ export default function App() {
     [activeTab, preferences.notesFont]
   );
 
+  const handleCreateNotebookWithBlocks = useCallback(
+    (title: string, blocks: NoteBlock[]) => {
+      const docName = activeTab?.name ?? 'General Study';
+      const docKey = activeTab
+        ? docPositionKey(activeTab.name, activeTab.bytes.byteLength)
+        : 'standalone';
+      const created: StudyNotebook = {
+        ...createEmptyNotebook({
+          docKey,
+          docName,
+          title,
+          template: 'blocks',
+          font: preferences.notesFont,
+          initialPage: activeTab?.currentPage ?? 1,
+        }),
+        blocks,
+      };
+      setStudyNotebooks((prev) => {
+        const next = [created, ...prev];
+        void persistStudyNotebook(created, next, saveStudyNoteToDb);
+        return next;
+      });
+      setActiveNotebookId(created.id);
+      setNotesSaveStatus('saved');
+      return created;
+    },
+    [activeTab, preferences.notesFont]
+  );
+
   const handleUpdateNotebook = useCallback((updated: StudyNotebook) => {
     setNotesSaveStatus('saving');
     setPreferences((prev) =>
@@ -4869,6 +4906,92 @@ export default function App() {
       activeTab,
       isReadOnlyCanvas,
       chartModalState,
+      preferences.notebookMode,
+      activeDocKey,
+      handleUpdateAnnotation,
+      handleAddAnnotation,
+      notify,
+    ]
+  );
+
+  const handleSaveDiagram = useCallback(
+    (diagram: DiagramData) => {
+      if (!activeTab || isReadOnlyCanvas) return;
+      if (diagramModalState.editingAnnotationId) {
+        handleUpdateAnnotation(diagramModalState.editingAnnotationId, {
+          diagramData: diagram,
+        });
+        setDiagramModalState({open: false});
+        notify('success', 'Diagram updated');
+        return;
+      }
+      if (
+        diagramModalState.editingNotebookPage !== undefined &&
+        activeDocKey
+      ) {
+        const pNum = diagramModalState.editingNotebookPage;
+        const prev =
+          notebookDocStateRef.current ?? loadNotebookDocState(activeDocKey);
+        const list = prev.notebookPageDiagrams?.[pNum] ?? [];
+        const nextList = list.some((d) => d.id === diagram.id)
+          ? list.map((d) => (d.id === diagram.id ? diagram : d))
+          : [...list, diagram];
+        const nextState: NotebookDocState = {
+          ...prev,
+          notebookPageDiagrams: {
+            ...(prev.notebookPageDiagrams ?? {}),
+            [pNum]: nextList,
+          },
+        };
+        notebookDocStateRef.current = nextState;
+        saveNotebookDocState(activeDocKey, nextState);
+        setNotebookStateRev((r) => r + 1);
+        setNotebookEditSaveTick((t) => t + 1);
+        setDiagramModalState({open: false});
+        notify('success', 'Diagram saved to Notebook');
+        return;
+      }
+      if (preferences.notebookMode && activeDocKey) {
+        const pNum = activeTab.currentPage;
+        const prev =
+          notebookDocStateRef.current ?? loadNotebookDocState(activeDocKey);
+        const existing = prev.notebookPageDiagrams?.[pNum] ?? [];
+        const nextState: NotebookDocState = {
+          ...prev,
+          notebookPageDiagrams: {
+            ...(prev.notebookPageDiagrams ?? {}),
+            [pNum]: [...existing, diagram],
+          },
+        };
+        notebookDocStateRef.current = nextState;
+        saveNotebookDocState(activeDocKey, nextState);
+        setNotebookStateRev((r) => r + 1);
+        setNotebookEditSaveTick((t) => t + 1);
+        setDiagramModalState({open: false});
+        notify('success', 'Diagram inserted in Notebook view');
+        return;
+      }
+      handleAddAnnotation({
+        id: `diag-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        pageNumber: activeTab.currentPage,
+        tool: 'diagram',
+        x: 0.09,
+        y: 0.14,
+        w: 0.68,
+        h: 0.36,
+        color: '#D93025',
+        strokeWidth: 1,
+        diagramData: diagram,
+        createdAt: Date.now(),
+      });
+      setDiagramModalState({open: false});
+      setActiveTool('select');
+      notify('success', 'Diagram inserted', 'Drag to move, resize, or export crisp vector PDF.');
+    },
+    [
+      activeTab,
+      isReadOnlyCanvas,
+      diagramModalState,
       preferences.notebookMode,
       activeDocKey,
       handleUpdateAnnotation,
@@ -6933,6 +7056,14 @@ export default function App() {
                                 setChartModalState({open: true, initialChart: null});
                               }}
                             />
+                            <DropdownItem
+                              icon={GitBranch}
+                              label="Diagram Studio"
+                              onClick={() => {
+                                setInsertMenuOpen(false);
+                                setDiagramModalState({open: true, initialDiagram: null});
+                              }}
+                            />
                           </div>
 
                           <div className="h-px bg-[#E2E8F0] dark:bg-[#243044] my-1" />
@@ -8876,12 +9007,26 @@ export default function App() {
                 initialChart: ann.chartData ?? null,
               })
             }
+            onEditDiagramAnnotation={(ann) =>
+              setDiagramModalState({
+                open: true,
+                editingAnnotationId: ann.id,
+                initialDiagram: ann.diagramData ?? null,
+              })
+            }
             onCreateChartFromTable={handleCreateChartFromTable}
             onEditNotebookChart={(pNum, chart) =>
               setChartModalState({
                 open: true,
                 editingNotebookPage: pNum,
                 initialChart: chart,
+              })
+            }
+            onEditNotebookDiagram={(pNum, diagram) =>
+              setDiagramModalState({
+                open: true,
+                editingNotebookPage: pNum,
+                initialDiagram: diagram,
               })
             }
             onDropOrPasteImage={handleDropOrPasteImage}
@@ -9069,6 +9214,8 @@ export default function App() {
                     });
                     setRibbonTab('home');
                   }}
+                  pdfAnnotations={activeTab.annotations}
+                  onCreateNotebookWithBlocks={handleCreateNotebookWithBlocks}
                   onNotify={notify}
                 />
               ) : !focusMode && studyModeOpen ? (
@@ -9598,6 +9745,18 @@ export default function App() {
         initialChart={chartModalState.initialChart}
         onSave={handleSaveChart}
         onClose={() => setChartModalState({open: false})}
+      />
+
+      {/* Run 5A: Offline Vector Diagram Studio Modal */}
+      <DiagramStudioModal
+        open={diagramModalState.open}
+        initialDiagram={diagramModalState.initialDiagram}
+        darkMode={
+          typeof document !== 'undefined' &&
+          document.documentElement.classList.contains('dark')
+        }
+        onInsert={handleSaveDiagram}
+        onClose={() => setDiagramModalState({open: false})}
       />
 
       {/* Run 3C: Insert Extras (24 Local Icons, Equations, Symbols, Hyperlinks) */}

@@ -97,13 +97,14 @@ import {
   type TextSelectionPopupAnchor,
 } from './TextSelectionPopup';
 import {renderChartToSvg} from '../engines/chartEngine';
+import {renderDiagramToSvg} from '../engines/diagramEngine';
 import {
   buildImageCssFilter,
   getImageFrameStyles,
   normalizeImageFormat,
 } from '../engines/imageFormatEngine';
 import {detectAndParsePastedTable} from '../engines/tablePasteEngine';
-import type {ChartData, StructuredTableData} from '../types/document';
+import type {ChartData, DiagramData, StructuredTableData} from '../types/document';
 import {NoteBlockEditor} from './NoteBlockEditor';
 
 export type NotebookDrawMode = 'none' | 'pen' | 'eraser';
@@ -201,6 +202,7 @@ interface NotebookReflowPageProps {
   hideInk?: boolean;
   onCreateChartFromTable?: (chart: ChartData, pageNumber: number) => void;
   onEditNotebookChart?: (pageNumber: number, chart: ChartData) => void;
+  onEditNotebookDiagram?: (pageNumber: number, diagram: DiagramData) => void;
   numPages?: number;
   onJumpToPage?: (pageNumber: number) => void;
   onNotify?: (
@@ -383,6 +385,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   hideInk = false,
   onCreateChartFromTable,
   onEditNotebookChart,
+  onEditNotebookDiagram,
   numPages,
   onJumpToPage,
   onNotify,
@@ -3438,6 +3441,58 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                           }}
                           className="p-1 rounded bg-[#D93025] text-white shadow-xs cursor-pointer"
                           aria-label="Delete chart"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Normal-flow Notebook Diagrams (Run 5A) */}
+              {(docState.notebookPageDiagrams?.[pageNumber] ?? []).map((diagram) => {
+                const svg = renderDiagramToSvg(diagram, 560, 320, isDarkPaper);
+                const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+                return (
+                  <div
+                    key={diagram.id}
+                    data-notebook-flow-diagram="true"
+                    className="group/nbdiag relative w-full mt-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#151C28] p-2"
+                  >
+                    <img
+                      src={src}
+                      alt={diagram.title || 'Diagram'}
+                      className="w-full h-auto block"
+                    />
+                    {!readOnlyOriginal && onPatchDocState && (
+                      <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover/nbdiag:opacity-100 transition-opacity">
+                        {onEditNotebookDiagram && (
+                          <button
+                            type="button"
+                            onClick={() => onEditNotebookDiagram(pageNumber, diagram)}
+                            className="px-2 py-1 rounded bg-white/95 dark:bg-[#18202F] border border-slate-200 dark:border-slate-700 text-[10px] font-medium shadow-xs cursor-pointer"
+                          >
+                            Edit Diagram
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onPatchDocState((prev) => {
+                              const list = (
+                                prev.notebookPageDiagrams?.[pageNumber] ?? []
+                              ).filter((d) => d.id !== diagram.id);
+                              const nextMap = {
+                                ...(prev.notebookPageDiagrams ?? {}),
+                              };
+                              if (list.length === 0) delete nextMap[pageNumber];
+                              else nextMap[pageNumber] = list;
+                              return {...prev, notebookPageDiagrams: nextMap};
+                            });
+                          }}
+                          className="p-1 rounded bg-[#D93025] text-white shadow-xs cursor-pointer"
+                          aria-label="Delete diagram"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>

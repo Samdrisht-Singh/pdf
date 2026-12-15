@@ -1,0 +1,1152 @@
+/**
+ * Offline Vector Diagram Studio Engine (Run 5A — ₹0, pure SVG + @cantoo/pdf-lib).
+ *
+ * Supports 7 academic diagram types:
+ *   - flowchart, mindmap, tree, uml, cycle, timeline, venn
+ *
+ * Provides:
+ *   - Curated starter diagrams & palettes
+ *   - Simple text shorthand parser & serializer (two-way with drag-and-drop editor)
+ *   - Crisp pure SVG renderer (light & dark themes)
+ *   - True vector `@cantoo/pdf-lib` renderer (`drawVectorDiagramOnPdfPage`)
+ */
+import {rgb, type PDFFont, type PDFPage} from '@cantoo/pdf-lib';
+import {CHART_PALETTES} from './chartEngine';
+import type {
+  ChartPaletteId,
+  DiagramData,
+  DiagramEdge,
+  DiagramKind,
+  DiagramNode,
+} from '../types/document';
+
+export const DIAGRAM_KINDS: Array<{
+  id: DiagramKind;
+  label: string;
+  shortHint: string;
+  shorthandExample: string;
+}> = [
+  {
+    id: 'flowchart',
+    label: 'Flowchart',
+    shortHint: 'Steps, branches & decisions',
+    shorthandExample: 'Start -> Input Data -> Valid? -[Yes]-> Process -> End\nValid? -[No]-> Show Error -> Input Data',
+  },
+  {
+    id: 'mindmap',
+    label: 'Mind Map',
+    shortHint: 'Central topic & radial branches',
+    shorthandExample: 'Cell Biology\n  Nucleus\n    DNA\n    RNA\n  Mitochondria\n    ATP Synthesis\n  Membrane\n    Osmosis',
+  },
+  {
+    id: 'tree',
+    label: 'Hierarchy Tree',
+    shortHint: 'Top-down taxonomy or call tree',
+    shorthandExample: 'Data Structures\n  Linear\n    Array\n    Linked List\n  Non-Linear\n    Tree\n    Graph',
+  },
+  {
+    id: 'uml',
+    label: 'UML Class',
+    shortHint: 'Classes, fields, methods & inheritance',
+    shorthandExample: 'Animal | +name: string; +age: int | +eat(); +sleep()\nDog | +breed: string | +bark()\nCat | +indoor: bool | +meow()\nDog --|> Animal\nCat --|> Animal',
+  },
+  {
+    id: 'cycle',
+    label: 'Cycle / Process',
+    shortHint: 'Closed feedback or biological loop',
+    shorthandExample: 'Evaporation -> Condensation -> Precipitation -> Collection',
+  },
+  {
+    id: 'timeline',
+    label: 'Timeline',
+    shortHint: 'Chronological events & dates',
+    shorthandExample: '1947: Independence\n1950: Constitution Adopted\n1969: ISRO Founded\n2023: Chandrayaan-3',
+  },
+  {
+    id: 'venn',
+    label: 'Venn Diagram',
+    shortHint: '2 or 3 overlapping sets',
+    shorthandExample: 'Set A: Mitosis | 2 diploid cells\nSet B: Meiosis | 4 haploid cells\nOverlap: DNA replication',
+  },
+];
+
+function hexToRgbTuple(hex: string): [number, number, number] {
+  const clean = (hex || '#2563EB').replace('#', '').trim();
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean.padEnd(6, '0').slice(0, 6);
+  const n = parseInt(full, 16);
+  if (!Number.isFinite(n)) return [0.15, 0.39, 0.92];
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+
+function tintHex(hex: string, mixWhite = 0.84): string {
+  const [r, g, b] = hexToRgbTuple(hex);
+  const nr = Math.round((r + (1 - r) * mixWhite) * 255);
+  const ng = Math.round((g + (1 - g) * mixWhite) * 255);
+  const nb = Math.round((b + (1 - b) * mixWhite) * 255);
+  return `#${[nr, ng, nb].map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0')).join('')}`;
+}
+
+function escapeXml(s: string): string {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizePdfText(s: string): string {
+  return String(s ?? '')
+    .replace(/→/g, '->')
+    .replace(/←/g, '<-')
+    .replace(/[–—]/g, '-')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/[^\x20-\x7E]/g, ' ');
+}
+
+function makeDiagId(prefix = 'diag'): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+/** Parse simple text shorthand into positioned DiagramNodes & DiagramEdges. */
+export function parseDiagramShorthand(
+  kind: DiagramKind,
+  shorthand: string,
+  palette: ChartPaletteId = 'academic',
+  title?: string
+): DiagramData {
+  const colors = (CHART_PALETTES[palette] ?? CHART_PALETTES.academic).colors;
+  const lines = shorthand
+    .split('\n')
+    .map((l) => l.replace(/\r/g, ''))
+    .filter((l) => l.trim().length > 0);
+  const width = 680;
+  const height = 400;
+  const nodes: DiagramNode[] = [];
+  const edges: DiagramEdge[] = [];
+
+  const getPaletteColor = (idx: number) => colors[idx % colors.length];
+
+  if (kind === 'flowchart') {
+    const labelToNode = new Map<string, DiagramNode>();
+    let seq = 0;
+
+    const ensureNode = (rawLabel: string): DiagramNode => {
+      const label = rawLabel.trim();
+      const existing = labelToNode.get(label.toLowerCase());
+      if (existing) return existing;
+      const isDecision = label.endsWith('?');
+      const isTerminal =
+        /^(start|begin|end|stop|done)$/i.test(label);
+      const col = getPaletteColor(seq);
+      const node: DiagramNode = {
+        id: `n-${seq + 1}`,
+        label,
+        x: 60,
+        y: 60,
+        w: isDecision ? 132 : 128,
+        h: isDecision ? 62 : 46,
+        shape: isDecision ? 'diamond' : isTerminal ? 'ellipse' : 'rounded',
+        fill: tintHex(col, 0.85),
+        stroke: col,
+      };
+      seq += 1;
+      labelToNode.set(label.toLowerCase(), node);
+      nodes.push(node);
+      return node;
+    };
+
+    for (const rawLine of lines) {
+      // Support labeled arrows: `A -[Yes]-> B -> C`
+      const parts = rawLine.split(/\s*-\[([^\]]+)\]->\s*|\s*->\s*/);
+      // Extract tokens & edge labels manually
+      const tokens: Array<{label: string; edgeLabel?: string}> = [];
+      const re = /\s*(?:-\[([^\]]+)\]->|->)\s*/g;
+      let lastIdx = 0;
+      let pendingEdgeLabel: string | undefined;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(rawLine)) !== null) {
+        const seg = rawLine.slice(lastIdx, m.index).trim();
+        if (seg) {
+          tokens.push({label: seg, edgeLabel: pendingEdgeLabel});
+        }
+        pendingEdgeLabel = m[1]?.trim();
+        lastIdx = re.lastIndex;
+      }
+      const tail = rawLine.slice(lastIdx).trim();
+      if (tail) tokens.push({label: tail, edgeLabel: pendingEdgeLabel});
+      void parts;
+
+      for (let i = 0; i < tokens.length; i++) {
+        const cur = ensureNode(tokens[i].label);
+        if (i > 0) {
+          const prev = ensureNode(tokens[i - 1].label);
+          edges.push({
+            id: `e-${edges.length + 1}`,
+            from: prev.id,
+            to: cur.id,
+            label: tokens[i].edgeLabel,
+            style: 'solid',
+          });
+        }
+      }
+    }
+
+    // Auto-layout in clean left-to-right / multi-row snake grid
+    const cols = Math.min(4, Math.max(1, nodes.length));
+    const colW = (width - 80) / cols;
+    const rows = Math.max(1, Math.ceil(nodes.length / cols));
+    const rowH = Math.min(130, (height - 80) / rows);
+    nodes.forEach((n, i) => {
+      const r = Math.floor(i / cols);
+      const c = i % cols;
+      n.x = Math.round(44 + c * colW + (colW - n.w) / 2);
+      n.y = Math.round(62 + r * rowH);
+    });
+  } else if (kind === 'mindmap') {
+    // Indented outline -> radial mind map
+    const parsed: Array<{depth: number; label: string; id: string; parentId?: string}> = [];
+    const stack: Array<{depth: number; id: string}> = [];
+    for (const line of lines) {
+      const indent = line.match(/^(\s*)/)?.[1].length ?? 0;
+      const depth = Math.floor(indent / 2);
+      const label = line.trim().replace(/^[-*•]\s*/, '');
+      if (!label) continue;
+      while (stack.length > 0 && stack[stack.length - 1].depth >= depth) {
+        stack.pop();
+      }
+      const id = `n-${parsed.length + 1}`;
+      const parentId = stack[stack.length - 1]?.id;
+      parsed.push({depth, label, id, parentId});
+      stack.push({depth, id});
+    }
+    if (parsed.length > 0) {
+      const root = parsed[0];
+      const cx = width / 2;
+      const cy = height / 2 + 12;
+      const rootCol = getPaletteColor(0);
+      nodes.push({
+        id: root.id,
+        label: root.label,
+        x: Math.round(cx - 72),
+        y: Math.round(cy - 26),
+        w: 144,
+        h: 52,
+        shape: 'ellipse',
+        fill: tintHex(rootCol, 0.78),
+        stroke: rootCol,
+      });
+
+      const branches = parsed.filter((p) => p.parentId === root.id);
+      const bCount = Math.max(1, branches.length);
+      branches.forEach((br, bIdx) => {
+        const angle = (bIdx / bCount) * Math.PI * 2 - Math.PI / 2;
+        const rx = 185;
+        const ry = 122;
+        const bx = cx + Math.cos(angle) * rx;
+        const by = cy + Math.sin(angle) * ry;
+        const col = getPaletteColor(bIdx + 1);
+        nodes.push({
+          id: br.id,
+          label: br.label,
+          x: Math.round(Math.max(16, Math.min(width - 134, bx - 58))),
+          y: Math.round(Math.max(44, Math.min(height - 54, by - 20))),
+          w: 116,
+          h: 40,
+          shape: 'rounded',
+          fill: tintHex(col, 0.85),
+          stroke: col,
+        });
+        edges.push({
+          id: `e-${edges.length + 1}`,
+          from: root.id,
+          to: br.id,
+          curved: true,
+        });
+
+        const leaves = parsed.filter((p) => p.parentId === br.id);
+        leaves.forEach((lf, lIdx) => {
+          const spread = (lIdx - (leaves.length - 1) / 2) * 0.42;
+          const la = angle + spread;
+          const lx = cx + Math.cos(la) * (rx + 96);
+          const ly = cy + Math.sin(la) * (ry + 58);
+          nodes.push({
+            id: lf.id,
+            label: lf.label,
+            x: Math.round(Math.max(12, Math.min(width - 112, lx - 50))),
+            y: Math.round(Math.max(40, Math.min(height - 40, ly - 16))),
+            w: 100,
+            h: 32,
+            shape: 'rounded',
+            fill: tintHex(col, 0.92),
+            stroke: col,
+          });
+          edges.push({
+            id: `e-${edges.length + 1}`,
+            from: br.id,
+            to: lf.id,
+            curved: true,
+          });
+        });
+      });
+    }
+  } else if (kind === 'tree') {
+    const parsed: Array<{depth: number; label: string; id: string; parentId?: string}> = [];
+    const stack: Array<{depth: number; id: string}> = [];
+    for (const line of lines) {
+      const indent = line.match(/^(\s*)/)?.[1].length ?? 0;
+      const depth = Math.floor(indent / 2);
+      const label = line.trim().replace(/^[-*•]\s*/, '');
+      if (!label) continue;
+      while (stack.length > 0 && stack[stack.length - 1].depth >= depth) {
+        stack.pop();
+      }
+      const id = `n-${parsed.length + 1}`;
+      const parentId = stack[stack.length - 1]?.id;
+      parsed.push({depth, label, id, parentId});
+      stack.push({depth, id});
+    }
+    const levels = new Map<number, typeof parsed>();
+    for (const p of parsed) {
+      const arr = levels.get(p.depth) ?? [];
+      arr.push(p);
+      levels.set(p.depth, arr);
+    }
+    const maxDepth = Math.max(0, ...Array.from(levels.keys()));
+    const levelGap = Math.min(110, (height - 90) / Math.max(1, maxDepth + 1));
+
+    for (const [depth, items] of levels.entries()) {
+      const slotW = (width - 40) / Math.max(1, items.length);
+      items.forEach((item, idx) => {
+        const col = getPaletteColor(depth);
+        const w = Math.min(130, Math.max(88, slotW - 16));
+        nodes.push({
+          id: item.id,
+          label: item.label,
+          x: Math.round(20 + idx * slotW + (slotW - w) / 2),
+          y: Math.round(56 + depth * levelGap),
+          w,
+          h: 40,
+          shape: 'rounded',
+          fill: tintHex(col, 0.85),
+          stroke: col,
+        });
+        if (item.parentId) {
+          edges.push({
+            id: `e-${edges.length + 1}`,
+            from: item.parentId,
+            to: item.id,
+            style: 'solid',
+          });
+        }
+      });
+    }
+  } else if (kind === 'uml') {
+    const classMap = new Map<string, DiagramNode>();
+    const rawEdges: Array<{from: string; to: string; style: 'solid' | 'dashed' | 'inheritance'}> = [];
+
+    for (const line of lines) {
+      const inh = line.match(/^(.+?)\s*--\|>\s*(.+)$/);
+      if (inh) {
+        rawEdges.push({from: inh[1].trim(), to: inh[2].trim(), style: 'inheritance'});
+        continue;
+      }
+      const assoc = line.match(/^(.+?)\s*(?:-->|->)\s*(.+)$/);
+      if (assoc) {
+        rawEdges.push({from: assoc[1].trim(), to: assoc[2].trim(), style: 'solid'});
+        continue;
+      }
+      const segs = line.split('|').map((s) => s.trim());
+      const className = segs[0];
+      if (!className) continue;
+      const attrs = segs[1]
+        ? segs[1].split(';').map((s) => s.trim()).filter(Boolean)
+        : [];
+      const methods = segs[2]
+        ? segs[2].split(';').map((s) => s.trim()).filter(Boolean)
+        : [];
+      const col = getPaletteColor(nodes.length);
+      const boxH = Math.max(76, 36 + (attrs.length + methods.length) * 16 + 14);
+      const node: DiagramNode = {
+        id: `n-${nodes.length + 1}`,
+        label: className,
+        x: 40,
+        y: 60,
+        w: 176,
+        h: boxH,
+        shape: 'uml-class',
+        fill: tintHex(col, 0.9),
+        stroke: col,
+        attributes: attrs,
+        methods,
+      };
+      classMap.set(className.toLowerCase(), node);
+      nodes.push(node);
+    }
+
+    // Layout UML classes cleanly
+    const cols = Math.min(3, Math.max(1, nodes.length));
+    const slotW = (width - 40) / cols;
+    nodes.forEach((n, idx) => {
+      const r = Math.floor(idx / cols);
+      const c = idx % cols;
+      n.x = Math.round(20 + c * slotW + (slotW - n.w) / 2);
+      n.y = Math.round(58 + r * 155);
+    });
+
+    for (const re of rawEdges) {
+      const a = classMap.get(re.from.toLowerCase());
+      const b = classMap.get(re.to.toLowerCase());
+      if (a && b) {
+        edges.push({
+          id: `e-${edges.length + 1}`,
+          from: a.id,
+          to: b.id,
+          style: re.style,
+        });
+      }
+    }
+  } else if (kind === 'cycle') {
+    const rawSteps = lines
+      .join(' -> ')
+      .split(/\s*->\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const count = Math.max(1, rawSteps.length);
+    const cx = width / 2;
+    const cy = height / 2 + 12;
+    const rx = 200;
+    const ry = 122;
+
+    rawSteps.forEach((label, idx) => {
+      const angle = (idx / count) * Math.PI * 2 - Math.PI / 2;
+      const col = getPaletteColor(idx);
+      const w = 132;
+      const h = 46;
+      nodes.push({
+        id: `n-${idx + 1}`,
+        label,
+        x: Math.round(cx + Math.cos(angle) * rx - w / 2),
+        y: Math.round(cy + Math.sin(angle) * ry - h / 2),
+        w,
+        h,
+        shape: 'rounded',
+        fill: tintHex(col, 0.84),
+        stroke: col,
+      });
+    });
+
+    for (let i = 0; i < nodes.length; i++) {
+      const next = nodes[(i + 1) % nodes.length];
+      if (nodes.length > 1) {
+        edges.push({
+          id: `e-${i + 1}`,
+          from: nodes[i].id,
+          to: next.id,
+          curved: true,
+        });
+      }
+    }
+  } else if (kind === 'timeline') {
+    const entries = lines
+      .flatMap((l) => l.split('|'))
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const count = Math.max(1, entries.length);
+    const spanW = width - 90;
+    const stepX = count > 1 ? spanW / (count - 1) : 0;
+    const axisY = height / 2 + 12;
+
+    entries.forEach((entry, idx) => {
+      const colonIdx = entry.indexOf(':');
+      const dateStr = colonIdx > 0 ? entry.slice(0, colonIdx).trim() : `Step ${idx + 1}`;
+      const desc = colonIdx > 0 ? entry.slice(colonIdx + 1).trim() : entry;
+      const col = getPaletteColor(idx);
+      const xCenter = count === 1 ? width / 2 : 45 + idx * stepX;
+      const isTop = idx % 2 === 0;
+      const w = Math.min(148, Math.max(104, spanW / Math.max(2, count) + 12));
+      nodes.push({
+        id: `n-${idx + 1}`,
+        label: dateStr,
+        subtitle: desc,
+        x: Math.round(Math.max(12, Math.min(width - w - 12, xCenter - w / 2))),
+        y: Math.round(isTop ? axisY - 94 : axisY + 26),
+        w,
+        h: 64,
+        shape: 'milestone',
+        fill: tintHex(col, 0.86),
+        stroke: col,
+      });
+      if (idx > 0) {
+        edges.push({
+          id: `e-${idx}`,
+          from: `n-${idx}`,
+          to: `n-${idx + 1}`,
+          style: 'solid',
+        });
+      }
+    });
+  } else if (kind === 'venn') {
+    // Expect up to 3 sets + optional Overlap line
+    const sets: Array<{label: string; subtitle: string}> = [];
+    let overlapText = '';
+    for (const line of lines) {
+      if (/^overlap\s*:/i.test(line)) {
+        overlapText = line.replace(/^overlap\s*:/i, '').trim();
+        continue;
+      }
+      const clean = line.replace(/^set\s*[abc123]?\s*:\s*/i, '');
+      const parts = clean.split('|').map((s) => s.trim());
+      sets.push({
+        label: parts[0] || `Set ${sets.length + 1}`,
+        subtitle: parts[1] || '',
+      });
+    }
+    const usedSets = sets.slice(0, 3);
+    if (usedSets.length === 0) {
+      usedSets.push({label: 'Set A', subtitle: ''}, {label: 'Set B', subtitle: ''});
+    }
+    const r = usedSets.length === 3 ? 102 : 114;
+    const cx = width / 2;
+    const cy = height / 2 + (usedSets.length === 3 ? 18 : 10);
+    const positions =
+      usedSets.length === 3
+        ? [
+            {x: cx - 68, y: cy - 42},
+            {x: cx + 68, y: cy - 42},
+            {x: cx, y: cy + 56},
+          ]
+        : [
+            {x: cx - 78, y: cy},
+            {x: cx + 78, y: cy},
+          ];
+
+    usedSets.forEach((st, idx) => {
+      const col = getPaletteColor(idx);
+      const pos = positions[idx];
+      nodes.push({
+        id: `n-${idx + 1}`,
+        label: st.label,
+        subtitle: st.subtitle,
+        x: Math.round(pos.x - r),
+        y: Math.round(pos.y - r),
+        w: r * 2,
+        h: r * 2,
+        shape: 'venn-circle',
+        fill: tintHex(col, 0.72),
+        stroke: col,
+      });
+    });
+
+    if (overlapText) {
+      nodes.push({
+        id: `n-overlap`,
+        label: overlapText,
+        x: Math.round(cx - 56),
+        y: Math.round(cy - 18),
+        w: 112,
+        h: 36,
+        shape: 'rounded',
+        fill: '#FFFFFF',
+        stroke: '#475569',
+      });
+    }
+  }
+
+  return {
+    id: makeDiagId('diag'),
+    kind,
+    title:
+      title ??
+      DIAGRAM_KINDS.find((k) => k.id === kind)?.label ??
+      'Diagram',
+    palette,
+    nodes,
+    edges,
+    shorthand,
+    width,
+    height,
+  };
+}
+
+/** Create a starter diagram for any of the 7 supported kinds. */
+export function createDefaultDiagram(
+  kind: DiagramKind = 'flowchart',
+  palette: ChartPaletteId = 'academic'
+): DiagramData {
+  const meta = DIAGRAM_KINDS.find((k) => k.id === kind) ?? DIAGRAM_KINDS[0];
+  return parseDiagramShorthand(kind, meta.shorthandExample, palette, meta.label);
+}
+
+/** Serialize edited DiagramData nodes/edges back into readable shorthand. */
+export function serializeDiagramToShorthand(diagram: DiagramData): string {
+  if (diagram.kind === 'timeline') {
+    return diagram.nodes
+      .map((n) => (n.subtitle ? `${n.label}: ${n.subtitle}` : n.label))
+      .join('\n');
+  }
+  if (diagram.kind === 'uml') {
+    const classLines = diagram.nodes.map((n) => {
+      const a = (n.attributes ?? []).join('; ');
+      const m = (n.methods ?? []).join('; ');
+      return [n.label, a, m].filter(Boolean).join(' | ');
+    });
+    const byId = new Map(diagram.nodes.map((n) => [n.id, n.label]));
+    const edgeLines = diagram.edges.map((e) => {
+      const arrow = e.style === 'inheritance' ? '--|>' : '->';
+      return `${byId.get(e.from) ?? e.from} ${arrow} ${byId.get(e.to) ?? e.to}`;
+    });
+    return [...classLines, ...edgeLines].join('\n');
+  }
+  if (diagram.kind === 'venn') {
+    const lines: string[] = [];
+    let setIdx = 0;
+    for (const n of diagram.nodes) {
+      if (n.shape === 'venn-circle') {
+        const letter = String.fromCharCode(65 + setIdx);
+        setIdx += 1;
+        lines.push(
+          `Set ${letter}: ${n.label}${n.subtitle ? ` | ${n.subtitle}` : ''}`
+        );
+      } else {
+        lines.push(`Overlap: ${n.label}`);
+      }
+    }
+    return lines.join('\n');
+  }
+  if (diagram.kind === 'mindmap' || diagram.kind === 'tree') {
+    const childrenMap = new Map<string, string[]>();
+    const hasParent = new Set<string>();
+    for (const e of diagram.edges) {
+      const list = childrenMap.get(e.from) ?? [];
+      list.push(e.to);
+      childrenMap.set(e.from, list);
+      hasParent.add(e.to);
+    }
+    const nodeById = new Map(diagram.nodes.map((n) => [n.id, n]));
+    const roots = diagram.nodes.filter((n) => !hasParent.has(n.id));
+    const visited = new Set<string>();
+    const out: string[] = [];
+    const visit = (id: string, depth: number) => {
+      if (visited.has(id)) return;
+      visited.add(id);
+      const n = nodeById.get(id);
+      if (!n) return;
+      out.push(`${'  '.repeat(depth)}${n.label}`);
+      for (const childId of childrenMap.get(id) ?? []) {
+        visit(childId, depth + 1);
+      }
+    };
+    for (const r of roots.length > 0 ? roots : diagram.nodes.slice(0, 1)) {
+      visit(r.id, 0);
+    }
+    for (const n of diagram.nodes) {
+      if (!visited.has(n.id)) visit(n.id, 0);
+    }
+    return out.join('\n');
+  }
+  if (diagram.kind === 'cycle') {
+    return diagram.nodes.map((n) => n.label).join(' -> ');
+  }
+  const byId = new Map(diagram.nodes.map((n) => [n.id, n.label]));
+  if (diagram.edges.length > 0) {
+    return diagram.edges
+      .map((e) => {
+        const a = byId.get(e.from) ?? e.from;
+        const b = byId.get(e.to) ?? e.to;
+        return e.label ? `${a} -[${e.label}]-> ${b}` : `${a} -> ${b}`;
+      })
+      .join('\n');
+  }
+  return diagram.nodes.map((n) => n.label).join('\n');
+}
+
+function getEdgeAnchors(a: DiagramNode, b: DiagramNode): {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+} {
+  const ax = a.x + a.w / 2;
+  const ay = a.y + a.h / 2;
+  const bx = b.x + b.w / 2;
+  const by = b.y + b.h / 2;
+  const dx = bx - ax;
+  const dy = by - ay;
+
+  const project = (n: DiagramNode, vx: number, vy: number) => {
+    const cx = n.x + n.w / 2;
+    const cy = n.y + n.h / 2;
+    if (Math.abs(vx) < 0.001 && Math.abs(vy) < 0.001) return {x: cx, y: cy};
+    const hw = n.w / 2;
+    const hh = n.h / 2;
+    const sx = Math.abs(vx) > 0.001 ? hw / Math.abs(vx) : 1e9;
+    const sy = Math.abs(vy) > 0.001 ? hh / Math.abs(vy) : 1e9;
+    const t = Math.min(sx, sy);
+    return {x: cx + vx * t, y: cy + vy * t};
+  };
+
+  const p1 = project(a, dx, dy);
+  const p2 = project(b, -dx, -dy);
+  return {x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y};
+}
+
+/** Render a DiagramData to a self-contained pure offline SVG string. */
+export function renderDiagramToSvg(
+  diagram: DiagramData,
+  width = diagram.width || 680,
+  height = diagram.height || 400,
+  darkMode = false
+): string {
+  const bg = darkMode ? '#111723' : '#FFFFFF';
+  const titleCol = darkMode ? '#F1F5F9' : '#141B29';
+  const edgeCol = darkMode ? '#94A3B8' : '#475569';
+  const nodeMap = new Map(diagram.nodes.map((n) => [n.id, n]));
+  const parts: string[] = [];
+
+  parts.push(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${diagram.width || 680} ${diagram.height || 400}" width="${width}" height="${height}">`
+  );
+  parts.push(
+    `<defs><marker id="ff-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${edgeCol}"/></marker><marker id="ff-inh" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 1 1 L 11 6 L 1 11 z" fill="${bg}" stroke="${edgeCol}" stroke-width="1.5"/></marker></defs>`
+  );
+  parts.push(`<rect x="0" y="0" width="100%" height="100%" rx="8" fill="${bg}"/>`);
+
+  if (diagram.title) {
+    parts.push(
+      `<text x="16" y="26" font-family="system-ui, -apple-system, sans-serif" font-size="14" font-weight="700" fill="${titleCol}">${escapeXml(diagram.title)}</text>`
+    );
+  }
+
+  // Timeline horizontal spine
+  if (diagram.kind === 'timeline') {
+    const axisY = (diagram.height || 400) / 2 + 12;
+    parts.push(
+      `<line x1="28" y1="${axisY}" x2="${(diagram.width || 680) - 28}" y2="${axisY}" stroke="${edgeCol}" stroke-width="2.5" stroke-linecap="round"/>`
+    );
+  }
+
+  // Draw edges behind nodes (except timeline spine dots)
+  for (const edge of diagram.edges) {
+    if (diagram.kind === 'timeline') continue;
+    const a = nodeMap.get(edge.from);
+    const b = nodeMap.get(edge.to);
+    if (!a || !b) continue;
+    const {x1, y1, x2, y2} = getEdgeAnchors(a, b);
+    const dash = edge.style === 'dashed' ? ' stroke-dasharray="5 4"' : '';
+    const marker = edge.style === 'inheritance' ? 'url(#ff-inh)' : 'url(#ff-arr)';
+    const mx = (x1 + x2) / 2;
+    const my = (y1 + y2) / 2;
+    if (edge.curved) {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const cx = mx - dy * 0.16;
+      const cy = my + dx * 0.16;
+      parts.push(
+        `<path d="M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="${edgeCol}" stroke-width="1.75"${dash} marker-end="${marker}"/>`
+      );
+    } else {
+      parts.push(
+        `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${edgeCol}" stroke-width="1.75"${dash} marker-end="${marker}"/>`
+      );
+    }
+    if (edge.label) {
+      parts.push(
+        `<rect x="${(mx - 22).toFixed(1)}" y="${(my - 9).toFixed(1)}" width="44" height="16" rx="4" fill="${bg}"/>`
+      );
+      parts.push(
+        `<text x="${mx.toFixed(1)}" y="${(my + 3).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" font-weight="600" fill="${edgeCol}">${escapeXml(edge.label)}</text>`
+      );
+    }
+  }
+
+  // Draw nodes
+  for (const node of diagram.nodes) {
+    const cx = node.x + node.w / 2;
+    const cy = node.y + node.h / 2;
+    const textFill = node.textColor || '#141B29';
+
+    if (node.shape === 'venn-circle') {
+      const r = Math.min(node.w, node.h) / 2;
+      parts.push(
+        `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.toFixed(1)}" fill="${node.fill}" fill-opacity="0.48" stroke="${node.stroke}" stroke-width="2"/>`
+      );
+      parts.push(
+        `<text x="${cx.toFixed(1)}" y="${(node.y + 34).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="12" font-weight="700" fill="${titleCol}">${escapeXml(node.label)}</text>`
+      );
+      if (node.subtitle) {
+        parts.push(
+          `<text x="${cx.toFixed(1)}" y="${(node.y + 52).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" fill="${edgeCol}">${escapeXml(node.subtitle)}</text>`
+        );
+      }
+      continue;
+    }
+
+    if (node.shape === 'diamond') {
+      const pts = `${cx},${node.y} ${node.x + node.w},${cy} ${cx},${node.y + node.h} ${node.x},${cy}`;
+      parts.push(
+        `<polygon points="${pts}" fill="${node.fill}" stroke="${node.stroke}" stroke-width="1.8"/>`
+      );
+      parts.push(
+        `<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="${textFill}">${escapeXml(node.label)}</text>`
+      );
+      continue;
+    }
+
+    if (node.shape === 'ellipse') {
+      parts.push(
+        `<ellipse cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" rx="${(node.w / 2).toFixed(1)}" ry="${(node.h / 2).toFixed(1)}" fill="${node.fill}" stroke="${node.stroke}" stroke-width="1.8"/>`
+      );
+      parts.push(
+        `<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700" fill="${textFill}">${escapeXml(node.label)}</text>`
+      );
+      continue;
+    }
+
+    if (node.shape === 'uml-class') {
+      const headerH = 28;
+      parts.push(
+        `<rect x="${node.x}" y="${node.y}" width="${node.w}" height="${node.h}" rx="6" fill="${node.fill}" stroke="${node.stroke}" stroke-width="1.8"/>`
+      );
+      parts.push(
+        `<rect x="${node.x}" y="${node.y}" width="${node.w}" height="${headerH}" rx="6" fill="${node.stroke}"/>`
+      );
+      parts.push(
+        `<text x="${cx.toFixed(1)}" y="${(node.y + 18).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#FFFFFF">${escapeXml(node.label)}</text>`
+      );
+      let curY = node.y + headerH + 15;
+      for (const attr of node.attributes ?? []) {
+        parts.push(
+          `<text x="${node.x + 8}" y="${curY}" font-family="monospace" font-size="9.5" fill="${textFill}">${escapeXml(attr)}</text>`
+        );
+        curY += 15;
+      }
+      if ((node.methods?.length ?? 0) > 0) {
+        parts.push(
+          `<line x1="${node.x}" y1="${curY - 9}" x2="${node.x + node.w}" y2="${curY - 9}" stroke="${node.stroke}" stroke-width="1"/>`
+        );
+        curY += 3;
+        for (const meth of node.methods ?? []) {
+          parts.push(
+            `<text x="${node.x + 8}" y="${curY}" font-family="monospace" font-size="9.5" fill="${textFill}">${escapeXml(meth)}</text>`
+          );
+          curY += 15;
+        }
+      }
+      continue;
+    }
+
+    if (node.shape === 'milestone') {
+      const axisY = (diagram.height || 400) / 2 + 12;
+      const isTop = cy < axisY;
+      parts.push(
+        `<line x1="${cx.toFixed(1)}" y1="${isTop ? node.y + node.h : node.y}" x2="${cx.toFixed(1)}" y2="${axisY}" stroke="${node.stroke}" stroke-width="1.5"/>`
+      );
+      parts.push(
+        `<circle cx="${cx.toFixed(1)}" cy="${axisY}" r="5.5" fill="${node.stroke}" stroke="${bg}" stroke-width="2"/>`
+      );
+      parts.push(
+        `<rect x="${node.x}" y="${node.y}" width="${node.w}" height="${node.h}" rx="8" fill="${node.fill}" stroke="${node.stroke}" stroke-width="1.6"/>`
+      );
+      parts.push(
+        `<text x="${cx.toFixed(1)}" y="${(node.y + 22).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="700" fill="${node.stroke}">${escapeXml(node.label)}</text>`
+      );
+      if (node.subtitle) {
+        parts.push(
+          `<text x="${cx.toFixed(1)}" y="${(node.y + 42).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" fill="${textFill}">${escapeXml(node.subtitle.slice(0, 26))}</text>`
+        );
+      }
+      continue;
+    }
+
+    // Default rect / rounded
+    const rx = node.shape === 'rounded' ? 9 : 2;
+    parts.push(
+      `<rect x="${node.x}" y="${node.y}" width="${node.w}" height="${node.h}" rx="${rx}" fill="${node.fill}" stroke="${node.stroke}" stroke-width="1.8"/>`
+    );
+    parts.push(
+      `<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="${textFill}">${escapeXml(node.label)}</text>`
+    );
+  }
+
+  parts.push('</svg>');
+  return parts.join('');
+}
+
+/**
+ * Draw a DiagramData as crisp native PDF vectors (`@cantoo/pdf-lib`) inside
+ * the specified rectangle (`x`, `topY`, `width`, `height`).
+ */
+export function drawVectorDiagramOnPdfPage(
+  page: PDFPage,
+  diagram: DiagramData,
+  box: {x: number; topY: number; width: number; height: number},
+  fontRegular: PDFFont,
+  fontBold: PDFFont
+): void {
+  const srcW = Math.max(200, diagram.width || 680);
+  const srcH = Math.max(120, diagram.height || 400);
+  const scale = Math.min(box.width / srcW, box.height / srcH);
+  const drawW = srcW * scale;
+  const drawH = srcH * scale;
+  const ox = box.x + (box.width - drawW) / 2;
+  const topY = box.topY;
+
+  const toPdfX = (vx: number) => ox + vx * scale;
+  const toPdfY = (vy: number) => topY - vy * scale;
+
+  // Frame background
+  page.drawRectangle({
+    x: ox,
+    y: topY - drawH,
+    width: drawW,
+    height: drawH,
+    color: rgb(1, 1, 1),
+    borderColor: rgb(0.84, 0.87, 0.91),
+    borderWidth: 0.75,
+  });
+
+  if (diagram.title) {
+    page.drawText(sanitizePdfText(diagram.title), {
+      x: toPdfX(14),
+      y: toPdfY(24),
+      size: Math.max(8, Math.min(12, 12.5 * scale)),
+      font: fontBold,
+      color: rgb(0.08, 0.11, 0.16),
+    });
+  }
+
+  const edgeColor = rgb(0.32, 0.38, 0.48);
+  const nodeMap = new Map(diagram.nodes.map((n) => [n.id, n]));
+
+  if (diagram.kind === 'timeline') {
+    const axisY = toPdfY(srcH / 2 + 12);
+    page.drawLine({
+      start: {x: toPdfX(28), y: axisY},
+      end: {x: toPdfX(srcW - 28), y: axisY},
+      thickness: Math.max(1, 2 * scale),
+      color: edgeColor,
+    });
+  }
+
+  // Vector edges with arrowheads
+  for (const edge of diagram.edges) {
+    if (diagram.kind === 'timeline') continue;
+    const a = nodeMap.get(edge.from);
+    const b = nodeMap.get(edge.to);
+    if (!a || !b) continue;
+    const {x1, y1, x2, y2} = getEdgeAnchors(a, b);
+    const px1 = toPdfX(x1);
+    const py1 = toPdfY(y1);
+    const px2 = toPdfX(x2);
+    const py2 = toPdfY(y2);
+    page.drawLine({
+      start: {x: px1, y: py1},
+      end: {x: px2, y: py2},
+      thickness: Math.max(0.8, 1.4 * scale),
+      color: edgeColor,
+    });
+    // Vector arrowhead wings
+    const ang = Math.atan2(py2 - py1, px2 - px1);
+    const headLen = Math.max(4, 7 * scale);
+    page.drawLine({
+      start: {x: px2, y: py2},
+      end: {
+        x: px2 - headLen * Math.cos(ang - 0.45),
+        y: py2 - headLen * Math.sin(ang - 0.45),
+      },
+      thickness: Math.max(0.8, 1.3 * scale),
+      color: edgeColor,
+    });
+    page.drawLine({
+      start: {x: px2, y: py2},
+      end: {
+        x: px2 - headLen * Math.cos(ang + 0.45),
+        y: py2 - headLen * Math.sin(ang + 0.45),
+      },
+      thickness: Math.max(0.8, 1.3 * scale),
+      color: edgeColor,
+    });
+
+    if (edge.label) {
+      const lbl = sanitizePdfText(edge.label);
+      const fs = Math.max(6.5, 8.5 * scale);
+      const tw = fontBold.widthOfTextAtSize(lbl, fs);
+      page.drawText(lbl, {
+        x: (px1 + px2) / 2 - tw / 2,
+        y: (py1 + py2) / 2 + 2,
+        size: fs,
+        font: fontBold,
+        color: edgeColor,
+      });
+    }
+  }
+
+  // Vector nodes
+  for (const node of diagram.nodes) {
+    const [fr, fg, fb] = hexToRgbTuple(node.fill);
+    const [sr, sg, sb] = hexToRgbTuple(node.stroke);
+    const fillRgb = rgb(fr, fg, fb);
+    const strokeRgb = rgb(sr, sg, sb);
+    const textRgb = rgb(0.08, 0.11, 0.16);
+    const nx = toPdfX(node.x);
+    const nyBottom = toPdfY(node.y + node.h);
+    const nw = node.w * scale;
+    const nh = node.h * scale;
+    const cx = nx + nw / 2;
+    const cy = nyBottom + nh / 2;
+    const fs = Math.max(6.5, Math.min(10.5, 10 * scale));
+
+    if (node.shape === 'venn-circle') {
+      const r = Math.min(nw, nh) / 2;
+      page.drawCircle({
+        x: cx,
+        y: cy,
+        size: r,
+        color: fillRgb,
+        opacity: 0.45,
+        borderColor: strokeRgb,
+        borderWidth: 1.4,
+      });
+      const lbl = sanitizePdfText(node.label);
+      const tw = fontBold.widthOfTextAtSize(lbl, fs);
+      page.drawText(lbl, {
+        x: cx - tw / 2,
+        y: cy + r * 0.45,
+        size: fs,
+        font: fontBold,
+        color: textRgb,
+      });
+      if (node.subtitle) {
+        const sub = sanitizePdfText(node.subtitle);
+        const sw = fontRegular.widthOfTextAtSize(sub, fs * 0.85);
+        page.drawText(sub, {
+          x: cx - sw / 2,
+          y: cy + r * 0.2,
+          size: fs * 0.85,
+          font: fontRegular,
+          color: edgeColor,
+        });
+      }
+      continue;
+    }
+
+    if (node.shape === 'ellipse') {
+      page.drawEllipse({
+        x: cx,
+        y: cy,
+        xScale: nw / 2,
+        yScale: nh / 2,
+        color: fillRgb,
+        borderColor: strokeRgb,
+        borderWidth: 1.2,
+      });
+    } else if (node.shape === 'diamond') {
+      const topPt = {x: cx, y: nyBottom + nh};
+      const rightPt = {x: nx + nw, y: cy};
+      const botPt = {x: cx, y: nyBottom};
+      const leftPt = {x: nx, y: cy};
+      page.drawRectangle({
+        x: nx + nw * 0.15,
+        y: nyBottom + nh * 0.15,
+        width: nw * 0.7,
+        height: nh * 0.7,
+        color: fillRgb,
+      });
+      page.drawLine({start: topPt, end: rightPt, thickness: 1.2, color: strokeRgb});
+      page.drawLine({start: rightPt, end: botPt, thickness: 1.2, color: strokeRgb});
+      page.drawLine({start: botPt, end: leftPt, thickness: 1.2, color: strokeRgb});
+      page.drawLine({start: leftPt, end: topPt, thickness: 1.2, color: strokeRgb});
+    } else if (node.shape === 'uml-class') {
+      const headerH = Math.min(nh * 0.4, 24 * scale);
+      page.drawRectangle({
+        x: nx,
+        y: nyBottom,
+        width: nw,
+        height: nh,
+        color: fillRgb,
+        borderColor: strokeRgb,
+        borderWidth: 1.2,
+      });
+      page.drawRectangle({
+        x: nx,
+        y: nyBottom + nh - headerH,
+        width: nw,
+        height: headerH,
+        color: strokeRgb,
+      });
+      const lbl = sanitizePdfText(node.label);
+      const tw = fontBold.widthOfTextAtSize(lbl, fs);
+      page.drawText(lbl, {
+        x: cx - tw / 2,
+        y: nyBottom + nh - headerH + (headerH - fs) / 2 + 1,
+        size: fs,
+        font: fontBold,
+        color: rgb(1, 1, 1),
+      });
+      let textY = nyBottom + nh - headerH - fs - 3;
+      const smallFs = Math.max(6, fs * 0.85);
+      for (const attr of node.attributes ?? []) {
+        if (textY < nyBottom + 4) break;
+        page.drawText(sanitizePdfText(attr).slice(0, 26), {
+          x: nx + 4,
+          y: textY,
+          size: smallFs,
+          font: fontRegular,
+          color: textRgb,
+        });
+        textY -= smallFs + 3;
+      }
+      for (const meth of node.methods ?? []) {
+        if (textY < nyBottom + 4) break;
+        page.drawText(sanitizePdfText(meth).slice(0, 26), {
+          x: nx + 4,
+          y: textY,
+          size: smallFs,
+          font: fontRegular,
+          color: textRgb,
+        });
+        textY -= smallFs + 3;
+      }
+      continue;
+    } else {
+      page.drawRectangle({
+        x: nx,
+        y: nyBottom,
+        width: nw,
+        height: nh,
+        color: fillRgb,
+        borderColor: strokeRgb,
+        borderWidth: 1.2,
+      });
+    }
+
+    const lbl = sanitizePdfText(node.label);
+    const tw = fontBold.widthOfTextAtSize(lbl, fs);
+    page.drawText(lbl, {
+      x: cx - tw / 2,
+      y: node.subtitle ? cy + 2 : cy - fs / 3,
+      size: fs,
+      font: fontBold,
+      color: node.shape === 'milestone' ? strokeRgb : textRgb,
+    });
+    if (node.subtitle) {
+      const sub = sanitizePdfText(node.subtitle).slice(0, 24);
+      const sw = fontRegular.widthOfTextAtSize(sub, fs * 0.85);
+      page.drawText(sub, {
+        x: cx - sw / 2,
+        y: cy - fs - 1,
+        size: fs * 0.85,
+        font: fontRegular,
+        color: textRgb,
+      });
+    }
+  }
+}

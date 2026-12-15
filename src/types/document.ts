@@ -326,6 +326,8 @@ export interface NotebookDocState {
   >;
   /** Run 4: Structured slash-command note blocks in normal flow on a Notebook page */
   notebookPageBlocks?: Record<number, NoteBlock[]>;
+  /** Run 5: Vector diagrams inserted on a Notebook page */
+  notebookPageDiagrams?: Record<number, DiagramData[]>;
 }
 
 export type NoteBlockType =
@@ -344,7 +346,8 @@ export type NoteBlockType =
   | 'quote'
   | 'divider'
   | 'columns'
-  | 'page-link';
+  | 'page-link'
+  | 'diagram';
 
 export type CalloutKind =
   | 'definition'
@@ -411,8 +414,127 @@ export interface NoteBlock {
   columns?: string[];
   /** Target 1-based PDF page number when type === 'page-link' */
   pageNumber?: number;
+  /** Run 5: Vector diagram payload when type === 'diagram' */
+  diagramData?: DiagramData;
   createdAt: number;
   updatedAt?: number;
+}
+
+// ============================================================================
+// Run 5: Diagram Studio & Infinite Canvas Note Mode Types
+// ============================================================================
+
+export type DiagramKind =
+  | 'flowchart'
+  | 'mindmap'
+  | 'tree'
+  | 'uml'
+  | 'cycle'
+  | 'timeline'
+  | 'venn';
+
+export type DiagramNodeShape =
+  | 'rect'
+  | 'rounded'
+  | 'diamond'
+  | 'ellipse'
+  | 'uml-class'
+  | 'milestone'
+  | 'venn-circle';
+
+export interface DiagramNode {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  shape: DiagramNodeShape;
+  fill: string;
+  stroke: string;
+  textColor?: string;
+  subtitle?: string;
+  attributes?: string[];
+  methods?: string[];
+}
+
+export interface DiagramEdge {
+  id: string;
+  from: string;
+  to: string;
+  label?: string;
+  style?: 'solid' | 'dashed' | 'inheritance';
+  curved?: boolean;
+}
+
+export interface DiagramData {
+  id: string;
+  kind: DiagramKind;
+  title: string;
+  palette: ChartPaletteId;
+  nodes: DiagramNode[];
+  edges: DiagramEdge[];
+  shorthand?: string;
+  width: number;
+  height: number;
+}
+
+export type CanvasItemKind =
+  | 'snip'
+  | 'sticky'
+  | 'image'
+  | 'table'
+  | 'chart'
+  | 'code'
+  | 'diagram'
+  | 'text';
+
+export interface CanvasBoardItem {
+  id: string;
+  kind: CanvasItemKind;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  title?: string;
+  text?: string;
+  color?: string;
+  pageNumber?: number;
+  imageDataUrl?: string;
+  tableData?: StructuredTableData;
+  chartData?: ChartData;
+  diagramData?: DiagramData;
+  codeLanguage?: CodeLanguage;
+  codeFilename?: string;
+}
+
+export interface CanvasArrow {
+  id: string;
+  fromItemId?: string;
+  toItemId?: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  color: string;
+  label?: string;
+  dashed?: boolean;
+}
+
+export interface CanvasInkStroke {
+  id: string;
+  color: string;
+  width: number;
+  points: Array<{x: number; y: number}>;
+}
+
+export interface InfiniteCanvasState {
+  viewportX: number;
+  viewportY: number;
+  zoom: number;
+  items: CanvasBoardItem[];
+  arrows: CanvasArrow[];
+  strokes: CanvasInkStroke[];
 }
 
 export interface NotebookTocEntry {
@@ -511,6 +633,7 @@ export interface LaserPointerSettings {
 export type StudyNoteTemplate =
   | 'cornell'
   | 'blocks'
+  | 'canvas'
   | 'sketch'
   | 'blank'
   | 'outline'
@@ -619,6 +742,8 @@ export interface StudyNotebook {
   sketchPages?: SketchPage[];
   /** Run 4: Structured slash-command blocks (used in 'blocks' template or attached to any note) */
   blocks?: NoteBlock[];
+  /** Run 5B: Infinite Canvas whiteboard state (used in 'canvas' template) */
+  canvasState?: InfiniteCanvasState;
   createdAt: number;
   updatedAt: number;
 }
@@ -667,7 +792,8 @@ export type AnnotationTool =
   | 'arrow'
   | 'triangle'
   | 'diamond'
-  | 'callout';
+  | 'callout'
+  | 'diagram';
 
 export type StampKind = 'APPROVED' | 'DRAFT' | 'CONFIDENTIAL' | 'REVIEWED';
 
@@ -777,6 +903,8 @@ export interface PdfAnnotation {
   zOrder?: number;
   /** Run 3C: Offline chart data */
   chartData?: ChartData;
+  /** Run 5: Offline vector diagram data */
+  diagramData?: DiagramData;
   /** Run 3C: Hyperlink target (URL or internal page jump) */
   linkUrl?: string;
   linkPageNumber?: number;

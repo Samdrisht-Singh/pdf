@@ -20,6 +20,7 @@ import {hexToRgbTuple, isHexDark} from '../utils/notebookTheme';
 import {stampOptionalAttributionFooter} from './studyPackEngine';
 import {drawVectorTableOnPdfPage} from './tablePasteEngine';
 import {drawVectorChartOnPdfPage} from './chartEngine';
+import {drawVectorDiagramOnPdfPage} from './diagramEngine';
 import {drawNoteBlocksOnPdf} from './noteBlocksPdfEngine';
 
 function toPdfRgb(hex: string) {
@@ -643,6 +644,25 @@ export async function exportNotebookViewToPdf(opts: {
           pdfPage,
           ch,
           {x: marginLeftPt, topY, width: contentWidth, height: chartH},
+          fontRegular,
+          fontBold
+        );
+        cursorLine += lineSpan + 1;
+      }
+    }
+
+    // Run 5A: Draw page-level inserted vector diagrams in normal flow
+    const pageDiagrams = docState.notebookPageDiagrams?.[reflowPage.pageNumber];
+    if (pageDiagrams && pageDiagrams.length > 0) {
+      for (const dg of pageDiagrams) {
+        const diagH = 195;
+        const lineSpan = Math.max(4, Math.ceil((diagH + 10) / unitPt));
+        ensureLines(lineSpan);
+        const topY = topStartY - cursorLine * unitPt;
+        drawVectorDiagramOnPdfPage(
+          pdfPage,
+          dg,
+          {x: marginLeftPt, topY, width: contentWidth, height: diagH},
           fontRegular,
           fontBold
         );

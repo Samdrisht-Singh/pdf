@@ -40,6 +40,7 @@ import {
 } from './stylusInkEngine';
 import {drawVectorTableOnPdfPage} from './tablePasteEngine';
 import {drawVectorChartOnPdfPage} from './chartEngine';
+import {drawVectorDiagramOnPdfPage} from './diagramEngine';
 import {
   hasVisualImageTransforms,
   normalizeImageFormat,
@@ -1129,12 +1130,17 @@ export async function bakeAnnotationsToPdf(
             : await doc.embedJpg(decoded.bytes);
           const resolvedRot = imgFmt?.rotation ?? ann.rotation ?? 0;
           const rot = resolvedRot ? -resolvedRot : 0;
+          const resolvedOpacity = imgFmt
+            ? imgFmt.wrapMode === 'behind'
+              ? Math.max(0.1, Math.min(0.42, imgFmt.opacity))
+              : Math.max(0.1, Math.min(1, imgFmt.opacity))
+            : 1;
           page.drawImage(img, {
             x: rectX,
             y: rectY,
             width: rectW,
             height: rectH,
-            opacity: imgFmt ? Math.max(0.1, Math.min(1, imgFmt.opacity)) : 1,
+            opacity: resolvedOpacity,
             rotate: Math.abs(rot) > 0.5 ? degrees(rot) : undefined,
           });
           if (imgFmt && (imgFmt.borderWidth > 0 || imgFmt.framePreset === 'clean-border' || imgFmt.framePreset === 'polaroid')) {
@@ -1196,6 +1202,21 @@ export async function bakeAnnotationsToPdf(
           page,
           ann.chartData,
           {x: rectX, topY: chartTopY, width: chartW, height: chartH},
+          fontRegular,
+          fontBold
+        );
+        break;
+      }
+
+      case 'diagram': {
+        if (!ann.diagramData) break;
+        const diagTopY = pageH - (ann.y + shiftNorm) * baseH;
+        const diagW = Math.max(160, Math.min(pageW - rectX - 12, rectW || 320));
+        const diagH = Math.max(110, Math.min(diagTopY - 12, rectH || 195));
+        drawVectorDiagramOnPdfPage(
+          page,
+          ann.diagramData,
+          {x: rectX, topY: diagTopY, width: diagW, height: diagH},
           fontRegular,
           fontBold
         );
