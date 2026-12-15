@@ -18,12 +18,14 @@ import {
   EyeOff,
   FileDown,
   FileText,
+  FileType2,
   Highlighter,
   ImagePlus,
   IndentDecrease,
   IndentIncrease,
   Link2,
   List,
+  Package,
   Plus,
   Presentation,
   Search,
@@ -41,9 +43,14 @@ import {
   exportVisualSketchAsStandalonePdf,
 } from '../engines/notebookPdfCreatorEngine';
 import {
+  exportNotePrintReadyPdf,
+  exportNoteToDocx,
+  exportNoteToFolioPack,
+  exportNoteToObsidianMarkdown,
+} from '../engines/noteExportEngine';
+import {
   applyInlineFormat,
   createNoteEntry,
-  exportNotebookToMarkdown,
   exportNotebookToPdf,
   parseFormattedLines,
   parseStudyNotesBackup,
@@ -310,18 +317,116 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
     });
   };
 
-  const handleExportMarkdown = () => {
-    const md = exportNotebookToMarkdown(activeNotebook);
-    const slug = (activeNotebook.title || 'study-notes')
-      .toLowerCase()
-      .replace(/[^a-z0-9\u0900-\u097f]+/gi, '-')
-      .replace(/^-|-$/g, '');
+  const handleExportObsidianMarkdown = () => {
+    const {markdown, fileName} = exportNoteToObsidianMarkdown(activeNotebook);
     downloadBlob(
-      new Blob([md], {type: 'text/markdown;charset=utf-8'}),
-      `${slug || 'study-notes'}.md`
+      new Blob([markdown], {type: 'text/markdown;charset=utf-8'}),
+      fileName
     );
     setExportMenuOpen(false);
-    onNotify('success', 'Exported study notes as Markdown');
+    onNotify(
+      'success',
+      'Exported Obsidian Markdown (.md)',
+      `Saved ${fileName} with frontmatter, callouts & [[wikilinks]].`
+    );
+  };
+
+  const handleExportPrintReadyPdf = async (openAsNewTab = false) => {
+    setExportingPdf(true);
+    try {
+      const {bytes, fileName, pageCount} = await exportNotePrintReadyPdf(
+        activeNotebook,
+        {
+          includeCover: true,
+          includeToc: true,
+          includePageNumbers: true,
+        }
+      );
+      if (openAsNewTab && onOpenExportedPdfTab) {
+        await onOpenExportedPdfTab(bytes, fileName);
+        downloadPdfBytes(bytes, fileName);
+        setExportMenuOpen(false);
+        onNotify(
+          'success',
+          'Exported Print-Ready PDF',
+          `Opened ${fileName} (${pageCount} pages, cover + TOC) & saved locally.`
+        );
+      } else {
+        downloadPdfBytes(bytes, fileName);
+        setExportMenuOpen(false);
+        onNotify(
+          'success',
+          'Exported Print-Ready PDF',
+          `Saved ${fileName} (${pageCount} pages with cover, TOC & page numbers).`
+        );
+      }
+    } catch (err) {
+      onNotify(
+        'error',
+        'Print-Ready PDF export failed',
+        err instanceof Error ? err.message : String(err)
+      );
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleExportWordDocx = async () => {
+    setExportingPdf(true);
+    try {
+      const {bytes, fileName} = await exportNoteToDocx(activeNotebook);
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      downloadBlob(
+        new Blob([copy], {
+          type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        }),
+        fileName
+      );
+      setExportMenuOpen(false);
+      onNotify(
+        'success',
+        'Exported Word Document (.docx)',
+        `Saved ${fileName} with headings, shaded callouts, tables & page numbers.`
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        'Word (.docx) export failed',
+        err instanceof Error ? err.message : String(err)
+      );
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleExportFolioPack = async () => {
+    setExportingPdf(true);
+    try {
+      const {bytes, fileName} = await exportNoteToFolioPack(activeNotebook, {
+        numPages,
+      });
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      downloadBlob(
+        new Blob([copy], {type: 'application/octet-stream'}),
+        fileName
+      );
+      setExportMenuOpen(false);
+      onNotify(
+        'success',
+        'Exported Study Pack (.folio)',
+        `Saved ${fileName} — importable into any FolioForge instance offline.`
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        'Study Pack (.folio) export failed',
+        err instanceof Error ? err.message : String(err)
+      );
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   const appendImageFileToEntry = async (entryId: string, file: File) => {
@@ -740,34 +845,81 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
             </button>
 
             {exportMenuOpen && (
-              <div className="absolute right-0 top-9 z-50 w-52 rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 text-xs ff-popup-enter">
+              <div
+                data-note-export-menu="true"
+                className="absolute right-0 top-9 z-50 w-60 rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 text-xs ff-popup-enter"
+              >
+                <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                  Export Note (4 Formats)
+                </div>
                 <button
                   type="button"
                   disabled={exportingPdf}
-                  onClick={() => void handleExportPdf(true)}
+                  data-export-print-pdf="true"
+                  onClick={() => void handleExportPrintReadyPdf(true)}
                   className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer text-left disabled:opacity-50 font-semibold text-[#D93025]"
                 >
                   <FileDown className="w-3.5 h-3.5 text-[#D93025] shrink-0" />
-                  <span>
-                    {exportingPdf ? 'Exporting PDF…' : 'Export Notes as New PDF'}
-                  </span>
+                  <div className="min-w-0">
+                    <div>{exportingPdf ? 'Exporting…' : 'Print-Ready PDF'}</div>
+                    <div className="text-[10px] font-normal text-[#64748B] dark:text-slate-400">
+                      Cover, TOC, page numbers & vectors
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  data-export-obsidian-md="true"
+                  onClick={handleExportObsidianMarkdown}
+                  className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer text-left disabled:opacity-50"
+                >
+                  <FileText className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-medium">Obsidian Markdown (.md)</div>
+                    <div className="text-[10px] text-[#64748B] dark:text-slate-400">
+                      YAML, [[links]], callouts & LaTeX
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  data-export-word-docx="true"
+                  onClick={() => void handleExportWordDocx()}
+                  className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer text-left disabled:opacity-50"
+                >
+                  <FileType2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-medium">Word Document (.docx)</div>
+                    <div className="text-[10px] text-[#64748B] dark:text-slate-400">
+                      Styled headings, callouts & tables
+                    </div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  data-export-folio-pack="true"
+                  onClick={() => void handleExportFolioPack()}
+                  className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer text-left disabled:opacity-50"
+                >
+                  <Package className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-medium">Study Pack (.folio)</div>
+                    <div className="text-[10px] text-[#64748B] dark:text-slate-400">
+                      Shareable offline FolioForge pack
+                    </div>
+                  </div>
                 </button>
                 <button
                   type="button"
                   disabled={exportingPdf}
                   onClick={() => void handleExportPdf(false)}
-                  className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer text-left disabled:opacity-50"
+                  className="w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer text-left disabled:opacity-50 text-[11px] text-[#475569] dark:text-slate-300"
                 >
-                  <FileDown className="w-3.5 h-3.5 text-[#475569] dark:text-slate-300 shrink-0" />
-                  <span>Download PDF only</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleExportMarkdown}
-                  className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer text-left"
-                >
-                  <FileText className="w-3.5 h-3.5 text-[#475569] dark:text-slate-300" />
-                  <span>Export as Markdown</span>
+                  <FileDown className="w-3.5 h-3.5 shrink-0" />
+                  <span>Quick Sheet PDF (no cover)</span>
                 </button>
                 <div className="h-px bg-[#E2E8F0] dark:bg-[#243044] my-1" />
                 <button

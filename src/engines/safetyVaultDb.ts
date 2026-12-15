@@ -13,6 +13,7 @@ export type SafetyVaultReason =
   | 'before-restore'
   | 'before-reset-page'
   | 'before-delete-copy'
+  | 'before-delete-pages'
   | 'before-clear-annotations'
   | 'before-tab-close'
   | 'pagehide'
@@ -124,6 +125,8 @@ export function formatSafetyReasonLabel(reason: SafetyVaultReason): string {
       return 'Before Reset Page';
     case 'before-delete-copy':
       return 'Before Delete Copy';
+    case 'before-delete-pages':
+      return 'Before Delete Pages';
     case 'before-clear-annotations':
       return 'Before Clear Markups';
     case 'before-tab-close':

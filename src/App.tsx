@@ -40,6 +40,7 @@ import {
   Home,
   ImagePlus,
   Info,
+  Keyboard,
   Layers,
   LayoutTemplate,
   Link2,
@@ -73,6 +74,7 @@ import {
   ScanText,
   Scissors,
   Search,
+  ShieldCheck,
   Sigma,
   Sparkles,
   Square,
@@ -157,6 +159,8 @@ import {
 import {RevisionSlidesModal} from './components/RevisionSlidesModal';
 import {DueTodayPanel} from './components/DueTodayPanel';
 import {RegisterDesignerModal} from './components/RegisterDesignerModal';
+import {OrganisePagesModal} from './components/OrganisePagesModal';
+import {KeyboardShortcutsModal} from './components/KeyboardShortcutsModal';
 import {resetAllFloatingPanelPositions} from './components/FloatingPanel';
 import {findNotebookByTitle, normalizeLinkTitle} from './engines/crossLinkEngine';
 import {createNoteBlock} from './engines/noteBlocksEngine';
@@ -574,6 +578,12 @@ export default function App() {
     useState<StudyNotebook | null>(null);
   const [dueTodayOpen, setDueTodayOpen] = useState(false);
   const [registerDesignerOpen, setRegisterDesignerOpen] = useState(false);
+  // Run 7: Organise Pages Modal, Keyboard Shortcuts (?) Sheet, Delete Pages Confirmation
+  const [organiseModalOpen, setOrganiseModalOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [pendingDeletePages, setPendingDeletePages] = useState<number[] | null>(
+    null
+  );
   const [syncSplitScroll, setSyncSplitScroll] = useState(false);
   const [primaryScrollRatio, setPrimaryScrollRatio] = useState(0);
   const [externalSyncScrollRatio, setExternalSyncScrollRatio] = useState<
@@ -2456,6 +2466,15 @@ export default function App() {
       ) {
         e.preventDefault();
         setDoubtPopoverOpen((v) => !v);
+      } else if (
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !inInput &&
+        e.key === '?'
+      ) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
       } else if (e.key === 'Escape') {
         setToolFinderOpen(false);
         setHighlighterPaletteOpen(false);
@@ -2468,6 +2487,9 @@ export default function App() {
         setQuickCaptureOpen(false);
         setRegisterDesignerOpen(false);
         setRevisionSlidesNotebook(null);
+        setOrganiseModalOpen(false);
+        setShortcutsOpen(false);
+        setPendingDeletePages(null);
         setActiveTool('select');
         setStylusActive(false);
         setLaserActive(false);
@@ -2643,16 +2665,36 @@ export default function App() {
     }
   };
 
-  const handleDeleteSelected = async () => {
+  const handleDeleteSelected = () => {
     if (!activeTab) return;
     const targets = getTargetPages();
+    if (targets.length === 0) return;
+    if (targets.length >= activeTab.numPages) {
+      notify(
+        'error',
+        'Cannot delete all pages',
+        'Keep at least 1 page in the document.'
+      );
+      return;
+    }
+    setPendingDeletePages(targets);
+  };
+
+  const executeConfirmedDeletePages = async () => {
+    if (!activeTab || !pendingDeletePages || pendingDeletePages.length === 0) {
+      setPendingDeletePages(null);
+      return;
+    }
+    const targets = pendingDeletePages;
+    setPendingDeletePages(null);
     try {
+      await captureSafetyVaultRef.current?.('before-delete-pages');
       const nextBytes = await deletePages(activeTab.bytes, targets);
       setSelectedPages([]);
       replaceActiveTabBytes(
         nextBytes,
         activeTab.numPages - targets.length,
-        `Deleted ${targets.length} page${targets.length === 1 ? '' : 's'}`
+        `Deleted ${targets.length} page${targets.length === 1 ? '' : 's'} (Safety Vault checkpoint saved)`
       );
     } catch (err) {
       notify('error', 'Delete failed', err instanceof Error ? err.message : String(err));
@@ -8796,6 +8838,24 @@ export default function App() {
                                 setMoreMenuOpen(false);
                               }}
                             />
+                            <DropdownItem
+                              icon={Layers}
+                              label="Organise Pages"
+                              active={organiseModalOpen}
+                              onClick={() => {
+                                setOrganiseModalOpen(true);
+                                setMoreMenuOpen(false);
+                              }}
+                            />
+                            <DropdownItem
+                              icon={Keyboard}
+                              label="Shortcuts (?)"
+                              active={shortcutsOpen}
+                              onClick={() => {
+                                setShortcutsOpen(true);
+                                setMoreMenuOpen(false);
+                              }}
+                            />
                           </div>
                         </div>
                       )}
@@ -9999,6 +10059,91 @@ export default function App() {
         />
       )}
 
+      {/* Run 7A: Organise Pages Modal (drag-reorder, rotate, Safety Vault delete, insert, split, extract, merge) */}
+      {activeTab && organiseModalOpen && (
+        <OrganisePagesModal
+          open={organiseModalOpen}
+          tab={activeTab}
+          allTabs={tabs}
+          defaultPageSize={preferences.defaultPageSize}
+          onReplaceTabBytes={(newBytes, newNumPages, toastTitle) => {
+            setSelectedPages([]);
+            replaceActiveTabBytes(newBytes, newNumPages, toastTitle);
+          }}
+          onOpenNewTab={async (name, bytes) => {
+            await openPdfBytesInTab(name, bytes, true);
+          }}
+          onJumpToPage={(pageNumber) => {
+            updateActiveTab({currentPage: pageNumber});
+          }}
+          onSaveSafetyCheckpoint={async (reason) =>
+            captureSafetyCheckpoint(reason)
+          }
+          onNotify={notify}
+          onClose={() => setOrganiseModalOpen(false)}
+        />
+      )}
+
+      {/* Run 7A: Safety Vault Delete Pages Confirmation (for Pages ribbon Delete action) */}
+      {activeTab && pendingDeletePages && pendingDeletePages.length > 0 && (
+        <div
+          data-app-delete-pages-confirm="true"
+          className="fixed inset-0 z-[75] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPendingDeletePages(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm delete pages"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl p-4 space-y-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-red-500/10 text-[#DC2626] flex items-center justify-center shrink-0">
+                <Trash2 className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-[#141B29] dark:text-slate-100">
+                  Delete {pendingDeletePages.length} page
+                  {pendingDeletePages.length === 1 ? '' : 's'}?
+                </h3>
+                <p className="text-xs text-[#5A6578] dark:text-slate-400 mt-0.5">
+                  Page{pendingDeletePages.length === 1 ? '' : 's'}:{' '}
+                  <strong>{pendingDeletePages.join(', ')}</strong>. A Safety
+                  Vault checkpoint will be saved automatically before removal.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 text-[11px] text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 rounded-lg px-2.5 py-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>Safety Vault backup runs automatically before deletion</span>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingDeletePages(null)}
+                className="h-8 px-3 rounded-lg text-xs font-medium border border-[#DDE2EA] dark:border-[#283347] text-[#475569] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void executeConfirmedDeletePages()}
+                className="h-8 px-3.5 rounded-lg text-xs font-semibold bg-[#DC2626] text-white hover:bg-[#B91C1C] cursor-pointer"
+              >
+                Save Checkpoint &amp; Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Run 7C: Keyboard Shortcuts Sheet (?) */}
+      <KeyboardShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
+
       {/* Working Copies, Version History & Safety Vault Modal */}
       {activeTab && workingCopyModal !== 'none' && (
         <WorkingCopyModal
@@ -10232,6 +10377,7 @@ export default function App() {
         open={toolFinderOpen}
         hasActivePdf={Boolean(activeTab)}
         onClose={() => setToolFinderOpen(false)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         onRunTool={(toolId) => {
           const ensureReader = () => {
             setShowStartScreen(false);
@@ -10460,6 +10606,151 @@ export default function App() {
               if (activeTab) {
                 setNotebookModalMode('append');
               }
+              break;
+            // Run 1–7 central registry handlers
+            case 'tool-safety-vault':
+              if (activeTab) {
+                setWorkingCopyModal('safety');
+              }
+              break;
+            case 'tool-folders':
+              setFilesDrawerOpen(true);
+              break;
+            case 'tool-pdf-to-pptx':
+              setShowStartScreen(false);
+              selectStudio('convert');
+              setConvertSubMode('pdf-to-office');
+              break;
+            case 'tool-insert-image':
+              if (activeTab) {
+                ensureReader();
+                setStylusActive(false);
+                setLaserActive(false);
+                setActiveTool('image');
+              }
+              break;
+            case 'tool-insert-table':
+              if (activeTab) {
+                ensureReader();
+                setTableGridOpen(true);
+              }
+              break;
+            case 'tool-insert-chart':
+              if (activeTab) {
+                ensureReader();
+                setChartModalState({open: true, initialChart: null});
+              }
+              break;
+            case 'tool-insert-extras':
+              if (activeTab) {
+                ensureReader();
+                setInsertExtrasTab('equation');
+              }
+              break;
+            case 'tool-doc-stats':
+              if (activeTab) {
+                setDocStatsOpen(true);
+              }
+              break;
+            case 'tool-hide-ink':
+              if (activeTab) {
+                ensureReader();
+                updateActiveTab({hideInk: !activeTab.hideInk});
+              }
+              break;
+            case 'tool-lock-copy':
+              if (activeTab) {
+                ensureReader();
+                updateActiveTab({lockedCopy: !activeTab.lockedCopy});
+              }
+              break;
+            case 'tool-ruler-gridlines':
+              if (activeTab) {
+                ensureReader();
+                setPreferences((p) => {
+                  const next = !(p.showRuler || p.showGridlines);
+                  return {...p, showRuler: next, showGridlines: next};
+                });
+              }
+              break;
+            case 'tool-note-blocks':
+              ensureReader();
+              setNotesOpen(true);
+              setStudyModeOpen(false);
+              break;
+            case 'tool-diagram-studio':
+              if (activeTab) {
+                ensureReader();
+                setDiagramModalState({open: true, initialDiagram: null});
+              }
+              break;
+            case 'tool-infinite-canvas':
+              ensureReader();
+              setNotesOpen(true);
+              setStudyModeOpen(false);
+              break;
+            case 'tool-highlights-to-note':
+              if (activeTab) {
+                ensureReader();
+                setNotesOpen(true);
+                setStudyModeOpen(false);
+              }
+              break;
+            case 'tool-quick-capture':
+              if (activeTab) {
+                ensureReader();
+                setQuickCaptureOpen(true);
+              }
+              break;
+            case 'tool-split-pdf-note':
+              if (activeTab) {
+                ensureReader();
+                setNotesOpen(true);
+                setStudyModeOpen(false);
+              }
+              break;
+            case 'tool-lasso-ocr':
+              if (activeTab) {
+                ensureReader();
+                setLaserActive(false);
+                setActiveTool('select');
+                setStylusActive(true);
+                handlePatchStylusSettings({tool: 'lasso'});
+              }
+              break;
+            case 'tool-register-designer':
+              setRegisterDesignerOpen(true);
+              break;
+            case 'tool-revision-slides': {
+              const nb = activeNotebook ?? studyNotebooks[0] ?? null;
+              if (nb) {
+                setRevisionSlidesNotebook(nb);
+              } else {
+                ensureReader();
+                setNotesOpen(true);
+                notify(
+                  'info',
+                  'Create a Study Note first to launch Revision Slides.'
+                );
+              }
+              break;
+            }
+            case 'tool-due-today':
+              ensureReader();
+              setDueTodayOpen(true);
+              break;
+            case 'tool-organise-modal':
+              if (activeTab) {
+                setOrganiseModalOpen(true);
+              }
+              break;
+            case 'tool-export-note-formats':
+              ensureReader();
+              setNotesOpen(true);
+              setStudyModeOpen(false);
+              break;
+            case 'tool-keyboard-shortcuts':
+              setShortcutsOpen(true);
               break;
             default:
               break;
