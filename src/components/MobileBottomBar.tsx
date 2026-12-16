@@ -349,7 +349,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
                     onClick={() =>
                       onUpdateTab({
                         fitMode: 'custom',
-                        zoom: Math.max(0.5, Number((activeTab.zoom - 0.2).toFixed(2))),
+                        zoom: Math.max(0.25, Number((activeTab.zoom - 0.2).toFixed(2))),
                       })
                     }
                     className="h-11 rounded-xl border border-[#E2E8F0] dark:border-[#243044] flex items-center justify-center cursor-pointer"
@@ -373,7 +373,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
                     onClick={() =>
                       onUpdateTab({
                         fitMode: 'custom',
-                        zoom: Math.min(3, Number((activeTab.zoom + 0.2).toFixed(2))),
+                        zoom: Math.min(4, Number((activeTab.zoom + 0.2).toFixed(2))),
                       })
                     }
                     className="h-11 rounded-xl border border-[#E2E8F0] dark:border-[#243044] flex items-center justify-center cursor-pointer"
@@ -391,32 +391,54 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
                   </button>
                 </div>
 
-                {/* Notebook Theme (View Only) & Ruled/Grid/Plain in Phone Pages Sheet */}
+                {/* Page view | Notebook view segmented switch & Paper controls */}
                 <div className="rounded-xl border border-[#E2E8F0] dark:border-[#243044] p-2.5 space-y-2 bg-[#F8FAFC] dark:bg-[#111723]">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <BookOpen className="w-4 h-4 text-[#D93025] shrink-0" />
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-[#141B29] dark:text-slate-100">
-                          Notebook
+                          Reading view
                         </div>
                         <div className="text-[10.5px] text-[#5A6578] dark:text-slate-400">
-                          Register copy look · view only
+                          Page view or ruled Notebook view
                         </div>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={onToggleNotebookMode}
-                      className={`h-8 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                        notebookMode
-                          ? 'bg-[#D93025] text-white'
-                          : 'border border-[#DDE2EA] dark:border-[#283347] text-[#141B29] dark:text-slate-200'
-                      }`}
-                      aria-pressed={notebookMode}
+                    <div
+                      className="flex items-center rounded-lg border border-[#DDE2EA] dark:border-[#283347] overflow-hidden shrink-0"
+                      role="group"
+                      aria-label="Reading view mode"
                     >
-                      {notebookMode ? 'On' : 'Off'}
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (notebookMode) onToggleNotebookMode();
+                        }}
+                        className={`h-8 px-2.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                          !notebookMode
+                            ? 'bg-[#162032] dark:bg-slate-700 text-white'
+                            : 'text-[#5A6578] dark:text-slate-300'
+                        }`}
+                        aria-pressed={!notebookMode}
+                      >
+                        Page view
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!notebookMode) onToggleNotebookMode();
+                        }}
+                        className={`h-8 px-2.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                          notebookMode
+                            ? 'bg-[#D93025] text-white'
+                            : 'text-[#5A6578] dark:text-slate-300'
+                        }`}
+                        aria-pressed={notebookMode}
+                      >
+                        Notebook view
+                      </button>
+                    </div>
                   </div>
                   {notebookMode && (
                     <div className="space-y-2 pt-0.5">

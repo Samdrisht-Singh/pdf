@@ -299,24 +299,29 @@ function computeDividerBudget(visible: Set<ToolbarItemId>, mode: ToolbarLayoutMo
   if (hasFileGroup || hasHistoryGroup) dividers += 1;
   if (hasFileGroup && hasHistoryGroup) dividers += 1;
 
-  // Group 2 dividers in reader mode
+  // Group 2 dividers in reader mode: Select | Mark up | Insert | Navigate | Notes/Study
   if (mode === 'reader') {
-    if (visible.has('leftPanel')) dividers += 1;
-    const hasPageUtility =
+    dividers += 1; // Between Select and Mark up (select + highlight always visible)
+    const hasInsertGroup =
+      visible.has('note') || visible.has('text') || visible.has('insert');
+    if (hasInsertGroup) dividers += 1;
+    const hasNavigateGroup =
+      visible.has('laser') ||
       visible.has('rotateLeft') ||
       visible.has('rotateRight') ||
       visible.has('bookmark') ||
       visible.has('search') ||
       visible.has('comments') ||
       visible.has('hideAnnotations');
-    if (hasPageUtility) dividers += 1;
+    if (hasNavigateGroup) dividers += 1;
     if (
       visible.has('notes') ||
       visible.has('study') ||
       visible.has('templates') ||
       visible.has('examTools')
-    )
+    ) {
       dividers += 1;
+    }
   } else if (mode === 'page') {
     const hasLeft = visible.has('page:merge') || visible.has('page:split');
     const hasMid =

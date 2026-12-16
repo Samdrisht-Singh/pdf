@@ -1,6 +1,7 @@
-import type {AppPreferences} from '../types/document';
+import type {AppPreferences, LeftPanelMode} from '../types/document';
 
 const PREFS_KEY = 'folioforge_prefs_v1';
+const LEFT_PANEL_KEY = 'folioforge_left_panel_v1';
 
 export const DEFAULT_PREFERENCES: AppPreferences = {
   theme: 'light',
@@ -15,6 +16,8 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   performanceMode: false,
   selectionMode: 'auto',
   templateSpellcheck: false,
+  readingWidth: 'comfortable',
+  pinchZoomTarget: 'page',
 };
 
 export function clampNotebookLineHeight(val: unknown): number {
@@ -74,6 +77,16 @@ export function loadPreferences(): AppPreferences {
           ? parsed.selectionMode
           : 'auto',
       templateSpellcheck: Boolean(parsed.templateSpellcheck),
+      readingWidth:
+        parsed.readingWidth === 'narrow' ||
+        parsed.readingWidth === 'comfortable' ||
+        parsed.readingWidth === 'wide'
+          ? parsed.readingWidth
+          : 'comfortable',
+      pinchZoomTarget:
+        parsed.pinchZoomTarget === 'page' || parsed.pinchZoomTarget === 'app'
+          ? parsed.pinchZoomTarget
+          : 'page',
     };
   } catch {
     return {...DEFAULT_PREFERENCES};
@@ -95,6 +108,33 @@ export function clearPreferences(): AppPreferences {
     // ignore
   }
   return {...DEFAULT_PREFERENCES};
+}
+
+export function loadLeftPanelMode(): LeftPanelMode {
+  try {
+    const raw = localStorage.getItem(LEFT_PANEL_KEY);
+    if (
+      raw === 'none' ||
+      raw === 'thumbnails' ||
+      raw === 'bookmarks' ||
+      raw === 'comments' ||
+      raw === 'changes' ||
+      raw === 'signatures'
+    ) {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return 'thumbnails';
+}
+
+export function saveLeftPanelMode(mode: LeftPanelMode): void {
+  try {
+    localStorage.setItem(LEFT_PANEL_KEY, mode);
+  } catch {
+    // ignore
+  }
 }
 
 export function docPositionKey(name: string, byteLength: number): string {

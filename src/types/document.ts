@@ -1037,6 +1037,8 @@ export interface DocumentTab {
 }
 
 export type SelectionMode = 'auto' | 'app' | 'browser';
+export type ReadingWidthMode = 'narrow' | 'comfortable' | 'wide';
+export type PinchZoomTarget = 'page' | 'app';
 
 export interface AppPreferences {
   theme: ThemeMode;
@@ -1065,6 +1067,10 @@ export interface AppPreferences {
   showGridlines?: boolean;
   /** Disables browser spell-check wavy underlines in template writing fields (false by default) */
   templateSpellcheck?: boolean;
+  /** Fit Width maximum reading column cap: Narrow (760px), Comfortable (900px), Wide (1000px) */
+  readingWidth?: ReadingWidthMode;
+  /** Pinch-to-zoom target: Page only (default) or Whole app */
+  pinchZoomTarget?: PinchZoomTarget;
 }
 
 export interface ToastMessage {

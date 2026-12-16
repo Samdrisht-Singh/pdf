@@ -2,15 +2,15 @@ import {
   AlertTriangle,
   BookOpen,
   Camera,
+  CheckCircle2,
   ChevronDown,
+  Cloud,
   Copy,
-  Download,
   FileDown,
   FileJson,
   FileText,
   History,
   Package,
-  Cloud,
   ShieldCheck,
 } from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
@@ -22,6 +22,7 @@ import type {
 } from '../types/document';
 
 interface WorkingCopyBarProps {
+  variant?: 'bar' | 'inline';
   viewMode: WorkingCopyViewMode;
   activeCopy: WorkingCopyRecord | null;
   copiesCount: number;
@@ -43,6 +44,7 @@ interface WorkingCopyBarProps {
 }
 
 export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
+  variant = 'inline',
   viewMode,
   activeCopy,
   copiesCount,
@@ -62,29 +64,29 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
   syncConflictCount = 0,
   onOpenSyncSettings,
 }) => {
-  const [exportOpen, setExportOpen] = useState(false);
-  const [exportMenuPos, setExportMenuPos] = useState<{top: number; left: number}>({
-    top: 112,
+  const [copyMenuOpen, setCopyMenuOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{top: number; left: number}>({
+    top: 42,
     left: 16,
   });
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const exportBtnRef = useRef<HTMLButtonElement | null>(null);
-  const exportMenuPortalRef = useRef<HTMLDivElement | null>(null);
+  const copyBtnRef = useRef<HTMLButtonElement | null>(null);
+  const copyMenuPortalRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!exportOpen) return;
+    if (!copyMenuOpen) return;
     const onDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (
         menuRef.current?.contains(target) ||
-        exportMenuPortalRef.current?.contains(target)
+        copyMenuPortalRef.current?.contains(target)
       ) {
         return;
       }
-      setExportOpen(false);
+      setCopyMenuOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setExportOpen(false);
+      if (e.key === 'Escape') setCopyMenuOpen(false);
     };
     window.addEventListener('pointerdown', onDown);
     window.addEventListener('keydown', onKey);
@@ -92,214 +94,283 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
       window.removeEventListener('pointerdown', onDown);
       window.removeEventListener('keydown', onKey);
     };
-  }, [exportOpen]);
+  }, [copyMenuOpen]);
 
-  const savedLabel =
-    autosaveStatus === 'saving'
-      ? 'Saving…'
-      : autosaveStatus === 'error'
-        ? 'Not saved, retry'
-        : lastSavedAt
-          ? `Saved at ${new Date(lastSavedAt).toLocaleTimeString([], {
-              hour: '2-digit',
-              minute: '2-digit',
-            })}`
-          : 'Autosave ready';
+  const isInline = variant === 'inline';
+  const savedTooltip = lastSavedAt
+    ? `Saved locally at ${new Date(lastSavedAt).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      })}`
+    : 'Saved locally in IndexedDB';
+
+  const statusNode =
+    viewMode === 'original' ? (
+      <span
+        className={`text-[11px] whitespace-nowrap ${
+          isInline ? 'text-slate-300' : 'text-[#64748B] dark:text-slate-400'
+        }`}
+        title="Viewing untouched original PDF (read-only)"
+      >
+        Read-only
+      </span>
+    ) : autosaveStatus === 'saving' ? (
+      <span
+        className={`text-[11px] font-medium whitespace-nowrap ${
+          isInline
+            ? 'text-amber-300'
+            : 'text-amber-600 dark:text-amber-400'
+        }`}
+        title="Saving edits to local working copy…"
+      >
+        Saving…
+      </span>
+    ) : autosaveStatus === 'error' ? (
+      <button
+        type="button"
+        onClick={onRetryAutosave}
+        className={`text-[11px] font-semibold hover:underline cursor-pointer whitespace-nowrap ${
+          isInline ? 'text-red-300' : 'text-[#DC2626]'
+        }`}
+        title="Local save failed — click to retry"
+      >
+        Not saved, retry
+      </button>
+    ) : (
+      <span
+        className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${
+          isInline
+            ? 'text-emerald-400'
+            : 'text-emerald-600 dark:text-emerald-400'
+        }`}
+        title={savedTooltip}
+      >
+        <CheckCircle2 className="w-3 h-3 shrink-0" />
+        <span>Saved</span>
+      </span>
+    );
+
+  const wrapperClass = isInline
+    ? 'relative z-10 flex items-center gap-1.5 shrink-0 select-none text-xs'
+    : 'relative z-10 h-9 w-full max-w-full min-w-0 overflow-x-auto no-scrollbar bg-[#F8FAFC] dark:bg-[#111722] border-b border-[#E2E8F0] dark:border-[#243044] px-2.5 sm:px-3.5 flex items-center justify-between gap-2 text-xs shrink-0 select-none';
 
   return (
     <div
       data-working-copy-bar="true"
-      data-locked-top-bar="true"
-      className="relative z-10 h-9 w-full max-w-full min-w-0 overflow-x-auto no-scrollbar bg-[#F8FAFC] dark:bg-[#111722] border-b border-[#E2E8F0] dark:border-[#243044] px-2.5 sm:px-3.5 flex items-center justify-between gap-2 text-xs shrink-0 select-none"
+      className={wrapperClass}
     >
-      {/* Left: Original | My copy segmented toggle + active copy name */}
-      <div className="flex items-center gap-2 min-w-0">
-        <div
-          className="flex items-center p-0.5 rounded-lg bg-[#E2E8F0]/70 dark:bg-[#1E293B]"
-          role="group"
-          aria-label="Document version view"
-        >
-          <button
-            type="button"
-            onClick={() => onChangeViewMode('original')}
-            aria-pressed={viewMode === 'original'}
-            className={`h-6 px-2.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              viewMode === 'original'
-                ? 'bg-white dark:bg-[#0F141E] text-[#141B29] dark:text-slate-100 shadow-xs'
-                : 'text-[#5A6578] dark:text-slate-400 hover:text-[#141B29] dark:hover:text-slate-200'
-            }`}
-            title="View immutable read-only original PDF"
-          >
-            Original
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeViewMode('copy')}
-            aria-pressed={viewMode === 'copy'}
-            className={`h-6 px-2.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              viewMode === 'copy'
-                ? 'bg-[#D93025] text-white shadow-xs'
-                : 'text-[#5A6578] dark:text-slate-400 hover:text-[#141B29] dark:hover:text-slate-200'
-            }`}
-            title="Work on your local autosaved copy"
-          >
-            My copy
-          </button>
-        </div>
-
+      {/* Original file | My copy segmented toggle */}
+      <div
+        className={`flex items-center p-0.5 rounded-md ${
+          isInline
+            ? 'bg-white/10'
+            : 'bg-[#E2E8F0]/70 dark:bg-[#1E293B]'
+        }`}
+        role="group"
+        aria-label="Document version view"
+      >
         <button
           type="button"
-          onClick={() => onOpenManager('copies')}
-          className="inline-flex items-center gap-1.5 h-6 px-2 rounded-md text-[11px] font-medium text-[#141B29] dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors min-w-0 cursor-pointer"
-          title="Manage working copies (duplicate, rename, delete)"
+          onClick={() => onChangeViewMode('original')}
+          aria-pressed={viewMode === 'original'}
+          className={`h-5 px-2 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            viewMode === 'original'
+              ? isInline
+                ? 'bg-white text-[#141B29] shadow-xs'
+                : 'bg-white dark:bg-[#0F141E] text-[#141B29] dark:text-slate-100 shadow-xs'
+              : isInline
+                ? 'text-slate-300 hover:text-white'
+                : 'text-[#5A6578] dark:text-slate-400 hover:text-[#141B29] dark:hover:text-slate-200'
+          }`}
+          title="View immutable read-only original PDF"
         >
-          <Copy className="w-3 h-3 text-[#5A6578] dark:text-slate-400 shrink-0" />
-          <span className="truncate max-w-[120px] sm:max-w-[180px]">
-            {activeCopy?.name ?? 'My Copy'}
-          </span>
-          {copiesCount > 1 && (
-            <span className="text-[10px] font-mono tabular-nums text-[#64748B] dark:text-slate-400 shrink-0">
-              ({copiesCount})
-            </span>
-          )}
+          Original file
         </button>
-
-        {/* Quiet unboxed status metadata (zero-pill discipline) */}
-        <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] text-[#64748B] dark:text-slate-400 whitespace-nowrap">
-          <span aria-hidden="true">·</span>
-          {viewMode === 'original' ? (
-            <span>Read-only original</span>
-          ) : autosaveStatus === 'error' && onRetryAutosave ? (
-            <button
-              type="button"
-              onClick={onRetryAutosave}
-              className="text-[#DC2626] font-medium hover:underline cursor-pointer"
-            >
-              {savedLabel}
-            </button>
-          ) : (
-            <span>{savedLabel}</span>
-          )}
-          {storageStatus?.persisted && (
-            <>
-              <span aria-hidden="true">·</span>
-              <ShieldCheck
-                className="w-3 h-3 text-emerald-600 dark:text-emerald-400 inline"
-                aria-label="Persistent local storage active"
-              />
-            </>
-          )}
-        </span>
+        <button
+          type="button"
+          onClick={() => onChangeViewMode('copy')}
+          aria-pressed={viewMode === 'copy'}
+          className={`h-5 px-2 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            viewMode === 'copy'
+              ? 'bg-[#D93025] text-white shadow-xs'
+              : isInline
+                ? 'text-slate-300 hover:text-white'
+                : 'text-[#5A6578] dark:text-slate-400 hover:text-[#141B29] dark:hover:text-slate-200'
+          }`}
+          title="Work on your autosaved local copy"
+        >
+          My copy
+        </button>
       </div>
 
-      {/* Right: Quota warning (if near limit), Snapshot, History, Export */}
-      <div className="flex items-center gap-1 shrink-0">
-        {storageStatus?.isNearLimit && (
-          <button
-            type="button"
-            onClick={() => onOpenManager('export')}
-            className={`h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap cursor-pointer ${
-              storageStatus.isCritical
-                ? 'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300'
-                : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'
-            }`}
-            title="Local storage is getting full — open Storage & Backup"
-          >
-            <AlertTriangle className="w-3 h-3 shrink-0" />
-            <span className="hidden sm:inline">
-              Storage {Math.round(storageStatus.usageRatio * 100)}%
-            </span>
-          </button>
-        )}
+      {/* Single clear save state */}
+      <div className="hidden sm:flex items-center shrink-0">{statusNode}</div>
 
-        {onOpenSyncSettings && (
-          <button
-            type="button"
-            onClick={onOpenSyncSettings}
-            className={`h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
-              syncConflictCount > 0
-                ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200'
-                : 'text-[#475569] dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-            }`}
-            title="Cross-device sync & encryption settings"
-          >
-            <Cloud className="w-3 h-3 shrink-0" />
-            <span className="hidden md:inline">
-              {syncConflictCount > 0
-                ? `${syncConflictCount} conflict`
-                : syncStatusLabel || 'Sync'}
-            </span>
-          </button>
-        )}
-
+      {/* Unified Copy menu (Copies, Snapshots, Sync, Storage, Export) */}
+      <div ref={menuRef} className="relative shrink-0">
         <button
+          ref={copyBtnRef}
           type="button"
-          onClick={onQuickSnapshot}
-          disabled={!activeCopy || viewMode === 'original'}
-          className="h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium text-[#475569] dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
-          title="Save a restore-point snapshot"
+          onClick={() => {
+            if (!copyMenuOpen && copyBtnRef.current) {
+              const rect = copyBtnRef.current.getBoundingClientRect();
+              const menuW = 244;
+              setMenuPos({
+                top: Math.round(rect.bottom + 6),
+                left: Math.max(
+                  8,
+                  Math.min(
+                    Math.round(rect.right - menuW),
+                    window.innerWidth - menuW - 8
+                  )
+                ),
+              });
+            }
+            setCopyMenuOpen((v) => !v);
+          }}
+          aria-expanded={copyMenuOpen}
+          className={`h-6 px-2 rounded inline-flex items-center gap-1 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+            isInline
+              ? 'text-slate-200 hover:bg-white/10 hover:text-white'
+              : 'text-[#141B29] dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+          }`}
+          title={`Copy & export options (${activeCopy?.name ?? 'My copy'})`}
         >
-          <Camera className="w-3 h-3 shrink-0" />
-          <span className="hidden sm:inline">Snapshot</span>
+          <Copy className="w-3 h-3 shrink-0" />
+          <span>Copy</span>
+          {(storageStatus?.isNearLimit || syncConflictCount > 0) && (
+            <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+          )}
+          <ChevronDown className="w-3 h-3 opacity-75 shrink-0" />
         </button>
 
-        <button
-          type="button"
-          onClick={() => onOpenManager('snapshots')}
-          disabled={!activeCopy}
-          className="h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium text-[#475569] dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
-          title="Version history & restore snapshots"
-        >
-          <History className="w-3 h-3 shrink-0" />
-          <span className="hidden lg:inline">History</span>
-        </button>
+        {copyMenuOpen &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              ref={copyMenuPortalRef}
+              style={{top: menuPos.top, left: menuPos.left}}
+              className="fixed w-60 rounded-xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 z-[90] space-y-0.5 text-[#141B29] dark:text-slate-100"
+            >
+              <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10.5px] text-[#64748B] dark:text-slate-400">
+                <span className="truncate font-semibold text-[#141B29] dark:text-slate-200">
+                  {activeCopy?.name ?? 'My copy'}
+                </span>
+                <span className="shrink-0 flex items-center gap-1 font-mono">
+                  {copiesCount > 1 && <span>({copiesCount})</span>}
+                  {storageStatus?.persisted && (
+                    <ShieldCheck
+                      className="w-3 h-3 text-emerald-600 dark:text-emerald-400"
+                      aria-label="Persistent local storage active"
+                    />
+                  )}
+                </span>
+              </div>
 
-        {/* Export dropdown */}
-        <div ref={menuRef} className="relative">
-          <button
-            ref={exportBtnRef}
-            type="button"
-            onClick={() => {
-              if (!exportOpen && exportBtnRef.current) {
-                const rect = exportBtnRef.current.getBoundingClientRect();
-                const menuW = 224;
-                setExportMenuPos({
-                  top: Math.round(rect.bottom + 6),
-                  left: Math.max(
-                    8,
-                    Math.min(
-                      Math.round(rect.right - menuW),
-                      window.innerWidth - menuW - 8
-                    )
-                  ),
-                });
-              }
-              setExportOpen((v) => !v);
-            }}
-            aria-expanded={exportOpen}
-            className="h-6 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium text-[#141B29] dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
-            title="Export Edited PDF, Original PDF, Notebook PDF, or JSON Backup"
-          >
-            <Download className="w-3 h-3 shrink-0" />
-            <span className="hidden sm:inline">Export</span>
-            <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
-          </button>
+              {storageStatus?.isNearLimit && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCopyMenuOpen(false);
+                    onOpenManager('export');
+                  }}
+                  className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium flex items-center gap-2 cursor-pointer ${
+                    storageStatus.isCritical
+                      ? 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300'
+                      : 'bg-amber-50 text-amber-800 dark:bg-amber-900/30 dark:text-amber-200'
+                  }`}
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Storage {Math.round(storageStatus.usageRatio * 100)}% full
+                  </span>
+                </button>
+              )}
 
-          {exportOpen &&
-            typeof document !== 'undefined' &&
-            createPortal(
-              <div
-                ref={exportMenuPortalRef}
-                style={{top: exportMenuPos.top, left: exportMenuPos.left}}
-                className="fixed w-56 rounded-xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 z-[90] space-y-0.5"
-              >
               <button
                 type="button"
                 onClick={() => {
-                  setExportOpen(false);
+                  setCopyMenuOpen(false);
+                  onOpenManager('copies');
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between gap-2 cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Copy className="w-3.5 h-3.5 text-[#5A6578] dark:text-slate-400 shrink-0" />
+                  <span>Manage Working Copies…</span>
+                </span>
+                {copiesCount > 1 && (
+                  <span className="text-[10px] font-mono text-[#64748B]">
+                    {copiesCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={!activeCopy || viewMode === 'original'}
+                onClick={() => {
+                  setCopyMenuOpen(false);
+                  onQuickSnapshot();
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 flex items-center gap-2 cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5 text-[#5A6578] dark:text-slate-400 shrink-0" />
+                <span>Save Snapshot</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!activeCopy}
+                onClick={() => {
+                  setCopyMenuOpen(false);
+                  onOpenManager('snapshots');
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 flex items-center gap-2 cursor-pointer"
+              >
+                <History className="w-3.5 h-3.5 text-[#5A6578] dark:text-slate-400 shrink-0" />
+                <span>Snapshots &amp; Restore…</span>
+              </button>
+
+              {onOpenSyncSettings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCopyMenuOpen(false);
+                    onOpenSyncSettings();
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Cloud className="w-3.5 h-3.5 text-[#5A6578] dark:text-slate-400 shrink-0" />
+                    <span>Sync &amp; Encryption…</span>
+                  </span>
+                  <span
+                    className={`text-[10px] ${
+                      syncConflictCount > 0
+                        ? 'text-amber-600 font-semibold'
+                        : 'text-[#64748B] dark:text-slate-400'
+                    }`}
+                  >
+                    {syncConflictCount > 0
+                      ? `${syncConflictCount} conflict`
+                      : syncStatusLabel || 'Local'}
+                  </span>
+                </button>
+              )}
+
+              <div className="my-1 border-t border-[#E2E8F0] dark:border-[#243044]" />
+              <div className="px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                Export &amp; Backup
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setCopyMenuOpen(false);
                   onExportEditedPdf();
                 }}
-                className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
               >
                 <FileDown className="w-3.5 h-3.5 text-[#D93025] shrink-0" />
                 <span>Edited PDF (with changes)</span>
@@ -307,10 +378,10 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setExportOpen(false);
+                  setCopyMenuOpen(false);
                   onExportOriginalPdf();
                 }}
-                className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
               >
                 <FileText className="w-3.5 h-3.5 text-[#5A6578] dark:text-slate-400 shrink-0" />
                 <span>Original PDF (untouched)</span>
@@ -318,23 +389,22 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setExportOpen(false);
+                  setCopyMenuOpen(false);
                   onExportNotebookPdf();
                 }}
-                className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
               >
                 <BookOpen className="w-3.5 h-3.5 text-[#5A6578] dark:text-slate-400 shrink-0" />
                 <span>Notebook-styled PDF</span>
               </button>
-              <div className="my-1 border-t border-[#E2E8F0] dark:border-[#243044]" />
               {onOpenStudyPack && (
                 <button
                   type="button"
                   onClick={() => {
-                    setExportOpen(false);
+                    setCopyMenuOpen(false);
                     onOpenStudyPack('export');
                   }}
-                  className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
                 >
                   <Package className="w-3.5 h-3.5 text-[#D93025] shrink-0" />
                   <span>Study Pack (.folio)…</span>
@@ -343,10 +413,10 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setExportOpen(false);
+                  setCopyMenuOpen(false);
                   onExportJsonBackup();
                 }}
-                className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
               >
                 <FileJson className="w-3.5 h-3.5 text-[#5A6578] dark:text-slate-400 shrink-0" />
                 <span>JSON Backup (.json)</span>
@@ -354,18 +424,17 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setExportOpen(false);
+                  setCopyMenuOpen(false);
                   onOpenManager('export');
                 }}
-                className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-[#5A6578] dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium text-[#5A6578] dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
               >
                 <History className="w-3.5 h-3.5 shrink-0" />
                 <span>Restore Backup &amp; Storage…</span>
               </button>
-              </div>,
-              document.body
-            )}
-        </div>
+            </div>,
+            document.body
+          )}
       </div>
     </div>
   );

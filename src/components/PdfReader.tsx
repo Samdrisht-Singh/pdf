@@ -59,6 +59,14 @@ import {
   type VisibleWindowRange,
 } from '../engines/pdfViewportLayout';
 import {getTotalPageExpansionNorm} from '../engines/pageReflowShiftEngine';
+import {
+  clampDocZoom,
+  computeCursorAnchoredScroll,
+  createTwoFingerPinchTracker,
+  getReadingWidthCapPx,
+  normalizeWheelPinchScale,
+  shouldHandleWheelAsPagePinch,
+} from '../engines/pinchZoomEngine';
 import {MARKER_PRESETS} from '../engines/textSelectionGeometry';
 import {NotesCommentsPanel} from './NotesCommentsPanel';
 import {BookmarksPanel} from './BookmarksPanel';
@@ -116,7 +124,9 @@ import type {
   NotebookTocEntry,
   OriginalPageReflowShift,
   PdfAnnotation,
+  PinchZoomTarget,
   ReadingFilter,
+  ReadingWidthMode,
   SavedSignature,
   SearchMatch,
   SelectionMode,
@@ -391,6 +401,8 @@ interface PdfReaderProps {
   /** Exposes manual "Re-render all pages" & "Reload document" actions for Settings -> Diagnostics */
   rerenderAllPagesRef?: React.MutableRefObject<(() => void) | null>;
   reloadDocumentRef?: React.MutableRefObject<(() => Promise<void>) | null>;
+  readingWidth?: ReadingWidthMode;
+  pinchZoomTarget?: PinchZoomTarget;
   onNotify: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -398,7 +410,7 @@ interface PdfReaderProps {
   ) => void;
 }
 
-const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
+const ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 const EMPTY_ANNOTATIONS: PdfAnnotation[] = [];
 const EMPTY_STROKES: StylusStroke[] = [];
 const EMPTY_OCCLUSION_MASKS: ImageOcclusionMask[] = [];
@@ -509,6 +521,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   experimentalOriginalPushDown = false,
   pageReflowShifts,
   onPageReflowShiftsChange,
+  readingWidth = 'comfortable',
+  pinchZoomTarget = 'page',
   onUpsertBookmark,
   onRemoveBookmark,
   readAloudOpen = false,
@@ -1357,11 +1371,17 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     const availH = Math.max(240, containerSize.h - padY);
     let raw = tab.zoom;
     if (tab.fitMode === 'width') {
-      // Keep single/continuous pages near a calm, comfortable ~900px reading width on wide screens
+      // Keep single/continuous pages near a calm reading width (Narrow 760 / Comfortable 900 / Wide 1000)
+      const fitWidthCap =
+        readingWidth === 'narrow'
+          ? Math.min(availW, 760)
+          : readingWidth === 'wide'
+            ? Math.min(availW, 1000)
+            : Math.min(availW, 900);
       const targetW =
         tab.viewMode === 'double'
           ? Math.min(availW, 1320) / 2 - 14
-          : Math.min(availW, 900);
+          : fitWidthCap;
       raw = Math.max(0.25, Math.min(4, targetW / basePageSize.width));
     } else if (tab.fitMode === 'page') {
       const targetW = tab.viewMode === 'double' ? availW / 2 - 14 : availW;
@@ -1378,6 +1398,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     tab.zoom,
     basePageSize.width,
     basePageSize.height,
+    readingWidth,
   ]);
 
   // Exact cumulative layout for every page 1..N (reserves heights before pages render!)
@@ -1387,10 +1408,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     const numPages = pdfDoc?.numPages ?? tab.numPages;
 
     if (notebookMode) {
+      const nbWidthCap = Math.min(
+        activeNbTheme.pageWidth,
+        getReadingWidthCapPx(readingWidth)
+      );
       const defaultNbSize: PageBaseSize = {
         width: Math.max(
           280,
-          Math.min(containerSize.w - (isPhone ? 24 : 80), activeNbTheme.pageWidth)
+          Math.min(containerSize.w - (isPhone ? 24 : 80), nbWidthCap)
         ),
         height: Math.max(activeNbTheme.lineHeight * 38, 920),
       };
@@ -1450,6 +1475,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     pageSizesMap,
     basePageSize,
     pageReflowShifts,
+    readingWidth,
   ]);
 
   const continuousLayoutRef = useRef(continuousLayout);
@@ -1509,6 +1535,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     pdfDoc,
   });
   const prevLayoutRef = useRef(continuousLayout);
+  const pendingPinchAnchorRef = useRef<{
+    oldScale: number;
+    cursorViewportX: number;
+    cursorViewportY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  } | null>(null);
 
   useLayoutEffect(() => {
     const prevKey = prevAnchorKeyRef.current;
@@ -1532,7 +1565,42 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
     const el = viewportRef.current;
     let resolvedScrollTop = el ? el.scrollTop : scrollTopRef.current;
-    if (tab.viewMode === 'continuous' && el && pdfDoc) {
+
+    if (
+      el &&
+      pendingPinchAnchorRef.current &&
+      Math.abs(prevKey.scale - effectiveScale) > 0.0005
+    ) {
+      const pinchAnchor = pendingPinchAnchorRef.current;
+      pendingPinchAnchorRef.current = null;
+      const isPhone = containerSize.w < 640;
+      const nextPos = computeCursorAnchoredScroll({
+        oldScale: pinchAnchor.oldScale,
+        newScale: effectiveScale,
+        cursorViewportX: pinchAnchor.cursorViewportX,
+        cursorViewportY: pinchAnchor.cursorViewportY,
+        scrollLeft: pinchAnchor.scrollLeft,
+        scrollTop: pinchAnchor.scrollTop,
+        contentOriginX: isPhone ? 12 : 40,
+        contentOriginY: isPhone ? 20 : 32,
+      });
+      if (tab.viewMode === 'continuous' && pdfDoc) {
+        const anchoredPage = findCurrentPageAtScroll(
+          continuousLayout,
+          nextPos.scrollTop,
+          Math.max(containerSize.h, 400)
+        );
+        scrollGuardRef.current.lockForProgrammaticScroll(anchoredPage, 160);
+        scrollAnchorRef.current = captureScrollAnchor(
+          continuousLayout,
+          nextPos.scrollTop,
+          Math.max(containerSize.h, 400)
+        );
+      }
+      el.scrollLeft = nextPos.scrollLeft;
+      el.scrollTop = nextPos.scrollTop;
+      resolvedScrollTop = nextPos.scrollTop;
+    } else if (tab.viewMode === 'continuous' && el && pdfDoc) {
       if (anchorTriggerChanged) {
         const anchor: ScrollAnchor = switchingIntoContinuous
           ? {pageNumber: currentPageRef.current, offsetRatio: 0}
@@ -1988,73 +2056,178 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     (nextZoom: number) => {
       onUpdateTab({
         fitMode: 'custom',
-        zoom: Math.max(0.25, Math.min(4, Number(nextZoom.toFixed(2)))),
+        zoom: clampDocZoom(nextZoom),
       });
     },
     [onUpdateTab]
   );
 
-  // Two-finger touch pinch-zoom on the document viewport (pen draws, fingers scroll & pinch-zoom!)
-  const pinchStateRef = useRef<{startDist: number; startScale: number} | null>(
-    null
-  );
+  // Page-only pinch-zoom on the document viewport:
+  // 1) Trackpad pinch (wheel with ctrlKey && !physicalCtrlHeld) on Chrome/Edge/Firefox
+  // 2) Safari Mac trackpad gesturestart / gesturechange / gestureend
+  // 3) Touchscreen two-finger Pointer Events pinch (stylus pen ignored; cursor/midpoint anchored)
+  // Physical Ctrl+wheel, Ctrl++, Ctrl+-, Ctrl+0 are never intercepted so whole-app browser zoom still works.
   const effectiveScaleRef = useRef(effectiveScale);
   effectiveScaleRef.current = effectiveScale;
+  const physicalCtrlHeldRef = useRef(false);
+  const pinchPendingScaleRef = useRef<{
+    targetScale: number;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
+  const pinchRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Control') physicalCtrlHeldRef.current = true;
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Control') physicalCtrlHeldRef.current = false;
+    };
+    const resetCtrl = () => {
+      physicalCtrlHeldRef.current = false;
+    };
+    const onVisibility = () => {
+      if (document.hidden) physicalCtrlHeldRef.current = false;
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', resetCtrl);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', resetCtrl);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  const schedulePinchZoom = useCallback(
+    (nextScale: number, clientX: number, clientY: number) => {
+      const clamped = clampDocZoom(nextScale);
+      pinchPendingScaleRef.current = {targetScale: clamped, clientX, clientY};
+      if (pinchRafRef.current !== null) return;
+      pinchRafRef.current = window.requestAnimationFrame(() => {
+        pinchRafRef.current = null;
+        const pending = pinchPendingScaleRef.current;
+        pinchPendingScaleRef.current = null;
+        const el = viewportRef.current;
+        if (!pending || !el) return;
+        const oldScale = effectiveScaleRef.current;
+        if (Math.abs(pending.targetScale - oldScale) < 0.004) return;
+        const rect = el.getBoundingClientRect();
+        pendingPinchAnchorRef.current = {
+          oldScale,
+          cursorViewportX: pending.clientX - rect.left,
+          cursorViewportY: pending.clientY - rect.top,
+          scrollLeft: el.scrollLeft,
+          scrollTop: el.scrollTop,
+        };
+        setZoomCustom(pending.targetScale);
+      });
+    },
+    [setZoomCustom]
+  );
 
   useEffect(() => {
     const el = viewportRef.current;
     if (!el) return;
+    const tracker = createTwoFingerPinchTracker();
+    let gestureBaseScale = effectiveScaleRef.current;
 
-    const getTouchDist = (t: TouchList) => {
-      const dx = t[0].clientX - t[1].clientX;
-      const dy = t[0].clientY - t[1].clientY;
-      return Math.hypot(dx, dy);
+    const onWheel = (e: WheelEvent) => {
+      if (
+        !shouldHandleWheelAsPagePinch({
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          physicalCtrlHeld: physicalCtrlHeldRef.current,
+          pinchZoomTarget,
+        })
+      ) {
+        return;
+      }
+      e.preventDefault();
+      const base =
+        pinchPendingScaleRef.current?.targetScale ?? effectiveScaleRef.current;
+      const next = normalizeWheelPinchScale(base, e.deltaY, e.deltaMode);
+      schedulePinchZoom(next, e.clientX, e.clientY);
     };
 
-    const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length === 2) {
-        const dist = getTouchDist(e.touches);
-        if (dist > 10) {
-          pinchStateRef.current = {
-            startDist: dist,
-            startScale: effectiveScaleRef.current,
-          };
-        }
+    const getEventCenter = (ev: Event): {x: number; y: number} => {
+      const ge = ev as Event & {clientX?: number; clientY?: number};
+      if (typeof ge.clientX === 'number' && typeof ge.clientY === 'number') {
+        return {x: ge.clientX, y: ge.clientY};
+      }
+      const rect = el.getBoundingClientRect();
+      return {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
+    };
+
+    const onGestureStart = (e: Event) => {
+      if (pinchZoomTarget !== 'page') return;
+      e.preventDefault();
+      gestureBaseScale = effectiveScaleRef.current;
+    };
+
+    const onGestureChange = (e: Event) => {
+      if (pinchZoomTarget !== 'page') return;
+      e.preventDefault();
+      const ge = e as Event & {scale?: number};
+      if (typeof ge.scale === 'number') {
+        const pt = getEventCenter(e);
+        schedulePinchZoom(clampDocZoom(gestureBaseScale * ge.scale), pt.x, pt.y);
       }
     };
 
-    const onTouchMove = (e: TouchEvent) => {
-      if (e.touches.length === 2 && pinchStateRef.current) {
-        e.preventDefault();
-        const dist = getTouchDist(e.touches);
-        const ratio = dist / Math.max(10, pinchStateRef.current.startDist);
-        const target = Math.max(
-          0.4,
-          Math.min(3.5, pinchStateRef.current.startScale * ratio)
-        );
-        if (Math.abs(target - effectiveScaleRef.current) >= 0.03) {
-          setZoomCustom(target);
-        }
+    const onGestureEnd = (e: Event) => {
+      if (pinchZoomTarget !== 'page') return;
+      e.preventDefault();
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (pinchZoomTarget !== 'page') return;
+      tracker.onPointerDown(
+        e,
+        pinchPendingScaleRef.current?.targetScale ?? effectiveScaleRef.current
+      );
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (pinchZoomTarget !== 'page') return;
+      const snap = tracker.onPointerMove(e);
+      if (snap) {
+        schedulePinchZoom(snap.targetScale, snap.midX, snap.midY);
       }
     };
 
-    const onTouchEnd = (e: TouchEvent) => {
-      if (e.touches.length < 2) {
-        pinchStateRef.current = null;
-      }
+    const onPointerUpOrCancel = (e: PointerEvent) => {
+      tracker.onPointerUpOrCancel(e.pointerId);
     };
 
-    el.addEventListener('touchstart', onTouchStart, {passive: true});
-    el.addEventListener('touchmove', onTouchMove, {passive: false});
-    el.addEventListener('touchend', onTouchEnd, {passive: true});
-    el.addEventListener('touchcancel', onTouchEnd, {passive: true});
+    el.addEventListener('wheel', onWheel, {passive: false});
+    el.addEventListener('gesturestart', onGestureStart, {passive: false});
+    el.addEventListener('gesturechange', onGestureChange, {passive: false});
+    el.addEventListener('gestureend', onGestureEnd, {passive: false});
+    el.addEventListener('pointerdown', onPointerDown);
+    el.addEventListener('pointermove', onPointerMove);
+    el.addEventListener('pointerup', onPointerUpOrCancel);
+    el.addEventListener('pointercancel', onPointerUpOrCancel);
+
     return () => {
-      el.removeEventListener('touchstart', onTouchStart);
-      el.removeEventListener('touchmove', onTouchMove);
-      el.removeEventListener('touchend', onTouchEnd);
-      el.removeEventListener('touchcancel', onTouchEnd);
+      if (pinchRafRef.current !== null) {
+        window.cancelAnimationFrame(pinchRafRef.current);
+        pinchRafRef.current = null;
+      }
+      tracker.reset();
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('gesturestart', onGestureStart);
+      el.removeEventListener('gesturechange', onGestureChange);
+      el.removeEventListener('gestureend', onGestureEnd);
+      el.removeEventListener('pointerdown', onPointerDown);
+      el.removeEventListener('pointermove', onPointerMove);
+      el.removeEventListener('pointerup', onPointerUpOrCancel);
+      el.removeEventListener('pointercancel', onPointerUpOrCancel);
     };
-  }, [setZoomCustom]);
+  }, [pinchZoomTarget, schedulePinchZoom]);
 
   const resolvedBookmarkItems = useMemo(
     () => reconcileBookmarkItems(tab.bookmarks, tab.bookmarkItems),
@@ -2160,6 +2333,23 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       textEditHistory,
     ]
   );
+
+  const [seenChangesCount, setSeenChangesCount] = useState<number>(totalChangesCount);
+  const prevChangesTabIdRef = useRef<string>(tab.id);
+  useEffect(() => {
+    if (prevChangesTabIdRef.current !== tab.id) {
+      prevChangesTabIdRef.current = tab.id;
+      setSeenChangesCount(totalChangesCount);
+      return;
+    }
+    if (leftPanel === 'changes') {
+      setSeenChangesCount(totalChangesCount);
+    } else if (totalChangesCount < seenChangesCount) {
+      setSeenChangesCount(totalChangesCount);
+    }
+  }, [tab.id, leftPanel, totalChangesCount, seenChangesCount]);
+  const unreadChangesCount =
+    leftPanel === 'changes' ? 0 : Math.max(0, totalChangesCount - seenChangesCount);
 
   const handleJumpToChange = useCallback(
     (item: ChangeItem) => {
@@ -2294,9 +2484,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       : collectNotesAndComments(tab.annotations, notebookDocState.stickyNotes).length}
                   </span>
                 )}
-                {id === 'changes' && totalChangesCount > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-slate-800 dark:bg-slate-200 text-white dark:text-slate-900 text-[9px] font-mono tabular-nums flex items-center justify-center">
-                    {totalChangesCount > 99 ? '99+' : totalChangesCount}
+                {id === 'changes' && unreadChangesCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[#D93025] text-white text-[9px] font-mono tabular-nums flex items-center justify-center">
+                    {unreadChangesCount > 99 ? '99+' : unreadChangesCount}
                   </span>
                 )}
               </button>
@@ -2911,6 +3101,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           <div
             ref={viewportRef}
             data-pdf-viewport="true"
+            style={{touchAction: pinchZoomTarget === 'page' ? 'pan-x pan-y' : 'auto'}}
             onDragOver={(e) => {
               if (readOnlyOriginal || !onDropOrPasteImage) return;
               if (
@@ -3542,10 +3733,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                     ? 'bg-[#162032] dark:bg-slate-700 text-white'
                     : 'hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
-                title="Original PDF layout"
+                title="Page view (original PDF layout)"
                 aria-pressed={!notebookMode}
               >
-                Original
+                Page view
               </button>
               <button
                 type="button"
@@ -3557,11 +3748,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                     ? 'bg-[#D93025] text-white'
                     : 'hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
-                title="Notebook Reflow View — real baseline-locked ruled copy (view only)"
+                title="Notebook view — ruled copy layout"
                 aria-pressed={notebookMode}
               >
                 <BookOpen className="w-3 h-3" />
-                <span>Notebook</span>
+                <span>Notebook view</span>
               </button>
             </div>
             {notebookMode && (
@@ -3687,7 +3878,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             <input
               type="range"
               min={25}
-              max={300}
+              max={400}
               step={5}
               value={Math.round(effectiveScale * 100)}
               onChange={(e) => setZoomCustom(Number(e.target.value) / 100)}

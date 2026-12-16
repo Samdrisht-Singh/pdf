@@ -13,6 +13,8 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Circle,
   CircleDot,
   Columns2,
@@ -166,6 +168,11 @@ import {OrganisePagesModal} from './components/OrganisePagesModal';
 import {KeyboardShortcutsModal} from './components/KeyboardShortcutsModal';
 import {DictionaryPopup} from './components/DictionaryPopup';
 import {resetAllFloatingPanelPositions} from './components/FloatingPanel';
+import {
+  findOrphanedRecentHashesAfterVaultDelete,
+  formatShortFileName,
+  reconcileRecentDocumentsList,
+} from './engines/fileDisplayEngine';
 import {extractLookupPhrase} from './engines/dictionaryEngine';
 import {findNotebookByTitle, normalizeLinkTitle} from './engines/crossLinkEngine';
 import {createNoteBlock} from './engines/noteBlocksEngine';
@@ -496,7 +503,9 @@ import {
 import {
   clearPreferences,
   docPositionKey,
+  loadLeftPanelMode,
   loadPreferences,
+  saveLeftPanelMode,
   savePreferences,
 } from './utils/storage';
 import {
@@ -561,7 +570,19 @@ export default function App() {
   const [ribbonTab, setRibbonTab] = useState<RibbonTab>('home');
   const [imagesSubMode, setImagesSubMode] =
     useState<ImagesStudioSubMode>('convert');
-  const [leftPanel, setLeftPanel] = useState<LeftPanelMode>('thumbnails');
+  const [leftPanel, setLeftPanelState] = useState<LeftPanelMode>(() =>
+    loadLeftPanelMode()
+  );
+  const setLeftPanel = useCallback(
+    (updater: React.SetStateAction<LeftPanelMode>) => {
+      setLeftPanelState((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        saveLeftPanelMode(next);
+        return next;
+      });
+    },
+    []
+  );
   const [filesDrawerOpen, setFilesDrawerOpen] = useState(false);
   const [toolFinderOpen, setToolFinderOpen] = useState(false);
   const [sessionHistoryEntries, setSessionHistoryEntries] = useState<HistoryEntry[]>([]);
@@ -898,8 +919,32 @@ export default function App() {
   const insertMenuRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const desktopToolbarRef = useRef<HTMLDivElement | null>(null);
+  const tabStripRef = useRef<HTMLDivElement | null>(null);
+  const [tabScrollArrows, setTabScrollArrows] = useState<{
+    left: boolean;
+    right: boolean;
+  }>({left: false, right: false});
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? null;
+
+  const updateTabScrollArrows = useCallback(() => {
+    const el = tabStripRef.current;
+    if (!el) {
+      setTabScrollArrows({left: false, right: false});
+      return;
+    }
+    const left = el.scrollLeft > 4;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setTabScrollArrows((prev) =>
+      prev.left === left && prev.right === right ? prev : {left, right}
+    );
+  }, []);
+
+  useEffect(() => {
+    updateTabScrollArrows();
+    const id = window.requestAnimationFrame(updateTabScrollArrows);
+    return () => window.cancelAnimationFrame(id);
+  }, [tabs.length, toolbarWidth, showStartScreen, updateTabScrollArrows]);
 
   const vaultRefreshSeqRef = useRef(0);
 
@@ -7359,12 +7404,12 @@ export default function App() {
 
       {/* TOP DOCUMENT TAB STRIP (Desktop/Tablet, hidden in Focus Mode) */}
       {!focusMode && (
-        <header data-locked-top-bar="true" className="relative z-50 hidden md:flex w-full max-w-full min-w-0 overflow-hidden h-9 bg-[#141C2B] dark:bg-[#0A0E16] text-white items-center justify-between gap-3 px-2.5 shrink-0 select-none">
-          <div className="flex items-center gap-2 min-w-0 flex-1 h-full">
+        <header data-locked-top-bar="true" className="relative z-50 hidden md:flex w-full max-w-full min-w-0 overflow-hidden h-9 bg-[#141C2B] dark:bg-[#0A0E16] text-white items-center justify-between gap-2 px-2.5 shrink-0 select-none">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 h-full">
             <button
               type="button"
               onClick={() => setShowStartScreen((v) => !v)}
-              className="flex items-center gap-2 pr-1.5 shrink-0 rounded hover:opacity-90 transition-opacity cursor-pointer"
+              className="flex items-center gap-2 pr-1 shrink-0 rounded hover:opacity-90 transition-opacity cursor-pointer"
               title={showStartScreen ? 'Return to document' : 'Start Screen'}
             >
               <img src="./icon.svg" alt="FolioForge" className="w-4 h-4 rounded-xs shrink-0" />
@@ -7376,7 +7421,26 @@ export default function App() {
               </span>
             </button>
 
-            <div className="flex items-end gap-1 h-full pt-1.5 overflow-x-auto no-scrollbar min-w-0">
+            {(tabScrollArrows.left || tabScrollArrows.right) && (
+              <button
+                type="button"
+                disabled={!tabScrollArrows.left}
+                onClick={() => {
+                  tabStripRef.current?.scrollBy({left: -160, behavior: 'smooth'});
+                }}
+                className="h-6 w-5 flex items-center justify-center rounded text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-30 shrink-0 cursor-pointer"
+                title="Scroll tabs left"
+                aria-label="Scroll tabs left"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            <div
+              ref={tabStripRef}
+              onScroll={updateTabScrollArrows}
+              className="flex items-end gap-1 h-full pt-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1"
+            >
               <button
                 type="button"
                 onClick={() => setShowStartScreen(true)}
@@ -7393,6 +7457,7 @@ export default function App() {
 
               {tabs.map((tab) => {
                 const isActive = tab.id === activeTabId && !showStartScreen;
+                const shortTitle = formatShortFileName(tab.name);
                 return (
                   <div
                     key={tab.id}
@@ -7414,19 +7479,17 @@ export default function App() {
                       }
                     }}
                     title={`${tab.name} · Middle-click or Alt+W to close tab`}
-                    className={`group h-full max-w-48 px-2.5 rounded-t-md flex items-center gap-1.5 text-[11px] cursor-pointer transition-colors shrink-0 ${
+                    className={`group h-full max-w-44 px-2.5 rounded-t-md flex items-center gap-1.5 text-[11px] cursor-pointer transition-colors shrink-0 ${
                       isActive
                         ? 'bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 font-medium'
                         : 'bg-white/[0.08] text-slate-300 hover:bg-white/[0.14]'
                     }`}
                   >
-                    <span className="truncate">{tab.name}</span>
-                    {(tab.isDirty ||
-                      tab.annotations.length > 0 ||
-                      (isActive && hasPendingPdfStylusStrokes)) && (
+                    <span className="truncate">{shortTitle}</span>
+                    {isActive && autosaveStatus === 'error' && (
                       <span
                         className="w-1.5 h-1.5 rounded-full bg-[#D93025] shrink-0"
-                        title="Unsaved changes"
+                        title="Save error — click Copy or retry"
                       />
                     )}
                     <button
@@ -7470,8 +7533,11 @@ export default function App() {
                           type="button"
                           onClick={() => void reopenClosedTab(entry)}
                           className="w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] text-left cursor-pointer"
+                          title={entry.name}
                         >
-                          <span className="truncate font-medium">{entry.name}</span>
+                          <span className="truncate font-medium">
+                            {formatShortFileName(entry.name)}
+                          </span>
                           <span className="text-[10px] font-mono text-[#5A6578] dark:text-slate-400 shrink-0">
                             p.{entry.currentPage}
                           </span>
@@ -7521,13 +7587,62 @@ export default function App() {
                 )}
               </div>
             </div>
+
+            {(tabScrollArrows.left || tabScrollArrows.right) && (
+              <button
+                type="button"
+                disabled={!tabScrollArrows.right}
+                onClick={() => {
+                  tabStripRef.current?.scrollBy({left: 160, behavior: 'smooth'});
+                }}
+                className="h-6 w-5 flex items-center justify-center rounded text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-30 shrink-0 cursor-pointer"
+                title="Scroll tabs right"
+                aria-label="Scroll tabs right"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {!showStartScreen && activeTab && (
+              <WorkingCopyBar
+                variant="inline"
+                viewMode={activeTab.copyViewMode ?? 'copy'}
+                activeCopy={activeWorkingCopy}
+                copiesCount={workingCopies.length}
+                lastSavedAt={workingCopySavedAt}
+                storageStatus={storageQuotaStatus}
+                onChangeViewMode={handleChangeCopyViewMode}
+                onOpenManager={(t = 'copies') => setWorkingCopyModal(t)}
+                onQuickSnapshot={() => void handleCreateSnapshot('')}
+                onExportEditedPdf={() => void handleExportEditedPdf()}
+                onExportOriginalPdf={handleExportOriginalPdf}
+                onExportNotebookPdf={handleExportNotebookStyledPdf}
+                onExportJsonBackup={() => void handleExportJsonBackup(false)}
+                onOpenStudyPack={(t = 'export') => setStudyPackModalTab(t)}
+                autosaveStatus={autosaveStatus}
+                onRetryAutosave={() => flushAutosaveRef.current?.()}
+                syncStatusLabel={
+                  !isOnline
+                    ? 'Offline'
+                    : syncStatus === 'syncing'
+                      ? 'Syncing…'
+                      : syncSettings.lastSyncedAt
+                        ? 'Synced'
+                        : 'Local'
+                }
+                syncConflictCount={syncConflicts.length}
+                onOpenSyncSettings={() => setSyncModalOpen(true)}
+              />
+            )}
             {!isOnline && (
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-300 whitespace-nowrap mr-1">
+              <span
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-300 whitespace-nowrap"
+                title="Offline mode active"
+              >
                 <WifiOff className="w-3.5 h-3.5" />
-                <span>Offline</span>
+                <span className="hidden xl:inline">Offline</span>
               </span>
             )}
             <PWAInstallButton compact />
@@ -7535,36 +7650,31 @@ export default function App() {
               type="button"
               onClick={() => setToolFinderOpen(true)}
               data-tool-finder-trigger="true"
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-1.5 py-1 rounded text-[11px] font-medium text-slate-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
               title="Find a tool (Ctrl+K)"
               aria-label="Find a tool (Ctrl+K)"
             >
               <Search className="w-3.5 h-3.5" />
-              <span className="hidden xl:inline">Find a tool</span>
-              <kbd className="hidden xl:inline text-[9px] font-mono px-1 py-0.5 rounded bg-white/10 text-slate-300">
-                Ctrl+K
-              </kbd>
+              <span className="hidden 2xl:inline">Find</span>
             </button>
             <button
               type="button"
               onClick={() => setStudyPackModalTab(activeTab ? 'export' : 'import')}
-              className="inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-1.5 py-1 rounded text-[11px] font-medium text-slate-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
               title="Export or Import .folio Offline Study Packs & PWA status"
               aria-label="Study Packs (.folio)"
             >
               <Package className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">Study Pack</span>
             </button>
             {activeTab && !showStartScreen && isReaderRibbon && (
               <button
                 type="button"
                 onClick={() => setFocusMode(true)}
-                className="inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-1.5 py-1 rounded text-[11px] font-medium text-slate-300 hover:bg-white/10 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
                 title="Focus Mode (Shift+F)"
                 aria-label="Enter Focus Mode"
               >
                 <Maximize2 className="w-3.5 h-3.5" />
-                <span className="hidden lg:inline">Focus</span>
               </button>
             )}
             <button
@@ -7626,8 +7736,9 @@ export default function App() {
                   type="button"
                   onClick={() => void handleApplyAnnotationsToPdf()}
                   className="h-7 px-2.5 rounded-lg bg-[#D93025] text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                  title="Changes already autosave in My copy · Tap to permanently bake edits & ink into PDF bytes"
                 >
-                  Save ({totalPendingPdfAnnotations})
+                  Bake ({totalPendingPdfAnnotations})
                 </button>
               )}
               {activeTab && !showStartScreen && isReaderRibbon && (
@@ -7849,13 +7960,16 @@ export default function App() {
                     </>
                   )}
 
-                  {/* Pinned: Select & Highlight are ALWAYS visible */}
+                  {/* Group 1: Select */}
                   <ToolbarIconBtn
                     icon={MousePointer2}
                     title="Select Text"
                     active={activeTool === 'select'}
                     onClick={() => setActiveTool('select')}
                   />
+                  <ToolbarDivider />
+
+                  {/* Group 2: Mark up */}
                   <ToolbarIconBtn
                     icon={Highlighter}
                     title="Highlight Words (line-by-line marker)"
@@ -7943,6 +8057,20 @@ export default function App() {
                       onClick={() => pickTool('strikethrough', '#D93025')}
                     />
                   )}
+                  {isToolbarItemVisible('ink') && (
+                    <ToolbarIconBtn
+                      icon={PenLine}
+                      title="Stylus Doodle (Pen, Pencil, Highlighter, Eraser, Lasso)"
+                      active={stylusActive || activeTool === 'ink'}
+                      onClick={() => pickTool('ink', '#141B29')}
+                    />
+                  )}
+
+                  {(isToolbarItemVisible('note') ||
+                    isToolbarItemVisible('text') ||
+                    isToolbarItemVisible('insert')) && <ToolbarDivider />}
+
+                  {/* Group 3: Insert */}
                   {isToolbarItemVisible('note') && (
                     <ToolbarIconBtn
                       icon={MessageSquarePlus}
@@ -7957,22 +8085,6 @@ export default function App() {
                       title="Add Text"
                       active={activeTool === 'text'}
                       onClick={() => pickTool('text', '#141B29')}
-                    />
-                  )}
-                  {isToolbarItemVisible('ink') && (
-                    <ToolbarIconBtn
-                      icon={PenLine}
-                      title="Stylus Doodle (Pen, Pencil, Highlighter, Eraser, Lasso)"
-                      active={stylusActive || activeTool === 'ink'}
-                      onClick={() => pickTool('ink', '#141B29')}
-                    />
-                  )}
-                  {isToolbarItemVisible('laser') && (
-                    <ToolbarIconBtn
-                      icon={CircleDot}
-                      title="Laser Pointer (L) — Dot, Fading Trail & Reading-Line Bar"
-                      active={laserActive}
-                      onClick={handleToggleLaser}
                     />
                   )}
 
@@ -8286,13 +8398,24 @@ export default function App() {
                     </div>
                   )}
 
-                  {(isToolbarItemVisible('rotateLeft') ||
+                  {(isToolbarItemVisible('laser') ||
+                    isToolbarItemVisible('rotateLeft') ||
                     isToolbarItemVisible('rotateRight') ||
                     isToolbarItemVisible('bookmark') ||
                     isToolbarItemVisible('search') ||
                     isToolbarItemVisible('comments') ||
                     isToolbarItemVisible('hideAnnotations')) && (
                     <ToolbarDivider />
+                  )}
+
+                  {/* Group 4: Navigate */}
+                  {isToolbarItemVisible('laser') && (
+                    <ToolbarIconBtn
+                      icon={CircleDot}
+                      title="Laser Pointer (L) — Dot, Fading Trail & Reading-Line Bar"
+                      active={laserActive}
+                      onClick={handleToggleLaser}
+                    />
                   )}
 
                   {isToolbarItemVisible('rotateLeft') && (
@@ -8362,10 +8485,12 @@ export default function App() {
                     isToolbarItemVisible('study') ||
                     isToolbarItemVisible('templates') ||
                     isToolbarItemVisible('examTools')) && <ToolbarDivider />}
+                  {/* Group 5: Notes / Study */}
                   {isToolbarItemVisible('notes') && (
                     <ToolbarPillBtn
                       icon={BookOpen}
                       label="Notes"
+                      title="Study Notes Panel"
                       active={notesOpen}
                       onClick={handleToggleNotes}
                     />
@@ -8374,6 +8499,7 @@ export default function App() {
                     <ToolbarPillBtn
                       icon={BookOpenCheck}
                       label="Study"
+                      title="Study Mode (Sprint, Battle, Occlusion)"
                       active={studyModeOpen || sprintState.active}
                       onClick={handleToggleStudyMode}
                     />
@@ -8402,10 +8528,10 @@ export default function App() {
                         type="button"
                         onClick={() => void handleApplyAnnotationsToPdf()}
                         className="h-8 px-2.5 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                        title="Bake pending annotations & ink into PDF"
+                        title="Changes already autosave in My copy · Click to permanently bake edits & ink into the PDF file"
                       >
                         <Check className="w-3.5 h-3.5" />
-                        <span>Apply ({totalPendingPdfAnnotations})</span>
+                        <span>Bake ({totalPendingPdfAnnotations})</span>
                       </button>
                     </>
                   )}
@@ -10282,36 +10408,8 @@ export default function App() {
                 />
               ) : null
             }
-            topStrip={
-              <WorkingCopyBar
-                viewMode={activeTab.copyViewMode ?? 'copy'}
-                activeCopy={activeWorkingCopy}
-                copiesCount={workingCopies.length}
-                lastSavedAt={workingCopySavedAt}
-                storageStatus={storageQuotaStatus}
-                onChangeViewMode={handleChangeCopyViewMode}
-                onOpenManager={(t = 'copies') => setWorkingCopyModal(t)}
-                onQuickSnapshot={() => void handleCreateSnapshot('')}
-                onExportEditedPdf={() => void handleExportEditedPdf()}
-                onExportOriginalPdf={handleExportOriginalPdf}
-                onExportNotebookPdf={handleExportNotebookStyledPdf}
-                onExportJsonBackup={() => void handleExportJsonBackup(false)}
-                onOpenStudyPack={(t = 'export') => setStudyPackModalTab(t)}
-                autosaveStatus={autosaveStatus}
-                onRetryAutosave={() => flushAutosaveRef.current?.()}
-                syncStatusLabel={
-                  !isOnline
-                    ? 'Offline'
-                    : syncStatus === 'syncing'
-                      ? 'Syncing…'
-                      : syncSettings.lastSyncedAt
-                        ? 'Synced'
-                        : 'Sync'
-                }
-                syncConflictCount={syncConflicts.length}
-                onOpenSyncSettings={() => setSyncModalOpen(true)}
-              />
-            }
+            readingWidth={preferences.readingWidth}
+            pinchZoomTarget={preferences.pinchZoomTarget}
             rightPanel={
               !focusMode && notesOpen ? (
                 <StudyNotesPanel
@@ -10439,6 +10537,7 @@ export default function App() {
                 }}
                 onSelectSource={setSplitSource}
                 onClose={() => setSplitScreenOpen(false)}
+                pinchZoomTarget={preferences.pinchZoomTarget}
               />
             )}
           </div>
@@ -10994,11 +11093,26 @@ export default function App() {
         onOpenSamplePdf={handleOpenSamplePdf}
         onOpenSampleFormPdf={handleOpenSampleFormPdf}
         onDownloadActivePdf={() => void handleDownloadActivePdf()}
-        recentDocs={recentDocs}
+        recentDocs={reconcileRecentDocumentsList(recentDocs, vaultLibraryFiles)}
         onReopenRecentDoc={handleReopenRecentDoc}
         onDeleteRecentDoc={handleDeleteRecentDoc}
         onOpenNewNotebookModal={() => setNotebookModalMode('create')}
         onVaultChanged={() => void refreshVaultLibrary()}
+        onVaultFilesDeleted={async (deletedFiles) => {
+          const deletedIds = new Set(deletedFiles.map((f) => f.id));
+          const remaining = vaultLibraryFiles.filter((f) => !deletedIds.has(f.id));
+          const orphanHashes = findOrphanedRecentHashesAfterVaultDelete(
+            deletedFiles,
+            remaining,
+            recentDocs
+          );
+          for (const h of orphanHashes) {
+            await deleteRecentDocument(h);
+          }
+          if (orphanHashes.length > 0) {
+            setRecentDocs(await listRecentDocuments());
+          }
+        }}
         onBackupSafetyVaultNow={handleBackupSafetyVaultNow}
         onSafetyVaultDeleted={() => {
           setSafetyCheckpoints([]);
@@ -11350,7 +11464,7 @@ export default function App() {
                 ensureReader();
                 updateActiveTab({
                   fitMode: 'custom',
-                  zoom: Math.min(3.5, Math.round((activeTab.zoom + 0.15) * 100) / 100),
+                  zoom: Math.min(4, Math.round((activeTab.zoom + 0.15) * 100) / 100),
                 });
               }
               break;
@@ -11359,7 +11473,7 @@ export default function App() {
                 ensureReader();
                 updateActiveTab({
                   fitMode: 'custom',
-                  zoom: Math.max(0.4, Math.round((activeTab.zoom - 0.15) * 100) / 100),
+                  zoom: Math.max(0.25, Math.round((activeTab.zoom - 0.15) * 100) / 100),
                 });
               }
               break;
@@ -11710,14 +11824,17 @@ const ToolbarIconBtn: React.FC<{
 const ToolbarPillBtn: React.FC<{
   icon: React.ComponentType<{className?: string}>;
   label: string;
+  title?: string;
   active?: boolean;
   disabled?: boolean;
   onClick: () => void;
-}> = ({icon: Icon, label, active = false, disabled = false, onClick}) => (
+}> = ({icon: Icon, label, title, active = false, disabled = false, onClick}) => (
   <button
     type="button"
     disabled={disabled}
     onClick={onClick}
+    title={title || label}
+    aria-label={title || label}
     className={`h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
       active
         ? 'bg-[#D93025]/10 text-[#D93025]'
@@ -11988,8 +12105,11 @@ const StartScreen: React.FC<{
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-xs font-semibold truncate text-[#141B29] dark:text-slate-100">
-                          {doc.name}
+                        <span
+                          className="text-xs font-semibold truncate text-[#141B29] dark:text-slate-100"
+                          title={doc.name}
+                        >
+                          {formatShortFileName(doc.name)}
                         </span>
                         {doc.isNotebookPdf && (
                           <span className="px-1.5 py-0.2 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[9.5px] font-semibold shrink-0">

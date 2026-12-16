@@ -4,11 +4,13 @@ import {
   ArrowUp,
   ArrowDown,
   Check,
+  ChevronDown,
   ChevronRight,
   FileText,
   Folder,
   FolderOpen,
   FolderPlus,
+  Layers,
   Pencil,
   Search,
   Share2,
@@ -17,6 +19,11 @@ import {
   X,
 } from 'lucide-react';
 import React, {useEffect, useMemo, useRef, useState} from 'react';
+import {
+  formatShortFileName,
+  groupNearDuplicateItems,
+  type NearDuplicateGroup,
+} from '../engines/fileDisplayEngine';
 import {FOLDER_COLOR_PRESETS} from '../engines/vaultDb';
 import type {VaultFolder} from '../types/document';
 import {formatBytes} from '../utils/download';
@@ -169,6 +176,17 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
   const [movePopoverKey, setMovePopoverKey] = useState<string | null>(null); // item.id or '__bulk__'
   const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
   const [showAllUnfiled, setShowAllUnfiled] = useState(false);
+  const [expandedGroupKeys, setExpandedGroupKeys] = useState<Set<string>>(
+    () => new Set()
+  );
+  const toggleGroupExpanded = (groupKey: string) => {
+    setExpandedGroupKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  };
 
   const movePopoverRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -294,6 +312,7 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
         list = list.filter(
           (it) =>
             it.name.toLowerCase().includes(q) ||
+            formatShortFileName(it.name).toLowerCase().includes(q) ||
             it.extension.toLowerCase().includes(q) ||
             (it.subtitle && it.subtitle.toLowerCase().includes(q)) ||
             (it.folderId &&
@@ -307,7 +326,11 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
     }
 
     list.sort((a, b) => {
-      if (sortBy === 'name') return a.name.localeCompare(b.name);
+      if (sortBy === 'name') {
+        return formatShortFileName(a.name).localeCompare(
+          formatShortFileName(b.name)
+        );
+      }
       if (sortBy === 'size') return (b.sizeBytes ?? 0) - (a.sizeBytes ?? 0);
       if (sortBy === 'type') return a.extension.localeCompare(b.extension);
       return b.updatedAt - a.updatedAt;
@@ -323,6 +346,16 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
     sortBy,
     folderMap,
   ]);
+
+  const groupedDisplayedItems = useMemo(
+    () => groupNearDuplicateItems(displayedItems),
+    [displayedItems]
+  );
+
+  const groupedUnfiledItems = useMemo(
+    () => groupNearDuplicateItems(unfiledItems),
+    [unfiledItems]
+  );
 
   const toggleSelect = (id: string) => {
     if (!selectable) return;
@@ -671,10 +704,21 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
     );
   };
 
-  const renderItemRow = (item: T, showFolderBadge: boolean) => {
+  const renderItemRow = (
+    item: T,
+    showFolderBadge: boolean,
+    opts?: {
+      group?: NearDuplicateGroup<T>;
+      isSubVersion?: boolean;
+    }
+  ) => {
     const checked = selectedIds.includes(item.id);
     const isRenaming = renamingItemId === item.id;
     const assignedFolder = item.folderId ? folderMap.get(item.folderId) : null;
+    const shortName = formatShortFileName(item.name);
+    const group = opts?.group;
+    const isSubVersion = Boolean(opts?.isSubVersion);
+    const isExpanded = group ? expandedGroupKeys.has(group.key) : false;
 
     return (
       <div
@@ -685,7 +729,11 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
           e.dataTransfer.setData('text/folioforge-file-ids', dragIds.join(','));
           e.dataTransfer.effectAllowed = 'move';
         }}
-        className="px-3 py-2 flex flex-wrap sm:flex-nowrap items-center gap-2 text-xs hover:bg-[#F7F8FA] dark:hover:bg-[#131A26] transition-colors"
+        className={`${
+          isSubVersion
+            ? 'pl-9 pr-3 py-1.5 bg-[#F8FAFC]/80 dark:bg-[#0F141E]/60'
+            : 'px-3 py-2'
+        } flex flex-wrap sm:flex-nowrap items-center gap-2 text-xs hover:bg-[#F7F8FA] dark:hover:bg-[#131A26] transition-colors`}
       >
         {selectable && (
           <button
@@ -743,16 +791,38 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
             </form>
           ) : (
             <>
-              <button
-                type="button"
-                onClick={() => onOpenItem(item)}
-                className="font-medium text-left hover:text-[#D93025] truncate block max-w-full cursor-pointer"
-              >
-                <span className="inline-flex items-center gap-1.5 min-w-0">
-                  <FileText className="w-3.5 h-3.5 text-[#D93025] shrink-0" />
-                  <span className="truncate">{item.name}</span>
-                </span>
-              </button>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => onOpenItem(item)}
+                  title={item.name}
+                  className="font-medium text-left hover:text-[#D93025] truncate block min-w-0 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <FileText className="w-3.5 h-3.5 text-[#D93025] shrink-0" />
+                    <span className="truncate">
+                      {isSubVersion ? item.name : shortName}
+                    </span>
+                  </span>
+                </button>
+                {group && group.versions.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => toggleGroupExpanded(group.key)}
+                    title={`${group.versions.length} versions of ${shortName} — click to ${isExpanded ? 'collapse' : 'expand'}`}
+                    aria-expanded={isExpanded}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] hover:border-[#D93025] text-[10px] font-medium text-[#475569] dark:text-slate-300 shrink-0 cursor-pointer"
+                  >
+                    <Layers className="w-2.5 h-2.5 text-[#D93025]" />
+                    <span>{group.versions.length} versions</span>
+                    {isExpanded ? (
+                      <ChevronDown className="w-2.5 h-2.5" />
+                    ) : (
+                      <ChevronRight className="w-2.5 h-2.5" />
+                    )}
+                  </button>
+                )}
+              </div>
               <div className="text-[11px] text-[#5A6578] dark:text-slate-400 font-mono tabular-nums flex flex-wrap items-center gap-1.5">
                 <span>{item.extension.toUpperCase()}</span>
                 {showSize && typeof item.sizeBytes === 'number' && (
@@ -858,6 +928,23 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
           )}
         </div>
       </div>
+    );
+  };
+
+  const renderGroupRows = (
+    group: NearDuplicateGroup<T>,
+    showFolderBadge: boolean
+  ) => {
+    const isExpanded = expandedGroupKeys.has(group.key);
+    const others = group.versions.filter((v) => v.id !== group.primary.id);
+    return (
+      <React.Fragment key={group.key}>
+        {renderItemRow(group.primary, showFolderBadge, {group})}
+        {isExpanded &&
+          others.map((sub) =>
+            renderItemRow(sub, showFolderBadge, {isSubVersion: true})
+          )}
+      </React.Fragment>
     );
   };
 
@@ -1127,7 +1214,7 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
             </div>
           ) : (
             <div className="rounded-xl border border-[#DDE2EA] dark:border-[#283347] divide-y divide-[#DDE2EA] dark:divide-[#283347]">
-              {displayedItems.map((it) => renderItemRow(it, true))}
+              {groupedDisplayedItems.map((grp) => renderGroupRows(grp, true))}
             </div>
           )}
         </div>
@@ -1191,7 +1278,7 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
             </div>
           ) : (
             <div className="rounded-xl border border-[#DDE2EA] dark:border-[#283347] divide-y divide-[#DDE2EA] dark:divide-[#283347]">
-              {displayedItems.map((it) => renderItemRow(it, false))}
+              {groupedDisplayedItems.map((grp) => renderGroupRows(grp, false))}
             </div>
           )}
         </div>
@@ -1244,7 +1331,7 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
                 Not in a folder ({unfiledItems.length})
               </span>
-              {unfiledItems.length > 8 && !showAllUnfiled && (
+              {groupedUnfiledItems.length > 8 && !showAllUnfiled && (
                 <button
                   type="button"
                   onClick={() => setShowAllUnfiled(true)}
@@ -1261,9 +1348,10 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
               </div>
             ) : (
               <div className="rounded-xl border border-[#DDE2EA] dark:border-[#283347] divide-y divide-[#DDE2EA] dark:divide-[#283347]">
-                {(showAllUnfiled ? unfiledItems : unfiledItems.slice(0, 8)).map((it) =>
-                  renderItemRow(it, false)
-                )}
+                {(showAllUnfiled
+                  ? groupedUnfiledItems
+                  : groupedUnfiledItems.slice(0, 8)
+                ).map((grp) => renderGroupRows(grp, false))}
               </div>
             )}
           </div>

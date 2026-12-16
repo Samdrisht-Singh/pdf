@@ -73,6 +73,11 @@ import {
   formatRelativeDateTime,
   type RecentDocumentRecord,
 } from '../engines/sessionRestoreEngine';
+import {
+  formatShortFileName,
+  groupNearDuplicateItems,
+  reconcileRecentDocumentsList,
+} from '../engines/fileDisplayEngine';
 import {useOnlineStatus} from '../hooks/useOnlineStatus';
 import type {
   AppPreferences,
@@ -80,6 +85,8 @@ import type {
   HistoryEntry,
   NotebookPaperStyle,
   PageSizeKey,
+  PinchZoomTarget,
+  ReadingWidthMode,
   SelectionMode,
   StudyNoteFont,
   ThemeMode,
@@ -119,6 +126,7 @@ interface FilesDrawerProps {
   onDeleteRecentDoc?: (contentHash: string) => Promise<void>;
   onOpenNewNotebookModal?: () => void;
   onVaultChanged?: () => void;
+  onVaultFilesDeleted?: (deletedFiles: VaultFile[]) => Promise<void> | void;
   onBackupSafetyVaultNow?: () => Promise<void>;
   onSafetyVaultDeleted?: () => void;
   onRerenderAllPages?: () => void;
@@ -128,7 +136,7 @@ interface FilesDrawerProps {
   onNotify: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
-type DrawerSection = 'recent' | 'library' | 'documents' | 'history' | 'settings' | 'status';
+type DrawerSection = 'library' | 'recent' | 'documents' | 'history' | 'settings' | 'status';
 
 export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   open,
@@ -149,6 +157,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   onDeleteRecentDoc,
   onOpenNewNotebookModal,
   onVaultChanged,
+  onVaultFilesDeleted,
   onBackupSafetyVaultNow,
   onSafetyVaultDeleted,
   onRerenderAllPages,
@@ -166,7 +175,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
       setDiagnosticEntries(renderDiagnostics.getEntries());
     });
   }, [open]);
-  const [section, setSection] = useState<DrawerSection>('recent');
+  const [section, setSection] = useState<DrawerSection>('library');
   const [blankSize, setBlankSize] = useState<Exclude<PageSizeKey, 'Fit'>>(
     preferences.defaultPageSize
   );
@@ -265,6 +274,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
 
   useEffect(() => {
     if (open) {
+      setSection('library');
       void refreshVault();
     }
   }, [open, refreshVault]);
@@ -276,6 +286,16 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
         sizeBytes: f.size,
       })),
     [files]
+  );
+
+  const groupedLibraryCount = useMemo(
+    () => groupNearDuplicateItems(explorerItems).length,
+    [explorerItems]
+  );
+
+  const reconciledRecents = useMemo(
+    () => reconcileRecentDocumentsList(recentDocs, files),
+    [recentDocs, files]
   );
 
   if (!open) return null;
@@ -384,10 +404,13 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
 
   const handleBatchDelete = async () => {
     if (selectedIds.length === 0) return;
+    const idSet = new Set(selectedIds);
+    const deletedFiles = files.filter((f) => idSet.has(f.id));
     await deleteVaultFiles(selectedIds);
+    await onVaultFilesDeleted?.(deletedFiles);
     setSelectedIds([]);
     await refreshVault();
-    onNotify('info', `Removed ${selectedIds.length} file${selectedIds.length === 1 ? '' : 's'} from library`);
+    onNotify('info', `Removed ${deletedFiles.length} file${deletedFiles.length === 1 ? '' : 's'} from library`);
   };
 
   return (
@@ -416,12 +439,12 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
             <div className="flex sm:flex-col gap-1 overflow-x-auto">
               {(
                 [
-                  {id: 'recent', label: `Recent Documents (${recentDocs.length})`},
-                  {id: 'library', label: `File Library (${files.length})`},
+                  {id: 'library', label: `File Library (${groupedLibraryCount})`},
+                  {id: 'recent', label: `Recent (${reconciledRecents.length})`},
                   {id: 'documents', label: 'Quick Actions'},
                   {id: 'history', label: `History (${history.length})`},
-                  {id: 'settings', label: 'Settings & Privacy'},
-                  {id: 'status', label: 'About & Licenses'},
+                  {id: 'settings', label: 'Settings'},
+                  {id: 'status', label: 'About'},
                 ] as {id: DrawerSection; label: string}[]
               ).map((item) => (
                 <button
@@ -506,7 +529,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                 </div>
               </div>
 
-              {recentDocs.length === 0 ? (
+              {reconciledRecents.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[#CBD2DD] dark:border-[#283347] p-10 text-center space-y-2">
                   <FileText className="w-7 h-7 mx-auto text-[#94A3B8]" />
                   <p className="text-xs font-medium text-[#141B29] dark:text-slate-200">
@@ -518,13 +541,14 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                 </div>
               ) : (
                 <div className="border border-[#DDE2EA] dark:border-[#283347] rounded-xl divide-y divide-[#DDE2EA] dark:divide-[#283347] overflow-hidden">
-                  {recentDocs.map((doc) => (
+                  {reconciledRecents.map((doc) => (
                     <div
                       key={doc.contentHash}
                       className="px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-[#F7F8FA] dark:hover:bg-[#1B2435] transition-colors"
                     >
                       <button
                         type="button"
+                        title={doc.name}
                         onClick={() => {
                           if (!onReopenRecentDoc) return;
                           void onReopenRecentDoc(doc).then(() => onClose());
@@ -540,8 +564,11 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2 min-w-0">
-                            <span className="text-xs font-semibold truncate text-[#141B29] dark:text-slate-100">
-                              {doc.name}
+                            <span
+                              className="text-xs font-semibold truncate text-[#141B29] dark:text-slate-100"
+                              title={doc.name}
+                            >
+                              {formatShortFileName(doc.name)}
                             </span>
                             {doc.isNotebookPdf && (
                               <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold shrink-0">
@@ -646,6 +673,66 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                 </div>
               </div>
 
+              {reconciledRecents.length > 0 && (
+                <div className="rounded-xl border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#111723] p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                      Continue where you left off
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSection('recent')}
+                      className="text-[11px] font-semibold text-[#D93025] hover:underline cursor-pointer"
+                    >
+                      See all recent ({reconciledRecents.length})
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {reconciledRecents.slice(0, 4).map((doc) => {
+                      const pct = Math.max(
+                        4,
+                        Math.min(
+                          100,
+                          Math.round(
+                            (Math.max(1, doc.lastPage) /
+                              Math.max(1, doc.numPages)) *
+                              100
+                          )
+                        )
+                      );
+                      return (
+                        <button
+                          key={doc.contentHash}
+                          type="button"
+                          title={doc.name}
+                          onClick={() => {
+                            if (!onReopenRecentDoc) return;
+                            void onReopenRecentDoc(doc).then(() => onClose());
+                          }}
+                          className="rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F] hover:border-[#D93025] p-2 text-left transition-colors cursor-pointer space-y-1.5 min-w-0"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <FileText className="w-3.5 h-3.5 text-[#D93025] shrink-0" />
+                            <span className="text-[11.5px] font-semibold truncate text-[#141B29] dark:text-slate-100">
+                              {formatShortFileName(doc.name)}
+                            </span>
+                          </div>
+                          <div className="text-[10px] font-mono tabular-nums text-[#5A6578] dark:text-slate-400">
+                            Page {Math.max(1, doc.lastPage)} of {Math.max(1, doc.numPages)}
+                          </div>
+                          <div className="h-1 w-full rounded-full bg-[#E2E8F0] dark:bg-[#243044] overflow-hidden">
+                            <div
+                              className="h-full bg-[#D93025]"
+                              style={{width: `${pct}%`}}
+                            />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <FoldersFirstExplorer
                 items={explorerItems}
                 folders={folders}
@@ -695,6 +782,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                 onShareItem={(file) => handleShareOrDownload(file)}
                 onDeleteItem={async (file) => {
                   await deleteVaultFiles([file.id]);
+                  await onVaultFilesDeleted?.([file]);
                   await refreshVault();
                 }}
                 onCreateFolder={async (name, color, parentId) => {
@@ -1379,6 +1467,108 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                   </div>
                 </div>
 
+                {/* Reading Width & Pinch-Zoom Target */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="rounded-lg border border-[#DDE2EA] dark:border-[#283347] p-3.5 bg-[#F8FAFC] dark:bg-[#111723] space-y-2">
+                    <div>
+                      <div className="text-xs font-semibold">Reading width</div>
+                      <p className="text-[11px] text-[#5A6578] dark:text-slate-400">
+                        Caps Fit Width so lines stay easy to scan on wide monitors.
+                      </p>
+                    </div>
+                    <div
+                      role="radiogroup"
+                      aria-label="Reading width"
+                      className="grid grid-cols-3 gap-1.5"
+                    >
+                      {(
+                        [
+                          {id: 'narrow', label: 'Narrow', sub: '760px'},
+                          {id: 'comfortable', label: 'Comfortable', sub: '900px'},
+                          {id: 'wide', label: 'Wide', sub: '1000px'},
+                        ] as Array<{id: ReadingWidthMode; label: string; sub: string}>
+                      ).map((opt) => {
+                        const active =
+                          (preferences.readingWidth ?? 'comfortable') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() =>
+                              onUpdatePreferences({readingWidth: opt.id})
+                            }
+                            className={`rounded-md border px-2 py-1.5 text-center transition-colors cursor-pointer ${
+                              active
+                                ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025] font-semibold'
+                                : 'border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F]'
+                            }`}
+                          >
+                            <div className="text-[11px]">{opt.label}</div>
+                            <div className="text-[9.5px] font-mono opacity-75">
+                              {opt.sub}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-[#DDE2EA] dark:border-[#283347] p-3.5 bg-[#F8FAFC] dark:bg-[#111723] space-y-2">
+                    <div>
+                      <div className="text-xs font-semibold">Pinch zooms</div>
+                      <p className="text-[11px] text-[#5A6578] dark:text-slate-400">
+                        Choose whether touchpad/touchscreen pinch zooms only the PDF page or the whole app.
+                      </p>
+                    </div>
+                    <div
+                      role="radiogroup"
+                      aria-label="Pinch zooms"
+                      className="grid grid-cols-2 gap-1.5"
+                    >
+                      {(
+                        [
+                          {
+                            id: 'page',
+                            label: 'Page only',
+                            sub: 'Bars stay fixed (25–400%)',
+                          },
+                          {
+                            id: 'app',
+                            label: 'Whole app',
+                            sub: 'Browser default zoom',
+                          },
+                        ] as Array<{id: PinchZoomTarget; label: string; sub: string}>
+                      ).map((opt) => {
+                        const active =
+                          (preferences.pinchZoomTarget ?? 'page') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() =>
+                              onUpdatePreferences({pinchZoomTarget: opt.id})
+                            }
+                            className={`rounded-md border px-2 py-1.5 text-left transition-colors cursor-pointer ${
+                              active
+                                ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025] font-semibold'
+                                : 'border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F]'
+                            }`}
+                          >
+                            <div className="text-[11px]">{opt.label}</div>
+                            <div className="text-[9.5px] opacity-75">
+                              {opt.sub}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-semibold mb-1.5">
@@ -1605,7 +1795,9 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                   <button
                     type="button"
                     onClick={async () => {
+                      const prevFiles = files.slice();
                       await clearVaultFiles();
+                      await onVaultFilesDeleted?.(prevFiles);
                       await refreshVault();
                       onNotify('info', 'Local file library cleared');
                     }}

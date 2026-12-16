@@ -11,7 +11,13 @@ import {
 import type {PDFDocumentProxy} from 'pdfjs-dist';
 import React, {useEffect, useRef, useState} from 'react';
 import {destroyPdfDocument, loadPdfDocument} from '../engines/pdfjsLoader';
-import type {DocumentTab, VaultFile} from '../types/document';
+import {
+  clampDocZoom,
+  createTwoFingerPinchTracker,
+  normalizeWheelPinchScale,
+  shouldHandleWheelAsPagePinch,
+} from '../engines/pinchZoomEngine';
+import type {DocumentTab, PinchZoomTarget, VaultFile} from '../types/document';
 
 export interface SplitScreenSource {
   id: string;
@@ -30,6 +36,7 @@ interface SplitScreenPaneProps {
   onSecondaryScrollRatio?: (ratio: number, page: number) => void;
   onSelectSource: (src: SplitScreenSource) => void;
   onClose: () => void;
+  pinchZoomTarget?: PinchZoomTarget;
 }
 
 export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
@@ -43,6 +50,7 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
   onSecondaryScrollRatio,
   onSelectSource,
   onClose,
+  pinchZoomTarget = 'page',
 }) => {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(1);
@@ -121,6 +129,100 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
       }
     };
   }, []);
+
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+  const physicalCtrlHeldRef = useRef(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Control') physicalCtrlHeldRef.current = true;
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Control') physicalCtrlHeldRef.current = false;
+    };
+    const resetCtrl = () => {
+      physicalCtrlHeldRef.current = false;
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', resetCtrl);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', resetCtrl);
+    };
+  }, []);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const tracker = createTwoFingerPinchTracker();
+    let gestureStartScale = scaleRef.current;
+
+    const onWheel = (e: WheelEvent) => {
+      if (
+        !shouldHandleWheelAsPagePinch({
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          physicalCtrlHeld: physicalCtrlHeldRef.current,
+          pinchZoomTarget,
+        })
+      ) {
+        return;
+      }
+      e.preventDefault();
+      const next = normalizeWheelPinchScale(scaleRef.current, e.deltaY, e.deltaMode);
+      setScale(next);
+    };
+
+    const onGestureStart = (e: Event) => {
+      if (pinchZoomTarget !== 'page') return;
+      e.preventDefault();
+      gestureStartScale = scaleRef.current;
+    };
+
+    const onGestureChange = (e: Event) => {
+      if (pinchZoomTarget !== 'page') return;
+      e.preventDefault();
+      const ge = e as Event & {scale?: number};
+      if (typeof ge.scale === 'number') {
+        setScale(clampDocZoom(gestureStartScale * ge.scale));
+      }
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (pinchZoomTarget !== 'page') return;
+      tracker.onPointerDown(e, scaleRef.current);
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      if (pinchZoomTarget !== 'page') return;
+      const snap = tracker.onPointerMove(e);
+      if (snap && Math.abs(snap.targetScale - scaleRef.current) >= 0.01) {
+        setScale(snap.targetScale);
+      }
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      tracker.onPointerUpOrCancel(e.pointerId);
+    };
+
+    el.addEventListener('wheel', onWheel, {passive: false});
+    el.addEventListener('gesturestart', onGestureStart, {passive: false});
+    el.addEventListener('gesturechange', onGestureChange, {passive: false});
+    el.addEventListener('pointerdown', onPointerDown);
+    el.addEventListener('pointermove', onPointerMove);
+    el.addEventListener('pointerup', onPointerUp);
+    el.addEventListener('pointercancel', onPointerUp);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('gesturestart', onGestureStart);
+      el.removeEventListener('gesturechange', onGestureChange);
+      el.removeEventListener('pointerdown', onPointerDown);
+      el.removeEventListener('pointermove', onPointerMove);
+      el.removeEventListener('pointerup', onPointerUp);
+      el.removeEventListener('pointercancel', onPointerUp);
+    };
+  }, [pinchZoomTarget]);
 
   useEffect(() => {
     if (!pdfDoc || !canvasRef.current) return undefined;
@@ -303,20 +405,22 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  setScale((s) => Math.max(0.45, Number((s - 0.15).toFixed(2))))
+                  setScale((s) => clampDocZoom(s - 0.15))
                 }
                 className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 aria-label="Split zoom out"
+                title="Zoom Out"
               >
                 <Minus className="w-3 h-3" />
               </button>
               <button
                 type="button"
                 onClick={() =>
-                  setScale((s) => Math.min(2.5, Number((s + 0.15).toFixed(2))))
+                  setScale((s) => clampDocZoom(s + 0.15))
                 }
                 className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 aria-label="Split zoom in"
+                title="Zoom In"
               >
                 <Plus className="w-3 h-3" />
               </button>
@@ -337,6 +441,7 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
       {/* Canvas Viewport */}
       <div
         ref={viewportRef}
+        style={{touchAction: pinchZoomTarget === 'page' ? 'pan-x pan-y' : 'auto'}}
         onScroll={(e) => {
           if (!syncScroll || suppressSyncRef.current || !onSecondaryScrollRatio) {
             return;
