@@ -37,6 +37,8 @@ export interface TemplatePageProps {
   overlayOnPdf?: boolean;
   /** Show compact floating Type/Stylus + Mind Map Add Branch bar */
   showMiniToolbar?: boolean;
+  /** Optional 1-click handler to turn off an active PDF overlay without deleting the sheet */
+  onDismissOverlay?: () => void;
   onChange: (updated: TemplatePageInstance) => void;
 }
 
@@ -126,6 +128,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
   onDrawModeChange,
   overlayOnPdf = false,
   showMiniToolbar = true,
+  onDismissOverlay,
   onChange,
 }) => {
   const [localDrawMode, setLocalDrawMode] = useState(false);
@@ -422,6 +425,22 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
             >
               <Plus className="w-2.5 h-2.5" />
               <span>Branch</span>
+            </button>
+          )}
+          {overlayOnPdf && onDismissOverlay && (
+            <button
+              type="button"
+              data-template-dismiss-overlay="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDismissOverlay();
+              }}
+              className="px-1.5 py-0.5 rounded text-[#5A6578] hover:text-[#DC2626] hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 inline-flex items-center gap-0.5 cursor-pointer"
+              title="Hide template overlay from this PDF page (keeps sheet in Templates Studio)"
+              aria-label="Hide template overlay"
+            >
+              <X className="w-2.5 h-2.5" />
+              <span>Hide</span>
             </button>
           )}
         </div>

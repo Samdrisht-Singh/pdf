@@ -348,6 +348,7 @@ import {
   listTemplateInstancesForDoc,
   saveCustomTemplate,
   saveTemplateInstance,
+  shouldRenderTemplateOnPdfPage,
   stampTemplateInstanceOnPdfPage,
   type TemplateDefinition,
   type TemplatePageInstance,
@@ -520,6 +521,7 @@ const SWATCH_COLORS = [
   '#141B29',
 ];
 const EMPTY_STYLUS_STROKES: StylusStroke[] = [];
+const EMPTY_TEMPLATE_INSTANCES: TemplatePageInstance[] = [];
 
 export default function App() {
   const [preferences, setPreferences] = useState<AppPreferences>(() =>
@@ -1743,7 +1745,7 @@ export default function App() {
           isCover ? 'blank' : config.templateId,
           customTemplates
         );
-        const inst = createTemplateInstanceFromDef(pageDef, newDocKey, p);
+        const inst = createTemplateInstanceFromDef(pageDef, newDocKey, p, 'page');
         if (isCover && config.title) {
           inst.title = config.title;
         }
@@ -2003,7 +2005,7 @@ export default function App() {
       );
       for (let i = 0; i < options.count; i++) {
         const pNum = res.insertedAtPage + i;
-        const inst = createTemplateInstanceFromDef(pageDef, newDocKey, pNum);
+        const inst = createTemplateInstanceFromDef(pageDef, newDocKey, pNum, 'page');
         await saveTemplateInstance(inst);
         migrated.push(inst);
       }
@@ -5190,6 +5192,22 @@ export default function App() {
     setDocTemplateInstances((prev) => prev.filter((i) => i.id !== id));
   }, []);
 
+  const handleDismissTemplateOverlay = useCallback(
+    async (inst: TemplatePageInstance) => {
+      await handleSaveTemplateInstance({
+        ...inst,
+        placement: 'studio',
+        updatedAt: Date.now(),
+      });
+      notify(
+        'info',
+        'Template overlay hidden',
+        'Saved safely in Templates Studio (My Sheets) if you want to turn it back on.'
+      );
+    },
+    [handleSaveTemplateInstance, notify]
+  );
+
   const handleSaveCustomTemplate = useCallback(async (def: TemplateDefinition) => {
     const saved = await saveCustomTemplate(def);
     setCustomTemplates((prev) => {
@@ -5242,6 +5260,7 @@ export default function App() {
             ...inst,
             docKey: newDocKey,
             pageNumber: insertedPage,
+            placement: 'page',
             updatedAt: Date.now(),
           };
           await saveTemplateInstance(bound);
@@ -5265,6 +5284,7 @@ export default function App() {
           ...inst,
           docKey: newDocKey,
           pageNumber: insertedPage,
+          placement: 'page',
           updatedAt: Date.now(),
         };
         await saveTemplateInstance(bound);
@@ -6482,6 +6502,7 @@ export default function App() {
         });
         const pages = docWithTemplates.getPages();
         for (const inst of docTemplateInstances) {
+          if (!shouldRenderTemplateOnPdfPage(inst, Boolean(activeTab.isNotebookPdf))) continue;
           const targetPage = pages[inst.pageNumber - 1];
           if (!targetPage) continue;
           const hasText = Object.values(inst.zoneValues).some(
@@ -10075,9 +10096,10 @@ export default function App() {
             externalSyncScrollRatio={
               splitScreenOpen && syncSplitScroll ? externalSyncScrollRatio : null
             }
-            templateInstances={docTemplateInstances}
+            templateInstances={isViewingOriginal ? EMPTY_TEMPLATE_INSTANCES : docTemplateInstances}
             customTemplates={customTemplates}
             onSaveTemplateInstance={handleSaveTemplateInstance}
+            onDismissTemplateOverlay={handleDismissTemplateOverlay}
             performanceMode={Boolean(preferences.performanceMode)}
             selectionMode={preferences.selectionMode ?? 'auto'}
             stickyStartCollapsed={preferences.stickyStartCollapsed ?? true}

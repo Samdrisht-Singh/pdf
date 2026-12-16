@@ -70,12 +70,20 @@ export interface TemplateDefinition {
   createdAt?: number;
 }
 
+export type TemplatePlacementMode = 'studio' | 'page' | 'overlay';
+
 export interface TemplatePageInstance {
   id: string;
   docKey: string;
   pageNumber: number;
   templateId: string;
   title: string;
+  /**
+   * Controls whether this template renders only inside Templates Studio ('studio'),
+   * is the page itself for a created/inserted notebook or template page ('page'),
+   * or was explicitly toggled ON as an overlay over an existing PDF page ('overlay').
+   */
+  placement?: TemplatePlacementMode;
   /** Typed text content keyed by zone.id */
   zoneValues: Record<string, string>;
   /** Optional overridden/dynamic zones (used by interactive Mind Map drag/resize/add/remove branches) */
@@ -86,6 +94,21 @@ export interface TemplatePageInstance {
   stylusStrokes: StylusStroke[];
   createdAt: number;
   updatedAt: number;
+}
+
+/**
+ * Returns true ONLY when a template instance should actually render directly onto a PDF page
+ * in the reader/export. Companion 'studio' sheets and legacy unplaced instances on normal PDFs
+ * never overlap normal PDF text unless explicitly inserted as a page or toggled as an overlay.
+ */
+export function shouldRenderTemplateOnPdfPage(
+  inst: TemplatePageInstance | null | undefined,
+  isNotebookPdf = false
+): boolean {
+  if (!inst) return false;
+  if (inst.placement === 'studio') return false;
+  if (inst.placement === 'page' || inst.placement === 'overlay') return true;
+  return Boolean(isNotebookPdf);
 }
 
 /**
@@ -694,7 +717,8 @@ export async function deleteTemplateInstance(id: string): Promise<void> {
 export function createTemplateInstanceFromDef(
   def: TemplateDefinition,
   docKey: string,
-  pageNumber: number
+  pageNumber: number,
+  placement: TemplatePlacementMode = 'studio'
 ): TemplatePageInstance {
   const now = Date.now();
   return {
@@ -703,6 +727,7 @@ export function createTemplateInstanceFromDef(
     pageNumber,
     templateId: def.id,
     title: `${def.name} · Page ${pageNumber}`,
+    placement,
     zoneValues: {},
     stylusStrokes: [],
     createdAt: now,
@@ -720,6 +745,7 @@ export function duplicateTemplateInstance(
     id: `tpl-${now}-${Math.random().toString(36).slice(2, 6)}`,
     pageNumber: targetPageNumber ?? source.pageNumber,
     title: `${source.title} (Copy)`,
+    placement: 'studio',
     zoneValues: {...source.zoneValues},
     stylusStrokes: source.stylusStrokes.map((s) => ({
       ...s,

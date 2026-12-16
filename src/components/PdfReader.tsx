@@ -73,9 +73,10 @@ import {
   getTodayPagesReadCount,
   type FocusToolsSettings,
 } from '../engines/focusToolsEngine';
-import type {
-  TemplateDefinition,
-  TemplatePageInstance,
+import {
+  shouldRenderTemplateOnPdfPage,
+  type TemplateDefinition,
+  type TemplatePageInstance,
 } from '../engines/templatesEngine';
 import type {RevisionMemoryStore} from '../engines/revisionMemoryEngine';
 import {
@@ -376,6 +377,7 @@ interface PdfReaderProps {
   templateInstances?: TemplatePageInstance[];
   customTemplates?: TemplateDefinition[];
   onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
+  onDismissTemplateOverlay?: (inst: TemplatePageInstance) => Promise<void> | void;
   onRepairPageLayout?: (pageNumber: number | null) => void;
   /** Exposes manual "Re-render all pages" & "Reload document" actions for Settings -> Diagnostics */
   rerenderAllPagesRef?: React.MutableRefObject<(() => void) | null>;
@@ -545,6 +547,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   templateInstances = [],
   customTemplates = [],
   onSaveTemplateInstance,
+  onDismissTemplateOverlay,
   onRepairPageLayout,
   rerenderAllPagesRef,
   reloadDocumentRef,
@@ -3065,9 +3068,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       numPages={pdfDoc?.numPages ?? tab.numPages}
                       onJumpToPage={goToPage}
                       onNotify={onNotify}
-                      pageTemplateInstance={
-                        templateInstances.find((t) => t.pageNumber === pNum) ?? null
-                      }
+                      pageTemplateInstance={(() => {
+                        const inst = templateInstances.find(
+                          (t) =>
+                            t.pageNumber === pNum &&
+                            shouldRenderTemplateOnPdfPage(t, Boolean(tab.isNotebookPdf))
+                        );
+                        return inst && inst.placement !== 'overlay' ? inst : null;
+                      })()}
                       customTemplates={customTemplates}
                       onSaveTemplateInstance={onSaveTemplateInstance}
                     />
@@ -3169,12 +3177,17 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onCaptureSnip={onCaptureSnip}
                       onNotify={onNotify}
                       pageTemplateInstance={
-                        templateInstances.find((t) => t.pageNumber === pNum) ?? null
+                        templateInstances.find(
+                          (t) =>
+                            t.pageNumber === pNum &&
+                            shouldRenderTemplateOnPdfPage(t, Boolean(tab.isNotebookPdf))
+                        ) ?? null
                       }
                       customTemplates={customTemplates}
                       notebookTheme={activeNbTheme}
                       readOnlyOriginal={readOnlyOriginal}
                       onSaveTemplateInstance={onSaveTemplateInstance}
+                      onDismissTemplateOverlay={onDismissTemplateOverlay}
                     />
                   );
                 })}

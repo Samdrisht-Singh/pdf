@@ -248,6 +248,7 @@ interface PdfPageCanvasProps {
   notebookTheme?: NotebookCustomTheme;
   readOnlyOriginal?: boolean;
   onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
+  onDismissTemplateOverlay?: (inst: TemplatePageInstance) => Promise<void> | void;
 }
 
 interface TextItemLike {
@@ -364,6 +365,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   notebookTheme,
   readOnlyOriginal = false,
   onSaveTemplateInstance,
+  onDismissTemplateOverlay,
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -2357,6 +2359,13 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             overlayOnPdf={true}
             drawMode={stylusActive}
             showMiniToolbar={!readOnlyOriginal}
+            onDismissOverlay={
+              onDismissTemplateOverlay && pageTemplateInstance.placement !== 'page'
+                ? () => {
+                    void onDismissTemplateOverlay(pageTemplateInstance);
+                  }
+                : undefined
+            }
             onChange={(next) => {
               void onSaveTemplateInstance?.(next);
             }}

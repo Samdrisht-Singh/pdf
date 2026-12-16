@@ -4,6 +4,7 @@ import {
   FileDown,
   FilePlus2,
   Grid,
+  Layers,
   LayoutTemplate,
   PenLine,
   Plus,
@@ -218,11 +219,43 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
       );
       return;
     }
-    const inst = createTemplateInstanceFromDef(def, docKey, currentPage);
+    const inst = createTemplateInstanceFromDef(def, docKey, currentPage, 'studio');
     await onSaveInstance(inst);
     setActiveInstanceId(inst.id);
     setView('editor');
     setSheetDrawMode(false);
+  };
+
+  const handleToggleOverlayOnPdf = async () => {
+    if (!activeInstance || readOnlyOriginal) return;
+    if (activeInstance.placement === 'page') return;
+    const enabling = activeInstance.placement !== 'overlay';
+    if (enabling) {
+      // Turn off any other active overlay on the same PDF page so two templates never pile up
+      const siblings = instances.filter(
+        (i) =>
+          i.id !== activeInstance.id &&
+          i.pageNumber === activeInstance.pageNumber &&
+          i.placement === 'overlay'
+      );
+      for (const sib of siblings) {
+        await onSaveInstance({...sib, placement: 'studio', updatedAt: Date.now()});
+      }
+    }
+    await onSaveInstance({
+      ...activeInstance,
+      placement: enabling ? 'overlay' : 'studio',
+      updatedAt: Date.now(),
+    });
+    onNotify(
+      'info',
+      enabling
+        ? `Template overlay enabled on Page ${activeInstance.pageNumber}`
+        : `Template overlay hidden on Page ${activeInstance.pageNumber}`,
+      enabling
+        ? 'Your sheet now overlays the PDF page. Click Hide anytime to turn it off.'
+        : 'Sheet stays safely saved in Templates Studio.'
+    );
   };
 
   const handlePatchActiveInstance = (
@@ -490,9 +523,20 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                     >
                       <div className="min-w-0 flex-1">
                         <div className="truncate">{inst.title}</div>
-                        <div className="text-[10px] font-mono text-[#5A6578] dark:text-slate-400">
-                          Page {inst.pageNumber} · {inst.stylusStrokes.length}{' '}
-                          ink
+                        <div className="text-[10px] font-mono text-[#5A6578] dark:text-slate-400 flex items-center gap-1">
+                          <span>
+                            Page {inst.pageNumber} · {inst.stylusStrokes.length} ink
+                          </span>
+                          {inst.placement === 'overlay' && (
+                            <span className="text-[#D93025] font-sans font-semibold">
+                              · Overlay
+                            </span>
+                          )}
+                          {inst.placement === 'page' && (
+                            <span className="text-emerald-600 dark:text-emerald-400 font-sans font-semibold">
+                              · Page
+                            </span>
+                          )}
                         </div>
                       </div>
                       <button
@@ -596,6 +640,32 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                         <FileDown className="w-3 h-3" />
                         <span>Export PDF</span>
                       </button>
+
+                      {activeInstance.placement !== 'page' && (
+                        <button
+                          type="button"
+                          data-template-overlay-toggle="true"
+                          disabled={readOnlyOriginal}
+                          onClick={() => void handleToggleOverlayOnPdf()}
+                          className={`h-7 px-2 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-45 ${
+                            activeInstance.placement === 'overlay'
+                              ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025] font-semibold'
+                              : 'border-[#DDE2EA] dark:border-[#283347] text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                          title={
+                            activeInstance.placement === 'overlay'
+                              ? `Currently overlaying Page ${activeInstance.pageNumber} — click to turn off`
+                              : `Optional: overlay this template directly over PDF Page ${activeInstance.pageNumber}`
+                          }
+                        >
+                          <Layers className="w-3 h-3" />
+                          <span>
+                            {activeInstance.placement === 'overlay'
+                              ? `Overlaying p.${activeInstance.pageNumber}`
+                              : `Overlay on p.${activeInstance.pageNumber}`}
+                          </span>
+                        </button>
+                      )}
 
                       <button
                         type="button"
