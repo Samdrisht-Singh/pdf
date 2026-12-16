@@ -93,11 +93,10 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          // Precache every app asset, self-hosted font, PDF.js worker (.mjs),
-          // all 168 PDF.js cMaps (.bcmap), 14 standard fonts (.pfb/.ttf),
-          // Tesseract OCR worker/cores (.js/.wasm) and eng/hin models (.gz).
+          // Precache every app asset, self-hosted font (incl. Devanagari & Gurmukhi),
+          // PDF.js worker/cMaps, Tesseract OCR models, and offline dictionary packs/manifest.
           globPatterns: [
-            '**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,bcmap,pfb,ttf,otf,wasm,gz}',
+            '**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,bcmap,pfb,ttf,otf,wasm,gz,json}',
           ],
           globIgnores: ['assets/aistudio/**', '404.html'],
           navigateFallback: base === './' ? 'index.html' : `${base}index.html`,

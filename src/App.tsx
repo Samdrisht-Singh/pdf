@@ -164,7 +164,9 @@ import {DueTodayPanel} from './components/DueTodayPanel';
 import {RegisterDesignerModal} from './components/RegisterDesignerModal';
 import {OrganisePagesModal} from './components/OrganisePagesModal';
 import {KeyboardShortcutsModal} from './components/KeyboardShortcutsModal';
+import {DictionaryPopup} from './components/DictionaryPopup';
 import {resetAllFloatingPanelPositions} from './components/FloatingPanel';
+import {extractLookupPhrase} from './engines/dictionaryEngine';
 import {findNotebookByTitle, normalizeLinkTitle} from './engines/crossLinkEngine';
 import {createNoteBlock} from './engines/noteBlocksEngine';
 import {createEmptyTable} from './engines/tableFormulaEngine';
@@ -221,6 +223,7 @@ import {
   type FocusToolsSettings,
 } from './engines/focusToolsEngine';
 import {
+  addManualFlashcard,
   loadRevisionMemoryStore,
   rateFlashcard,
   reviewSpacedReminder,
@@ -691,6 +694,32 @@ export default function App() {
     loadReadingAidsStore()
   );
   const [dictQuery, setDictQuery] = useState('');
+  const [dictOpen, setDictOpen] = useState(false);
+  const [dictTab, setDictTab] = useState<'lookup' | 'wordlist' | 'sources'>('lookup');
+  const [dictAvoidRect, setDictAvoidRect] = useState<{
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  } | null>(null);
+  const openDictionaryPopup = useCallback(
+    (
+      rawText: string,
+      avoidRect?: {left: number; top: number; right: number; bottom: number},
+      tab: 'lookup' | 'wordlist' | 'sources' = 'lookup'
+    ) => {
+      const cleaned = extractLookupPhrase(rawText);
+      if (cleaned || tab !== 'lookup' || !rawText.trim()) {
+        setDictQuery(cleaned);
+      } else {
+        setDictQuery(rawText.trim());
+      }
+      setDictAvoidRect(avoidRect ?? null);
+      setDictTab(tab);
+      setDictOpen(true);
+    },
+    []
+  );
   const lastHighlightColorRef = useRef<string>(
     loadHighlighterSettings().toolbarDots[0]?.hex || DEFAULT_MARKER_HEX
   );
@@ -10186,16 +10215,12 @@ export default function App() {
             onUpdateReadingAidsStore={setReadingAidsStore}
             dictInitialQuery={dictQuery}
             openDocNames={tabs.map((t) => t.name)}
-            onDefineWordText={(selectedText) => {
-              const cleaned = selectedText
-                .trim()
-                .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
-                .split(/\s+/)
-                .slice(0, 2)
-                .join(' ');
-              setDictQuery(cleaned);
-              setReadingAidsOpen(true);
-            }}
+            onDefineWordText={(selectedText, avoidRect) =>
+              openDictionaryPopup(selectedText, avoidRect, 'lookup')
+            }
+            onOpenDictionary={(q, tab) =>
+              openDictionaryPopup(q ?? '', undefined, tab ?? 'lookup')
+            }
             historyEntries={sessionHistoryEntries}
             textEditHistory={textEditHistory}
             canUndo={activeTab.undoStack.length > 0}
@@ -10331,6 +10356,9 @@ export default function App() {
                   onOpenPdfLink={handleOpenPdfLink}
                   onOpenRevisionSlides={(nb) => setRevisionSlidesNotebook(nb)}
                   onCreateNotebookWithBlocks={handleCreateNotebookWithBlocks}
+                  onDefineWordText={(selectedText, avoidRect) =>
+                    openDictionaryPopup(selectedText, avoidRect, 'lookup')
+                  }
                   onNotify={notify}
                 />
               ) : !focusMode && studyModeOpen ? (
@@ -10981,6 +11009,10 @@ export default function App() {
           await reloadDocumentRef.current?.();
         }}
         ctrlWCapabilityNotice={ctrlWCapability.notice}
+        onOpenDictionarySources={() => {
+          setFilesDrawerOpen(false);
+          openDictionaryPopup('', undefined, 'sources');
+        }}
         onNotify={notify}
       />
 
@@ -11367,6 +11399,9 @@ export default function App() {
                 setReadingAidsOpen((v) => !v);
               }
               break;
+            case 'tool-dictionary-translator':
+              openDictionaryPopup(dictQuery, undefined, 'lookup');
+              break;
             case 'tool-split-screen':
               if (activeTab) {
                 ensureReader();
@@ -11548,6 +11583,44 @@ export default function App() {
               break;
           }
         }}
+      />
+
+      {/* Run C: Movable Offline Dictionary & Word Translator (EN / हिन्दी / ਪੰਜਾਬੀ) */}
+      <DictionaryPopup
+        open={dictOpen}
+        initialQuery={dictQuery}
+        initialTab={dictTab}
+        avoidRect={dictAvoidRect}
+        docName={activeTab?.name}
+        pageNumber={activeTab?.currentPage}
+        onClose={() => setDictOpen(false)}
+        onAddToNotes={(formattedText) => {
+          const targetPage = activeTab?.currentPage ?? 1;
+          appendSelectionEntryToNotes(formattedText, targetPage, false);
+          if (activeTab) {
+            setNotesOpen(true);
+          }
+        }}
+        onAddToFlashcards={({front, back, pageNumber}) => {
+          const targetKey = activeTab
+            ? docPositionKey(activeTab.name, activeTab.bytes.byteLength)
+            : 'dictionary-global';
+          const targetPage = pageNumber ?? activeTab?.currentPage ?? 1;
+          setRevisionStore((prev) =>
+            addManualFlashcard(prev, {
+              docKey: targetKey,
+              pageNumber: targetPage,
+              kind: 'definition',
+              front,
+              back,
+            })
+          );
+        }}
+        onOpenSettingsPacks={() => {
+          setDictOpen(false);
+          setFilesDrawerOpen(true);
+        }}
+        onNotify={notify}
       />
 
       {/* Toast Notification Stack */}

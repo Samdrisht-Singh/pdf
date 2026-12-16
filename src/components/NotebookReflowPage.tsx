@@ -114,6 +114,10 @@ import {
 import {detectAndParsePastedTable} from '../engines/tablePasteEngine';
 import type {ChartData, DiagramData, StructuredTableData} from '../types/document';
 import {NoteBlockEditor} from './NoteBlockEditor';
+import {
+  extractSelectionViewportAnchor,
+  extractWordAtPoint,
+} from '../engines/dictionaryEngine';
 
 export type NotebookDrawMode = 'none' | 'pen' | 'eraser';
 
@@ -189,7 +193,10 @@ interface NotebookReflowPageProps {
   pageBookmark?: NotebookBookmark | null;
   onClickBookmarkRibbon?: () => void;
   onReadAloudText?: (text: string) => void;
-  onDefineWordText?: (text: string) => void;
+  onDefineWordText?: (
+    text: string,
+    avoidRect?: {left: number; top: number; right: number; bottom: number}
+  ) => void;
   bionicReading?: boolean;
   preReadMode?: boolean;
   doodleBorder?: DoodleBorderStyle;
@@ -436,6 +443,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     useState<CustomSelectionResult | null>(null);
   const holdHighlightPreviewRef = useRef<CustomSelectionResult | null>(null);
   const justHandledHoldHighlightAtRef = useRef<number>(0);
+  const lastWordTapRef = useRef<{time: number; x: number; y: number} | null>(null);
   const onDimensionsRef = useRef(onDimensions);
   onDimensionsRef.current = onDimensions;
   const onReflowDataReadyRef = useRef(onReflowDataReady);
@@ -2937,8 +2945,73 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
       onMouseUp={(e) => {
         if (e.button === 0) handleSelectionEnd();
       }}
-      onTouchEnd={() => {
+      onDoubleClick={(e) => {
+        if (
+          activeTool !== 'select' ||
+          notebookDrawMode !== 'none' ||
+          stylusActive ||
+          editingBlockId ||
+          !onDefineWordText
+        ) {
+          return;
+        }
+        if (sheetRef.current?.closest('[data-laser-active="true"]')) return;
+        if (
+          e.target instanceof Element &&
+          e.target.closest(
+            'textarea, input, select, button, [contenteditable="true"], .ff-template-field, [data-sticky-note]'
+          )
+        ) {
+          return;
+        }
+        const hit = extractWordAtPoint(e.clientX, e.clientY);
+        if (!hit) return;
+        setPendingSelection(null);
+        setCustomSelection(null);
+        onDefineWordText(hit.word, hit.rect);
+      }}
+      onTouchEnd={(e) => {
         if (Date.now() - justHandledHoldHighlightAtRef.current < 260) return;
+        const touch = e.changedTouches[0];
+        if (
+          touch &&
+          activeTool === 'select' &&
+          notebookDrawMode === 'none' &&
+          !stylusActive &&
+          !editingBlockId &&
+          onDefineWordText
+        ) {
+          const target = e.target;
+          const isEditable =
+            target instanceof Element &&
+            Boolean(
+              target.closest(
+                'textarea, input, select, button, [contenteditable="true"], .ff-template-field, [data-sticky-note]'
+              )
+            );
+          const now = Date.now();
+          const prev = lastWordTapRef.current;
+          if (
+            !isEditable &&
+            prev &&
+            now - prev.time < 320 &&
+            Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) < 26
+          ) {
+            lastWordTapRef.current = null;
+            const hit = extractWordAtPoint(touch.clientX, touch.clientY);
+            if (hit) {
+              setPendingSelection(null);
+              setCustomSelection(null);
+              onDefineWordText(hit.word, hit.rect);
+              return;
+            }
+          }
+          lastWordTapRef.current = {
+            time: now,
+            x: touch.clientX,
+            y: touch.clientY,
+          };
+        }
         setTimeout(() => handleSelectionEnd(), 40);
       }}
       onClick={() => setActiveMarkup(null)}
@@ -4382,7 +4455,8 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             onDefineWord={
               onDefineWordText
                 ? () => {
-                    onDefineWordText(pendingSelection.text);
+                    const anchorRect = extractSelectionViewportAnchor();
+                    onDefineWordText(pendingSelection.text, anchorRect ?? undefined);
                     clearBrowserSelection();
                     setCustomSelection(null);
                     setPendingSelection(null);

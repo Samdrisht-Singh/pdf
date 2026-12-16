@@ -1,0 +1,84 @@
+{
+  "version": "1.0.0",
+  "builtAt": "2026-12-16T12:08:15.361Z",
+  "packs": [
+    {
+      "id": "en-core",
+      "label": "English Core (WordNet)",
+      "nativeLabel": "English",
+      "version": "3.1.14",
+      "fileName": "en-core.pack.json.gz",
+      "compressedBytes": 4255608,
+      "uncompressedBytes": 14378243,
+      "entryCount": 117791,
+      "lemmaCount": 147478,
+      "sourceId": "princeton-wordnet-3"
+    },
+    {
+      "id": "hi",
+      "label": "Hindi Dictionary & Translator",
+      "nativeLabel": "हिन्दी (Devanagari)",
+      "version": "1.0.0",
+      "fileName": "hi.pack.json.gz",
+      "compressedBytes": 9691,
+      "uncompressedBytes": 40255,
+      "entryCount": 436,
+      "lemmaCount": 436,
+      "sourceId": "folioforge-hi-cc-bysa"
+    },
+    {
+      "id": "pa",
+      "label": "Punjabi Dictionary & Translator",
+      "nativeLabel": "ਪੰਜਾਬੀ (Gurmukhi)",
+      "version": "1.0.0",
+      "fileName": "pa.pack.json.gz",
+      "compressedBytes": 9629,
+      "uncompressedBytes": 39450,
+      "entryCount": 436,
+      "lemmaCount": 436,
+      "sourceId": "folioforge-pa-cc-bysa"
+    }
+  ],
+  "sources": [
+    {
+      "id": "princeton-wordnet-3",
+      "name": "Princeton WordNet (wordnet-db)",
+      "language": "English (en)",
+      "version": "3.0 / 3.1 (npm wordnet-db v3.1.14)",
+      "license": "Princeton WordNet License (permissive free redistribution)",
+      "redistributionAllowed": true,
+      "attribution": "WordNet 3.0 Copyright 2006 by Princeton University. All rights reserved. Redistributed with copyright notice and warranty disclaimer preserved.",
+      "notes": "Provides English synsets, parts of speech, definitions, example sentences, synonyms, antonyms, and derivational word forms."
+    },
+    {
+      "id": "folioforge-morph-mit",
+      "name": "FolioForge English Morphology Table",
+      "language": "English (en)",
+      "version": "1.0.0",
+      "license": "MIT",
+      "redistributionAllowed": true,
+      "attribution": "FolioForge Contributors (MIT License).",
+      "notes": "Irregular English verbs, plurals, comparatives, and superlatives for fast offline lemmatisation."
+    },
+    {
+      "id": "folioforge-hi-cc-bysa",
+      "name": "FolioForge Open Hindi–English Study Lexicon",
+      "language": "Hindi (hi · Devanagari + Transliteration)",
+      "version": "1.0.0",
+      "license": "CC BY-SA 4.0",
+      "redistributionAllowed": true,
+      "attribution": "FolioForge Open Study Lexicon Contributors (CC BY-SA 4.0). Zero LDC Hindi WordNet or non-redistributable data bundled.",
+      "notes": "Bidirectional English ↔ Hindi Devanagari & Hinglish word and short-phrase study vocabulary."
+    },
+    {
+      "id": "folioforge-pa-cc-bysa",
+      "name": "FolioForge Open Punjabi–English Study Lexicon",
+      "language": "Punjabi (pa · Gurmukhi + Transliteration)",
+      "version": "1.0.0",
+      "license": "CC BY-SA 4.0",
+      "redistributionAllowed": true,
+      "attribution": "FolioForge Open Study Lexicon Contributors (CC BY-SA 4.0). Zero restrictive or proprietary corpora bundled.",
+      "notes": "Bidirectional English ↔ Punjabi Gurmukhi & Roman transliteration word and short-phrase study vocabulary."
+    }
+  ]
+}

@@ -108,6 +108,10 @@ import {
   renderDiagnostics,
   shouldTriggerWatchdogRetry,
 } from '../engines/pdfTabDocumentManager';
+import {
+  extractSelectionViewportAnchor,
+  extractWordAtPoint,
+} from '../engines/dictionaryEngine';
 
 function hexToSelectionRgba(hex: string, alpha = 0.45): string {
   const clean = hex.replace('#', '');
@@ -169,7 +173,10 @@ interface PdfPageCanvasProps {
   pageBookmark?: NotebookBookmark | null;
   onClickBookmarkRibbon?: () => void;
   onReadAloudText?: (text: string) => void;
-  onDefineWordText?: (text: string) => void;
+  onDefineWordText?: (
+    text: string,
+    avoidRect?: {left: number; top: number; right: number; bottom: number}
+  ) => void;
   pagePlacements?: PageStickerPlacement[];
   notebookMode?: boolean;
   notebookPaper?: NotebookPaperStyle;
@@ -400,6 +407,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
     useState<CustomSelectionResult | null>(null);
   const holdHighlightPreviewRef = useRef<CustomSelectionResult | null>(null);
   const justHandledHoldHighlightAtRef = useRef<number>(0);
+  const lastWordTapRef = useRef<{time: number; x: number; y: number} | null>(null);
   const lastRenderedKeyRef = useRef<string | null>(null);
   const onDimensionsRef = useRef(onDimensions);
   onDimensionsRef.current = onDimensions;
@@ -1916,6 +1924,36 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
     setSelectedMarkupId(null);
   };
 
+  const triggerPointWordLookup = (
+    clientX: number,
+    clientY: number,
+    target: EventTarget | null
+  ) => {
+    if (
+      activeTool !== 'select' ||
+      stylusActive ||
+      snipModeActive ||
+      occlusionMode !== 'off' ||
+      !onDefineWordText
+    ) {
+      return;
+    }
+    if (wrapperRef.current?.closest('[data-laser-active="true"]')) return;
+    if (
+      target instanceof Element &&
+      target.closest(
+        'input, textarea, select, button, [contenteditable="true"], .ff-template-field, [data-sticky-note]'
+      )
+    ) {
+      return;
+    }
+    const hit = extractWordAtPoint(clientX, clientY);
+    if (!hit) return;
+    setPendingSelection(null);
+    setCustomSelection(null);
+    onDefineWordText(hit.word, hit.rect);
+  };
+
   const pageHighlights = annotations.filter(
     (a) => a.pageNumber === pageNumber && a.tool === 'highlight'
   );
@@ -1966,10 +2004,29 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       onMouseUp={(e) => {
         if (e.button === 0) handleInteractionEnd(e.clientX, e.clientY);
       }}
+      onDoubleClick={(e) => {
+        triggerPointWordLookup(e.clientX, e.clientY, e.target);
+      }}
       onTouchEnd={(e) => {
         if (Date.now() - justHandledHoldHighlightAtRef.current < 260) return;
         const touch = e.changedTouches[0];
         if (touch) {
+          const now = Date.now();
+          const prev = lastWordTapRef.current;
+          if (
+            prev &&
+            now - prev.time < 320 &&
+            Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) < 26
+          ) {
+            lastWordTapRef.current = null;
+            triggerPointWordLookup(touch.clientX, touch.clientY, e.target);
+            return;
+          }
+          lastWordTapRef.current = {
+            time: now,
+            x: touch.clientX,
+            y: touch.clientY,
+          };
           setTimeout(() => handleInteractionEnd(touch.clientX, touch.clientY), 40);
         }
       }}
@@ -2630,7 +2687,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           onDefineWord={
             onDefineWordText
               ? () => {
-                  onDefineWordText(pendingSelection.text);
+                  const anchorRect = extractSelectionViewportAnchor();
+                  onDefineWordText(pendingSelection.text, anchorRect ?? undefined);
                   clearBrowserSelection();
                   setCustomSelection(null);
                   setPendingSelection(null);

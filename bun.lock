@@ -9,6 +9,7 @@
         "@fontsource/jetbrains-mono": "^5.3.1",
         "@fontsource/kalam": "^5.3.1",
         "@fontsource/noto-sans-devanagari": "^5.3.2",
+        "@fontsource/noto-sans-gurmukhi": "^5.3.1",
         "@fontsource/plus-jakarta-sans": "^5.3.1",
         "@fontsource/public-sans": "^5.3.1",
         "@google/genai": "^2.4.0",
@@ -35,6 +36,7 @@
         "tesseract.js": "^7.0.0",
         "vite": "^8.3.0",
         "vite-plugin-pwa": "^2.0.0",
+        "wordnet-db": "^3.1.14",
         "xlsx": "^0.18.5",
       },
       "devDependencies": {
@@ -294,6 +296,8 @@
     "@fontsource/kalam": ["@fontsource/kalam@5.3.1", "", {}, "sha512-QpaS1JPtB6h3nSMars+m4XQzTmPFzIjLbpufaRO1V3CuLLbYFkCnw2T75BoHvGsvAveIM/0FMV9K9NnayEDtZw=="],
 
     "@fontsource/noto-sans-devanagari": ["@fontsource/noto-sans-devanagari@5.3.2", "", {}, "sha512-+Xavw/t+nCMCdfY/SF0HSkObUjBK09I60fKTy4JMK8jEHKy1ihXJksO47qyiwN9ZH3JviQubvIKJCA3yfHiPHA=="],
+
+    "@fontsource/noto-sans-gurmukhi": ["@fontsource/noto-sans-gurmukhi@5.3.1", "", {}, "sha512-xOAzM+e7Tnv1HtQDuWt1+usDxtIAdit/Wa+g4LIh4JOAb9rATuNG/KVV9H/wJUNqQUDK5FNgf3tAmltCSIVgNw=="],
 
     "@fontsource/plus-jakarta-sans": ["@fontsource/plus-jakarta-sans@5.3.1", "", {}, "sha512-69CJHuzGRXTqjLASkPMomwWcv/DBC34jMnQulLyag+2hjfFtcCg8MwRcCgquIVRPx99AZq3rqvKBDOu8a/WCaQ=="],
 
@@ -1298,6 +1302,8 @@
     "wmf": ["wmf@1.0.2", "", {}, "sha512-/p9K7bEh0Dj6WbXg4JG0xvLQmIadrner1bi45VMJTfnbVHsc7yIajZyoSoK60/dtVBs12Fm6WkUI5/3WAVsNMw=="],
 
     "word": ["word@0.3.0", "", {}, "sha512-OELeY0Q61OXpdUfTp+oweA/vtLVg5VDOXh+3he3PNzLGG/y0oylSOC1xRVj0+l4vQ3tj/bB1HVHv1ocXkQceFA=="],
+
+    "wordnet-db": ["wordnet-db@3.1.14", "", {}, "sha512-zVyFsvE+mq9MCmwXUWHIcpfbrHHClZWZiVOzKSxNJruIcFn2RbY55zkhiAMMxM8zCVSmtNiViq8FsAZSFpMYag=="],
 
     "workbox-background-sync": ["workbox-background-sync@7.4.1", "", { "dependencies": { "idb": "^7.0.1", "workbox-core": "7.4.1" } }, "sha512-HhT7KE8tOWDm02wRNshXUnUPofMlhenF2DBdUnDPOubhizzPeItkYTmAB6td1Z2cjYPa98vzEiPLEuzn5hN66g=="],
 

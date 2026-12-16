@@ -20,6 +20,10 @@ import {
   saveReadingAidsStore,
   type ReadingAidsStore,
 } from '../engines/readingAidsEngine';
+import {
+  ensureDictionaryReady,
+  lookupWordOrPhrase,
+} from '../engines/dictionaryEngine';
 import type {RevisionMemoryStore} from '../engines/revisionMemoryEngine';
 import type {
   NotebookBookmark,
@@ -44,6 +48,7 @@ interface ReadingAidsPanelProps {
   store: ReadingAidsStore;
   onUpdateStore: (next: ReadingAidsStore) => void;
   onJumpToPage: (pageNumber: number) => void;
+  onOpenFullDictionary?: (query: string) => void;
   onClose: () => void;
   onNotify?: (tone: 'success' | 'info' | 'error', title: string, detail?: string) => void;
 }
@@ -64,11 +69,13 @@ export const ReadingAidsPanel: React.FC<ReadingAidsPanelProps> = ({
   store,
   onUpdateStore,
   onJumpToPage,
+  onOpenFullDictionary,
   onClose,
   onNotify,
 }) => {
   const [tab, setTab] = useState<'comfort' | 'chapters' | 'shelves' | 'summary'>('comfort');
   const [dictQuery, setDictQuery] = useState(initialQuery);
+  const [dictReadyTick, setDictReadyTick] = useState(0);
   const [newShelfName, setNewShelfName] = useState('');
   const [newShelfColor, setNewShelfColor] = useState('#2563EB');
 
@@ -80,11 +87,21 @@ export const ReadingAidsPanel: React.FC<ReadingAidsPanelProps> = ({
   const [exportingPack, setExportingPack] = useState(false);
 
   useEffect(() => {
+    if (!open || tab !== 'comfort') return;
+    void ensureDictionaryReady().then(() => setDictReadyTick((t) => t + 1)).catch(() => {});
+  }, [open, tab]);
+
+  useEffect(() => {
     if (initialQuery.trim()) {
       setDictQuery(initialQuery.trim());
       setTab('comfort');
     }
   }, [initialQuery]);
+
+  const dictLookup = useMemo(() => {
+    void dictReadyTick;
+    return dictQuery.trim() ? lookupWordOrPhrase(dictQuery) : null;
+  }, [dictQuery, dictReadyTick]);
 
   const dictResults = useMemo(() => lookupOfflineDictionary(dictQuery), [dictQuery]);
 
@@ -179,23 +196,96 @@ export const ReadingAidsPanel: React.FC<ReadingAidsPanelProps> = ({
         {/* TAB 1: OFFLINE EN/HI DICTIONARY, BIONIC BOLDING, NOTEBOOK FONT/SPACING & SCHEDULED WARM TINT */}
         {tab === 'comfort' && (
           <div className="space-y-2.5 max-h-80 overflow-y-auto pr-0.5">
-            {/* Offline English & Hindi Dictionary */}
+            {/* Offline English, Hindi & Punjabi Dictionary / Translator */}
             <div className="rounded-lg border border-[#E2E8F0] dark:border-[#243044] p-2 space-y-1.5">
-              <div className="font-semibold text-[11px] text-[#141B29] dark:text-slate-100">
-                Offline English &amp; हिन्दी Dictionary
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-semibold text-[11px] text-[#141B29] dark:text-slate-100">
+                  Dictionary / Translate (EN · हिन्दी · ਪੰਜਾਬੀ)
+                </div>
+                {onOpenFullDictionary && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenFullDictionary(dictQuery)}
+                    className="text-[10.5px] font-semibold text-[#D93025] hover:underline cursor-pointer shrink-0"
+                  >
+                    Open full pop-up
+                  </button>
+                )}
               </div>
               <input
                 type="text"
                 value={dictQuery}
                 onChange={(e) => setDictQuery(e.target.value)}
-                placeholder="Search English, हिन्दी, or Hinglish word..."
+                placeholder="Search English, हिन्दी, or ਪੰਜਾਬੀ word..."
                 className="w-full h-7 px-2 rounded border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#0F141E] text-[11px]"
               />
-              <div className="space-y-1 max-h-28 overflow-y-auto">
-                {dictResults.length === 0 ? (
-                  <p className="text-[10.5px] text-[#5A6578] dark:text-slate-400">
-                    No matching word in bundled study dictionary.
+              <div className="space-y-1 max-h-36 overflow-y-auto">
+                {dictLookup?.isSentenceWarning ? (
+                  <p className="text-[10.5px] text-amber-700 dark:text-amber-300 leading-snug">
+                    Full sentences aren’t translated offline — enter a single word or short phrase.
                   </p>
+                ) : dictLookup && dictLookup.found ? (
+                  <div className="rounded bg-slate-50 dark:bg-[#0F141E] px-2 py-1.5 text-[10.5px] space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#141B29] dark:text-slate-100">
+                        {dictLookup.resolvedLemma || dictLookup.query}{' '}
+                        {dictLookup.meanings[0]?.pos && (
+                          <span className="font-normal text-[#64748B]">
+                            ({dictLookup.meanings[0].pos})
+                          </span>
+                        )}
+                      </span>
+                      {onOpenFullDictionary && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenFullDictionary(
+                              dictLookup.resolvedLemma || dictLookup.query
+                            )
+                          }
+                          className="text-[10px] text-[#D93025] hover:underline cursor-pointer"
+                        >
+                          More / Audio
+                        </button>
+                      )}
+                    </div>
+                    {dictLookup.meanings[0] && (
+                      <div className="text-[#5A6578] dark:text-slate-300 leading-snug">
+                        {dictLookup.meanings[0].definition}
+                      </div>
+                    )}
+                    {(dictLookup.hindi || dictLookup.punjabi) && (
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 pt-0.5 text-[11px]">
+                        {dictLookup.hindi && (
+                          <span className="font-devanagari text-[#D93025] font-medium">
+                            {dictLookup.hindi.devanagari} ({dictLookup.hindi.translit})
+                          </span>
+                        )}
+                        {dictLookup.punjabi && (
+                          <span className="font-gurmukhi text-[#1D4ED8] dark:text-blue-300 font-medium">
+                            {dictLookup.punjabi.gurmukhi} ({dictLookup.punjabi.translit})
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : dictResults.length === 0 ? (
+                  <div className="flex items-center justify-between gap-2 text-[10.5px] text-[#5A6578] dark:text-slate-400">
+                    <span>
+                      {dictQuery.trim()
+                        ? 'Not found in installed offline packs.'
+                        : 'Type a word to look up meanings & translations.'}
+                    </span>
+                    {dictQuery.trim() && onOpenFullDictionary && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenFullDictionary(dictQuery)}
+                        className="text-[#D93025] hover:underline font-medium cursor-pointer shrink-0"
+                      >
+                        Add entry
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   dictResults.slice(0, 6).map((entry) => (
                     <div
@@ -207,7 +297,9 @@ export const ReadingAidsPanel: React.FC<ReadingAidsPanelProps> = ({
                           {entry.word}{' '}
                           <span className="font-normal text-[#64748B]">({entry.pos})</span>
                         </span>
-                        <span className="text-[#D93025] font-medium">{entry.hindi}</span>
+                        <span className="font-devanagari text-[#D93025] font-medium">
+                          {entry.hindi}
+                        </span>
                       </div>
                       <div className="text-[#5A6578] dark:text-slate-300 leading-snug">
                         {entry.meaning}

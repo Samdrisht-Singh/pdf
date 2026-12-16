@@ -15,6 +15,7 @@ import {
 } from './FoldersFirstExplorer';
 import {
   Bold,
+  BookA,
   BookOpen,
   Check,
   Download,
@@ -41,6 +42,10 @@ import {
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
+import {
+  extractLookupPhrase,
+  extractWordAtPoint,
+} from '../engines/dictionaryEngine';
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {computeScaledFigureBox} from '../engines/pdfReflowEngine';
 import {
@@ -109,6 +114,10 @@ interface StudyNotesPanelProps {
   onOpenNoteLink?: (noteTitle: string) => void;
   onOpenPdfLink?: (pdfName: string, pageNumber: number) => void;
   onOpenRevisionSlides?: (notebook: StudyNotebook) => void;
+  onDefineWordText?: (
+    text: string,
+    avoidRect?: {left: number; top: number; right: number; bottom: number}
+  ) => void;
   onNotify: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -158,6 +167,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
   onOpenNoteLink,
   onOpenPdfLink,
   onOpenRevisionSlides,
+  onDefineWordText,
   onNotify,
 }) => {
   const [revisionMode, setRevisionMode] = useState(false);
@@ -198,6 +208,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
   const attachImageInputRef = useRef<HTMLInputElement | null>(null);
   const attachImageEntryIdRef = useRef<string | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const lastNotesTapRef = useRef<{time: number; x: number; y: number} | null>(null);
 
   // Close export popover on outside click or Escape
   useEffect(() => {
@@ -357,6 +368,80 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
       el.focus();
       el.setSelectionRange(nextStart, nextEnd);
     });
+  };
+
+  const handleMeaningFromNotes = (btnEl?: HTMLElement | null) => {
+    if (!onDefineWordText) return;
+    const ta = activeTextareaRef.current;
+    if (ta && ta.selectionEnd > ta.selectionStart) {
+      const selected = extractLookupPhrase(
+        ta.value.slice(ta.selectionStart, ta.selectionEnd)
+      );
+      if (selected) {
+        const r = ta.getBoundingClientRect();
+        onDefineWordText(selected, {
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+        });
+        return;
+      }
+    }
+    const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+    if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+      const selected = extractLookupPhrase(sel.toString());
+      if (selected) {
+        const r = sel.getRangeAt(0).getBoundingClientRect();
+        onDefineWordText(
+          selected,
+          r.width > 0 || r.height > 0
+            ? {left: r.left, top: r.top, right: r.right, bottom: r.bottom}
+            : undefined
+        );
+        return;
+      }
+    }
+    const r = btnEl?.getBoundingClientRect();
+    onDefineWordText(
+      '',
+      r ? {left: r.left, top: r.top, right: r.right, bottom: r.bottom} : undefined
+    );
+  };
+
+  const handleNotesSheetDoubleLookup = (
+    clientX: number,
+    clientY: number,
+    target: EventTarget | null
+  ) => {
+    if (!onDefineWordText) return;
+    if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+      const start = target.selectionStart ?? 0;
+      const end = target.selectionEnd ?? 0;
+      if (end > start) {
+        const cleaned = extractLookupPhrase(target.value.slice(start, end));
+        if (cleaned) {
+          const r = target.getBoundingClientRect();
+          onDefineWordText(cleaned, {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+          });
+        }
+      }
+      return;
+    }
+    if (
+      target instanceof Element &&
+      target.closest('button, select, [data-sticky-note]')
+    ) {
+      return;
+    }
+    const hit = extractWordAtPoint(clientX, clientY);
+    if (hit) {
+      onDefineWordText(hit.word, hit.rect);
+    }
   };
 
   const handleExportObsidianMarkdown = () => {
@@ -1284,6 +1369,19 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
             >
               <Highlighter className="w-3.5 h-3.5" />
             </button>
+            {onDefineWordText && (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => handleMeaningFromNotes(e.currentTarget)}
+                className="h-6 px-1.5 rounded hover:bg-[#E2E8F0] dark:hover:bg-[#1E293B] inline-flex items-center gap-1 text-[10px] font-medium text-[#475569] dark:text-slate-300 hover:text-[#D93025] cursor-pointer whitespace-nowrap"
+                title="Dictionary & Hindi/Punjabi Translate (select a word first, or click to type)"
+                aria-label="Meaning"
+              >
+                <BookA className="w-3.5 h-3.5 text-[#D93025]" />
+                <span className="hidden sm:inline">Meaning</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setPreviewMode((v) => !v)}
@@ -1301,7 +1399,32 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
       </div>
 
       {/* Main Scrollable Study Sheet */}
-      <div className={`flex-1 min-h-0 overflow-y-auto relative ${paperBgClass}`}>
+      <div
+        onDoubleClick={(e) =>
+          handleNotesSheetDoubleLookup(e.clientX, e.clientY, e.target)
+        }
+        onTouchEnd={(e) => {
+          const touch = e.changedTouches[0];
+          if (!touch) return;
+          const now = Date.now();
+          const prev = lastNotesTapRef.current;
+          if (
+            prev &&
+            now - prev.time < 320 &&
+            Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) < 26
+          ) {
+            lastNotesTapRef.current = null;
+            handleNotesSheetDoubleLookup(touch.clientX, touch.clientY, e.target);
+            return;
+          }
+          lastNotesTapRef.current = {
+            time: now,
+            x: touch.clientX,
+            y: touch.clientY,
+          };
+        }}
+        className={`flex-1 min-h-0 overflow-y-auto relative ${paperBgClass}`}
+      >
         {/* Authentic register left red margin line when Notebook theme is on */}
         {notebookMode && (
           <div

@@ -339,7 +339,14 @@ interface PdfReaderProps {
   onUpdateReadingAidsStore?: (next: ReadingAidsStore) => void;
   dictInitialQuery?: string;
   openDocNames?: string[];
-  onDefineWordText?: (text: string) => void;
+  onDefineWordText?: (
+    text: string,
+    avoidRect?: {left: number; top: number; right: number; bottom: number}
+  ) => void;
+  onOpenDictionary?: (
+    query?: string,
+    tab?: 'lookup' | 'wordlist' | 'sources'
+  ) => void;
   historyEntries?: HistoryEntry[];
   textEditHistory?: TextEditHistoryEntry[];
   canUndo?: boolean;
@@ -527,6 +534,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   dictInitialQuery = '',
   openDocNames = [],
   onDefineWordText,
+  onOpenDictionary,
   historyEntries = [],
   textEditHistory = [],
   canUndo = false,
@@ -3399,6 +3407,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 store={readingAidsStore}
                 onUpdateStore={onUpdateReadingAidsStore}
                 onJumpToPage={goToPage}
+                onOpenFullDictionary={(q) => onOpenDictionary?.(q, 'lookup')}
                 onClose={onCloseReadingAids}
                 onNotify={onNotify}
               />

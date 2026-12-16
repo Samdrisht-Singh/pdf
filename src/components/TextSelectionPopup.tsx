@@ -232,7 +232,8 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
 
   const dims = (() => {
     if (panel === 'bar') {
-      return useTouchLayout ? {w: 224, h: 44} : {w: 176, h: 36};
+      const extraMeaningW = onDefineWord ? (useTouchLayout ? 42 : 30) : 0;
+      return useTouchLayout ? {w: 224 + extraMeaningW, h: 44} : {w: 176 + extraMeaningW, h: 36};
     }
     if (panel === 'colors') {
       if (showAllColors) {
@@ -346,6 +347,18 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
           >
             <Copy className="w-4 h-4" />
           </button>
+
+          {onDefineWord && (
+            <button
+              type="button"
+              onClick={onDefineWord}
+              className={iconBtnClass}
+              title="Meaning & Translate (EN / हिन्दी / ਪੰਜਾਬੀ)"
+              aria-label="Meaning"
+            >
+              <BookA className="w-4 h-4 text-[#D93025]" />
+            </button>
+          )}
 
           <div
             className={`h-4 w-px mx-0.5 ${
