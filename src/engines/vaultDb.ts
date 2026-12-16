@@ -358,27 +358,49 @@ export async function clearVaultFiles(): Promise<void> {
 
 // --- Folders ---
 
+function sortVaultFolders(list: VaultFolder[]): VaultFolder[] {
+  return list.slice().sort((a, b) => {
+    const ao = typeof a.sortOrder === 'number' ? a.sortOrder : Number.MAX_SAFE_INTEGER;
+    const bo = typeof b.sortOrder === 'number' ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+    if (ao !== bo) return ao - bo;
+    return a.name.localeCompare(b.name);
+  });
+}
+
 export async function listFolders(): Promise<VaultFolder[]> {
   if (!hasIndexedDb()) {
-    return Array.from(memFolders.values()).sort((a, b) =>
-      a.name.localeCompare(b.name)
-    );
+    return sortVaultFolders(Array.from(memFolders.values()));
   }
   const db = await getDb();
   const all = await db.getAll('folders');
-  return all.sort((a, b) => a.name.localeCompare(b.name));
+  return sortVaultFolders(all);
 }
 
 export async function createFolder(
   name: string,
-  color?: string
+  color?: string,
+  parentId?: string | null
 ): Promise<VaultFolder> {
   const trimmed = name.trim();
   if (!trimmed) throw new Error('Folder name cannot be empty.');
+  const existing = await listFolders();
+  const maxOrder = existing.reduce(
+    (max, f, idx) => Math.max(max, typeof f.sortOrder === 'number' ? f.sortOrder : idx),
+    -1
+  );
+  // Enforce max 1-level nesting cleanly (if parentId already has a parent, attach to its root)
+  let resolvedParentId: string | null = parentId ?? null;
+  if (resolvedParentId) {
+    const parent = existing.find((f) => f.id === resolvedParentId);
+    if (!parent) resolvedParentId = null;
+    else if (parent.parentId) resolvedParentId = parent.parentId;
+  }
   const folder: VaultFolder = {
     id: `fld-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     name: trimmed,
     ...(color ? {color} : {}),
+    parentId: resolvedParentId,
+    sortOrder: maxOrder + 1,
     createdAt: Date.now(),
   };
   if (!hasIndexedDb()) {
@@ -388,6 +410,32 @@ export async function createFolder(
   const db = await getDb();
   await db.put('folders', folder);
   return folder;
+}
+
+export async function reorderFolders(orderedIds: string[]): Promise<void> {
+  if (orderedIds.length === 0) return;
+  const orderIndex = new Map<string, number>();
+  orderedIds.forEach((id, idx) => orderIndex.set(id, idx));
+
+  if (!hasIndexedDb()) {
+    let fallbackIdx = orderedIds.length;
+    for (const [id, fld] of memFolders.entries()) {
+      const nextOrder = orderIndex.has(id) ? orderIndex.get(id)! : fallbackIdx++;
+      memFolders.set(id, {...fld, sortOrder: nextOrder});
+    }
+    return;
+  }
+  const db = await getDb();
+  const all = await db.getAll('folders');
+  const tx = db.transaction('folders', 'readwrite');
+  let fallbackIdx = orderedIds.length;
+  for (const fld of all) {
+    const nextOrder = orderIndex.has(fld.id)
+      ? orderIndex.get(fld.id)!
+      : fallbackIdx++;
+    await tx.store.put({...fld, sortOrder: nextOrder});
+  }
+  await tx.done;
 }
 
 export async function renameFolder(
@@ -421,38 +469,53 @@ export async function renameFolder(
 }
 
 /**
- * Deletes a folder while moving all its files safely back to "All Files"
- * (folderId = null). PDFs are NEVER deleted when a folder is removed.
+ * Deletes a folder while moving all its files/notes safely to its parent folder
+ * (or "Not in a folder", folderId = null). Files are NEVER deleted when a folder is removed.
  */
 export async function deleteFolder(folderId: string): Promise<void> {
   if (!hasIndexedDb()) {
+    const targetFolder = memFolders.get(folderId);
+    const fallbackId = targetFolder?.parentId ?? null;
     for (const [fid, f] of memFiles.entries()) {
       if (f.folderId === folderId) {
-        memFiles.set(fid, {...f, folderId: null});
+        memFiles.set(fid, {...f, folderId: fallbackId});
       }
     }
     for (const [nid, n] of memStudyNotes.entries()) {
       if (n.folderId === folderId) {
-        memStudyNotes.set(nid, {...n, folderId: null});
+        memStudyNotes.set(nid, {...n, folderId: fallbackId});
+      }
+    }
+    for (const [childId, fld] of memFolders.entries()) {
+      if (fld.parentId === folderId) {
+        memFolders.set(childId, {...fld, parentId: fallbackId});
       }
     }
     memFolders.delete(folderId);
     return;
   }
   const db = await getDb();
-  const [files, studyNotes] = await Promise.all([
+  const [targetFolder, allFolders, files, studyNotes] = await Promise.all([
+    db.get('folders', folderId),
+    db.getAll('folders'),
     db.getAll('files'),
     db.getAll('studyNotes'),
   ]);
+  const fallbackId = targetFolder?.parentId ?? null;
   const tx = db.transaction(['files', 'folders', 'studyNotes'], 'readwrite');
   for (const f of files) {
     if (f.folderId === folderId) {
-      await tx.objectStore('files').put({...f, folderId: null});
+      await tx.objectStore('files').put({...f, folderId: fallbackId});
     }
   }
   for (const n of studyNotes) {
     if (n.folderId === folderId) {
-      await tx.objectStore('studyNotes').put({...n, folderId: null});
+      await tx.objectStore('studyNotes').put({...n, folderId: fallbackId});
+    }
+  }
+  for (const fld of allFolders) {
+    if (fld.parentId === folderId) {
+      await tx.objectStore('folders').put({...fld, parentId: fallbackId});
     }
   }
   await tx.objectStore('folders').delete(folderId);

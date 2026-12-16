@@ -30,7 +30,6 @@ import {
   FilePlus2,
   FileText,
   Focus,
-  Folder,
   FolderOpen,
   FolderPlus,
   GitBranch,
@@ -58,7 +57,6 @@ import {
   Package,
   PanelLeft,
   PanelTop,
-  Pencil,
   PenLine,
   PenTool,
   Plus,
@@ -130,6 +128,10 @@ import {
   StudyModePanel,
   type SprintSessionState,
 } from './components/StudyModeUI';
+import {
+  FoldersFirstExplorer,
+  type ConfirmDeleteFolderState,
+} from './components/FoldersFirstExplorer';
 import {StudyNotesPanel} from './components/StudyNotesPanel';
 import {
   StudyPackModal,
@@ -390,7 +392,6 @@ import {
   deleteSignature,
   deleteStudyNoteFromDb,
   exportVaultFoldersSnapshot,
-  FOLDER_COLOR_PRESETS,
   importVaultFoldersSnapshot,
   listFolders,
   listSignatures,
@@ -399,6 +400,7 @@ import {
   moveVaultFiles,
   registerPdfInVault,
   renameFolder,
+  reorderFolders,
   saveSignature,
   saveStudyNoteToDb,
   saveVaultFile,
@@ -1026,6 +1028,7 @@ export default function App() {
         initialReadingFilter?: ReadingFilter;
         activeCopyId?: string;
         notebookMode?: boolean;
+        initialPageIds?: string[];
       }
     ) => {
       const check = validatePdfBytes(bytes);
@@ -1092,7 +1095,10 @@ export default function App() {
 
         const now = Date.now();
         const newTabId = `doc-${now}-${Math.random().toString(36).slice(2, 7)}`;
-        const resolvedPageIds = ensureDocumentPageIds(targetCopy.pageIds, numPages);
+        const resolvedPageIds = ensureDocumentPageIds(
+          restoreOpts?.initialPageIds ?? targetCopy.pageIds,
+          numPages
+        );
         const stamped = stampMissingPageIds(
           resolvedPageIds,
           targetCopy.annotations ?? [],
@@ -1738,6 +1744,7 @@ export default function App() {
     async (config: NotebookPdfConfig) => {
       const created = await createNotebookPdf(config);
       const newDocKey = docPositionKey(created.fileName, created.bytes.byteLength);
+      const initialPageIds = ensureDocumentPageIds(undefined, created.pageCount);
       const createdInstances: TemplatePageInstance[] = [];
       for (let p = 1; p <= created.pageCount; p++) {
         const isCover = Boolean(config.includeCoverPage) && p === 1;
@@ -1746,6 +1753,7 @@ export default function App() {
           customTemplates
         );
         const inst = createTemplateInstanceFromDef(pageDef, newDocKey, p, 'page');
+        inst.pageId = initialPageIds[p - 1];
         if (isCover && config.title) {
           inst.title = config.title;
         }
@@ -1757,6 +1765,7 @@ export default function App() {
         initialPage: 1,
         initialScrollTop: 0,
         initialScrollOffsetRatio: 0,
+        initialPageIds,
       });
       setDocTemplateInstances(createdInstances);
       setRibbonTab('home');
@@ -1842,7 +1851,8 @@ export default function App() {
         | {kind: 'insert'; afterPage: number; count: number}
         | {kind: 'delete'; pages: number[]}
         | {kind: 'reorder'; order: number[]},
-      toastOpts?: {actionLabel?: string; onAction?: () => void; durationMs?: number}
+      toastOpts?: {actionLabel?: string; onAction?: () => void; durationMs?: number},
+      newInsertedTemplates?: TemplatePageInstance[]
     ) => {
       if (!activeTabId) return;
       const curTab = tabsRef.current.find((t) => t.id === activeTabId);
@@ -1907,11 +1917,21 @@ export default function App() {
           notebookDocStateRef.current = reconciled.notebookDocState;
           setNotebookStateRev((r) => r + 1);
         }
-        const reboundTemplates = reconciled.templateInstances.map((inst) => ({
+        const insertedById = new Set((newInsertedTemplates ?? []).map((t) => t.id));
+        const survivingExisting = reconciled.templateInstances
+          .filter((inst) => !insertedById.has(inst.id))
+          .map((inst) => ({
+            ...inst,
+            docKey: newDocKey,
+            updatedAt: Date.now(),
+          }));
+        const boundInserted = (newInsertedTemplates ?? []).map((inst) => ({
           ...inst,
           docKey: newDocKey,
+          pageId: nextPageIds[inst.pageNumber - 1],
           updatedAt: Date.now(),
         }));
+        const reboundTemplates = [...survivingExisting, ...boundInserted];
         setDocTemplateInstances(reboundTemplates);
         void Promise.all(reboundTemplates.map((inst) => saveTemplateInstance(inst)));
       }
@@ -1983,33 +2003,17 @@ export default function App() {
           options.insertPosition === 'after-current' ? cur.currentPage : undefined,
       });
       const newDocKey = docPositionKey(cur.name, res.bytes.byteLength);
-      const migrated: TemplatePageInstance[] = [];
-      for (const existing of docTemplateInstances) {
-        const shiftedPage =
-          options.insertPosition === 'after-current' &&
-          existing.pageNumber > cur.currentPage
-            ? existing.pageNumber + options.count
-            : existing.pageNumber;
-        const updated = {
-          ...existing,
-          docKey: newDocKey,
-          pageNumber: shiftedPage,
-          updatedAt: Date.now(),
-        };
-        await saveTemplateInstance(updated);
-        migrated.push(updated);
-      }
       const pageDef = getWritableTemplateDefinition(
         options.templateId,
         customTemplates
       );
+      const addedTemplates: TemplatePageInstance[] = [];
       for (let i = 0; i < options.count; i++) {
         const pNum = res.insertedAtPage + i;
-        const inst = createTemplateInstanceFromDef(pageDef, newDocKey, pNum, 'page');
-        await saveTemplateInstance(inst);
-        migrated.push(inst);
+        addedTemplates.push(
+          createTemplateInstanceFromDef(pageDef, newDocKey, pNum, 'page')
+        );
       }
-      setDocTemplateInstances(migrated);
       const insertAfter =
         options.insertPosition === 'after-current' ? cur.currentPage : cur.numPages;
       replaceActiveTabBytes(
@@ -2017,7 +2021,9 @@ export default function App() {
         res.pageCount,
         `Added ${options.count} ${options.templateId} page${options.count === 1 ? '' : 's'}`,
         false,
-        {kind: 'insert', afterPage: insertAfter, count: options.count}
+        {kind: 'insert', afterPage: insertAfter, count: options.count},
+        undefined,
+        addedTemplates
       );
       updateActiveTab({currentPage: res.insertedAtPage});
       if (cur.activeCopyId) {
@@ -2032,7 +2038,6 @@ export default function App() {
     },
     [
       customTemplates,
-      docTemplateInstances,
       notify,
       replaceActiveTabBytes,
       updateActiveTab,
@@ -2186,17 +2191,31 @@ export default function App() {
   );
 
   const handleRepairPageLayout = useCallback(
-    (pageNumber: number | null) => {
+    async (pageNumber: number | null) => {
       if (!activeTabId) return;
       const cur = tabsRef.current.find((t) => t.id === activeTabId);
       if (!cur || cur.copyViewMode === 'original') return;
+      await captureSafetyVaultRef.current?.(
+        'before-repair-layout',
+        pageNumber ? `Before repairing Page ${pageNumber} layout` : 'Before repairing document layout'
+      );
       const pageIds = ensureDocumentPageIds(cur.pageIds, cur.numPages);
       const repaired = repairPageLayout(
         pageNumber,
         pageIds,
         cur.annotations,
-        cur.pageReflowShifts
+        cur.pageReflowShifts,
+        docTemplateInstances,
+        Boolean(cur.isNotebookPdf)
       );
+      if (repaired.removedTemplates > 0) {
+        const keptIds = new Set(repaired.templateInstances.map((t) => t.id));
+        const removedObjs = docTemplateInstances.filter((t) => !keptIds.has(t.id));
+        await Promise.all(
+          removedObjs.map((t) => deleteTemplateInstance(t.id))
+        );
+        setDocTemplateInstances(repaired.templateInstances);
+      }
       setTabs((prev) =>
         prev.map((t) =>
           t.id === activeTabId
@@ -2215,15 +2234,23 @@ export default function App() {
             : t
         )
       );
+      if (cur.activeCopyId) {
+        void saveWorkingCopyPatch(cur.activeCopyId, {
+          pageIds,
+          annotations: repaired.annotations,
+          pageReflowShifts: repaired.pageReflowShifts,
+        });
+      }
+      const removedTplCount = repaired.removedTemplates;
       notify(
         'success',
         pageNumber ? `Repaired Page ${pageNumber} layout` : 'Repaired document layout',
-        repaired.removedOrphans > 0 || repaired.repairedShifts > 0
-          ? `Cleaned ${repaired.removedOrphans} orphan edit(s) and rebuilt ${repaired.repairedShifts} shift band(s).`
-          : 'All cover patches and shifts are cleanly aligned.'
+        removedTplCount > 0 || repaired.removedOrphans > 0 || repaired.repairedShifts > 0
+          ? `Removed ${removedTplCount} stray template layer(s), cleaned ${repaired.removedOrphans} orphan edit(s), and rebuilt ${repaired.repairedShifts} shift band(s).`
+          : 'All cover patches, template bindings, and shifts are cleanly aligned.'
       );
     },
-    [activeTabId, notify]
+    [activeTabId, docTemplateInstances, notify]
   );
 
   const restoreFullPayloadToActiveTabRef = useRef<
@@ -5208,6 +5235,23 @@ export default function App() {
     [handleSaveTemplateInstance, notify]
   );
 
+  const handleRemoveTemplateFromPage = useCallback(
+    async (inst: TemplatePageInstance) => {
+      await captureSafetyVaultRef.current?.(
+        'before-remove-template',
+        `Before removing "${inst.title}" from Page ${inst.pageNumber}`
+      );
+      await deleteTemplateInstance(inst.id);
+      setDocTemplateInstances((prev) => prev.filter((i) => i.id !== inst.id));
+      notify(
+        'info',
+        `Removed template from Page ${inst.pageNumber}`,
+        'The underlying PDF page remains intact.'
+      );
+    },
+    [notify]
+  );
+
   const handleSaveCustomTemplate = useCallback(async (def: TemplateDefinition) => {
     const saved = await saveCustomTemplate(def);
     setCustomTemplates((prev) => {
@@ -5251,52 +5295,21 @@ export default function App() {
       const nextNumPages = activeTab.numPages + 1;
       const insertedPage = Math.min(nextNumPages, activeTab.currentPage + 1);
       const newDocKey = docPositionKey(activeTab.name, nextBytes.byteLength);
-      const nextList: TemplatePageInstance[] = [];
-      let matched = false;
-      for (const existing of docTemplateInstances) {
-        if (existing.id === inst.id) {
-          matched = true;
-          const bound: TemplatePageInstance = {
-            ...inst,
-            docKey: newDocKey,
-            pageNumber: insertedPage,
-            placement: 'page',
-            updatedAt: Date.now(),
-          };
-          await saveTemplateInstance(bound);
-          nextList.push(bound);
-        } else {
-          const shifted: TemplatePageInstance = {
-            ...existing,
-            docKey: newDocKey,
-            pageNumber:
-              existing.pageNumber > activeTab.currentPage
-                ? existing.pageNumber + 1
-                : existing.pageNumber,
-            updatedAt: Date.now(),
-          };
-          await saveTemplateInstance(shifted);
-          nextList.push(shifted);
-        }
-      }
-      if (!matched) {
-        const bound: TemplatePageInstance = {
-          ...inst,
-          docKey: newDocKey,
-          pageNumber: insertedPage,
-          placement: 'page',
-          updatedAt: Date.now(),
-        };
-        await saveTemplateInstance(bound);
-        nextList.push(bound);
-      }
-      setDocTemplateInstances(nextList);
+      const bound: TemplatePageInstance = {
+        ...inst,
+        docKey: newDocKey,
+        pageNumber: insertedPage,
+        placement: 'page',
+        updatedAt: Date.now(),
+      };
       replaceActiveTabBytes(
         nextBytes,
         nextNumPages,
         `Inserted writable "${inst.title}" after Page ${activeTab.currentPage}`,
         false,
-        {kind: 'insert', afterPage: activeTab.currentPage, count: 1}
+        {kind: 'insert', afterPage: activeTab.currentPage, count: 1},
+        undefined,
+        [bound]
       );
       updateActiveTab({currentPage: insertedPage});
       if (activeTab.activeCopyId) {
@@ -5308,7 +5321,6 @@ export default function App() {
     },
     [
       activeTab,
-      docTemplateInstances,
       isViewingOriginal,
       activeNotebookTheme,
       replaceActiveTabBytes,
@@ -6502,7 +6514,15 @@ export default function App() {
         });
         const pages = docWithTemplates.getPages();
         for (const inst of docTemplateInstances) {
-          if (!shouldRenderTemplateOnPdfPage(inst, Boolean(activeTab.isNotebookPdf))) continue;
+          if (
+            !shouldRenderTemplateOnPdfPage(
+              inst,
+              Boolean(activeTab.isNotebookPdf),
+              activeTab.pageIds?.[inst.pageNumber - 1]
+            )
+          ) {
+            continue;
+          }
           const targetPage = pages[inst.pageNumber - 1];
           if (!targetPage) continue;
           const hasText = Object.values(inst.zoneValues).some(
@@ -9671,10 +9691,11 @@ export default function App() {
               void openPdfBytesInTab(file.name, file.bytes, false, file.id);
               setRibbonTab('home');
             }}
-            onCreateFolder={async (name, color) => {
-              const created = await createFolder(name, color);
+            onCreateFolder={async (name, color, parentId) => {
+              const created = await createFolder(name, color, parentId);
               await refreshVaultLibrary();
               notify('success', `Created folder "${created.name}"`);
+              return created;
             }}
             onRenameFolder={async (id, name, color) => {
               await renameFolder(id, name, color);
@@ -9684,7 +9705,15 @@ export default function App() {
             onDeleteFolder={async (id, name) => {
               await deleteFolder(id);
               await refreshVaultLibrary();
-              notify('info', `Deleted folder "${name}"`, 'All PDFs moved safely back to All Files.');
+              notify(
+                'info',
+                `Deleted folder "${name}"`,
+                'All PDFs moved safely to Not in a folder.'
+              );
+            }}
+            onReorderFolders={async (orderedIds) => {
+              await reorderFolders(orderedIds);
+              await refreshVaultLibrary();
             }}
             onMoveVaultFiles={async (ids, folderId) => {
               const idSet = new Set(ids);
@@ -9696,7 +9725,7 @@ export default function App() {
               if (moved > 0) {
                 const dest = folderId
                   ? vaultLibraryFolders.find((f) => f.id === folderId)?.name ?? 'folder'
-                  : 'All Files';
+                  : 'Not in a folder';
                 notify('success', `Moved ${moved} file${moved === 1 ? '' : 's'} to ${dest}`);
               }
             }}
@@ -9868,10 +9897,11 @@ export default function App() {
               void openPdfBytesInTab(file.name, file.bytes, false, file.id);
               setRibbonTab('home');
             }}
-            onCreateFolder={async (name, color) => {
-              const created = await createFolder(name, color);
+            onCreateFolder={async (name, color, parentId) => {
+              const created = await createFolder(name, color, parentId);
               await refreshVaultLibrary();
               notify('success', `Created folder "${created.name}"`);
+              return created;
             }}
             onRenameFolder={async (id, name, color) => {
               await renameFolder(id, name, color);
@@ -9881,7 +9911,15 @@ export default function App() {
             onDeleteFolder={async (id, name) => {
               await deleteFolder(id);
               await refreshVaultLibrary();
-              notify('info', `Deleted folder "${name}"`, 'All PDFs moved safely back to All Files.');
+              notify(
+                'info',
+                `Deleted folder "${name}"`,
+                'All PDFs moved safely to Not in a folder.'
+              );
+            }}
+            onReorderFolders={async (orderedIds) => {
+              await reorderFolders(orderedIds);
+              await refreshVaultLibrary();
             }}
             onMoveVaultFiles={async (ids, folderId) => {
               const idSet = new Set(ids);
@@ -9893,7 +9931,7 @@ export default function App() {
               if (moved > 0) {
                 const dest = folderId
                   ? vaultLibraryFolders.find((f) => f.id === folderId)?.name ?? 'folder'
-                  : 'All Files';
+                  : 'Not in a folder';
                 notify('success', `Moved ${moved} file${moved === 1 ? '' : 's'} to ${dest}`);
               }
             }}
@@ -10098,8 +10136,12 @@ export default function App() {
             }
             templateInstances={isViewingOriginal ? EMPTY_TEMPLATE_INSTANCES : docTemplateInstances}
             customTemplates={customTemplates}
+            templateSpellcheck={Boolean(preferences.templateSpellcheck)}
             onSaveTemplateInstance={handleSaveTemplateInstance}
             onDismissTemplateOverlay={handleDismissTemplateOverlay}
+            onRemoveTemplateFromPage={
+              isViewingOriginal ? undefined : handleRemoveTemplateFromPage
+            }
             performanceMode={Boolean(preferences.performanceMode)}
             selectionMode={preferences.selectionMode ?? 'auto'}
             stickyStartCollapsed={preferences.stickyStartCollapsed ?? true}
@@ -10252,6 +10294,8 @@ export default function App() {
                   onClose={() => setNotesOpen(false)}
                   notebooks={studyNotebooks}
                   activeNotebook={activeNotebook}
+                  vaultFolders={vaultLibraryFolders}
+                  onFoldersChanged={refreshVaultLibrary}
                   currentPage={activeTab.currentPage}
                   numPages={activeTab.numPages}
                   notebookMode={preferences.notebookMode}
@@ -10594,6 +10638,7 @@ export default function App() {
           customTemplates={customTemplates}
           instances={docTemplateInstances}
           readOnlyOriginal={isViewingOriginal}
+          spellCheck={Boolean(preferences.templateSpellcheck)}
           onSaveInstance={handleSaveTemplateInstance}
           onDeleteInstance={handleDeleteTemplateInstance}
           onSaveCustomTemplate={handleSaveCustomTemplate}
@@ -11646,9 +11691,14 @@ const StartScreen: React.FC<{
   onReopenRecent: (entry: RecentDocumentRecord) => void;
   onDeleteRecent: (contentHash: string) => void;
   onOpenVaultFile: (file: VaultFile) => void;
-  onCreateFolder: (name: string, color?: string) => Promise<void>;
+  onCreateFolder: (
+    name: string,
+    color?: string,
+    parentId?: string | null
+  ) => Promise<VaultFolder | void>;
   onRenameFolder: (id: string, name: string, color?: string) => Promise<void>;
   onDeleteFolder: (id: string, name: string) => Promise<void>;
+  onReorderFolders: (orderedIds: string[]) => Promise<void>;
   onMoveVaultFiles: (ids: string[], folderId: string | null) => Promise<void>;
   onResumeDocument: () => void;
   onOpenFiles: () => void;
@@ -11670,6 +11720,7 @@ const StartScreen: React.FC<{
   onCreateFolder,
   onRenameFolder,
   onDeleteFolder,
+  onReorderFolders,
   onMoveVaultFiles,
   onResumeDocument,
   onOpenFiles,
@@ -11680,52 +11731,29 @@ const StartScreen: React.FC<{
   onOpenLibrary,
   onGoStudio,
 }) => {
-  const [activeFolderId, setActiveFolderId] = useState<'all' | string>('all');
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
-  const [newFolderName, setNewFolderName] = useState('');
-  const [newFolderColor, setNewFolderColor] = useState<string>(
-    FOLDER_COLOR_PRESETS[0].hex
-  );
-  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
-  const [renameFolderDraft, setRenameFolderDraft] = useState('');
-  const [renameFolderColor, setRenameFolderColor] = useState<string>(
-    FOLDER_COLOR_PRESETS[0].hex
-  );
-  const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
   const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
-  const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<{
-    id: string;
-    name: string;
-    count: number;
-  } | null>(null);
+  const [confirmDeleteFolder, setConfirmDeleteFolder] =
+    useState<ConfirmDeleteFolderState | null>(null);
 
   const pdfVaultFiles = useMemo(
     () => vaultFiles.filter((f) => f.extension === 'pdf'),
     [vaultFiles]
   );
 
-  const folderCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const f of pdfVaultFiles) {
-      if (f.folderId) map.set(f.folderId, (map.get(f.folderId) ?? 0) + 1);
-    }
-    return map;
-  }, [pdfVaultFiles]);
-
-  const visibleFolderFiles = useMemo(() => {
-    if (activeFolderId === 'all') return pdfVaultFiles;
-    return pdfVaultFiles.filter((f) => f.folderId === activeFolderId);
-  }, [pdfVaultFiles, activeFolderId]);
-
-  const toggleSelectFile = (id: string) => {
-    setSelectedFileIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
-  };
+  const explorerItems = useMemo(
+    () =>
+      pdfVaultFiles.map((f) => ({
+        ...f,
+        sizeBytes: f.size,
+      })),
+    [pdfVaultFiles]
+  );
 
   return (
-    <div className="flex-1 overflow-auto flex items-start justify-center px-4 sm:px-5 py-6 sm:py-8">
-      <div className="w-full max-w-2xl rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-[0_8px_30px_rgba(15,23,42,0.06)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.45)] p-6 sm:p-9 space-y-6">
+    <div className="flex-1 overflow-auto flex items-start justify-center px-3 sm:px-5 py-5 sm:py-8">
+      <div className="w-full max-w-2xl rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-[0_8px_30px_rgba(15,23,42,0.06)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.45)] p-4 sm:p-9 space-y-6">
         {/* Editorial Brand Header */}
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
@@ -11806,71 +11834,16 @@ const StartScreen: React.FC<{
           )}
         </div>
 
-        {/* Inline + New Folder Form on Start Screen */}
-        {newFolderOpen && (
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!newFolderName.trim()) return;
-              await onCreateFolder(newFolderName.trim(), newFolderColor);
-              setNewFolderName('');
-              setNewFolderOpen(false);
-            }}
-            className="rounded-xl border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] p-3 flex flex-wrap items-center gap-2.5"
-          >
-            <input
-              autoFocus
-              type="text"
-              value={newFolderName}
-              onChange={(e) => setNewFolderName(e.target.value)}
-              placeholder="Folder name (e.g. Physics, Sem 4, Exam Prep)…"
-              className="flex-1 min-w-[160px] rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#D93025]"
-            />
-            <div className="flex items-center gap-1" aria-label="Folder colour">
-              {FOLDER_COLOR_PRESETS.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => setNewFolderColor(c.hex)}
-                  title={c.label}
-                  aria-label={`Folder colour ${c.label}`}
-                  className={`w-5 h-5 rounded-full cursor-pointer transition-transform ${
-                    newFolderColor === c.hex
-                      ? 'ring-2 ring-offset-1 ring-[#141B29] dark:ring-white scale-110'
-                      : 'opacity-75 hover:opacity-100'
-                  }`}
-                  style={{backgroundColor: c.hex}}
-                />
-              ))}
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="submit"
-                className="px-3 py-1.5 rounded-md bg-[#D93025] hover:bg-[#B9261C] text-white text-xs font-semibold cursor-pointer"
-              >
-                Create
-              </button>
-              <button
-                type="button"
-                onClick={() => setNewFolderOpen(false)}
-                className="px-2.5 py-1.5 rounded-md border border-[#DDE2EA] dark:border-[#283347] text-xs cursor-pointer"
-              >
-                Cancel
-              </button>
-            </div>
-          </form>
-        )}
-
-        {/* Folders & Library Organizer on Start Screen */}
-        {(vaultFolders.length > 0 || pdfVaultFiles.length > 0) && (
-          <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#243044] space-y-2.5">
+        {/* Folders-First Library Organizer on Start Screen */}
+        {(vaultFolders.length > 0 || pdfVaultFiles.length > 0 || newFolderOpen) && (
+          <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#243044] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                Folders &amp; Local Library ({pdfVaultFiles.length})
+                Folders &amp; Local Library · Not in a folder ({pdfVaultFiles.length})
               </div>
               <button
                 type="button"
-                onClick={() => setNewFolderOpen(true)}
+                onClick={() => setNewFolderOpen((v) => !v)}
                 className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#D93025] hover:underline cursor-pointer"
               >
                 <FolderPlus className="w-3 h-3" />
@@ -11878,316 +11851,36 @@ const StartScreen: React.FC<{
               </button>
             </div>
 
-            {/* Folder Chips (with colour, file count badges, rename, delete & drag-drop) */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setActiveFolderId('all')}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragOverFolderId('all');
-                }}
-                onDragLeave={() => setDragOverFolderId(null)}
-                onDrop={async (e) => {
-                  e.preventDefault();
-                  setDragOverFolderId(null);
-                  const raw = e.dataTransfer.getData('text/folioforge-file-ids');
-                  const ids = raw ? raw.split(',').filter(Boolean) : [];
-                  if (ids.length > 0) await onMoveVaultFiles(ids, null);
-                }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors ${
-                  dragOverFolderId === 'all'
-                    ? 'ring-2 ring-[#D93025] bg-[#D93025]/10 text-[#D93025]'
-                    : activeFolderId === 'all'
-                      ? 'bg-[#162032] dark:bg-slate-700 text-white'
-                      : 'border border-[#E2E8F0] dark:border-[#243044] text-[#475569] dark:text-slate-300 hover:bg-[#F8FAFC] dark:hover:bg-[#1A2232]'
-                }`}
-              >
-                <span>All Files</span>
-                <span className="font-mono text-[10px] opacity-80">
-                  ({pdfVaultFiles.length})
-                </span>
-              </button>
-
-              {vaultFolders.map((fld) => {
-                const count = folderCounts.get(fld.id) ?? 0;
-                const isEditing = renamingFolderId === fld.id;
-                const isDropTarget = dragOverFolderId === fld.id;
-
-                if (isEditing) {
-                  return (
-                    <form
-                      key={fld.id}
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        if (renameFolderDraft.trim()) {
-                          await onRenameFolder(
-                            fld.id,
-                            renameFolderDraft.trim(),
-                            renameFolderColor
-                          );
-                        }
-                        setRenamingFolderId(null);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-md border border-[#D93025] bg-white dark:bg-[#0F141E] px-1.5 py-0.5"
-                    >
-                      <input
-                        autoFocus
-                        type="text"
-                        value={renameFolderDraft}
-                        onChange={(e) => setRenameFolderDraft(e.target.value)}
-                        className="w-24 bg-transparent text-xs focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        className="px-1.5 py-0.5 rounded bg-[#D93025] text-white text-[10px] font-semibold cursor-pointer"
-                      >
-                        Save
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRenamingFolderId(null)}
-                        className="p-0.5 text-[#5A6578] cursor-pointer"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </form>
-                  );
-                }
-
-                return (
-                  <div
-                    key={fld.id}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setDragOverFolderId(fld.id);
-                    }}
-                    onDragLeave={() => setDragOverFolderId(null)}
-                    onDrop={async (e) => {
-                      e.preventDefault();
-                      setDragOverFolderId(null);
-                      const raw = e.dataTransfer.getData('text/folioforge-file-ids');
-                      const ids = raw ? raw.split(',').filter(Boolean) : [];
-                      if (ids.length > 0) await onMoveVaultFiles(ids, fld.id);
-                    }}
-                    className={`inline-flex items-center rounded-md border transition-colors ${
-                      isDropTarget
-                        ? 'border-[#D93025] ring-2 ring-[#D93025]/40 bg-[#D93025]/10'
-                        : activeFolderId === fld.id
-                          ? 'border-[#D93025] bg-[#D93025] text-white'
-                          : 'border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] text-[#141B29] dark:text-slate-200'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setActiveFolderId(fld.id)}
-                      className="inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium cursor-pointer"
-                    >
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{
-                          backgroundColor:
-                            activeFolderId === fld.id
-                              ? '#FFFFFF'
-                              : fld.color || '#D93025',
-                        }}
-                      />
-                      <Folder className="w-3 h-3 shrink-0" />
-                      <span>{fld.name}</span>
-                      <span className="font-mono text-[10px] opacity-80">
-                        ({count})
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRenamingFolderId(fld.id);
-                        setRenameFolderDraft(fld.name);
-                        setRenameFolderColor(
-                          fld.color || FOLDER_COLOR_PRESETS[0].hex
-                        );
-                      }}
-                      className={`p-1 cursor-pointer ${
-                        activeFolderId === fld.id
-                          ? 'text-white/80 hover:text-white'
-                          : 'text-[#64748B] hover:text-[#141B29] dark:hover:text-white'
-                      }`}
-                      title={`Rename folder ${fld.name}`}
-                      aria-label={`Rename folder ${fld.name}`}
-                    >
-                      <Pencil className="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setConfirmDeleteFolder({
-                          id: fld.id,
-                          name: fld.name,
-                          count,
-                        })
-                      }
-                      className={`pr-1.5 pl-0.5 py-1 cursor-pointer ${
-                        activeFolderId === fld.id
-                          ? 'text-white/80 hover:text-white'
-                          : 'text-[#64748B] hover:text-[#DC2626]'
-                      }`}
-                      title={`Delete folder ${fld.name} (PDFs stay in All Files)`}
-                      aria-label={`Delete folder ${fld.name}`}
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-
-            {confirmDeleteFolder && (
-              <div
-                data-confirm-delete-folder="true"
-                className="rounded-lg border border-amber-400/70 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-100"
-              >
-                <span>
-                  Delete folder <strong>&ldquo;{confirmDeleteFolder.name}&rdquo;</strong>?{' '}
-                  {confirmDeleteFolder.count > 0
-                    ? `Its ${confirmDeleteFolder.count} file${confirmDeleteFolder.count === 1 ? '' : 's'} will return to All Files (no files deleted).`
-                    : 'No files will be deleted.'}
-                </span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteFolder(null)}
-                    className="px-2.5 py-1 rounded border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-200 font-medium cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const target = confirmDeleteFolder;
-                      setConfirmDeleteFolder(null);
-                      await onDeleteFolder(target.id, target.name);
-                      if (activeFolderId === target.id) setActiveFolderId('all');
-                    }}
-                    className="px-2.5 py-1 rounded bg-[#DC2626] hover:bg-[#B91C1C] text-white font-semibold cursor-pointer"
-                  >
-                    Delete folder
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Bulk Move Bar when files selected on Start Screen */}
-            {selectedFileIds.length > 0 && (
-              <div className="rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-mono text-[11px] font-semibold">
-                  {selectedFileIds.length} selected
-                </span>
-                <div className="flex items-center gap-2">
-                  <select
-                    defaultValue=""
-                    onChange={async (e) => {
-                      const val = e.target.value;
-                      if (!val) return;
-                      await onMoveVaultFiles(
-                        selectedFileIds,
-                        val === '__all__' ? null : val
-                      );
-                      setSelectedFileIds([]);
-                      e.target.value = '';
-                    }}
-                    aria-label="Bulk move selected files to folder"
-                    className="rounded border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] px-2 py-1 text-[11px] cursor-pointer"
-                  >
-                    <option value="" disabled>
-                      Move selected to…
-                    </option>
-                    <option value="__all__">All Files</option>
-                    {vaultFolders.map((fld) => (
-                      <option key={fld.id} value={fld.id}>
-                        {fld.name}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedFileIds([])}
-                    className="text-[11px] text-[#64748B] hover:underline cursor-pointer"
-                  >
-                    Clear
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Filtered Folder Files */}
-            {visibleFolderFiles.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-[#E2E8F0] dark:border-[#243044] py-4 text-center text-xs text-[#64748B] dark:text-slate-400">
-                No PDFs in this folder yet. Drag any PDF card onto a folder chip or use its Move menu.
-              </div>
-            ) : (
-              <div className="max-h-48 overflow-y-auto rounded-xl border border-[#E2E8F0] dark:border-[#243044] divide-y divide-[#E2E8F0] dark:divide-[#243044]">
-                {visibleFolderFiles.slice(0, 12).map((file) => {
-                  const isChecked = selectedFileIds.includes(file.id);
-                  return (
-                    <div
-                      key={file.id}
-                      draggable
-                      onDragStart={(e) => {
-                        const dragIds = isChecked ? selectedFileIds : [file.id];
-                        e.dataTransfer.setData(
-                          'text/folioforge-file-ids',
-                          dragIds.join(',')
-                        );
-                        e.dataTransfer.effectAllowed = 'move';
-                      }}
-                      className="px-3 py-2 flex items-center gap-2 hover:bg-[#F8FAFC] dark:hover:bg-[#1A2232] transition-colors"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => toggleSelectFile(file.id)}
-                        className={`w-3.5 h-3.5 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
-                          isChecked
-                            ? 'bg-[#D93025] border-[#D93025] text-white'
-                            : 'border-[#94A3B8]'
-                        }`}
-                        aria-label={`Select ${file.name}`}
-                      >
-                        {isChecked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onOpenVaultFile(file)}
-                        className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
-                      >
-                        <FileText className="w-3.5 h-3.5 text-[#D93025] shrink-0" />
-                        <span className="text-xs font-medium truncate text-[#141B29] dark:text-slate-100">
-                          {file.name}
-                        </span>
-                        <span className="text-[10.5px] font-mono text-[#64748B] dark:text-slate-400 shrink-0">
-                          {formatBytes(file.size)}
-                        </span>
-                      </button>
-                      <select
-                        value={file.folderId ?? ''}
-                        onChange={(e) =>
-                          void onMoveVaultFiles([file.id], e.target.value || null)
-                        }
-                        aria-label={`Move ${file.name} to folder`}
-                        title="Move to folder"
-                        className="rounded border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#0F141E] px-1.5 py-0.5 text-[10.5px] max-w-[110px] cursor-pointer shrink-0"
-                      >
-                        <option value="">All Files</option>
-                        {vaultFolders.map((fld) => (
-                          <option key={fld.id} value={fld.id}>
-                            {fld.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <FoldersFirstExplorer
+              items={explorerItems}
+              folders={vaultFolders}
+              activeFolderId={activeFolderId}
+              onActiveFolderChange={setActiveFolderId}
+              selectedIds={selectedFileIds}
+              onSelectedIdsChange={setSelectedFileIds}
+              newFolderOpen={newFolderOpen}
+              onNewFolderOpenChange={setNewFolderOpen}
+              confirmDeleteFolder={confirmDeleteFolder}
+              onConfirmDeleteFolderChange={setConfirmDeleteFolder}
+              showFilterChips={true}
+              showFavorites={true}
+              showConvertedFilter={true}
+              showSort={true}
+              showSize={true}
+              searchPlaceholder="Search PDFs across all folders..."
+              emptyLabel="No PDFs in this folder yet. Drag files onto a folder card or use Move."
+              onOpenItem={(item) => onOpenVaultFile(item)}
+              onMoveItems={async (ids, folderId) => {
+                await onMoveVaultFiles(ids, folderId);
+              }}
+              onCreateFolder={async (name, color, parentId) => {
+                const created = await onCreateFolder(name, color, parentId);
+                return created;
+              }}
+              onRenameFolder={onRenameFolder}
+              onDeleteFolder={onDeleteFolder}
+              onReorderFolders={onReorderFolders}
+            />
           </div>
         )}
 

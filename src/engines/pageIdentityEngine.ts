@@ -260,12 +260,21 @@ function reindexDocumentStateFromPageIds(
         .filter((x): x is NotebookBookmark => x !== null)
     : undefined;
 
-  // 5. Template page instances
+  // 5. Template page instances (bound strictly by stable pageId; never drifts across inserts/deletes)
   const templateInstances: TemplatePageInstance[] = [];
   for (const inst of state.templateInstances) {
-    const newP = oldPageToNewPage.get(inst.pageNumber);
-    if (newP === undefined) continue;
-    templateInstances.push({...inst, pageNumber: newP});
+    const resolvedPid = inst.pageId || oldPageIds[inst.pageNumber - 1];
+    if (!resolvedPid) continue;
+    const nextPage = nextPageIndexById.get(resolvedPid);
+    if (nextPage === undefined) {
+      // Template page was deleted -> delete its TemplatePageInstance!
+      continue;
+    }
+    templateInstances.push({
+      ...inst,
+      pageId: resolvedPid,
+      pageNumber: nextPage,
+    });
   }
 
   // 6. Notebook doc state
@@ -453,20 +462,56 @@ export function findOrphanEdits(
 }
 
 /**
+ * Finds stray or orphaned template instances attached to deleted pages, mismatched pageIds,
+ * out-of-bounds pages, or lacking a stable pageId on non-notebook PDFs.
+ */
+export function findOrphanTemplateInstances(
+  pageIds: string[],
+  templateInstances: TemplatePageInstance[],
+  isNotebookPdf = false
+): TemplatePageInstance[] {
+  const livePageIdSet = new Set(pageIds);
+  const orphans: TemplatePageInstance[] = [];
+
+  for (const inst of templateInstances) {
+    if (inst.placement === 'studio') continue;
+    const oob = inst.pageNumber < 1 || inst.pageNumber > pageIds.length;
+    const deadPageId = Boolean(inst.pageId && !livePageIdSet.has(inst.pageId));
+    const mismatchedPage = Boolean(
+      inst.pageId &&
+        livePageIdSet.has(inst.pageId) &&
+        pageIds[inst.pageNumber - 1] !== inst.pageId
+    );
+    const unboundOnNormalPdf = Boolean(!isNotebookPdf && !inst.pageId);
+
+    if (oob || deadPageId || mismatchedPage || unboundOnNormalPdf) {
+      orphans.push(inst);
+    }
+  }
+
+  return orphans;
+}
+
+/**
  * "Repair layout" action: rebuilds a page's cover patches and push-down shifts cleanly
  * from its current valid edits, strips orphan edits/shifts, reconciles drifted pageIds,
+ * removes stray template layers not belonging to explicit template pages,
  * and clamps oversized cover patch rects to their own line bounds.
  */
 export function repairPageLayout(
   targetPageNumber: number | null,
   pageIds: string[],
   annotations: PdfAnnotation[],
-  pageReflowShifts?: Record<number, OriginalPageReflowShift[]>
+  pageReflowShifts?: Record<number, OriginalPageReflowShift[]>,
+  templateInstances: TemplatePageInstance[] = [],
+  isNotebookPdf = false
 ): {
   annotations: PdfAnnotation[];
   pageReflowShifts: Record<number, OriginalPageReflowShift[]>;
   removedOrphans: number;
   repairedShifts: number;
+  templateInstances: TemplatePageInstance[];
+  removedTemplates: number;
 } {
   const livePageIdSet = new Set(pageIds);
   const pageIndexById = new Map<string, number>();
@@ -538,10 +583,43 @@ export function repairPageLayout(
     }
   }
 
+  // Strip stray/orphan template instances (in scope) that lack valid pageId binding
+  const orphanTemplates = findOrphanTemplateInstances(
+    pageIds,
+    templateInstances,
+    isNotebookPdf
+  );
+  const orphanTplIds = new Set(
+    orphanTemplates
+      .filter(
+        (inst) =>
+          targetPageNumber === null || inst.pageNumber === targetPageNumber
+      )
+      .map((inst) => inst.id)
+  );
+  const cleanedTemplates: TemplatePageInstance[] = [];
+  let removedTemplates = 0;
+  for (const inst of templateInstances) {
+    if (orphanTplIds.has(inst.id)) {
+      removedTemplates++;
+      continue;
+    }
+    if (inst.pageId && pageIndexById.has(inst.pageId)) {
+      cleanedTemplates.push({
+        ...inst,
+        pageNumber: pageIndexById.get(inst.pageId)!,
+      });
+    } else {
+      cleanedTemplates.push(inst);
+    }
+  }
+
   return {
     annotations: cleanedAnns,
     pageReflowShifts: cleanedShifts,
     removedOrphans,
     repairedShifts,
+    templateInstances: cleanedTemplates,
+    removedTemplates,
   };
 }

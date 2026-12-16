@@ -450,38 +450,8 @@ function drawPaperTemplate(
       color: rgb(0.82, 0.2, 0.2),
       opacity: 0.55,
     });
-    // Date / Page box in top-right corner
-    const boxW = 92;
-    const boxH = 32;
-    page.drawRectangle({
-      x: width - boxW - 22,
-      y: height - boxH - 18,
-      width: boxW,
-      height: boxH,
-      borderColor: rgb(0.82, 0.2, 0.2),
-      borderWidth: 0.75,
-    });
-    page.drawLine({
-      start: {x: width - boxW - 22, y: height - 34},
-      end: {x: width - 22, y: height - 34},
-      thickness: 0.55,
-      color: rgb(0.82, 0.2, 0.2),
-      opacity: 0.6,
-    });
-    page.drawText('Date:', {
-      x: width - boxW - 18,
-      y: height - 29,
-      size: 7.5,
-      font: fontRegular,
-      color: rgb(0.65, 0.18, 0.18),
-    });
-    page.drawText('Page:', {
-      x: width - boxW - 18,
-      y: height - 45,
-      size: 7.5,
-      font: fontRegular,
-      color: rgb(0.65, 0.18, 0.18),
-    });
+    // Keep only non-duplicating visual guides (double red margin + header separator + ruled body lines).
+    // Live DATE, PAGE, SUBJECT/TOPIC, Q/MRK and REGISTER LINES fields are provided once by TemplatePage.
     drawRuledLines(page, width, height, {
       topY: headerY - 24,
       bottomY: 32,
@@ -614,7 +584,7 @@ function drawPaperTemplate(
       }
     }
   } else if (templateId === 'visual-cornell') {
-    // Visual Cornell Notebook: Name/Date/Subject/Topic header, exact 2.5":6" Cue:Notes split, bottom Summary
+    // Visual Cornell structural paper guides only — all labels & text areas are live TemplatePage zones
     page.drawRectangle({
       x: 0,
       y: 0,
@@ -625,11 +595,10 @@ function drawPaperTemplate(
 
     const m = 28;
     const innerW = width - m * 2;
-    const headerH = 66;
-    const summaryH = Math.max(108, Math.round(height * 0.16));
+    const headerH = Math.round(height * 0.085);
+    const summaryH = Math.max(108, Math.round(height * 0.185));
     const headerBottomY = height - m - headerH;
     const summaryTopY = m + summaryH;
-    // Exact 2.5 : 6 ratio (2.5 / 8.5 = 29.41%)
     const cueW = innerW * (2.5 / 8.5);
     const dividerX = m + cueW;
 
@@ -644,134 +613,54 @@ function drawPaperTemplate(
       width: innerW,
       height: height - m * 2,
       borderColor: borderCol,
-      borderWidth: 1.1,
+      borderWidth: 0.95,
     });
 
-    // Header band fill + bottom line
-    page.drawRectangle({
-      x: m,
-      y: headerBottomY,
-      width: innerW,
-      height: headerH,
-      color: rgb(0.975, 0.96, 0.92),
-    });
+    // Subtle header accent rule
     page.drawLine({
       start: {x: m, y: headerBottomY},
       end: {x: width - m, y: headerBottomY},
-      thickness: 1.2,
+      thickness: 1.1,
       color: accentCol,
-    });
-    // Mid-header horizontal split
-    const midHeaderY = headerBottomY + headerH / 2;
-    page.drawLine({
-      start: {x: m, y: midHeaderY},
-      end: {x: width - m, y: midHeaderY},
-      thickness: 0.6,
-      color: lineCol,
-    });
-    // Mid-header vertical split
-    const midHeaderX = m + innerW * 0.56;
-    page.drawLine({
-      start: {x: midHeaderX, y: headerBottomY},
-      end: {x: midHeaderX, y: height - m},
-      thickness: 0.6,
-      color: lineCol,
-    });
-
-    page.drawText('TOPIC:', {
-      x: m + 8,
-      y: height - m - 14,
-      size: 7.5,
-      font: fontBold,
-      color: accentCol,
-    });
-    page.drawText('NAME:', {
-      x: midHeaderX + 8,
-      y: height - m - 14,
-      size: 7.5,
-      font: fontBold,
-      color: accentCol,
-    });
-    page.drawText('SUBJECT / CLASS:', {
-      x: m + 8,
-      y: midHeaderY - 13,
-      size: 7.5,
-      font: fontBold,
-      color: accentCol,
-    });
-    page.drawText('DATE:', {
-      x: midHeaderX + 8,
-      y: midHeaderY - 13,
-      size: 7.5,
-      font: fontBold,
-      color: accentCol,
-    });
-
-    // Column heading strip
-    const subHeadH = 20;
-    const bodyTopY = headerBottomY - subHeadH;
-    page.drawLine({
-      start: {x: m, y: bodyTopY},
-      end: {x: width - m, y: bodyTopY},
-      thickness: 0.75,
-      color: borderCol,
-    });
-    page.drawText('CUES & QUESTIONS (2.5")', {
-      x: m + 8,
-      y: bodyTopY + 6,
-      size: 7.5,
-      font: fontBold,
-      color: rgb(0.24, 0.3, 0.4),
-    });
-    page.drawText('NOTE-TAKING COLUMN (6")', {
-      x: dividerX + 10,
-      y: bodyTopY + 6,
-      size: 7.5,
-      font: fontBold,
-      color: rgb(0.24, 0.3, 0.4),
+      opacity: 0.75,
     });
 
     // Vertical 2.5":6" divider
     page.drawLine({
       start: {x: dividerX, y: summaryTopY},
       end: {x: dividerX, y: headerBottomY},
-      thickness: 1.15,
+      thickness: 1.05,
       color: accentCol,
+      opacity: 0.75,
     });
 
     // Ruled lines inside Notes & Cue body
     drawRuledLines(page, width, height, {
-      topY: bodyTopY - 20,
+      topY: headerBottomY - 22,
       bottomY: summaryTopY + 12,
       leftX: m + 4,
       rightX: width - m - 4,
       step: 20,
       color: lineCol,
-      opacity: 0.5,
+      opacity: 0.45,
     });
 
     // Summary horizontal divider & ruled lines
     page.drawLine({
       start: {x: m, y: summaryTopY},
       end: {x: width - m, y: summaryTopY},
-      thickness: 1.2,
+      thickness: 1.1,
       color: accentCol,
-    });
-    page.drawText('SUMMARY', {
-      x: m + 8,
-      y: summaryTopY - 14,
-      size: 8,
-      font: fontBold,
-      color: accentCol,
+      opacity: 0.75,
     });
     drawRuledLines(page, width, height, {
-      topY: summaryTopY - 30,
+      topY: summaryTopY - 24,
       bottomY: m + 12,
       leftX: m + 6,
       rightX: width - m - 6,
       step: 19,
       color: lineCol,
-      opacity: 0.45,
+      opacity: 0.42,
     });
   } else if (templateId === 'visual-sketch') {
     page.drawRectangle({x: 0, y: 0, width, height, color: rgb(1, 1, 1)});
@@ -782,32 +671,18 @@ function drawPaperTemplate(
       width: width - m * 2,
       height: height - m * 2,
       borderColor: rgb(0.78, 0.82, 0.88),
-      borderWidth: 0.9,
+      borderWidth: 0.85,
     });
-    // Subtle corner title bar
-    page.drawLine({
-      start: {x: m, y: height - m - 26},
-      end: {x: width - m, y: height - m - 26},
-      thickness: 0.6,
-      color: rgb(0.84, 0.87, 0.91),
-    });
-    page.drawText('SKETCH & DIAGRAM CANVAS', {
-      x: m + 10,
-      y: height - m - 17,
-      size: 8,
-      font: fontBold,
-      color: rgb(0.42, 0.48, 0.56),
-    });
-    // Very faint dot grid inside canvas
+    // Faint dot grid inside canvas (live title & canvas zones sit cleanly in TemplatePage)
     const step = 22;
-    for (let y = height - m - 44; y >= m + 16; y -= step) {
+    for (let y = height - m - 24; y >= m + 16; y -= step) {
       for (let x = m + 16; x <= width - m - 16; x += step) {
         page.drawCircle({
           x,
           y,
           size: 0.6,
           color: rgb(0.72, 0.77, 0.83),
-          opacity: 0.45,
+          opacity: 0.42,
         });
       }
     }
@@ -830,11 +705,11 @@ function drawBuiltinStudyTemplate(
   page: PDFPage,
   def: TemplateDefinition,
   fontRegular: PDFFont,
-  fontBold: PDFFont,
+  _fontBold: PDFFont,
   pageNumberLabel?: string
 ): void {
   const {width, height} = page.getSize();
-  // Soft cream notebook sheet
+  // Soft cream notebook sheet (visual guides only — no duplicate labels or static title text!)
   page.drawRectangle({
     x: 0,
     y: 0,
@@ -843,29 +718,21 @@ function drawBuiltinStudyTemplate(
     color: rgb(0.996, 0.992, 0.976),
   });
 
-  const inkCol = rgb(0.1, 0.14, 0.21);
   const accentCol = rgb(0.84, 0.2, 0.16);
   const lineCol = rgb(0.66, 0.73, 0.82);
 
-  // Subtle horizontal background lines
-  drawRuledLines(page, width, height, {
-    topY: height - 30,
-    bottomY: 22,
-    leftX: 18,
-    rightX: width - 18,
-    step: 20,
-    color: lineCol,
-    opacity: 0.28,
-  });
-
-  // Template title header
-  page.drawText(safePdfText(def.name.toUpperCase()), {
-    x: 28,
-    y: height - 18,
-    size: 8.5,
-    font: fontBold,
-    color: accentCol,
-  });
+  // Subtle horizontal background guide lines aligned cleanly to unified grid
+  if (def.id !== 'mindmap') {
+    drawRuledLines(page, width, height, {
+      topY: height - 30,
+      bottomY: 22,
+      leftX: 18,
+      rightX: width - 18,
+      step: 20,
+      color: lineCol,
+      opacity: 0.26,
+    });
+  }
 
   const padTop = 28;
   const padBottom = 22;
@@ -880,9 +747,9 @@ function drawBuiltinStudyTemplate(
       page.drawLine({
         start: {x: sx, y: sy},
         end: {x: ex, y: ey},
-        thickness: 1.1,
+        thickness: 1.0,
         color: accentCol,
-        opacity: 0.75,
+        opacity: 0.65,
       });
       if (c.arrow) {
         const angle = Math.atan2(ey - sy, ex - sx);
@@ -893,7 +760,7 @@ function drawBuiltinStudyTemplate(
             x: ex - headLen * Math.cos(angle - Math.PI / 6),
             y: ey - headLen * Math.sin(angle - Math.PI / 6),
           },
-          thickness: 1.1,
+          thickness: 1.0,
           color: accentCol,
         });
         page.drawLine({
@@ -902,7 +769,7 @@ function drawBuiltinStudyTemplate(
             x: ex - headLen * Math.cos(angle + Math.PI / 6),
             y: ey - headLen * Math.sin(angle + Math.PI / 6),
           },
-          thickness: 1.1,
+          thickness: 1.0,
           color: accentCol,
         });
       }
@@ -920,8 +787,9 @@ function drawBuiltinStudyTemplate(
       page.drawLine({
         start: {x: zx, y: zyBottom},
         end: {x: zx + zw, y: zyBottom},
-        thickness: zone.accent ? 1.2 : 0.75,
+        thickness: zone.accent ? 1.0 : 0.65,
         color: zone.accent ? accentCol : lineCol,
+        opacity: 0.65,
       });
     } else {
       page.drawRectangle({
@@ -930,19 +798,10 @@ function drawBuiltinStudyTemplate(
         width: zw,
         height: zh,
         borderColor: zone.accent ? accentCol : lineCol,
-        borderWidth: zone.accent ? 1.15 : 0.85,
-        color: zone.accent ? rgb(0.99, 0.97, 0.93) : undefined,
-        opacity: zone.accent ? 0.55 : undefined,
+        borderWidth: zone.accent ? 0.85 : 0.6,
+        borderOpacity: 0.55,
       });
     }
-
-    page.drawText(safePdfText(zone.label), {
-      x: zx + 6,
-      y: zyTop - 12,
-      size: 8.5,
-      font: fontBold,
-      color: zone.accent ? accentCol : inkCol,
-    });
   }
 
   if (pageNumberLabel) {

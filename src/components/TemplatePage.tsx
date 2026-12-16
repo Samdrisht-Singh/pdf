@@ -10,7 +10,9 @@ import {
 import React, {useMemo, useRef, useState} from 'react';
 import {
   computeMindMapConnectors,
+  computeTemplateGridMetrics,
   type TemplateDefinition,
+  type TemplateGridMetrics,
   type TemplatePageInstance,
   type TemplateZoneDef,
 } from '../engines/templatesEngine';
@@ -30,6 +32,8 @@ export interface TemplatePageProps {
   width: number;
   height: number;
   readOnly?: boolean;
+  /** Disables browser spell-check wavy underlines in template fields (default false) */
+  spellCheck?: boolean;
   /** External controlled drawMode (used by TemplateStudioModal); if omitted, managed locally */
   drawMode?: boolean;
   onDrawModeChange?: (next: boolean) => void;
@@ -39,6 +43,8 @@ export interface TemplatePageProps {
   showMiniToolbar?: boolean;
   /** Optional 1-click handler to turn off an active PDF overlay without deleting the sheet */
   onDismissOverlay?: () => void;
+  /** Explicitly remove this template layer from the current page (with undo/safety) */
+  onRemoveTemplate?: () => void;
   onChange: (updated: TemplatePageInstance) => void;
 }
 
@@ -63,56 +69,61 @@ type DragAction =
 function buildWritingLinesBackground(
   paperId: string,
   theme: NotebookCustomTheme,
-  linePx: number
+  grid: TemplateGridMetrics
 ): React.CSSProperties {
   const lc = hexToRgba(theme.lineColor, 0.34);
+  const s = grid.lineUnitPx;
+  const r = grid.ruleOffsetInLinePx;
   if (paperId === 'blank' || paperId === 'mindmap') return {};
   if (paperId === 'grid') {
-    const g = Math.max(14, Math.round(linePx * 0.85));
+    const g = s;
     return {
       backgroundImage: `linear-gradient(to right, ${lc} 1px, transparent 1px), linear-gradient(to bottom, ${lc} 1px, transparent 1px)`,
       backgroundSize: `${g}px ${g}px`,
     };
   }
   if (paperId === 'graph') {
-    const minor = Math.max(6, Math.round(linePx * 0.32));
+    const minor = Math.max(5, Math.round(s / 4));
     const major = minor * 5;
-    const gMinor = 'rgba(46, 139, 87, 0.18)';
-    const gMajor = 'rgba(46, 139, 87, 0.42)';
+    const gMinor = 'rgba(46, 139, 87, 0.16)';
+    const gMajor = 'rgba(46, 139, 87, 0.38)';
     return {
       backgroundImage: `linear-gradient(to right, ${gMajor} 1px, transparent 1px), linear-gradient(to bottom, ${gMajor} 1px, transparent 1px), linear-gradient(to right, ${gMinor} 1px, transparent 1px), linear-gradient(to bottom, ${gMinor} 1px, transparent 1px)`,
       backgroundSize: `${major}px ${major}px, ${major}px ${major}px, ${minor}px ${minor}px, ${minor}px ${minor}px`,
     };
   }
   if (paperId === 'dotted') {
-    const g = Math.max(14, Math.round(linePx * 0.85));
+    const g = s;
     return {
-      backgroundImage: `radial-gradient(${lc} 1.2px, transparent 1.2px)`,
+      backgroundImage: `radial-gradient(${lc} 1.15px, transparent 1.15px)`,
       backgroundSize: `${g}px ${g}px`,
     };
   }
   if (paperId === 'double-line') {
-    const step = Math.max(22, Math.round(linePx * 1.15));
-    const inner = Math.max(8, Math.round(step * 0.38));
+    const step = s;
+    const topGuide = Math.max(2, Math.round(grid.baselineInLinePx - grid.ascentPx * 0.72));
     return {
-      backgroundImage: `repeating-linear-gradient(to bottom, transparent 0px, transparent ${step - inner - 1}px, ${lc} ${step - inner - 1}px, ${lc} ${step - inner}px, transparent ${step - inner}px, transparent ${step - 1}px, ${lc} ${step - 1}px, ${lc} ${step}px)`,
+      backgroundImage: `repeating-linear-gradient(to bottom, transparent 0px, transparent ${topGuide - 1}px, ${lc} ${topGuide - 1}px, ${lc} ${topGuide}px, transparent ${topGuide}px, transparent ${r - 1}px, ${lc} ${r - 1}px, ${lc} ${r}px, transparent ${r}px, transparent ${step}px)`,
       backgroundSize: `100% ${step}px`,
     };
   }
   if (paperId === 'four-line') {
-    const step = Math.max(26, Math.round(linePx * 1.35));
-    const g = Math.max(5, Math.round(step / 4));
-    const red = 'rgba(214, 72, 72, 0.48)';
-    const blue = 'rgba(66, 130, 210, 0.52)';
+    const step = s;
+    const red = 'rgba(214, 72, 72, 0.44)';
+    const blue = 'rgba(66, 130, 210, 0.48)';
+    const l1 = Math.max(2, Math.round(step * 0.14));
+    const l2 = Math.max(l1 + 2, Math.round(grid.baselineInLinePx - grid.ascentPx * 0.62));
+    const l3 = r;
+    const l4 = Math.min(step - 1, Math.max(l3 + 2, step - 2));
     return {
-      backgroundImage: `repeating-linear-gradient(to bottom, ${red} 0px, ${red} 1px, transparent 1px, transparent ${g}px, ${blue} ${g}px, ${blue} ${g + 1}px, transparent ${g + 1}px, transparent ${g * 2}px, ${blue} ${g * 2}px, ${blue} ${g * 2 + 1}px, transparent ${g * 2 + 1}px, transparent ${g * 3}px, ${red} ${g * 3}px, ${red} ${g * 3 + 1}px, transparent ${g * 3 + 1}px, transparent ${step}px)`,
+      backgroundImage: `repeating-linear-gradient(to bottom, transparent 0px, transparent ${l1 - 1}px, ${red} ${l1 - 1}px, ${red} ${l1}px, transparent ${l1}px, transparent ${l2 - 1}px, ${blue} ${l2 - 1}px, ${blue} ${l2}px, transparent ${l2}px, transparent ${l3 - 1}px, ${blue} ${l3 - 1}px, ${blue} ${l3}px, transparent ${l3}px, transparent ${l4 - 1}px, ${red} ${l4 - 1}px, ${red} ${l4}px, transparent ${l4}px, transparent ${step}px)`,
       backgroundSize: `100% ${step}px`,
     };
   }
-  // Default ruled line grid strictly aligned to textarea lineHeight!
+  // Default ruled grid strictly aligned so text baseline sits 2-3px ABOVE ruleOffsetInLinePx
   return {
-    backgroundImage: `repeating-linear-gradient(to bottom, transparent 0px, transparent ${linePx - 1}px, ${lc} ${linePx - 1}px, ${lc} ${linePx}px)`,
-    backgroundSize: `100% ${linePx}px`,
+    backgroundImage: `repeating-linear-gradient(to bottom, transparent 0px, transparent ${r - 1}px, ${lc} ${r - 1}px, ${lc} ${r}px, transparent ${r}px, transparent ${s}px)`,
+    backgroundSize: `100% ${s}px`,
   };
 }
 
@@ -124,11 +135,13 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
   width,
   height,
   readOnly = false,
+  spellCheck = false,
   drawMode: controlledDrawMode,
   onDrawModeChange,
   overlayOnPdf = false,
   showMiniToolbar = true,
   onDismissOverlay,
+  onRemoveTemplate,
   onChange,
 }) => {
   const [localDrawMode, setLocalDrawMode] = useState(false);
@@ -161,11 +174,11 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
     return def.connectors ?? [];
   }, [isMindMap, zones, def.connectors]);
 
-  // Scale line height cleanly with zoom so text ALWAYS sits squarely on ruled lines
-  const scaleRatio = Math.max(0.55, Math.min(2.2, width / 680));
-  const baseLinePx = Math.max(16, Math.round((theme.lineHeight || 24) * scaleRatio));
-  const fontSizePx = Math.max(9.5, Math.min(18, Math.round(baseLinePx * 0.56 * 10) / 10));
-  const labelHeightPx = Math.max(16, Math.round(20 * scaleRatio));
+  // Unified grid metrics shared with PDF export so baselines land cleanly above every rule
+  const grid = useMemo(
+    () => computeTemplateGridMetrics(width, theme.lineHeight || 24),
+    [width, theme.lineHeight]
+  );
 
   const patchInstance = (
     updater: (prev: TemplatePageInstance) => TemplatePageInstance
@@ -194,7 +207,6 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
       w: 0.27,
       h: 0.17,
     };
-    // Pick a clean non-overlapping slot cycling around top/bottom/sides
     const angle = ((nextNum - 1) * 53 * Math.PI) / 180;
     const x = Math.max(
       0.03,
@@ -336,8 +348,6 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
   };
 
   const paperBgColor = overlayOnPdf ? 'transparent' : theme.paperColor;
-  const labelBgColor = darkPaper ? '#1B2332' : theme.paperColor || '#FFFFFF';
-  const accentLabelBg = darkPaper ? '#242D3F' : '#FBF7EE';
   const writingLinesStyle = useMemo(
     () =>
       overlayOnPdf
@@ -345,9 +355,9 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
         : buildWritingLinesBackground(
             def.id === 'mindmap' ? 'mindmap' : def.id,
             theme,
-            baseLinePx
+            grid
           ),
-    [overlayOnPdf, def.id, theme, baseLinePx]
+    [overlayOnPdf, def.id, theme, grid]
   );
 
   return (
@@ -380,7 +390,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
         }}
       />
 
-      {/* Compact Floating Template Mini-Toolbar (Type | Stylus + Mind Map Add Branch) */}
+      {/* Compact Floating Template Mini-Toolbar (Type | Ink + Mind Map Branch + Remove template) */}
       {showMiniToolbar && !readOnly && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
@@ -427,6 +437,22 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
               <span>Branch</span>
             </button>
           )}
+          {onRemoveTemplate && (
+            <button
+              type="button"
+              data-remove-template-page="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemoveTemplate();
+              }}
+              className="px-1.5 py-0.5 rounded text-[#5A6578] hover:text-[#DC2626] hover:bg-red-500/10 dark:text-slate-300 inline-flex items-center gap-0.5 cursor-pointer"
+              title="Remove template from this page"
+              aria-label="Remove template from this page"
+            >
+              <Trash2 className="w-2.5 h-2.5" />
+              <span className="hidden md:inline">Remove</span>
+            </button>
+          )}
           {overlayOnPdf && onDismissOverlay && (
             <button
               type="button"
@@ -461,32 +487,37 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
               x2={c.x2 * width}
               y2={c.y2 * height}
               stroke={theme.marginColor}
-              strokeWidth={Math.max(1.3, 1.8 * scaleRatio)}
+              strokeWidth={Math.max(1.3, 1.8 * grid.scaleRatio)}
               strokeOpacity={0.78}
             />
           ))}
         </svg>
       )}
 
-      {/* Writable Template Zones — dedicated label header bar so ruled lines NEVER cross labels */}
+      {/* Writable Template Zones — aligned on the EXACT single lineUnitPx grid */}
       {zones.map((z) => {
         const borderCol = z.accent ? theme.marginColor : theme.lineColor;
         const isCompactHeader = z.h <= 0.085;
         const isSelected = selectedZoneId === z.id;
         const zoneImage = instance.zoneImages?.[z.id];
+        const rawTopPx = Math.round(z.y * height);
+        const snappedTopPx =
+          isMindMap || isCompactHeader
+            ? rawTopPx
+            : Math.round(rawTopPx / grid.lineUnitPx) * grid.lineUnitPx;
+        const zonePxHeight = Math.round(z.h * height);
+        const rawText = instance.zoneValues[z.id] ?? '';
+        const textLinesCount = Math.max(1, rawText.split('\n').length);
+
         const zoneBg = isMindMap
           ? z.accent
-            ? accentLabelBg
+            ? darkPaper
+              ? '#242D3F'
+              : '#FBF7EE'
             : darkPaper
               ? 'rgba(21,28,40,0.92)'
               : 'rgba(255,255,255,0.95)'
-          : overlayOnPdf
-            ? 'transparent'
-            : z.accent
-              ? darkPaper
-                ? 'rgba(255,255,255,0.03)'
-                : 'rgba(255,255,255,0.55)'
-              : 'transparent';
+          : 'transparent';
 
         return (
           <div
@@ -503,36 +534,44 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
             }}
             style={{
               left: `${z.x * 100}%`,
-              top: `${z.y * 100}%`,
+              top: `${snappedTopPx}px`,
               width: `${z.w * 100}%`,
-              height: `${z.h * 100}%`,
-              borderColor: isSelected && isMindMap ? '#D93025' : borderCol,
+              minHeight: `${zonePxHeight}px`,
+              height: `${zonePxHeight}px`,
+              borderColor: isMindMap
+                ? isSelected
+                  ? '#D93025'
+                  : borderCol
+                : undefined,
               backgroundColor: zoneBg,
               zIndex: isSelected ? 12 : 4,
             }}
-            className={`pointer-events-auto absolute flex flex-col overflow-hidden ${
-              z.shape === 'underline'
-                ? 'border-b-2'
-                : z.shape === 'rounded'
-                  ? 'border rounded-lg shadow-xs'
-                  : 'border rounded-[2px]'
+            className={`group pointer-events-auto absolute flex flex-col overflow-hidden transition-colors ${
+              isMindMap
+                ? 'border rounded-lg shadow-xs'
+                : z.shape === 'underline'
+                  ? 'border border-transparent border-b border-b-current/25 group-hover:border-slate-400/40 focus-within:border-[#D93025]/55'
+                  : 'border border-transparent rounded-[2px] group-hover:border group-hover:border-slate-400/40 focus-within:border-[#D93025]/55'
             }`}
           >
-            {/* Dedicated Label Band (solid background masks any ruled lines so lines NEVER cross labels!) */}
+            {/* Dedicated Label Band (exact 1 × lineUnitPx tall, strictly above the 1st ruled line; subtle bar only on hover/focus) */}
             <div
               data-template-zone-label="true"
+              title={z.label}
               onPointerDown={
                 isMindMap ? (e) => handleStartZoneDrag(e, z, 'move') : undefined
               }
               style={{
-                minHeight: `${labelHeightPx}px`,
-                backgroundColor: z.accent ? accentLabelBg : labelBgColor,
+                height: `${grid.labelBandPx}px`,
+                minHeight: `${grid.labelBandPx}px`,
+                lineHeight: `${grid.labelBandPx}px`,
                 color: z.accent ? theme.marginColor : theme.inkColor,
-                borderBottom: isCompactHeader
-                  ? undefined
-                  : `1px solid ${hexToRgba(borderCol, 0.32)}`,
               }}
-              className={`shrink-0 px-1.5 py-0.5 flex items-center justify-between gap-1 select-none ${
+              className={`shrink-0 px-1.5 flex items-center justify-between gap-1 select-none transition-colors ${
+                isMindMap
+                  ? 'bg-black/[0.03] dark:bg-white/[0.04] border-b border-current/15'
+                  : 'bg-transparent group-hover:bg-black/[0.03] group-focus-within:bg-[#D93025]/[0.05] dark:group-hover:bg-white/[0.04]'
+              } ${
                 isMindMap && !readOnly && !drawMode ? 'cursor-grab active:cursor-grabbing' : ''
               }`}
             >
@@ -541,15 +580,15 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                   <GripHorizontal className="w-2.5 h-2.5 opacity-55 shrink-0" />
                 )}
                 <span
-                  style={{fontSize: `${Math.max(8, Math.round(10 * scaleRatio))}px`}}
-                  className="font-bold uppercase tracking-wide truncate opacity-90"
+                  style={{fontSize: `${Math.max(8, Math.round(9.5 * grid.scaleRatio))}px`}}
+                  className="font-bold uppercase tracking-wide truncate opacity-80 group-hover:opacity-100"
                 >
                   {z.label}
                 </span>
               </div>
 
               {!readOnly && !drawMode && (isMindMap || !isCompactHeader) && (
-                <div className="flex items-center gap-0.5 shrink-0">
+                <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
                   <button
                     type="button"
                     onPointerDown={(e) => e.stopPropagation()}
@@ -558,8 +597,8 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                       imageTargetZoneRef.current = z.id;
                       imageInputRef.current?.click();
                     }}
-                    className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 opacity-65 hover:opacity-100 cursor-pointer"
-                    title="Add image inside this box"
+                    className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 opacity-70 hover:opacity-100 cursor-pointer"
+                    title={`Add image to ${z.label}`}
                     aria-label={`Add image to ${z.label}`}
                   >
                     <ImagePlus className="w-2.5 h-2.5" />
@@ -572,7 +611,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                         e.stopPropagation();
                         handleRemoveMindMapBranch(z.id);
                       }}
-                      className="p-0.5 rounded hover:bg-red-500/15 hover:text-[#DC2626] opacity-65 hover:opacity-100 cursor-pointer"
+                      className="p-0.5 rounded hover:bg-red-500/15 hover:text-[#DC2626] opacity-70 hover:opacity-100 cursor-pointer"
                       title="Remove branch"
                       aria-label={`Remove ${z.label}`}
                     >
@@ -583,14 +622,26 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
               )}
             </div>
 
-            {/* Optional Picture Inside Box */}
+            {/* Optional Picture Inside Box (height snapped to whole lineUnitPx multiples) */}
             {zoneImage && (
-              <div className="relative shrink-0 px-1.5 pt-1 flex justify-center">
+              <div
+                className="relative shrink-0 px-1.5 flex items-center justify-center"
+                style={{
+                  height: `${
+                    Math.max(
+                      2,
+                      Math.ceil(Math.min(z.h * height * 0.42, 160) / grid.lineUnitPx)
+                    ) * grid.lineUnitPx
+                  }px`,
+                }}
+              >
                 <img
                   src={zoneImage}
                   alt={z.label}
                   draggable={false}
-                  style={{maxHeight: `${Math.max(36, Math.round(z.h * height * 0.42))}px`}}
+                  style={{
+                    maxHeight: `${Math.max(28, Math.round(z.h * height * 0.38))}px`,
+                  }}
                   className="max-w-full object-contain rounded"
                 />
                 {!readOnly && !drawMode && (
@@ -604,7 +655,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                         return {...prev, zoneImages: nextImgs};
                       });
                     }}
-                    className="absolute top-1.5 right-2 p-0.5 rounded-full bg-black/60 text-white hover:bg-[#DC2626] cursor-pointer"
+                    className="absolute top-1 right-2 p-0.5 rounded-full bg-black/60 text-white hover:bg-[#DC2626] cursor-pointer"
                     title="Remove image"
                   >
                     <X className="w-2.5 h-2.5" />
@@ -613,14 +664,16 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
               </div>
             )}
 
-            {/* Real Editable Writing Area — text sits squarely on ruled lines, wraps inside region, scrolls cleanly */}
+            {/* Real Editable Writing Area — zero vertical padding so baseline sits 2-3px ABOVE ruled line */}
             <textarea
               ref={(el) => {
                 textareaRefs.current[z.id] = el;
               }}
               data-template-field={z.id}
+              data-line-count={textLinesCount}
+              spellCheck={spellCheck}
               disabled={readOnly || drawMode}
-              value={instance.zoneValues[z.id] ?? ''}
+              value={rawText}
               onPointerDown={(e) => e.stopPropagation()}
               onKeyDown={(e) => e.stopPropagation()}
               onChange={(e) => {
@@ -636,11 +689,15 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
               placeholder={z.placeholder}
               style={{
                 color: theme.inkColor,
-                fontSize: `${fontSizePx}px`,
-                lineHeight: `${isCompactHeader ? Math.max(14, Math.round(baseLinePx * 0.85)) : baseLinePx}px`,
+                fontSize: `${
+                  isCompactHeader
+                    ? Math.max(9, Math.round(grid.fontSizePx * 0.9 * 10) / 10)
+                    : grid.fontSizePx
+                }px`,
+                lineHeight: `${grid.lineUnitPx}px`,
                 ...(isCompactHeader ? {} : writingLinesStyle),
               }}
-              className="flex-1 w-full min-h-0 px-1.5 py-0.5 bg-transparent resize-none overflow-y-auto focus:outline-none placeholder:opacity-45 select-text"
+              className="flex-1 w-full min-h-0 px-1.5 py-0 bg-transparent resize-none overflow-y-auto focus:outline-none placeholder:opacity-40 select-text"
             />
 
             {/* Mind Map Bottom-Right Resize Grip */}

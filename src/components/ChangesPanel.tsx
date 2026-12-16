@@ -37,7 +37,9 @@ import {
 import {
   ensureDocumentPageIds,
   findOrphanEdits,
+  findOrphanTemplateInstances,
 } from '../engines/pageIdentityEngine';
+import type {TemplatePageInstance} from '../engines/templatesEngine';
 import {MARKER_PRESETS} from '../engines/textSelectionGeometry';
 import type {
   HistoryEntry,
@@ -75,6 +77,8 @@ interface ChangesPanelProps {
   onToggleBookmark: (pageNumber: number) => void;
   pageIds?: string[];
   pageReflowShifts?: Record<number, OriginalPageReflowShift[]>;
+  templateInstances?: TemplatePageInstance[];
+  isNotebookPdf?: boolean;
   onRepairPageLayout?: (pageNumber: number | null) => void;
   onNotify?: (
     tone: 'success' | 'info' | 'error',
@@ -140,6 +144,8 @@ export const ChangesPanel: React.FC<ChangesPanelProps> = ({
   onToggleBookmark,
   pageIds,
   pageReflowShifts,
+  templateInstances = [],
+  isNotebookPdf = false,
   onRepairPageLayout,
   onNotify,
 }) => {
@@ -152,6 +158,11 @@ export const ChangesPanel: React.FC<ChangesPanelProps> = ({
   const [minPageInput, setMinPageInput] = useState('');
   const [maxPageInput, setMaxPageInput] = useState('');
   const [showFilters, setShowFilters] = useState(false);
+  const [confirmRepair, setConfirmRepair] = useState<{
+    scope: number | null;
+    strayCount: number;
+    orphanCount: number;
+  } | null>(null);
 
   const [collapsedSections, setCollapsedSections] = useState<
     Record<string, boolean>
@@ -270,6 +281,29 @@ export const ChangesPanel: React.FC<ChangesPanelProps> = ({
     () => findOrphanEdits(resolvedPageIds, numPages, annotations, pageReflowShifts),
     [resolvedPageIds, numPages, annotations, pageReflowShifts]
   );
+
+  const orphanTemplates = useMemo(
+    () =>
+      findOrphanTemplateInstances(
+        resolvedPageIds,
+        templateInstances,
+        isNotebookPdf
+      ),
+    [resolvedPageIds, templateInstances, isNotebookPdf]
+  );
+
+  const requestRepairLayout = (scope: number | null) => {
+    if (!onRepairPageLayout) return;
+    if (orphanTemplates.length > 0 || orphanEdits.length > 0) {
+      setConfirmRepair({
+        scope,
+        strayCount: orphanTemplates.length,
+        orphanCount: orphanEdits.length,
+      });
+      return;
+    }
+    onRepairPageLayout(scope);
+  };
 
   // Group filtered changes into the 10 strictly separate sections
   const groupedSections = useMemo(() => {
@@ -526,29 +560,107 @@ export const ChangesPanel: React.FC<ChangesPanelProps> = ({
       className="flex-1 flex flex-col min-h-0 overflow-hidden text-xs focus:outline-none"
       aria-label="Changes Panel"
     >
-      {/* Layout Repair & Orphan Edits Guard (B1) */}
-      {(onRepairPageLayout || orphanEdits.length > 0) && (
+      {/* Layout Repair, Stray Templates & Orphan Edits Guard (B1) */}
+      {(onRepairPageLayout ||
+        orphanEdits.length > 0 ||
+        orphanTemplates.length > 0) && (
         <div className="px-2.5 py-2 border-b border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#151C28] space-y-1.5 shrink-0">
           {onRepairPageLayout && (
             <div className="flex items-center justify-between gap-1.5">
               <button
                 type="button"
                 data-repair-layout-btn="true"
-                onClick={() => onRepairPageLayout(currentPage)}
+                onClick={() => requestRepairLayout(currentPage)}
                 className="flex-1 inline-flex items-center justify-center gap-1 rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] hover:border-[#D93025] hover:text-[#D93025] px-2 py-1 text-[10.5px] font-medium text-[#141B29] dark:text-slate-200 cursor-pointer"
-                title={`Rebuild cover patches and shifts on Page ${currentPage} from current edits`}
+                title={`Rebuild cover patches, shifts, and template bindings on Page ${currentPage}`}
               >
                 <Wrench className="w-3 h-3" />
                 <span>Repair layout (p.{currentPage})</span>
               </button>
               <button
                 type="button"
-                onClick={() => onRepairPageLayout(null)}
+                onClick={() => requestRepairLayout(null)}
                 className="rounded-md border border-[#DDE2EA] dark:border-[#283347] px-2 py-1 text-[10px] text-[#5A6578] dark:text-slate-300 hover:border-[#D93025] hover:text-[#D93025] cursor-pointer"
-                title="Rebuild patches and shifts across all pages"
+                title="Rebuild layout and clean stray template layers across all pages"
               >
                 All
               </button>
+            </div>
+          )}
+
+          {confirmRepair && onRepairPageLayout && (
+            <div
+              data-confirm-repair-layout="true"
+              className="rounded-md border border-amber-500/80 bg-amber-50 dark:bg-amber-950/40 p-2 space-y-1.5 text-[10.5px] text-amber-950 dark:text-amber-100"
+            >
+              <div className="font-semibold">
+                Save Safety Vault checkpoint and remove{' '}
+                {confirmRepair.strayCount > 0
+                  ? `${confirmRepair.strayCount} stray template layer${confirmRepair.strayCount === 1 ? '' : 's'}`
+                  : ''}
+                {confirmRepair.strayCount > 0 && confirmRepair.orphanCount > 0
+                  ? ' and '
+                  : ''}
+                {confirmRepair.orphanCount > 0
+                  ? `${confirmRepair.orphanCount} orphan edit${confirmRepair.orphanCount === 1 ? '' : 's'}`
+                  : ''}
+                ?
+              </div>
+              <div className="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setConfirmRepair(null)}
+                  className="px-2 py-0.5 rounded border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F] text-[#141B29] dark:text-slate-200 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const scope = confirmRepair.scope;
+                    setConfirmRepair(null);
+                    onRepairPageLayout(scope);
+                  }}
+                  className="px-2 py-0.5 rounded bg-[#D93025] hover:bg-[#B9261C] text-white font-semibold cursor-pointer"
+                >
+                  Confirm Repair
+                </button>
+              </div>
+            </div>
+          )}
+
+          {orphanTemplates.length > 0 && (
+            <div
+              data-stray-templates-section="true"
+              className="rounded-md border border-amber-400/70 bg-amber-50/80 dark:bg-amber-950/30 p-2 space-y-1"
+            >
+              <div className="flex items-center justify-between gap-1 text-[10.5px] font-semibold text-amber-900 dark:text-amber-200">
+                <span className="inline-flex items-center gap-1">
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span>Stray template layers ({orphanTemplates.length})</span>
+                </span>
+                {onRepairPageLayout && (
+                  <button
+                    type="button"
+                    onClick={() => requestRepairLayout(null)}
+                    className="px-1.5 py-0.5 rounded bg-amber-600 text-white text-[9.5px] font-medium hover:bg-amber-700 cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+              <div className="max-h-20 overflow-y-auto space-y-0.5">
+                {orphanTemplates.slice(0, 8).map((t) => (
+                  <div
+                    key={t.id}
+                    className="flex items-center justify-between gap-1 text-[10px] text-amber-950/90 dark:text-amber-100/90"
+                  >
+                    <span className="truncate">
+                      {t.title} · p.{t.pageNumber}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
@@ -565,7 +677,7 @@ export const ChangesPanel: React.FC<ChangesPanelProps> = ({
                 {onRepairPageLayout && (
                   <button
                     type="button"
-                    onClick={() => onRepairPageLayout(null)}
+                    onClick={() => requestRepairLayout(null)}
                     className="px-1.5 py-0.5 rounded bg-amber-600 text-white text-[9.5px] font-medium hover:bg-amber-700 cursor-pointer"
                   >
                     Clean all

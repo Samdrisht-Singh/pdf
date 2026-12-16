@@ -247,8 +247,10 @@ interface PdfPageCanvasProps {
   customTemplates?: TemplateDefinition[];
   notebookTheme?: NotebookCustomTheme;
   readOnlyOriginal?: boolean;
+  templateSpellcheck?: boolean;
   onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
   onDismissTemplateOverlay?: (inst: TemplatePageInstance) => Promise<void> | void;
+  onRemoveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
 }
 
 interface TextItemLike {
@@ -364,8 +366,10 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   customTemplates = [],
   notebookTheme,
   readOnlyOriginal = false,
+  templateSpellcheck = false,
   onSaveTemplateInstance,
   onDismissTemplateOverlay,
+  onRemoveTemplateInstance,
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -2356,6 +2360,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             width={size.w}
             height={displayPageHeight}
             readOnly={readOnlyOriginal}
+            spellCheck={templateSpellcheck}
             overlayOnPdf={true}
             drawMode={stylusActive}
             showMiniToolbar={!readOnlyOriginal}
@@ -2363,6 +2368,13 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               onDismissTemplateOverlay && pageTemplateInstance.placement !== 'page'
                 ? () => {
                     void onDismissTemplateOverlay(pageTemplateInstance);
+                  }
+                : undefined
+            }
+            onRemoveTemplate={
+              onRemoveTemplateInstance && !readOnlyOriginal
+                ? () => {
+                    void onRemoveTemplateInstance(pageTemplateInstance);
                   }
                 : undefined
             }

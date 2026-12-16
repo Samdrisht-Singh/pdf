@@ -1063,6 +1063,8 @@ export interface AppPreferences {
   /** Run 3D: View overlays (ruler & subtle page alignment gridlines) */
   showRuler?: boolean;
   showGridlines?: boolean;
+  /** Disables browser spell-check wavy underlines in template writing fields (false by default) */
+  templateSpellcheck?: boolean;
 }
 
 export interface ToastMessage {
@@ -1096,6 +1098,8 @@ export interface VaultFolder {
   id: string;
   name: string;
   color?: string;
+  parentId?: string | null;
+  sortOrder?: number;
   createdAt: number;
 }
 

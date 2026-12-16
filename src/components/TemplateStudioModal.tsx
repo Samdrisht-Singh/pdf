@@ -43,6 +43,7 @@ interface TemplateStudioModalProps {
   customTemplates: TemplateDefinition[];
   instances: TemplatePageInstance[];
   readOnlyOriginal?: boolean;
+  spellCheck?: boolean;
   onSaveInstance: (inst: TemplatePageInstance) => Promise<void>;
   onDeleteInstance: (id: string) => Promise<void>;
   onSaveCustomTemplate: (def: TemplateDefinition) => Promise<void>;
@@ -159,6 +160,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
   customTemplates,
   instances,
   readOnlyOriginal = false,
+  spellCheck = false,
   onSaveInstance,
   onDeleteInstance,
   onSaveCustomTemplate,

@@ -1,5 +1,9 @@
 import {resetAllFloatingPanelPositions} from './FloatingPanel';
 import {
+  FoldersFirstExplorer,
+  type ConfirmDeleteFolderState,
+} from './FoldersFirstExplorer';
+import {
   BookOpen,
   BookPlus,
   Check,
@@ -8,7 +12,6 @@ import {
   FileCheck2,
   FilePlus,
   FileText,
-  Folder,
   FolderArchive,
   FolderOpen,
   FolderPlus,
@@ -16,14 +19,10 @@ import {
   Layers,
   Monitor,
   Moon,
-  Pencil,
   RotateCcw,
   Save,
-  Search,
-  Share2,
   Shield,
   ShieldCheck,
-  Star,
   Sun,
   Trash2,
   Upload,
@@ -57,16 +56,15 @@ import {
   createFolder,
   deleteFolder,
   deleteVaultFiles,
-  FOLDER_COLOR_PRESETS,
   getVaultStorageStats,
   listFolders,
   listHistory,
   listVaultFiles,
-  moveVaultFile,
   moveVaultFiles,
   registerPdfInVault,
   renameFolder,
   renameVaultFile,
+  reorderFolders,
   saveVaultFile,
   toggleFavoriteVaultFile,
 } from '../engines/vaultDb';
@@ -123,8 +121,6 @@ interface FilesDrawerProps {
 }
 
 type DrawerSection = 'recent' | 'library' | 'documents' | 'history' | 'settings' | 'status';
-type LibraryFilter = 'all' | 'recent' | 'favorites' | 'converted' | string; // string = folderId
-type SortBy = 'date' | 'name' | 'size' | 'type';
 
 export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   open,
@@ -180,23 +176,9 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
     quotaBytes: number | null;
   } | null>(null);
 
-  const [libFilter, setLibFilter] = useState<LibraryFilter>('all');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [sortBy, setSortBy] = useState<SortBy>('date');
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
-  const [newFolderName, setNewFolderName] = useState('');
-  const [newFolderColor, setNewFolderColor] = useState<string>(
-    FOLDER_COLOR_PRESETS[0].hex
-  );
-  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
-  const [renameFolderDraft, setRenameFolderDraft] = useState('');
-  const [renameFolderColor, setRenameFolderColor] = useState<string>(
-    FOLDER_COLOR_PRESETS[0].hex
-  );
-  const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameValue, setRenameValue] = useState('');
 
   // Safety Vault & Auto-Mirror settings state
   const [mirrorSettings, setMirrorSettings] = useState<AutoMirrorSettings>(() =>
@@ -208,11 +190,8 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
     latestAt: number | null;
   }>({totalCheckpoints: 0, pdfCount: 0, latestAt: null});
   const [confirmDeleteVault, setConfirmDeleteVault] = useState(false);
-  const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<{
-    id: string;
-    name: string;
-    count: number;
-  } | null>(null);
+  const [confirmDeleteFolder, setConfirmDeleteFolder] =
+    useState<ConfirmDeleteFolderState | null>(null);
   const [hlSettings, setHlSettings] = useState<HighlighterPaletteSettings>(() =>
     loadHighlighterSettings()
   );
@@ -274,55 +253,14 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
     }
   }, [open, refreshVault]);
 
-  const folderCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const f of files) {
-      if (f.folderId) {
-        map.set(f.folderId, (map.get(f.folderId) ?? 0) + 1);
-      }
-    }
-    return map;
-  }, [files]);
-
-  const favoritesCount = useMemo(
-    () => files.filter((f) => f.isFavorite).length,
+  const explorerItems = useMemo(
+    () =>
+      files.map((f) => ({
+        ...f,
+        sizeBytes: f.size,
+      })),
     [files]
   );
-  const convertedCount = useMemo(
-    () => files.filter((f) => f.source === 'converted' || f.source === 'edited').length,
-    [files]
-  );
-
-  const filteredFiles = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    let list = files.slice();
-
-    if (libFilter === 'favorites') {
-      list = list.filter((f) => f.isFavorite);
-    } else if (libFilter === 'converted') {
-      list = list.filter((f) => f.source === 'converted' || f.source === 'edited');
-    } else if (libFilter === 'recent') {
-      list = list.slice(0, 15);
-    } else if (libFilter !== 'all') {
-      list = list.filter((f) => f.folderId === libFilter);
-    }
-
-    if (q) {
-      list = list.filter(
-        (f) =>
-          f.name.toLowerCase().includes(q) || f.extension.toLowerCase().includes(q)
-      );
-    }
-
-    list.sort((a, b) => {
-      if (sortBy === 'name') return a.name.localeCompare(b.name);
-      if (sortBy === 'size') return b.size - a.size;
-      if (sortBy === 'type') return a.extension.localeCompare(b.extension);
-      return b.updatedAt - a.updatedAt;
-    });
-
-    return list;
-  }, [files, libFilter, searchQuery, sortBy]);
 
   if (!open) return null;
 
@@ -337,13 +275,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
         onNotify('error', `Skipped "${file.name}"`, 'File does not have a valid %PDF- header.');
         continue;
       }
-      const targetFolderId =
-        libFilter !== 'all' &&
-        libFilter !== 'recent' &&
-        libFilter !== 'favorites' &&
-        libFilter !== 'converted'
-          ? libFilter
-          : null;
+      const targetFolderId = activeFolderId;
       if (ext === 'pdf') {
         const contentHash = await computePdfSha256(bytes);
         await registerPdfInVault({
@@ -440,12 +372,6 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
     setSelectedIds([]);
     await refreshVault();
     onNotify('info', `Removed ${selectedIds.length} file${selectedIds.length === 1 ? '' : 's'} from library`);
-  };
-
-  const toggleSelect = (id: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
   };
 
   return (
@@ -660,7 +586,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                     Local File Library
                   </h2>
                   <p className="text-xs text-[#5A6578] dark:text-slate-400">
-                    IndexedDB offline storage · {files.length} files ·{' '}
+                    IndexedDB offline storage · Folders first, unfiled under Not in a folder · {files.length} files ·{' '}
                     {formatBytes(stats?.totalBytes ?? 0)}
                   </p>
                 </div>
@@ -704,386 +630,84 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                 </div>
               </div>
 
-              {/* Inline + New Folder Creator (name + optional colour) */}
-              {newFolderOpen && (
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (!newFolderName.trim()) return;
-                    const created = await createFolder(newFolderName, newFolderColor);
-                    setNewFolderName('');
-                    setNewFolderOpen(false);
-                    await refreshVault();
-                    setLibFilter(created.id);
-                    onNotify('success', `Created folder "${created.name}"`);
-                  }}
-                  className="rounded-xl border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#111723] p-3 flex flex-wrap items-center gap-2.5"
-                >
-                  <input
-                    autoFocus
-                    type="text"
-                    value={newFolderName}
-                    onChange={(e) => setNewFolderName(e.target.value)}
-                    placeholder="Folder name (e.g. Physics, Sem 4, Exam Prep)…"
-                    className="flex-1 min-w-[160px] rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#0F141E] px-2.5 py-1.5 text-xs focus:outline-none focus:border-[#D93025]"
-                  />
-                  <div className="flex items-center gap-1" aria-label="Folder colour">
-                    {FOLDER_COLOR_PRESETS.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => setNewFolderColor(c.hex)}
-                        title={c.label}
-                        aria-label={`Folder colour ${c.label}`}
-                        className={`w-5 h-5 rounded-full cursor-pointer transition-transform ${
-                          newFolderColor === c.hex
-                            ? 'ring-2 ring-offset-1 ring-[#141B29] dark:ring-white scale-110'
-                            : 'opacity-75 hover:opacity-100'
-                        }`}
-                        style={{backgroundColor: c.hex}}
-                      />
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="submit"
-                      className="px-3 py-1.5 rounded-md bg-[#D93025] hover:bg-[#B9261C] text-white text-xs font-semibold cursor-pointer"
-                    >
-                      Create
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setNewFolderOpen(false)}
-                      className="px-2.5 py-1.5 rounded-md border border-[#DDE2EA] dark:border-[#283347] text-xs cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              {/* Filter Tabs + Drag-and-Drop Folder Bar with File-Count Badges */}
-              <div className="space-y-2 pb-2 border-b border-[#DDE2EA] dark:border-[#283347]">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setLibFilter('all')}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setDragOverFolderId('all');
-                    }}
-                    onDragLeave={() => setDragOverFolderId(null)}
-                    onDrop={async (e) => {
-                      e.preventDefault();
-                      setDragOverFolderId(null);
-                      const raw = e.dataTransfer.getData('text/folioforge-file-ids');
-                      const ids = raw ? raw.split(',').filter(Boolean) : [];
-                      if (ids.length > 0) {
-                        await applyOptimisticMove(ids, null);
-                        onNotify('success', `Moved ${ids.length} file${ids.length === 1 ? '' : 's'} to All Files`);
-                      }
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors ${
-                      dragOverFolderId === 'all'
-                        ? 'ring-2 ring-[#D93025] bg-[#D93025]/10 text-[#D93025]'
-                        : libFilter === 'all'
-                          ? 'bg-[#162032] dark:bg-slate-700 text-white'
-                          : 'text-[#5A6578] dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <span>All Files</span>
-                    <span className="font-mono text-[10px] opacity-80">({files.length})</span>
-                  </button>
-
-                  {(
-                    [
-                      {id: 'recent', label: 'Recent', count: Math.min(15, files.length)},
-                      {id: 'favorites', label: 'Favorites', count: favoritesCount},
-                      {id: 'converted', label: 'Converted', count: convertedCount},
-                    ] as const
-                  ).map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setLibFilter(f.id)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors ${
-                        libFilter === f.id
-                          ? 'bg-[#162032] dark:bg-slate-700 text-white'
-                          : 'text-[#5A6578] dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <span>{f.label}</span>
-                      <span className="font-mono text-[10px] opacity-75">({f.count})</span>
-                    </button>
-                  ))}
-
-                  {folders.map((fld) => {
-                    const count = folderCounts.get(fld.id) ?? 0;
-                    const isDropTarget = dragOverFolderId === fld.id;
-                    const isEditing = renamingFolderId === fld.id;
-
-                    if (isEditing) {
-                      return (
-                        <form
-                          key={fld.id}
-                          onSubmit={async (e) => {
-                            e.preventDefault();
-                            if (renameFolderDraft.trim()) {
-                              await renameFolder(
-                                fld.id,
-                                renameFolderDraft.trim(),
-                                renameFolderColor
-                              );
-                              await refreshVault();
-                              onNotify('success', `Renamed folder to "${renameFolderDraft.trim()}"`);
-                            }
-                            setRenamingFolderId(null);
-                          }}
-                          className="inline-flex items-center gap-1 rounded-md border border-[#D93025] bg-white dark:bg-[#0F141E] px-1.5 py-0.5"
-                        >
-                          <input
-                            autoFocus
-                            type="text"
-                            value={renameFolderDraft}
-                            onChange={(e) => setRenameFolderDraft(e.target.value)}
-                            className="w-24 bg-transparent text-xs focus:outline-none"
-                          />
-                          {FOLDER_COLOR_PRESETS.slice(0, 5).map((c) => (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() => setRenameFolderColor(c.hex)}
-                              className={`w-3.5 h-3.5 rounded-full cursor-pointer ${
-                                renameFolderColor === c.hex ? 'ring-1 ring-[#141B29] dark:ring-white' : 'opacity-65'
-                              }`}
-                              style={{backgroundColor: c.hex}}
-                              aria-label={`Color ${c.label}`}
-                            />
-                          ))}
-                          <button
-                            type="submit"
-                            className="px-1.5 py-0.5 rounded bg-[#D93025] text-white text-[10px] font-semibold cursor-pointer"
-                          >
-                            Save
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setRenamingFolderId(null)}
-                            className="p-0.5 text-[#5A6578] cursor-pointer"
-                            aria-label="Cancel rename"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </form>
-                      );
-                    }
-
-                    return (
-                      <div
-                        key={fld.id}
-                        onDragOver={(e) => {
-                          e.preventDefault();
-                          setDragOverFolderId(fld.id);
-                        }}
-                        onDragLeave={() => setDragOverFolderId(null)}
-                        onDrop={async (e) => {
-                          e.preventDefault();
-                          setDragOverFolderId(null);
-                          const raw = e.dataTransfer.getData('text/folioforge-file-ids');
-                          const ids = raw ? raw.split(',').filter(Boolean) : [];
-                          if (ids.length > 0) {
-                            await applyOptimisticMove(ids, fld.id);
-                            onNotify(
-                              'success',
-                              `Moved ${ids.length} file${ids.length === 1 ? '' : 's'} to "${fld.name}"`
-                            );
-                          }
-                        }}
-                        className={`inline-flex items-center rounded-md border transition-colors ${
-                          isDropTarget
-                            ? 'border-[#D93025] ring-2 ring-[#D93025]/40 bg-[#D93025]/10'
-                            : libFilter === fld.id
-                              ? 'border-[#D93025] bg-[#D93025] text-white'
-                              : 'border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#111723] text-[#141B29] dark:text-slate-200'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setLibFilter(fld.id)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium cursor-pointer"
-                        >
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{
-                              backgroundColor:
-                                libFilter === fld.id ? '#FFFFFF' : fld.color || '#D93025',
-                            }}
-                          />
-                          <Folder className="w-3 h-3 shrink-0" />
-                          <span>{fld.name}</span>
-                          <span className="font-mono text-[10px] opacity-80">
-                            ({count})
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRenamingFolderId(fld.id);
-                            setRenameFolderDraft(fld.name);
-                            setRenameFolderColor(fld.color || FOLDER_COLOR_PRESETS[0].hex);
-                          }}
-                          className={`p-1 cursor-pointer ${
-                            libFilter === fld.id
-                              ? 'text-white/80 hover:text-white'
-                              : 'text-[#5A6578] hover:text-[#141B29] dark:hover:text-white'
-                          }`}
-                          title={`Rename folder ${fld.name}`}
-                          aria-label={`Rename folder ${fld.name}`}
-                        >
-                          <Pencil className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setConfirmDeleteFolder({
-                              id: fld.id,
-                              name: fld.name,
-                              count,
-                            })
-                          }
-                          className={`pr-1.5 pl-0.5 py-1 cursor-pointer ${
-                            libFilter === fld.id
-                              ? 'text-white/80 hover:text-white'
-                              : 'text-[#5A6578] hover:text-[#DC2626]'
-                          }`}
-                          title={`Delete folder ${fld.name} (files return to All Files)`}
-                          aria-label={`Delete folder ${fld.name}`}
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
+              <FoldersFirstExplorer
+                items={explorerItems}
+                folders={folders}
+                activeFolderId={activeFolderId}
+                onActiveFolderChange={setActiveFolderId}
+                selectedIds={selectedIds}
+                onSelectedIdsChange={setSelectedIds}
+                newFolderOpen={newFolderOpen}
+                onNewFolderOpenChange={setNewFolderOpen}
+                confirmDeleteFolder={confirmDeleteFolder}
+                onConfirmDeleteFolderChange={setConfirmDeleteFolder}
+                showRename={true}
+                showShare={true}
+                showDelete={true}
+                searchPlaceholder="Search library files across all folders..."
+                emptyLabel="No files in this folder yet. Drag files here or use Move on any file."
+                onOpenItem={(file) => {
+                  if (file.extension === 'pdf') {
+                    void onOpenVaultPdf(file.name, file.bytes, file.id).then(() =>
+                      onClose()
                     );
-                  })}
-                </div>
-                {confirmDeleteFolder && (
-                  <div
-                    data-confirm-delete-folder="true"
-                    className="rounded-lg border border-amber-400/70 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-100"
-                  >
-                    <span>
-                      Delete folder <strong>&ldquo;{confirmDeleteFolder.name}&rdquo;</strong>?{' '}
-                      {confirmDeleteFolder.count > 0
-                        ? `Its ${confirmDeleteFolder.count} file${confirmDeleteFolder.count === 1 ? '' : 's'} will return to All Files (no files deleted).`
-                        : 'No files will be deleted.'}
-                    </span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteFolder(null)}
-                        className="px-2.5 py-1 rounded border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F] text-[#141B29] dark:text-slate-200 font-medium cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const target = confirmDeleteFolder;
-                          setConfirmDeleteFolder(null);
-                          await deleteFolder(target.id);
-                          if (libFilter === target.id) setLibFilter('all');
-                          await refreshVault();
-                          onNotify(
-                            'info',
-                            `Deleted folder "${target.name}"`,
-                            'All files inside were safely moved back to All Files.'
-                          );
-                        }}
-                        className="px-2.5 py-1 rounded bg-[#DC2626] hover:bg-[#B91C1C] text-white font-semibold cursor-pointer"
-                      >
-                        Delete folder
-                      </button>
-                    </div>
-                  </div>
-                )}
-                {folders.length > 0 && (
-                  <p className="text-[10.5px] text-[#64748B] dark:text-slate-400">
-                    Tip: Drag any file onto a folder above, use the folder selector on each card, or select multiple files to bulk move.
-                  </p>
-                )}
-              </div>
-
-              {/* Search, Sort & Multi-Select Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="relative flex-1 min-w-[180px]">
-                  <Search className="w-3.5 h-3.5 text-[#5A6578] absolute left-2.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search library files..."
-                    className="w-full rounded border border-[#DDE2EA] dark:border-[#283347] bg-[#F7F8FA] dark:bg-[#0F141E] pl-8 pr-3 py-1.5 text-xs"
-                  />
-                </div>
-                <select
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as SortBy)}
-                  className="rounded border border-[#DDE2EA] dark:border-[#283347] bg-[#F7F8FA] dark:bg-[#0F141E] px-2.5 py-1.5 text-xs"
-                  aria-label="Sort files"
-                >
-                  <option value="date">Sort: Date</option>
-                  <option value="name">Sort: Name</option>
-                  <option value="size">Sort: Size</option>
-                  <option value="type">Sort: Type</option>
-                </select>
-              </div>
-
-              {selectedIds.length > 0 && (
-                <div className="rounded-md bg-[#F7F8FA] dark:bg-[#0F141E] border border-[#DDE2EA] dark:border-[#283347] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono tabular-nums font-medium">
-                      {selectedIds.length} selected
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedIds([])}
-                      className="text-[11px] text-[#5A6578] hover:underline cursor-pointer"
-                    >
-                      Clear
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      defaultValue=""
-                      onChange={async (e) => {
-                        const target = e.target.value;
-                        if (target === '') return;
-                        const destFolderId = target === '__all__' ? null : target;
-                        const idsToMove = selectedIds.slice();
-                        setSelectedIds([]);
-                        const moved = await applyOptimisticMove(idsToMove, destFolderId);
-                        const destName =
-                          destFolderId === null
-                            ? 'All Files'
-                            : folders.find((f) => f.id === destFolderId)?.name ?? 'folder';
-                        onNotify(
-                          'success',
-                          `Moved ${moved} file${moved === 1 ? '' : 's'} to ${destName}`
-                        );
-                        e.target.value = '';
-                      }}
-                      aria-label="Bulk move selected files to folder"
-                      className="rounded border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F] px-2 py-1 text-xs cursor-pointer"
-                    >
-                      <option value="" disabled>
-                        Move to folder…
-                      </option>
-                      <option value="__all__">All Files (No folder)</option>
-                      {folders.map((fld) => (
-                        <option key={fld.id} value={fld.id}>
-                          {fld.name}
-                        </option>
-                      ))}
-                    </select>
+                  } else {
+                    void handleShareOrDownload(file);
+                  }
+                }}
+                onMoveItems={async (ids, folderId) => {
+                  const moved = await applyOptimisticMove(ids, folderId);
+                  if (moved > 0) {
+                    const dest =
+                      folderId === null
+                        ? 'Not in a folder'
+                        : folders.find((f) => f.id === folderId)?.name ?? 'folder';
+                    onNotify(
+                      'success',
+                      `Moved ${moved} file${moved === 1 ? '' : 's'} to ${dest}`
+                    );
+                  }
+                }}
+                onToggleFavorite={async (file) => {
+                  await toggleFavoriteVaultFile(file.id);
+                  await refreshVault();
+                }}
+                onRenameItem={async (file, nextName) => {
+                  await renameVaultFile(file.id, nextName);
+                  await refreshVault();
+                }}
+                onShareItem={(file) => handleShareOrDownload(file)}
+                onDeleteItem={async (file) => {
+                  await deleteVaultFiles([file.id]);
+                  await refreshVault();
+                }}
+                onCreateFolder={async (name, color, parentId) => {
+                  const created = await createFolder(name, color, parentId);
+                  await refreshVault();
+                  setActiveFolderId(created.id);
+                  onNotify('success', `Created folder "${created.name}"`);
+                  return created;
+                }}
+                onRenameFolder={async (id, name, color) => {
+                  await renameFolder(id, name, color);
+                  await refreshVault();
+                  onNotify('success', `Renamed folder to "${name}"`);
+                }}
+                onDeleteFolder={async (id, name) => {
+                  await deleteFolder(id);
+                  await refreshVault();
+                  onNotify(
+                    'info',
+                    `Deleted folder "${name}"`,
+                    'All files inside were safely preserved.'
+                  );
+                }}
+                onReorderFolders={async (orderedIds) => {
+                  await reorderFolders(orderedIds);
+                  await refreshVault();
+                }}
+                renderBulkExtraActions={() => (
+                  <>
                     <button
                       type="button"
                       onClick={() => void handleBatchMerge()}
@@ -1108,206 +732,9 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>Delete</span>
                     </button>
-                  </div>
-                </div>
-              )}
-
-              {/* File Rows */}
-              {filteredFiles.length === 0 ? (
-                <div className="rounded-md border border-dashed border-[#CBD2DD] dark:border-[#283347] p-10 text-center space-y-2">
-                  <p className="text-sm font-medium">No files in this view</p>
-                  <p className="text-xs text-[#5A6578] dark:text-slate-400">
-                    Every opened, uploaded, dragged-in, or newly created PDF registers here automatically.
-                  </p>
-                </div>
-              ) : (
-                <div className="border border-[#DDE2EA] dark:border-[#283347] rounded-md divide-y divide-[#DDE2EA] dark:divide-[#283347]">
-                  {filteredFiles.map((file) => {
-                    const checked = selectedIds.includes(file.id);
-                    const isRenaming = renamingId === file.id;
-                    const assignedFolder = file.folderId
-                      ? folders.find((f) => f.id === file.folderId)
-                      : null;
-                    return (
-                      <div
-                        key={file.id}
-                        draggable={!isRenaming}
-                        onDragStart={(e) => {
-                          const dragIds = checked
-                            ? selectedIds
-                            : [file.id];
-                          e.dataTransfer.setData(
-                            'text/folioforge-file-ids',
-                            dragIds.join(',')
-                          );
-                          e.dataTransfer.effectAllowed = 'move';
-                        }}
-                        className="px-3 py-2.5 flex flex-wrap sm:flex-nowrap items-center gap-2.5 text-xs hover:bg-[#F7F8FA] dark:hover:bg-[#131A26] transition-colors"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => toggleSelect(file.id)}
-                          className={`w-4 h-4 rounded-xs border flex items-center justify-center shrink-0 cursor-pointer ${
-                            checked
-                              ? 'bg-[#D93025] border-[#D93025] text-white'
-                              : 'border-[#94A3B8]'
-                          }`}
-                          aria-label={`Select ${file.name}`}
-                        >
-                          {checked && <Check className="w-3 h-3 stroke-[3]" />}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await toggleFavoriteVaultFile(file.id);
-                            await refreshVault();
-                          }}
-                          className="p-0.5 text-[#5A6578] hover:text-amber-500 cursor-pointer shrink-0"
-                          aria-label="Toggle favorite"
-                        >
-                          <Star
-                            className={`w-3.5 h-3.5 ${
-                              file.isFavorite
-                                ? 'fill-amber-400 text-amber-500'
-                                : ''
-                            }`}
-                          />
-                        </button>
-
-                        <div className="min-w-0 flex-1">
-                          {isRenaming ? (
-                            <form
-                              onSubmit={async (e) => {
-                                e.preventDefault();
-                                await renameVaultFile(file.id, renameValue);
-                                setRenamingId(null);
-                                await refreshVault();
-                              }}
-                              className="flex items-center gap-1.5"
-                            >
-                              <input
-                                autoFocus
-                                type="text"
-                                value={renameValue}
-                                onChange={(e) => setRenameValue(e.target.value)}
-                                className="flex-1 rounded border border-[#D93025] bg-white dark:bg-[#0F141E] px-2 py-0.5 text-xs"
-                              />
-                              <button
-                                type="submit"
-                                className="px-2 py-0.5 rounded bg-[#D93025] text-white text-[11px] cursor-pointer"
-                              >
-                                Save
-                              </button>
-                            </form>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  if (file.extension === 'pdf') {
-                                    await onOpenVaultPdf(file.name, file.bytes, file.id);
-                                    onClose();
-                                  } else {
-                                    void handleShareOrDownload(file);
-                                  }
-                                }}
-                                className="font-medium text-left hover:text-[#D93025] truncate block max-w-full cursor-pointer"
-                              >
-                                {file.name}
-                              </button>
-                              <div className="text-[11px] text-[#5A6578] dark:text-slate-400 font-mono tabular-nums flex flex-wrap items-center gap-1.5">
-                                <span>{file.extension.toUpperCase()}</span>
-                                <span aria-hidden="true">·</span>
-                                <span>{formatBytes(file.size)}</span>
-                                <span aria-hidden="true">·</span>
-                                <span className="font-sans">
-                                  {new Date(file.updatedAt).toLocaleDateString()}
-                                </span>
-                                {assignedFolder && (
-                                  <>
-                                    <span aria-hidden="true">·</span>
-                                    <span className="inline-flex items-center gap-1 font-sans text-[#141B29] dark:text-slate-300">
-                                      <span
-                                        className="w-1.5 h-1.5 rounded-full"
-                                        style={{
-                                          backgroundColor:
-                                            assignedFolder.color || '#D93025',
-                                        }}
-                                      />
-                                      {assignedFolder.name}
-                                    </span>
-                                  </>
-                                )}
-                              </div>
-                            </>
-                          )}
-                        </div>
-
-                        <select
-                          value={file.folderId ?? ''}
-                          onChange={async (e) => {
-                            const nextFolder = e.target.value || null;
-                            setFiles((prev) =>
-                              prev.map((f) =>
-                                f.id === file.id ? {...f, folderId: nextFolder} : f
-                              )
-                            );
-                            await moveVaultFile(file.id, nextFolder);
-                            await refreshVault();
-                          }}
-                          className="rounded border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#0F141E] px-1.5 py-1 text-[11px] max-w-[120px] cursor-pointer"
-                          aria-label={`Move ${file.name} to folder`}
-                          title="Move to folder"
-                        >
-                          <option value="">All Files</option>
-                          {folders.map((fld) => (
-                            <option key={fld.id} value={fld.id}>
-                              {fld.name}
-                            </option>
-                          ))}
-                        </select>
-
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRenamingId(file.id);
-                              setRenameValue(file.name);
-                            }}
-                            className="p-1 rounded hover:bg-slate-200/70 dark:hover:bg-slate-700 cursor-pointer"
-                            title="Rename"
-                            aria-label="Rename"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleShareOrDownload(file)}
-                            className="p-1 rounded hover:bg-slate-200/70 dark:hover:bg-slate-700 cursor-pointer"
-                            title="Share or Download"
-                            aria-label="Share or Download"
-                          >
-                            <Share2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await deleteVaultFiles([file.id]);
-                              await refreshVault();
-                            }}
-                            className="p-1 rounded text-[#5A6578] hover:text-[#DC2626] cursor-pointer"
-                            title="Delete"
-                            aria-label="Delete"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+                  </>
+                )}
+              />
             </>
           )}
 
@@ -1804,6 +1231,35 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                       aria-pressed={Boolean(preferences.experimentalOriginalPushDown)}
                     >
                       {preferences.experimentalOriginalPushDown ? 'Enabled' : 'Off'}
+                    </button>
+                  </div>
+
+                  {/* Template Field Spell-Check (OFF by default to prevent red squiggles overlapping ruled lines) */}
+                  <div className="pt-3 mt-3 border-t border-[#DDE2EA] dark:border-[#283347] flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold">
+                        Template field spell-check underlines
+                      </div>
+                      <p className="text-[11px] text-[#5A6578] dark:text-slate-400">
+                        Off by default so browser red wavy lines never overlap notebook or template rules.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="toggle-template-spellcheck"
+                      onClick={() =>
+                        onUpdatePreferences({
+                          templateSpellcheck: !preferences.templateSpellcheck,
+                        })
+                      }
+                      className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+                        preferences.templateSpellcheck
+                          ? 'bg-[#D93025] text-white'
+                          : 'border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F]'
+                      }`}
+                      aria-pressed={Boolean(preferences.templateSpellcheck)}
+                    >
+                      {preferences.templateSpellcheck ? 'Enabled' : 'Off'}
                     </button>
                   </div>
                 </div>

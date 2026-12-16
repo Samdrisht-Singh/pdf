@@ -14,6 +14,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   includeExportAttribution: false,
   performanceMode: false,
   selectionMode: 'auto',
+  templateSpellcheck: false,
 };
 
 export function clampNotebookLineHeight(val: unknown): number {
@@ -72,6 +73,7 @@ export function loadPreferences(): AppPreferences {
         parsed.selectionMode === 'browser'
           ? parsed.selectionMode
           : 'auto',
+      templateSpellcheck: Boolean(parsed.templateSpellcheck),
     };
   } catch {
     return {...DEFAULT_PREFERENCES};

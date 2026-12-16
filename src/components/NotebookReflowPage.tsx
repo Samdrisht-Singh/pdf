@@ -220,7 +220,9 @@ interface NotebookReflowPageProps {
   ) => void;
   pageTemplateInstance?: TemplatePageInstance | null;
   customTemplates?: TemplateDefinition[];
+  templateSpellcheck?: boolean;
   onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
+  onRemoveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
 }
 
 interface PendingReflowSelection {
@@ -402,7 +404,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   onNotify,
   pageTemplateInstance = null,
   customTemplates = [],
+  templateSpellcheck = false,
   onSaveTemplateInstance,
+  onRemoveTemplateInstance,
 }) => {
   // === ALL HOOKS STRICTLY AT TOP (ABOVE ANY CONDITIONAL RETURN) ===
   const sheetRef = useRef<HTMLDivElement | null>(null);
@@ -3432,8 +3436,16 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                             1.36
                         )}
                         readOnly={readOnlyOriginal}
+                        spellCheck={templateSpellcheck}
                         drawMode={stylusActive || notebookDrawMode === 'pen'}
                         showMiniToolbar={!readOnlyOriginal}
+                        onRemoveTemplate={
+                          onRemoveTemplateInstance && !readOnlyOriginal
+                            ? () => {
+                                void onRemoveTemplateInstance(pageTemplateInstance);
+                              }
+                            : undefined
+                        }
                         onChange={(next) => {
                           void onSaveTemplateInstance?.(next);
                         }}

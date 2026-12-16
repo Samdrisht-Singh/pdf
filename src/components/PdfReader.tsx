@@ -376,8 +376,10 @@ interface PdfReaderProps {
   externalSyncScrollRatio?: number | null;
   templateInstances?: TemplatePageInstance[];
   customTemplates?: TemplateDefinition[];
+  templateSpellcheck?: boolean;
   onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
   onDismissTemplateOverlay?: (inst: TemplatePageInstance) => Promise<void> | void;
+  onRemoveTemplateFromPage?: (inst: TemplatePageInstance) => Promise<void> | void;
   onRepairPageLayout?: (pageNumber: number | null) => void;
   /** Exposes manual "Re-render all pages" & "Reload document" actions for Settings -> Diagnostics */
   rerenderAllPagesRef?: React.MutableRefObject<(() => void) | null>;
@@ -546,8 +548,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   externalSyncScrollRatio = null,
   templateInstances = [],
   customTemplates = [],
+  templateSpellcheck = false,
   onSaveTemplateInstance,
   onDismissTemplateOverlay,
+  onRemoveTemplateFromPage,
   onRepairPageLayout,
   rerenderAllPagesRef,
   reloadDocumentRef,
@@ -2475,6 +2479,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 onToggleBookmark={onToggleBookmark}
                 pageIds={tab.pageIds}
                 pageReflowShifts={pageReflowShifts}
+                templateInstances={templateInstances}
+                isNotebookPdf={Boolean(tab.isNotebookPdf)}
                 onRepairPageLayout={onRepairPageLayout}
                 onNotify={onNotify}
               />
@@ -3069,15 +3075,22 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onJumpToPage={goToPage}
                       onNotify={onNotify}
                       pageTemplateInstance={(() => {
+                        const currentPageId = tab.pageIds?.[pNum - 1];
                         const inst = templateInstances.find(
                           (t) =>
-                            t.pageNumber === pNum &&
-                            shouldRenderTemplateOnPdfPage(t, Boolean(tab.isNotebookPdf))
+                            (t.pageId ? t.pageId === currentPageId : t.pageNumber === pNum) &&
+                            shouldRenderTemplateOnPdfPage(
+                              t,
+                              Boolean(tab.isNotebookPdf),
+                              currentPageId
+                            )
                         );
                         return inst && inst.placement !== 'overlay' ? inst : null;
                       })()}
                       customTemplates={customTemplates}
+                      templateSpellcheck={templateSpellcheck}
                       onSaveTemplateInstance={onSaveTemplateInstance}
+                      onRemoveTemplateInstance={onRemoveTemplateFromPage}
                     />
                   ) : (
                     <PdfPageCanvas
@@ -3176,18 +3189,27 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onCreateChartFromTable={onCreateChartFromTable}
                       onCaptureSnip={onCaptureSnip}
                       onNotify={onNotify}
-                      pageTemplateInstance={
-                        templateInstances.find(
-                          (t) =>
-                            t.pageNumber === pNum &&
-                            shouldRenderTemplateOnPdfPage(t, Boolean(tab.isNotebookPdf))
-                        ) ?? null
-                      }
+                      pageTemplateInstance={(() => {
+                        const currentPageId = tab.pageIds?.[pNum - 1];
+                        return (
+                          templateInstances.find(
+                            (t) =>
+                              (t.pageId ? t.pageId === currentPageId : t.pageNumber === pNum) &&
+                              shouldRenderTemplateOnPdfPage(
+                                t,
+                                Boolean(tab.isNotebookPdf),
+                                currentPageId
+                              )
+                          ) ?? null
+                        );
+                      })()}
                       customTemplates={customTemplates}
                       notebookTheme={activeNbTheme}
                       readOnlyOriginal={readOnlyOriginal}
+                      templateSpellcheck={templateSpellcheck}
                       onSaveTemplateInstance={onSaveTemplateInstance}
                       onDismissTemplateOverlay={onDismissTemplateOverlay}
+                      onRemoveTemplateInstance={onRemoveTemplateFromPage}
                     />
                   );
                 })}

@@ -10,6 +10,10 @@ import {
   type PdfBacklinkSource,
 } from '../engines/crossLinkEngine';
 import {
+  FoldersFirstExplorer,
+  type ConfirmDeleteFolderState,
+} from './FoldersFirstExplorer';
+import {
   Bold,
   BookOpen,
   Check,
@@ -19,6 +23,7 @@ import {
   FileDown,
   FileText,
   FileType2,
+  FolderOpen,
   Highlighter,
   ImagePlus,
   IndentDecrease,
@@ -57,6 +62,13 @@ import {
   searchStudyNotebooks,
   serializeStudyNotesBackup,
 } from '../engines/studyNotesEngine';
+import {
+  createFolder,
+  deleteFolder,
+  listFolders,
+  renameFolder,
+  reorderFolders,
+} from '../engines/vaultDb';
 import type {
   NoteBlock,
   NotebookPaperStyle,
@@ -65,6 +77,7 @@ import type {
   StudyNoteImage,
   StudyNoteTemplate,
   StudyNotebook,
+  VaultFolder,
 } from '../types/document';
 import {downloadBlob, downloadPdfBytes} from '../utils/download';
 
@@ -73,6 +86,8 @@ interface StudyNotesPanelProps {
   onClose: () => void;
   notebooks: StudyNotebook[];
   activeNotebook: StudyNotebook | null;
+  vaultFolders?: VaultFolder[];
+  onFoldersChanged?: () => Promise<void> | void;
   currentPage: number;
   numPages: number;
   notebookMode: boolean;
@@ -122,6 +137,8 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
   onClose,
   notebooks,
   activeNotebook,
+  vaultFolders,
+  onFoldersChanged,
   currentPage,
   numPages,
   notebookMode,
@@ -151,6 +168,10 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [foldersViewOpen, setFoldersViewOpen] = useState(false);
+  const [localFolders, setLocalFolders] = useState<VaultFolder[]>([]);
+  const [confirmDeleteFolder, setConfirmDeleteFolder] =
+    useState<ConfirmDeleteFolderState | null>(null);
   const [notesCollapsed, setNotesCollapsed] = useState(false);
   const [expandedCanvas, setExpandedCanvas] = useState(false);
   const [panelWidthPx, setPanelWidthPx] = useState<number>(() => {
@@ -217,6 +238,27 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
         ? findBacklinksForNotebook(activeNotebook, notebooks, pdfBacklinkSources)
         : null,
     [activeNotebook, notebooks, pdfBacklinkSources]
+  );
+
+  useEffect(() => {
+    if (!open || vaultFolders) return;
+    void listFolders()
+      .then((list) => setLocalFolders(list))
+      .catch(() => {});
+  }, [open, vaultFolders]);
+
+  const effectiveFolders = vaultFolders ?? localFolders;
+  const noteExplorerItems = useMemo(
+    () =>
+      notebooks.map((nb) => ({
+        id: nb.id,
+        name: nb.title || 'Untitled Notes',
+        subtitle: `${nb.entries.length} ${nb.entries.length === 1 ? 'row' : 'rows'}`,
+        extension: nb.template,
+        updatedAt: nb.updatedAt,
+        folderId: nb.folderId ?? null,
+      })),
+    [notebooks]
   );
 
   if (!open || !activeNotebook) return null;
@@ -791,6 +833,21 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
 
           <button
             type="button"
+            onClick={() => setFoldersViewOpen((v) => !v)}
+            className={`h-8 px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              foldersViewOpen
+                ? 'bg-[#D93025] text-white'
+                : 'text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
+            }`}
+            title="Organize study notes into Folders & Not in a folder"
+            aria-pressed={foldersViewOpen}
+          >
+            <FolderOpen className="w-3.5 h-3.5" />
+            <span>Folders</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setSearchOpen((v) => !v)}
             className={`h-8 w-8 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer ${
               searchOpen
@@ -970,6 +1027,112 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
         </div>
       </div>
 
+      {foldersViewOpen ? (
+        <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 pb-1">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+              Study Note Folders · Not in a folder
+            </span>
+            <button
+              type="button"
+              onClick={() => setFoldersViewOpen(false)}
+              className="text-[11px] font-semibold text-[#D93025] hover:underline cursor-pointer"
+            >
+              Back to active note
+            </button>
+          </div>
+          <FoldersFirstExplorer
+            items={noteExplorerItems}
+            folders={effectiveFolders}
+            compact
+            emptyLabel="No study notes in this folder yet."
+            searchPlaceholder="Search study notes across folders..."
+            showFilterChips={false}
+            showFavorites={false}
+            showConvertedFilter={false}
+            showSort={false}
+            showSize={false}
+            showDelete={notebooks.length > 1}
+            onOpenItem={(item) => {
+              onSelectNotebook(item.id);
+              setFoldersViewOpen(false);
+            }}
+            onMoveItems={(ids, folderId) => {
+              const idSet = new Set(ids);
+              for (const nb of notebooks) {
+                if (idSet.has(nb.id)) {
+                  onUpdateNotebook({
+                    ...nb,
+                    folderId,
+                    updatedAt: Date.now(),
+                  });
+                }
+              }
+              const destName = folderId
+                ? effectiveFolders.find((f) => f.id === folderId)?.name ?? 'folder'
+                : 'Not in a folder';
+              onNotify('success', `Moved ${ids.length} note${ids.length === 1 ? '' : 's'} to ${destName}`);
+            }}
+            onDeleteItem={
+              notebooks.length > 1
+                ? (item) => onDeleteNotebook(item.id)
+                : undefined
+            }
+            onCreateFolder={async (name, color, parentId) => {
+              const created = await createFolder(name, color, parentId);
+              if (onFoldersChanged) {
+                await onFoldersChanged();
+              } else {
+                setLocalFolders(await listFolders());
+              }
+              onNotify('success', `Created folder "${created.name}"`);
+              return created;
+            }}
+            onRenameFolder={async (id, name, color) => {
+              await renameFolder(id, name, color);
+              if (onFoldersChanged) {
+                await onFoldersChanged();
+              } else {
+                setLocalFolders(await listFolders());
+              }
+              onNotify('success', `Renamed folder to "${name}"`);
+            }}
+            onDeleteFolder={async (id, name) => {
+              await deleteFolder(id);
+              for (const nb of notebooks) {
+                if (nb.folderId === id) {
+                  onUpdateNotebook({
+                    ...nb,
+                    folderId: null,
+                    updatedAt: Date.now(),
+                  });
+                }
+              }
+              if (onFoldersChanged) {
+                await onFoldersChanged();
+              } else {
+                setLocalFolders(await listFolders());
+              }
+              onNotify(
+                'info',
+                `Deleted folder "${name}"`,
+                'Notes moved safely to Not in a folder.'
+              );
+            }}
+            onReorderFolders={async (orderedIds) => {
+              await reorderFolders(orderedIds);
+              if (onFoldersChanged) {
+                await onFoldersChanged();
+              } else {
+                setLocalFolders(await listFolders());
+              }
+            }}
+            confirmDeleteFolder={confirmDeleteFolder}
+            onConfirmDeleteFolderChange={setConfirmDeleteFolder}
+          />
+        </div>
+      ) : (
+        <>
       {/* Cross-Notebook Search Drawer */}
       {searchOpen && (
         <div className="px-3 py-2 border-b border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#101622] space-y-2 shrink-0">
@@ -1951,6 +2114,8 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
           <span>Offline autosave</span>
         </span>
       </div>
+        </>
+      )}
         </>
       )}
     </aside>

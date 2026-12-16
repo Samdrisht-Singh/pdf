@@ -76,6 +76,8 @@ export interface TemplatePageInstance {
   id: string;
   docKey: string;
   pageNumber: number;
+  /** Stable page ID binding this template strictly to a specific page (never bleeds onto ordinary PDFs) */
+  pageId?: string;
   templateId: string;
   title: string;
   /**
@@ -96,18 +98,88 @@ export interface TemplatePageInstance {
   updatedAt: number;
 }
 
+export interface TemplateGridMetrics {
+  scaleRatio: number;
+  lineUnitPx: number;
+  fontSizePx: number;
+  ascentPx: number;
+  baselineInLinePx: number;
+  ruleOffsetInLinePx: number;
+  labelBandLines: number;
+  labelBandPx: number;
+}
+
+/**
+ * Computes unified line-grid & font-baseline metrics used across TemplatePage (HTML),
+ * Original & Notebook views at any zoom, and PDF export so typed text baselines sit
+ * consistently ~2–3px (scaled with zoom) ABOVE each ruled line.
+ */
+export function computeTemplateGridMetrics(
+  pageWidthPx: number,
+  baseLineHeight = 24
+): TemplateGridMetrics {
+  const safeBase = Math.max(16, Math.min(36, baseLineHeight || 24));
+  const scaleRatio = Number(
+    Math.max(0.55, Math.min(2.5, (pageWidthPx || 680) / 680)).toFixed(4)
+  );
+  const lineUnitPx = Math.max(15, Math.round(safeBase * scaleRatio));
+  const fontSizePx = Number(
+    Math.max(9.5, Math.min(22, lineUnitPx * 0.6)).toFixed(2)
+  );
+  // Measured typographic ascent/descent proportions for Helvetica & Inter
+  const ascentPx = Number((fontSizePx * 0.78).toFixed(2));
+  const descentPx = Number((fontSizePx * 0.22).toFixed(2));
+  const baselineInLinePx = Number(
+    ((lineUnitPx + ascentPx - descentPx) / 2).toFixed(2)
+  );
+  const desiredGap = 2.5 * scaleRatio;
+  const ruleOffsetInLinePx = Math.min(
+    lineUnitPx - 1,
+    Math.max(
+      Math.ceil(baselineInLinePx + 1.4),
+      Math.round(baselineInLinePx + desiredGap)
+    )
+  );
+  const labelBandLines = 1;
+  const labelBandPx = labelBandLines * lineUnitPx;
+
+  return {
+    scaleRatio,
+    lineUnitPx,
+    fontSizePx,
+    ascentPx,
+    baselineInLinePx,
+    ruleOffsetInLinePx,
+    labelBandLines,
+    labelBandPx,
+  };
+}
+
 /**
  * Returns true ONLY when a template instance should actually render directly onto a PDF page
- * in the reader/export. Companion 'studio' sheets and legacy unplaced instances on normal PDFs
- * never overlap normal PDF text unless explicitly inserted as a page or toggled as an overlay.
+ * in the reader/export. Enforces strict stable pageId matching so ordinary PDF pages never
+ * inherit a template layer when pages are inserted, deleted, or opened.
  */
 export function shouldRenderTemplateOnPdfPage(
   inst: TemplatePageInstance | null | undefined,
-  isNotebookPdf = false
+  isNotebookPdf = false,
+  currentPageId?: string
 ): boolean {
   if (!inst) return false;
   if (inst.placement === 'studio') return false;
-  if (inst.placement === 'page' || inst.placement === 'overlay') return true;
+  const hasExplicitPlacement =
+    inst.placement === 'page' || inst.placement === 'overlay';
+
+  if (currentPageId) {
+    if (inst.pageId) {
+      if (inst.pageId !== currentPageId) return false;
+      return hasExplicitPlacement || Boolean(isNotebookPdf);
+    }
+    // Stale legacy instance without a stable pageId: only allowed on created Notebook PDFs
+    return Boolean(isNotebookPdf);
+  }
+
+  if (hasExplicitPlacement) return true;
   return Boolean(isNotebookPdf);
 }
 
@@ -402,7 +474,7 @@ export const PAPER_TEMPLATES: TemplateDefinition[] = [
       {id: 'topic', label: 'Subject / Topic', placeholder: 'Class, Subject & Chapter...', x: 0.14, y: 0.02, w: 0.54, h: 0.06, accent: true, shape: 'underline'},
       {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.02, w: 0.14, h: 0.06, accent: true, shape: 'box'},
       {id: 'pageNo', label: 'Page', placeholder: '01', x: 0.85, y: 0.02, w: 0.11, h: 0.06, accent: true, shape: 'box'},
-      {id: 'marginNotes', label: 'Q / Margin', placeholder: 'Q1.', x: 0.02, y: 0.095, w: 0.10, h: 0.865, shape: 'box'},
+      {id: 'marginNotes', label: 'Q / Mrk', placeholder: 'Q1.', x: 0.02, y: 0.095, w: 0.10, h: 0.865, shape: 'box'},
       {id: 'body', label: 'Register Lines', placeholder: 'Write your classwork or answers on the ruled lines...', x: 0.14, y: 0.095, w: 0.82, h: 0.865, shape: 'box'},
     ],
   },
@@ -941,8 +1013,9 @@ export async function stampTemplateInstanceOnPdfPage(
     }
   }
 
-  // Reserve dedicated label band height so ruled lines NEVER cross zone labels
-  const labelBandH = 16;
+  // Unified grid metrics shared with HTML TemplatePage
+  const grid = computeTemplateGridMetrics(width, theme.lineHeight || 24);
+  const labelBandH = grid.labelBandPx;
 
   for (const zone of activeZones) {
     const zx = zone.x * width;
@@ -976,20 +1049,20 @@ export async function stampTemplateInstanceOnPdfPage(
           color: zone.accent ? marginRgb : lineRgb,
         });
       } else {
-        // Box frame
+        // Subtle box frame
         page.drawRectangle({
           x: zx,
           y: zyBottom,
           width: zw,
           height: zh,
           borderColor: zone.accent ? marginRgb : lineRgb,
-          borderWidth: zone.accent ? 1.25 : 0.85,
+          borderWidth: zone.accent ? 0.9 : 0.65,
           color: zone.accent
             ? darkPaper
               ? rgb(0.14, 0.16, 0.21)
               : rgb(0.995, 0.985, 0.96)
             : paperRgb,
-          opacity: zone.accent ? 0.9 : 0.72,
+          opacity: zone.accent ? 0.88 : 0.65,
         });
         // Clean dedicated label header band (masks ruled lines behind the label!)
         page.drawRectangle({
@@ -1009,16 +1082,20 @@ export async function stampTemplateInstanceOnPdfPage(
       // Zone heading strictly inside labelBandH
       page.drawText(safePdfText(zone.label), {
         x: zx + 6,
-        y: zyTop - 11.5,
+        y: zyTop - Math.max(11, labelBandH * 0.65),
         size: 8.2,
         font: fontBold,
         color: zone.accent ? marginRgb : inkRgb,
       });
 
-      // Ruled guide lines strictly BELOW labelBandH inside multi-line boxes
-      if (zh > labelBandH + 26 && theme.paperStyle !== 'plain' && def.id !== 'mindmap') {
-        const step = Math.max(13, Math.min(20, (theme.lineHeight || 24) * 0.62));
-        for (let ly = zyTop - labelBandH - step; ly >= zyBottom + 8; ly -= step) {
+      // Ruled guide lines strictly BELOW labelBandH aligned to ruleOffsetInLinePx
+      if (zh > labelBandH + grid.lineUnitPx && theme.paperStyle !== 'plain' && def.id !== 'mindmap') {
+        const step = grid.lineUnitPx;
+        for (
+          let ly = zyTop - labelBandH - grid.ruleOffsetInLinePx;
+          ly >= zyBottom + 6;
+          ly -= step
+        ) {
           page.drawLine({
             start: {x: zx + 6, y: ly},
             end: {x: zx + zw - 6, y: ly},
@@ -1031,7 +1108,7 @@ export async function stampTemplateInstanceOnPdfPage(
     }
 
     // Optional zone image
-    let bodyTopY = zyTop - labelBandH - 11;
+    let bodyStartTopY = zyTop - labelBandH;
     if (imgUrl && imgUrl.startsWith('data:image/')) {
       try {
         const b64 = imgUrl.split(',')[1] ?? '';
@@ -1049,20 +1126,21 @@ export async function stampTemplateInstanceOnPdfPage(
           width: drawW,
           height: drawH,
         });
-        bodyTopY = zyTop - labelBandH - 10 - drawH;
+        const imgLineSteps = Math.ceil((drawH + 6) / grid.lineUnitPx);
+        bodyStartTopY = zyTop - labelBandH - imgLineSteps * grid.lineUnitPx;
       } catch {
         // Ignore invalid image dataUrl cleanly
       }
     }
 
-    // Typed content strictly below labelBandH, aligned on ruled grid
+    // Typed content strictly below labelBandH, aligned so baseline sits above ruleOffsetInLinePx
     if (content) {
-      const bodySize = zh < 42 ? 9 : 9.5;
-      const lineStep = Math.max(13, Math.min(20, (theme.lineHeight || 24) * 0.62));
+      const bodySize = Math.max(8.5, Math.min(grid.fontSizePx, zh < 42 ? 9.5 : 12));
+      const lineStep = grid.lineUnitPx;
       const lines = wrapZoneLines(content, fontRegular, bodySize, Math.max(40, zw - 12));
-      let cursorY = bodyTopY;
+      let cursorY = bodyStartTopY - grid.baselineInLinePx;
       for (const ln of lines) {
-        if (cursorY < zyBottom + 5) break;
+        if (cursorY < zyBottom + 4) break;
         if (ln) {
           page.drawText(ln, {
             x: zx + 6,
