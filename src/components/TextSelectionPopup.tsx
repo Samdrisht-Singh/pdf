@@ -232,7 +232,7 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
 
   const dims = (() => {
     if (panel === 'bar') {
-      const extraMeaningW = onDefineWord ? (useTouchLayout ? 42 : 30) : 0;
+      const extraMeaningW = onDefineWord ? (useTouchLayout ? 80 : 78) : 0;
       return useTouchLayout ? {w: 224 + extraMeaningW, h: 44} : {w: 176 + extraMeaningW, h: 36};
     }
     if (panel === 'colors') {
@@ -290,6 +290,7 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
       data-selection-input={resolvedInputKind}
       data-touch-layout={useTouchLayout ? 'true' : 'false'}
       data-native-dedupe={policy.dedupeNativeActions ? 'true' : 'false'}
+      data-ff-pending-selection-text={selectedText}
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onMouseUp={(e) => e.stopPropagation()}
@@ -320,6 +321,35 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
 
           <button
             type="button"
+            onClick={onCopy}
+            className={iconBtnClass}
+            title="Copy"
+            aria-label="Copy"
+          >
+            <Copy className="w-4 h-4" />
+          </button>
+
+          {onDefineWord && (
+            <button
+              type="button"
+              onClick={onDefineWord}
+              className={`${
+                useTouchLayout ? 'h-10 px-2.5 text-xs' : 'h-7 px-2 text-[11px]'
+              } rounded-lg inline-flex items-center justify-center gap-1 font-medium cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D93025] ${
+                darkSurface
+                  ? 'text-slate-100 hover:bg-white/12'
+                  : 'text-[#141B29] dark:text-slate-100 hover:bg-slate-900/[0.07] dark:hover:bg-white/12'
+              }`}
+              title="Dictionary — look up meaning (EN / हिन्दी / ਪੰਜਾਬੀ, Alt+D)"
+              aria-label="Meaning"
+            >
+              <BookA className="w-3.5 h-3.5 text-[#D93025] shrink-0" />
+              <span>Meaning</span>
+            </button>
+          )}
+
+          <button
+            type="button"
             onClick={onUnderline}
             className={iconBtnClass}
             title="Underline"
@@ -337,28 +367,6 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
           >
             <MessageSquarePlus className="w-4 h-4" />
           </button>
-
-          <button
-            type="button"
-            onClick={onCopy}
-            className={iconBtnClass}
-            title="Copy"
-            aria-label="Copy"
-          >
-            <Copy className="w-4 h-4" />
-          </button>
-
-          {onDefineWord && (
-            <button
-              type="button"
-              onClick={onDefineWord}
-              className={iconBtnClass}
-              title="Meaning & Translate (EN / हिन्दी / ਪੰਜਾਬੀ)"
-              aria-label="Meaning"
-            >
-              <BookA className="w-4 h-4 text-[#D93025]" />
-            </button>
-          )}
 
           <div
             className={`h-4 w-px mx-0.5 ${

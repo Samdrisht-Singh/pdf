@@ -267,31 +267,48 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
     });
   }, [defaultWidth, defaultHeight, resizable]);
 
-  // Avoid overlapping selected text if avoidRect is provided
+  // Avoid overlapping selected text if avoidRect is provided (below -> above -> right -> left)
   useEffect(() => {
-    if (!avoidRect || isMobile) return;
+    if (!open || !avoidRect || isMobile) return;
     setRect((prev) => {
       const actualH = panelRef.current?.offsetHeight || prev.h || defaultHeight;
-      const overlaps =
-        prev.x < avoidRect.right &&
-        prev.x + prev.w > avoidRect.left &&
-        prev.y < avoidRect.bottom &&
-        prev.y + actualH > avoidRect.top;
-      if (!overlaps) return prev;
+      const doesOverlap = (rx: number, ry: number) =>
+        rx < avoidRect.right + 4 &&
+        rx + prev.w > avoidRect.left - 4 &&
+        ry < avoidRect.bottom + 4 &&
+        ry + actualH > avoidRect.top - 4;
+      if (!doesOverlap(prev.x, prev.y)) return prev;
       const bounds = getReservedViewportBounds();
-      const belowY = avoidRect.bottom + 10;
-      const aboveY = avoidRect.top - actualH - 10;
-      const nextY =
-        belowY + actualH <= bounds.maxY
-          ? belowY
-          : Math.max(bounds.minY, aboveY);
-      const clamped = clampRectToReservedBounds(
-        {x: prev.x, y: nextY, w: prev.w, h: actualH},
+      const candidates = [
+        {x: prev.x, y: avoidRect.bottom + 12},
+        {x: prev.x, y: avoidRect.top - actualH - 12},
+        {x: avoidRect.right + 14, y: prev.y},
+        {x: avoidRect.left - prev.w - 14, y: prev.y},
+      ];
+      for (const cand of candidates) {
+        const clamped = clampRectToReservedBounds(
+          {x: cand.x, y: cand.y, w: prev.w, h: actualH},
+          bounds
+        );
+        if (!doesOverlap(clamped.x, clamped.y)) {
+          return {...prev, x: clamped.x, y: clamped.y};
+        }
+      }
+      const fallback = clampRectToReservedBounds(
+        {
+          x: prev.x,
+          y:
+            avoidRect.bottom + 10 + actualH <= bounds.maxY
+              ? avoidRect.bottom + 10
+              : Math.max(bounds.minY, avoidRect.top - actualH - 10),
+          w: prev.w,
+          h: actualH,
+        },
         bounds
       );
-      return {...prev, x: clamped.x, y: clamped.y};
+      return {...prev, x: fallback.x, y: fallback.y};
     });
-  }, [avoidRect, defaultHeight, isMobile]);
+  }, [open, avoidRect, defaultHeight, isMobile]);
 
   if (!open) return null;
 

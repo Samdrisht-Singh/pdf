@@ -118,6 +118,7 @@ interface StudyNotesPanelProps {
     text: string,
     avoidRect?: {left: number; top: number; right: number; bottom: number}
   ) => void;
+  openDictionaryOnDoubleClick?: boolean;
   onNotify: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -168,6 +169,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
   onOpenPdfLink,
   onOpenRevisionSlides,
   onDefineWordText,
+  openDictionaryOnDoubleClick = false,
   onNotify,
 }) => {
   const [revisionMode, setRevisionMode] = useState(false);
@@ -1400,10 +1402,16 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
 
       {/* Main Scrollable Study Sheet */}
       <div
-        onDoubleClick={(e) =>
-          handleNotesSheetDoubleLookup(e.clientX, e.clientY, e.target)
-        }
+        onDoubleClick={(e) => {
+          if (openDictionaryOnDoubleClick) {
+            handleNotesSheetDoubleLookup(e.clientX, e.clientY, e.target);
+          }
+        }}
         onTouchEnd={(e) => {
+          if (!openDictionaryOnDoubleClick) {
+            lastNotesTapRef.current = null;
+            return;
+          }
           const touch = e.changedTouches[0];
           if (!touch) return;
           const now = Date.now();

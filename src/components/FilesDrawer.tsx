@@ -1807,11 +1807,11 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                   </button>
                 </div>
 
-                <div className="border-t border-[#DDE2EA] dark:border-[#283347] pt-4 space-y-2.5">
+                <div className="border-t border-[#DDE2EA] dark:border-[#283347] pt-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="text-xs font-semibold">
-                        Offline Dictionary Packs
+                        Dictionary &amp; Offline Packs
                       </div>
                       <div className="text-[11px] text-[#5A6578] dark:text-slate-400">
                         Loaded lazily from IndexedDB and precached by the service worker for offline use.
@@ -1829,6 +1829,57 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                         Dictionary sources
                       </button>
                     )}
+                  </div>
+
+                  {/* Settings → Dictionary behavior toggles */}
+                  <div className="rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#111723] divide-y divide-[#DDE2EA] dark:divide-[#283347]">
+                    <label className="px-3 py-2.5 flex items-start justify-between gap-3 cursor-pointer">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#141B29] dark:text-slate-100">
+                          Open dictionary on double-click
+                        </div>
+                        <div className="text-[11px] text-[#5A6578] dark:text-slate-400">
+                          OFF by default — double-clicking a word only selects it. Turn ON to open meanings automatically on double-click or double-tap.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(preferences.openDictionaryOnDoubleClick)}
+                        onChange={(e) =>
+                          onUpdatePreferences({
+                            openDictionaryOnDoubleClick: e.target.checked,
+                          })
+                        }
+                        className="mt-0.5 h-4 w-4 accent-[#D93025] cursor-pointer shrink-0"
+                        aria-label="Open dictionary on double-click"
+                      />
+                    </label>
+
+                    <label className="px-3 py-2.5 flex items-start justify-between gap-3 cursor-pointer">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#141B29] dark:text-slate-100">
+                          Show Meaning button in selection pop-up
+                        </div>
+                        <div className="text-[11px] text-[#5A6578] dark:text-slate-400">
+                          Displays the book icon and Meaning label next to Copy and Highlight when you select text.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={preferences.showMeaningInSelectionPopup !== false}
+                        onChange={(e) =>
+                          onUpdatePreferences({
+                            showMeaningInSelectionPopup: e.target.checked,
+                          })
+                        }
+                        className="mt-0.5 h-4 w-4 accent-[#D93025] cursor-pointer shrink-0"
+                        aria-label="Show Meaning button in selection pop-up"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="text-[11px] font-semibold text-[#5A6578] dark:text-slate-400">
+                    Offline Dictionary Packs
                   </div>
 
                   <div className="rounded-lg border border-[#DDE2EA] dark:border-[#283347] divide-y divide-[#DDE2EA] dark:divide-[#283347] bg-[#F8FAFC] dark:bg-[#111723]">

@@ -132,13 +132,15 @@ export const DictionaryPopup: React.FC<DictionaryPopupProps> = ({
 
   useEffect(() => {
     if (!open) return;
+    setQuery(initialQuery.trim());
     if (initialQuery.trim()) {
-      setQuery(initialQuery.trim());
       setTab('lookup');
-      setCustomFormOpen(false);
     }
+    setCustomFormOpen(false);
     const timer = window.setTimeout(() => {
-      if (initialTab === 'lookup') inputRef.current?.focus();
+      if (initialTab === 'lookup' || initialQuery.trim()) {
+        inputRef.current?.focus();
+      }
     }, 40);
     return () => window.clearTimeout(timer);
   }, [open, initialQuery, initialTab]);
@@ -403,7 +405,7 @@ export const DictionaryPopup: React.FC<DictionaryPopupProps> = ({
             {!query.trim() && (
               <div className="space-y-2 py-2">
                 <p className="text-[11px] text-[#5A6578] dark:text-slate-400">
-                  Double-tap or select any word in Original PDF, Notebook, or Notes to translate between English, Hindi (हिन्दी), and Punjabi (ਪੰਜਾਬੀ).
+                  Select a word and tap Meaning, click Meaning in the top bar (Alt+D), or type a word below to translate between English, Hindi (हिन्दी), and Punjabi (ਪੰਜਾਬੀ).
                 </p>
                 {history.length > 0 && (
                   <div className="space-y-1.5 pt-1">

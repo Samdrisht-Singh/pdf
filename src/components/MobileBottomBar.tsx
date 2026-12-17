@@ -68,6 +68,7 @@ interface MobileBottomBarProps {
   onOpenLeftPanel: (panel: LeftPanelMode) => void;
   onUpdateTab: (patch: Partial<DocumentTab>) => void;
   onOpenFind: () => void;
+  onOpenDictionary?: () => void;
   onToggleFocusMode: () => void;
   onDownloadPdf: () => void;
   onApplyAnnotations: () => void;
@@ -98,6 +99,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
   onOpenLeftPanel,
   onUpdateTab,
   onOpenFind,
+  onOpenDictionary,
   onToggleFocusMode,
   onDownloadPdf,
   onApplyAnnotations,
@@ -623,6 +625,19 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
                       <Search className="w-4 h-4" />
                       <span>Find</span>
                     </button>
+                    {onOpenDictionary && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenDictionary();
+                          setSheet('none');
+                        }}
+                        className="h-11 rounded-xl border border-[#E2E8F0] dark:border-[#243044] flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
+                      >
+                        <BookOpen className="w-4 h-4 text-[#D93025]" />
+                        <span>Meaning</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {

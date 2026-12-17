@@ -126,10 +126,10 @@ async function main() {
             !layout.overflowIds.includes('highlight'),
             `Highlight must never overflow into More at ${width}px`
           );
-          // Every reader candidate is accounted for (33 items total: 2 pinned + 31 priority)
+          // Every reader candidate is accounted for (34 items total: 3 pinned + 31 priority)
           assert.equal(
             layout.visibleIds.size + layout.overflowIds.length,
-            33,
+            34,
             `Lost/duplicated toolbar items at ${width}px`
           );
         }

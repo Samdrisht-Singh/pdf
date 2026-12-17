@@ -40,6 +40,7 @@ export const KEYBOARD_SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Study & Active Recall',
     items: [
+      {keys: ['Alt', 'D'], label: 'Look up selected word in Dictionary / Translate (Meaning)'},
       {keys: ['Alt', 'N'], label: 'Quick Capture note or doubt with [[p.N]]'},
       {keys: ['D'], label: 'Park a Doubt on the current page'},
       {keys: ['L'], label: 'Toggle Laser Pointer (Reader & Revision Slides)'},

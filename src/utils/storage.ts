@@ -18,6 +18,8 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   templateSpellcheck: false,
   readingWidth: 'comfortable',
   pinchZoomTarget: 'page',
+  openDictionaryOnDoubleClick: false,
+  showMeaningInSelectionPopup: true,
 };
 
 export function clampNotebookLineHeight(val: unknown): number {
@@ -87,6 +89,11 @@ export function loadPreferences(): AppPreferences {
         parsed.pinchZoomTarget === 'page' || parsed.pinchZoomTarget === 'app'
           ? parsed.pinchZoomTarget
           : 'page',
+      openDictionaryOnDoubleClick: Boolean(parsed.openDictionaryOnDoubleClick),
+      showMeaningInSelectionPopup:
+        parsed.showMeaningInSelectionPopup === undefined
+          ? true
+          : Boolean(parsed.showMeaningInSelectionPopup),
     };
   } catch {
     return {...DEFAULT_PREFERENCES};

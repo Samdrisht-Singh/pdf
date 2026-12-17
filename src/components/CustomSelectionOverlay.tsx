@@ -87,6 +87,7 @@ export const CustomSelectionOverlay: React.FC<CustomSelectionOverlayProps> = ({
 
   return (
     <div
+      data-ff-custom-selection-text={selection.text}
       className="absolute inset-0 z-30 pointer-events-none select-none"
       aria-hidden="true"
     >

@@ -197,6 +197,8 @@ interface NotebookReflowPageProps {
     text: string,
     avoidRect?: {left: number; top: number; right: number; bottom: number}
   ) => void;
+  openDictionaryOnDoubleClick?: boolean;
+  showMeaningInSelectionPopup?: boolean;
   bionicReading?: boolean;
   preReadMode?: boolean;
   doodleBorder?: DoodleBorderStyle;
@@ -397,6 +399,8 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   onClickBookmarkRibbon,
   onReadAloudText,
   onDefineWordText,
+  openDictionaryOnDoubleClick = false,
+  showMeaningInSelectionPopup = true,
   bionicReading = false,
   preReadMode = false,
   doodleBorder = 'none',
@@ -2946,34 +2950,92 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
         if (e.button === 0) handleSelectionEnd();
       }}
       onDoubleClick={(e) => {
-        if (
-          activeTool !== 'select' ||
-          notebookDrawMode !== 'none' ||
-          stylusActive ||
-          editingBlockId ||
-          !onDefineWordText
-        ) {
+        if (openDictionaryOnDoubleClick) {
+          if (
+            activeTool !== 'select' ||
+            notebookDrawMode !== 'none' ||
+            stylusActive ||
+            editingBlockId ||
+            !onDefineWordText
+          ) {
+            return;
+          }
+          if (sheetRef.current?.closest('[data-laser-active="true"]')) return;
+          if (
+            e.target instanceof Element &&
+            e.target.closest(
+              'textarea, input, select, button, [contenteditable="true"], .ff-template-field, [data-sticky-note]'
+            )
+          ) {
+            return;
+          }
+          const hit = extractWordAtPoint(e.clientX, e.clientY);
+          if (!hit) return;
+          setPendingSelection(null);
+          setCustomSelection(null);
+          onDefineWordText(hit.word, hit.rect);
           return;
         }
-        if (sheetRef.current?.closest('[data-laser-active="true"]')) return;
+        // Double-click only selects the word and shows the normal TextSelectionPopup
         if (
-          e.target instanceof Element &&
-          e.target.closest(
-            'textarea, input, select, button, [contenteditable="true"], .ff-template-field, [data-sticky-note]'
+          activeTool === 'select' &&
+          notebookDrawMode === 'none' &&
+          !stylusActive &&
+          !editingBlockId &&
+          selectionMode !== 'browser' &&
+          !(
+            e.target instanceof Element &&
+            e.target.closest(
+              'textarea, input, select, button, [contenteditable="true"], .ff-template-field, [data-sticky-note]'
+            )
           )
         ) {
-          return;
+          if (selectionMode === 'app') {
+            const sheet = sheetRef.current;
+            if (sheet) {
+              const boxes =
+                customBoxesRef.current.length > 0
+                  ? customBoxesRef.current
+                  : collectNotebookSelectableBoxes();
+              customBoxesRef.current = boxes;
+              const sheetRect = sheet.getBoundingClientRect();
+              const hitIdx = findHitBoxIndex(
+                boxes,
+                e.clientX - sheetRect.left,
+                e.clientY - sheetRect.top,
+                12
+              );
+              if (hitIdx >= 0) {
+                const wordSel = buildCustomSelectionFromIndices(
+                  boxes,
+                  hitIdx,
+                  hitIdx,
+                  sheetRect.width,
+                  sheetRect.height
+                );
+                if (wordSel) {
+                  applyCustomNotebookSelection(
+                    wordSel,
+                    classifySelectionInput(
+                      lastPointerTypeRef.current,
+                      isCoarsePointerDevice()
+                    ),
+                    false
+                  );
+                }
+              }
+            }
+          } else {
+            handleSelectionEnd();
+            window.requestAnimationFrame(() => handleSelectionEnd());
+          }
         }
-        const hit = extractWordAtPoint(e.clientX, e.clientY);
-        if (!hit) return;
-        setPendingSelection(null);
-        setCustomSelection(null);
-        onDefineWordText(hit.word, hit.rect);
       }}
       onTouchEnd={(e) => {
         if (Date.now() - justHandledHoldHighlightAtRef.current < 260) return;
         const touch = e.changedTouches[0];
         if (
+          openDictionaryOnDoubleClick &&
           touch &&
           activeTool === 'select' &&
           notebookDrawMode === 'none' &&
@@ -3011,6 +3073,8 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             x: touch.clientX,
             y: touch.clientY,
           };
+        } else {
+          lastWordTapRef.current = null;
         }
         setTimeout(() => handleSelectionEnd(), 40);
       }}
@@ -4453,9 +4517,22 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                 : undefined
             }
             onDefineWord={
-              onDefineWordText
+              showMeaningInSelectionPopup && onDefineWordText
                 ? () => {
-                    const anchorRect = extractSelectionViewportAnchor();
+                    const sheet = sheetRef.current;
+                    const anchorRect =
+                      extractSelectionViewportAnchor() ??
+                      (sheet
+                        ? (() => {
+                            const sr = sheet.getBoundingClientRect();
+                            return {
+                              left: sr.left + Math.max(0, pendingSelection.anchor.x - 40),
+                              top: sr.top + pendingSelection.anchor.topY,
+                              right: sr.left + Math.min(sr.width, pendingSelection.anchor.x + 40),
+                              bottom: sr.top + pendingSelection.anchor.bottomY,
+                            };
+                          })()
+                        : undefined);
                     onDefineWordText(pendingSelection.text, anchorRect ?? undefined);
                     clearBrowserSelection();
                     setCustomSelection(null);

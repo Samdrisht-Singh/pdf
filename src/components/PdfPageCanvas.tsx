@@ -253,6 +253,8 @@ interface PdfPageCanvasProps {
   pageTemplateInstance?: TemplatePageInstance | null;
   customTemplates?: TemplateDefinition[];
   notebookTheme?: NotebookCustomTheme;
+  openDictionaryOnDoubleClick?: boolean;
+  showMeaningInSelectionPopup?: boolean;
   readOnlyOriginal?: boolean;
   templateSpellcheck?: boolean;
   onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
@@ -372,6 +374,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   pageTemplateInstance = null,
   customTemplates = [],
   notebookTheme,
+  openDictionaryOnDoubleClick = false,
+  showMeaningInSelectionPopup = true,
   readOnlyOriginal = false,
   templateSpellcheck = false,
   onSaveTemplateInstance,
@@ -2005,28 +2009,79 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         if (e.button === 0) handleInteractionEnd(e.clientX, e.clientY);
       }}
       onDoubleClick={(e) => {
-        triggerPointWordLookup(e.clientX, e.clientY, e.target);
+        if (openDictionaryOnDoubleClick) {
+          triggerPointWordLookup(e.clientX, e.clientY, e.target);
+          return;
+        }
+        // Double-click only selects the word and shows the normal TextSelectionPopup
+        if (activeTool === 'select' && selectionMode !== 'browser') {
+          if (selectionMode === 'app') {
+            const wrapper = wrapperRef.current;
+            if (wrapper) {
+              const boxes =
+                customBoxesRef.current.length > 0
+                  ? customBoxesRef.current
+                  : collectPdfSelectableBoxes();
+              customBoxesRef.current = boxes;
+              const pageRect = wrapper.getBoundingClientRect();
+              const hitIdx = findHitBoxIndex(
+                boxes,
+                e.clientX - pageRect.left,
+                e.clientY - pageRect.top,
+                12
+              );
+              if (hitIdx >= 0) {
+                const wordSel = buildCustomSelectionFromIndices(
+                  boxes,
+                  hitIdx,
+                  hitIdx,
+                  size.w,
+                  size.h
+                );
+                if (wordSel) {
+                  applyCustomSelection(
+                    wordSel,
+                    classifySelectionInput(
+                      lastPointerTypeRef.current,
+                      isCoarsePointerDevice()
+                    ),
+                    false
+                  );
+                }
+              }
+            }
+          } else {
+            handleInteractionEnd(e.clientX, e.clientY);
+            window.requestAnimationFrame(() =>
+              handleInteractionEnd(e.clientX, e.clientY)
+            );
+          }
+        }
       }}
       onTouchEnd={(e) => {
         if (Date.now() - justHandledHoldHighlightAtRef.current < 260) return;
         const touch = e.changedTouches[0];
         if (touch) {
-          const now = Date.now();
-          const prev = lastWordTapRef.current;
-          if (
-            prev &&
-            now - prev.time < 320 &&
-            Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) < 26
-          ) {
+          if (openDictionaryOnDoubleClick) {
+            const now = Date.now();
+            const prev = lastWordTapRef.current;
+            if (
+              prev &&
+              now - prev.time < 320 &&
+              Math.hypot(touch.clientX - prev.x, touch.clientY - prev.y) < 26
+            ) {
+              lastWordTapRef.current = null;
+              triggerPointWordLookup(touch.clientX, touch.clientY, e.target);
+              return;
+            }
+            lastWordTapRef.current = {
+              time: now,
+              x: touch.clientX,
+              y: touch.clientY,
+            };
+          } else {
             lastWordTapRef.current = null;
-            triggerPointWordLookup(touch.clientX, touch.clientY, e.target);
-            return;
           }
-          lastWordTapRef.current = {
-            time: now,
-            x: touch.clientX,
-            y: touch.clientY,
-          };
           setTimeout(() => handleInteractionEnd(touch.clientX, touch.clientY), 40);
         }
       }}
@@ -2685,9 +2740,22 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               : undefined
           }
           onDefineWord={
-            onDefineWordText
+            showMeaningInSelectionPopup && onDefineWordText
               ? () => {
-                  const anchorRect = extractSelectionViewportAnchor();
+                  const host = wrapperRef.current;
+                  const anchorRect =
+                    extractSelectionViewportAnchor() ??
+                    (host
+                      ? (() => {
+                          const hr = host.getBoundingClientRect();
+                          return {
+                            left: hr.left + Math.max(0, pendingSelection.anchor.x - 40),
+                            top: hr.top + pendingSelection.anchor.topY,
+                            right: hr.left + Math.min(hr.width, pendingSelection.anchor.x + 40),
+                            bottom: hr.top + pendingSelection.anchor.bottomY,
+                          };
+                        })()
+                      : undefined);
                   onDefineWordText(pendingSelection.text, anchorRect ?? undefined);
                   clearBrowserSelection();
                   setCustomSelection(null);

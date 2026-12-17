@@ -433,10 +433,11 @@ export const TOOL_FINDER_REGISTRY: ToolFinderItem[] = [
     id: 'tool-dictionary-translator',
     name: 'Offline Dictionary & Word Translator (EN / हिन्दी / ਪੰਜਾਬੀ)',
     description: 'Movable offline dictionary with Princeton WordNet, inflections, offline voice, Hindi Devanagari & Punjabi Gurmukhi.',
-    explain: 'Select or double-click/double-tap any word to open the movable dictionary pop-up with meanings, examples, synonyms, antonyms, saved word list, flashcards, notes export & offline packs.',
-    location: 'Select / Double-tap word · Reading Aids → Dictionary / Translate',
+    explain: 'Select any word and click Meaning in the selection pop-up, click Meaning in the top bar, use Reading Aids → Dictionary / Translate, or press Alt+D (optional double-click lookup in Settings).',
+    location: 'Top toolbar → Meaning · Selection pop-up → Meaning · Reading Aids · Alt+D',
     category: 'Reading',
     keywords: ['dictionary', 'translator', 'translate', 'meaning', 'word list', 'wordnet', 'hindi', 'punjabi', 'devanagari', 'gurmukhi', 'dictionary sources', 'shabdkosh', 'arth'],
+    shortcut: 'Alt+D',
     popular: true,
   },
   {

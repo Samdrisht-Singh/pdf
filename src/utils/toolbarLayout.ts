@@ -26,6 +26,7 @@ export type ReaderToolbarItemId =
   | 'hideAnnotations'
   | 'notes'
   | 'study'
+  | 'dictionary'
   | 'templates'
   | 'examTools';
 
@@ -88,7 +89,7 @@ export interface DesktopToolbarLayoutResult {
  * Conservative pixel budgets (including gap-1 / gap-0.5 spacing and safety margin)
  * so no button is ever clipped or truncated across 768px–1920px viewports.
  */
-export const TOOLBAR_CHROME_OVERHEAD_PX = 56; // px-2.5 (20) + outer gap-2 (16) + safety (20)
+export const TOOLBAR_CHROME_OVERHEAD_PX = 44; // px-2.5 (20) + outer gap-2 (16) + safety (8)
 export const FILES_BUTTON_WIDTH_PX = 78;
 export const MORE_BUTTON_WIDTH_PX = 82;
 export const HIGHLIGHT_DOTS_WIDTH_PX = 104;
@@ -115,27 +116,28 @@ export const TOOLBAR_ITEM_WIDTH_PX: Record<ToolbarItemId, number> = {
   undo: 36,
   redo: 36,
 
-  // Group 2 reader tools
-  leftPanel: 36,
-  select: 36,
-  highlight: 36,
-  underline: 36,
-  strikethrough: 36,
-  note: 36,
-  text: 36,
-  ink: 36,
-  laser: 36,
-  insert: 76,
-  rotateLeft: 36,
-  rotateRight: 36,
-  bookmark: 36,
-  search: 36,
-  comments: 36,
-  hideAnnotations: 36,
-  notes: 80,
+  // Group 2 reader tools (inside gap-0.5 container: 32px icon + 2px gap = 34px)
+  leftPanel: 34,
+  select: 34,
+  highlight: 34,
+  underline: 34,
+  strikethrough: 34,
+  note: 34,
+  text: 34,
+  ink: 34,
+  laser: 34,
+  insert: 74,
+  rotateLeft: 34,
+  rotateRight: 34,
+  bookmark: 34,
+  search: 34,
+  comments: 34,
+  hideAnnotations: 34,
+  notes: 76,
   study: 72,
-  templates: 36,
-  examTools: 36,
+  dictionary: 86,
+  templates: 34,
+  examTools: 34,
 
   // Group 2 page organizer tools
   'page:merge': 76,
@@ -317,6 +319,7 @@ function computeDividerBudget(visible: Set<ToolbarItemId>, mode: ToolbarLayoutMo
     if (
       visible.has('notes') ||
       visible.has('study') ||
+      visible.has('dictionary') ||
       visible.has('templates') ||
       visible.has('examTools')
     ) {
@@ -369,9 +372,10 @@ export function computeDesktopToolbarLayout(
   let fixedSubBarPx = 0;
 
   if (mode === 'reader') {
-    // Select & Highlight are ALWAYS visible in Reader mode
+    // Select, Highlight & Dictionary ("Meaning") are ALWAYS visible in Reader mode
     pinnedIds.add('select');
     pinnedIds.add('highlight');
+    pinnedIds.add('dictionary');
     priorityCandidates = READER_PRIORITY_ORDER.filter((id) => !pinnedIds.has(id));
   } else if (mode === 'page' && hasActiveTab) {
     pinnedIds.add('studio:page');
@@ -467,6 +471,7 @@ export function computeDesktopToolbarLayout(
     'insert',
     'notes',
     'study',
+    'dictionary',
     'templates',
     'examTools',
     'search',

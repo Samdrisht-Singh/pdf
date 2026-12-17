@@ -357,6 +357,8 @@ interface PdfReaderProps {
     query?: string,
     tab?: 'lookup' | 'wordlist' | 'sources'
   ) => void;
+  openDictionaryOnDoubleClick?: boolean;
+  showMeaningInSelectionPopup?: boolean;
   historyEntries?: HistoryEntry[];
   textEditHistory?: TextEditHistoryEntry[];
   canUndo?: boolean;
@@ -549,6 +551,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   openDocNames = [],
   onDefineWordText,
   onOpenDictionary,
+  openDictionaryOnDoubleClick = false,
+  showMeaningInSelectionPopup = true,
   historyEntries = [],
   textEditHistory = [],
   canUndo = false,
@@ -3262,6 +3266,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onClickBookmarkRibbon={() => onChangeLeftPanel('bookmarks')}
                       onReadAloudText={handleReadAloudSelection}
                       onDefineWordText={onDefineWordText}
+                      openDictionaryOnDoubleClick={openDictionaryOnDoubleClick}
+                      showMeaningInSelectionPopup={showMeaningInSelectionPopup}
                       bionicReading={Boolean(readingAidsStore?.bionicReading)}
                       preReadMode={Boolean(focusToolsSettings?.preReadMode)}
                       doodleBorder={notePowerStore?.feel.doodleBorder ?? 'none'}
@@ -3364,6 +3370,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onClickBookmarkRibbon={() => onChangeLeftPanel('bookmarks')}
                       onReadAloudText={handleReadAloudSelection}
                       onDefineWordText={onDefineWordText}
+                      openDictionaryOnDoubleClick={openDictionaryOnDoubleClick}
+                      showMeaningInSelectionPopup={showMeaningInSelectionPopup}
                       pagePlacements={pagePlacementsByPage.get(pNum)}
                       onRecordTextEditHistory={onRecordTextEditHistory}
                       occlusionMode={occlusionMode}

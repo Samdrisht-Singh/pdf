@@ -741,6 +741,71 @@ export default function App() {
     },
     []
   );
+  const getSelectedLookupWordAndRect = useCallback((): {
+    word: string;
+    avoidRect?: {left: number; top: number; right: number; bottom: number};
+  } => {
+    const ae = typeof document !== 'undefined' ? document.activeElement : null;
+    if (
+      ae instanceof HTMLTextAreaElement ||
+      (ae instanceof HTMLInputElement &&
+        ['text', 'search', 'url', 'tel', ''].includes(ae.type))
+    ) {
+      const start = ae.selectionStart ?? 0;
+      const end = ae.selectionEnd ?? 0;
+      if (end > start) {
+        const cleaned = extractLookupPhrase(ae.value.slice(start, end));
+        if (cleaned) {
+          const r = ae.getBoundingClientRect();
+          return {
+            word: cleaned,
+            avoidRect: {left: r.left, top: r.top, right: r.right, bottom: r.bottom},
+          };
+        }
+      }
+    }
+    const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+    if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+      const cleaned = extractLookupPhrase(sel.toString());
+      if (cleaned) {
+        const r = sel.getRangeAt(0).getBoundingClientRect();
+        return {
+          word: cleaned,
+          avoidRect:
+            r.width > 0 || r.height > 0
+              ? {left: r.left, top: r.top, right: r.right, bottom: r.bottom}
+              : undefined,
+        };
+      }
+    }
+    if (typeof document !== 'undefined') {
+      const customEl =
+        document.querySelector('[data-ff-pending-selection-text]') ??
+        document.querySelector('[data-ff-custom-selection-text]');
+      if (customEl) {
+        const raw =
+          customEl.getAttribute('data-ff-pending-selection-text') ??
+          customEl.getAttribute('data-ff-custom-selection-text') ??
+          '';
+        const cleaned = extractLookupPhrase(raw);
+        if (cleaned) {
+          const r = customEl.getBoundingClientRect();
+          return {
+            word: cleaned,
+            avoidRect:
+              r.width > 0 || r.height > 0
+                ? {left: r.left, top: r.top, right: r.right, bottom: r.bottom}
+                : undefined,
+          };
+        }
+      }
+    }
+    return {word: ''};
+  }, []);
+  const handleToolbarOpenDictionary = useCallback(() => {
+    const {word, avoidRect} = getSelectedLookupWordAndRect();
+    openDictionaryPopup(word, avoidRect, 'lookup');
+  }, [getSelectedLookupWordAndRect, openDictionaryPopup]);
   const lastHighlightColorRef = useRef<string>(
     loadHighlighterSettings().toolbarDots[0]?.hex || DEFAULT_MARKER_HEX
   );
@@ -2966,6 +3031,15 @@ export default function App() {
           }
           return next;
         });
+      } else if (
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 'd'
+      ) {
+        e.preventDefault();
+        handleToolbarOpenDictionary();
       } else if (
         e.altKey &&
         !e.ctrlKey &&
@@ -7278,6 +7352,8 @@ export default function App() {
           return notesOpen;
         case 'study':
           return studyModeOpen || sprintState.active;
+        case 'dictionary':
+          return dictOpen;
         case 'templates':
           return templateModalOpen;
         case 'examTools':
@@ -8483,6 +8559,7 @@ export default function App() {
 
                   {(isToolbarItemVisible('notes') ||
                     isToolbarItemVisible('study') ||
+                    isToolbarItemVisible('dictionary') ||
                     isToolbarItemVisible('templates') ||
                     isToolbarItemVisible('examTools')) && <ToolbarDivider />}
                   {/* Group 5: Notes / Study */}
@@ -8502,6 +8579,16 @@ export default function App() {
                       title="Study Mode (Sprint, Battle, Occlusion)"
                       active={studyModeOpen || sprintState.active}
                       onClick={handleToggleStudyMode}
+                    />
+                  )}
+                  {isToolbarItemVisible('dictionary') && (
+                    <ToolbarPillBtn
+                      icon={BookA}
+                      label="Meaning"
+                      title="Dictionary & Hindi/Punjabi Translate (Alt+D)"
+                      active={dictOpen}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={handleToolbarOpenDictionary}
                     />
                   )}
                   {isToolbarItemVisible('templates') && (
@@ -8989,6 +9076,17 @@ export default function App() {
                                 active={studyModeOpen || sprintState.active}
                                 onClick={() => {
                                   handleToggleStudyMode();
+                                  setMoreMenuOpen(false);
+                                }}
+                              />
+                            )}
+                            {toolbarLayout.overflowIds.includes('dictionary') && (
+                              <DropdownItem
+                                icon={BookA}
+                                label="Meaning (Dictionary · Alt+D)"
+                                active={dictOpen}
+                                onClick={() => {
+                                  handleToolbarOpenDictionary();
                                   setMoreMenuOpen(false);
                                 }}
                               />
@@ -10347,6 +10445,12 @@ export default function App() {
             onOpenDictionary={(q, tab) =>
               openDictionaryPopup(q ?? '', undefined, tab ?? 'lookup')
             }
+            openDictionaryOnDoubleClick={Boolean(
+              preferences.openDictionaryOnDoubleClick
+            )}
+            showMeaningInSelectionPopup={
+              preferences.showMeaningInSelectionPopup !== false
+            }
             historyEntries={sessionHistoryEntries}
             textEditHistory={textEditHistory}
             canUndo={activeTab.undoStack.length > 0}
@@ -10457,6 +10561,9 @@ export default function App() {
                   onDefineWordText={(selectedText, avoidRect) =>
                     openDictionaryPopup(selectedText, avoidRect, 'lookup')
                   }
+                  openDictionaryOnDoubleClick={Boolean(
+                    preferences.openDictionaryOnDoubleClick
+                  )}
                   onNotify={notify}
                 />
               ) : !focusMode && studyModeOpen ? (
@@ -10603,6 +10710,7 @@ export default function App() {
           onOpenLeftPanel={setLeftPanel}
           onUpdateTab={updateActiveTab}
           onOpenFind={() => setSearchOpen(true)}
+          onOpenDictionary={handleToolbarOpenDictionary}
           onToggleFocusMode={() => setFocusMode((v) => !v)}
           onDownloadPdf={() => void handleDownloadActivePdf()}
           onApplyAnnotations={() => void handleApplyAnnotationsToPdf()}
@@ -11514,7 +11622,7 @@ export default function App() {
               }
               break;
             case 'tool-dictionary-translator':
-              openDictionaryPopup(dictQuery, undefined, 'lookup');
+              handleToolbarOpenDictionary();
               break;
             case 'tool-split-screen':
               if (activeTab) {
@@ -11827,11 +11935,21 @@ const ToolbarPillBtn: React.FC<{
   title?: string;
   active?: boolean;
   disabled?: boolean;
+  onMouseDown?: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onClick: () => void;
-}> = ({icon: Icon, label, title, active = false, disabled = false, onClick}) => (
+}> = ({
+  icon: Icon,
+  label,
+  title,
+  active = false,
+  disabled = false,
+  onMouseDown,
+  onClick,
+}) => (
   <button
     type="button"
     disabled={disabled}
+    onMouseDown={onMouseDown}
     onClick={onClick}
     title={title || label}
     aria-label={title || label}

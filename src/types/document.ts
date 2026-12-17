@@ -1071,6 +1071,10 @@ export interface AppPreferences {
   readingWidth?: ReadingWidthMode;
   /** Pinch-to-zoom target: Page only (default) or Whole app */
   pinchZoomTarget?: PinchZoomTarget;
+  /** Open dictionary pop-up automatically on double-click/double-tap (OFF by default) */
+  openDictionaryOnDoubleClick?: boolean;
+  /** Show the Meaning (Dictionary) button in the text selection pop-up (ON by default) */
+  showMeaningInSelectionPopup?: boolean;
 }
 
 export interface ToastMessage {
