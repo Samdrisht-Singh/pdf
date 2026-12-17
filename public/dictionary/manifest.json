@@ -1,6 +1,6 @@
 {
-  "version": "1.0.0",
-  "builtAt": "2026-12-16T12:08:15.361Z",
+  "version": "2.0.0",
+  "builtAt": "2026-12-17T13:03:51.660Z",
   "packs": [
     {
       "id": "en-core",
@@ -18,25 +18,25 @@
       "id": "hi",
       "label": "Hindi Dictionary & Translator",
       "nativeLabel": "हिन्दी (Devanagari)",
-      "version": "1.0.0",
+      "version": "2.0.0-2026-10-30",
       "fileName": "hi.pack.json.gz",
-      "compressedBytes": 9691,
-      "uncompressedBytes": 40255,
-      "entryCount": 436,
-      "lemmaCount": 436,
-      "sourceId": "folioforge-hi-cc-bysa"
+      "compressedBytes": 2110452,
+      "uncompressedBytes": 11563882,
+      "entryCount": 34771,
+      "lemmaCount": 34771,
+      "sourceId": "wiktionary-hi-cc-bysa"
     },
     {
       "id": "pa",
       "label": "Punjabi Dictionary & Translator",
       "nativeLabel": "ਪੰਜਾਬੀ (Gurmukhi)",
-      "version": "1.0.0",
+      "version": "2.0.0-2026-10-30",
       "fileName": "pa.pack.json.gz",
-      "compressedBytes": 9629,
-      "uncompressedBytes": 39450,
-      "entryCount": 436,
-      "lemmaCount": 436,
-      "sourceId": "folioforge-pa-cc-bysa"
+      "compressedBytes": 627534,
+      "uncompressedBytes": 3317847,
+      "entryCount": 12444,
+      "lemmaCount": 12444,
+      "sourceId": "wiktionary-pa-cc-bysa"
     }
   ],
   "sources": [
@@ -47,6 +47,7 @@
       "version": "3.0 / 3.1 (npm wordnet-db v3.1.14)",
       "license": "Princeton WordNet License (permissive free redistribution)",
       "redistributionAllowed": true,
+      "nonCommercialOnly": false,
       "attribution": "WordNet 3.0 Copyright 2006 by Princeton University. All rights reserved. Redistributed with copyright notice and warranty disclaimer preserved.",
       "notes": "Provides English synsets, parts of speech, definitions, example sentences, synonyms, antonyms, and derivational word forms."
     },
@@ -57,6 +58,7 @@
       "version": "1.0.0",
       "license": "MIT",
       "redistributionAllowed": true,
+      "nonCommercialOnly": false,
       "attribution": "FolioForge Contributors (MIT License).",
       "notes": "Irregular English verbs, plurals, comparatives, and superlatives for fast offline lemmatisation."
     },
@@ -67,8 +69,9 @@
       "version": "1.0.0",
       "license": "CC BY-SA 4.0",
       "redistributionAllowed": true,
+      "nonCommercialOnly": false,
       "attribution": "FolioForge Open Study Lexicon Contributors (CC BY-SA 4.0). Zero LDC Hindi WordNet or non-redistributable data bundled.",
-      "notes": "Bidirectional English ↔ Hindi Devanagari & Hinglish word and short-phrase study vocabulary."
+      "notes": "Curated core English ↔ Hindi Devanagari & Hinglish academic, scientific, and everyday vocabulary."
     },
     {
       "id": "folioforge-pa-cc-bysa",
@@ -77,8 +80,31 @@
       "version": "1.0.0",
       "license": "CC BY-SA 4.0",
       "redistributionAllowed": true,
+      "nonCommercialOnly": false,
       "attribution": "FolioForge Open Study Lexicon Contributors (CC BY-SA 4.0). Zero restrictive or proprietary corpora bundled.",
-      "notes": "Bidirectional English ↔ Punjabi Gurmukhi & Roman transliteration word and short-phrase study vocabulary."
+      "notes": "Curated core English ↔ Punjabi Gurmukhi & Roman transliteration academic, scientific, and everyday vocabulary."
+    },
+    {
+      "id": "wiktionary-hi-cc-bysa",
+      "name": "Wiktionary English–Hindi Lexicon (Wiktextract / Kaikki.org)",
+      "language": "Hindi (hi · Devanagari + Romanization)",
+      "version": "2026-10-30",
+      "license": "CC BY-SA 4.0 / GFDL",
+      "redistributionAllowed": true,
+      "nonCommercialOnly": false,
+      "attribution": "Wiktionary contributors (CC BY-SA 4.0) via Kaikki.org / Wiktextract by Tatu Ylonen (extracted from enwiktionary & hiwiktionary dumps).",
+      "notes": "Sense-mapped English ↔ Hindi translation tables and Wiktionary entries (34,771 English headwords merged). Zero LDC or NonCommercial data bundled."
+    },
+    {
+      "id": "wiktionary-pa-cc-bysa",
+      "name": "Wiktionary English–Punjabi Lexicon (Wiktextract / pa.wiktionary.org)",
+      "language": "Punjabi (pa · Gurmukhi + Romanization)",
+      "version": "2026-10-30",
+      "license": "CC BY-SA 4.0 / GFDL",
+      "redistributionAllowed": true,
+      "nonCommercialOnly": false,
+      "attribution": "Wiktionary contributors (CC BY-SA 4.0) via Kaikki.org / Wiktextract & Punjabi Wiktionary (pa.wiktionary.org).",
+      "notes": "Sense-mapped English ↔ Punjabi Gurmukhi translation tables and Wiktionary entries (12,444 English headwords merged). PanLex skipped (website lists CC BY-NC-SA 4.0 without verified CC0 snapshot terms)."
     }
   ]
 }

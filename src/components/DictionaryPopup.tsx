@@ -21,6 +21,7 @@ import {
   ensureDictionaryReady,
   getDictionaryPackStatuses,
   getDictionarySources,
+  listCustomDictionaryEntries,
   listLookupHistory,
   listMySavedWords,
   lookupWordOrPhrase,
@@ -29,6 +30,7 @@ import {
   saveCustomDictionaryEntry,
   saveWordToMyList,
   speakWordOffline,
+  type CustomDictionaryEntry,
   type DictionaryHistoryItem,
   type DictionaryPackStatus,
   type SavedWordListItem,
@@ -72,13 +74,14 @@ export const DictionaryPopup: React.FC<DictionaryPopupProps> = ({
 
   const [history, setHistory] = useState<DictionaryHistoryItem[]>([]);
   const [savedWords, setSavedWords] = useState<SavedWordListItem[]>([]);
+  const [customEntries, setCustomEntries] = useState<CustomDictionaryEntry[]>([]);
   const [sources, setSources] = useState<DictionarySourceMetadata[]>([]);
   const [packStatuses, setPackStatuses] = useState<DictionaryPackStatus[]>([]);
 
   const [justSavedWord, setJustSavedWord] = useState<string | null>(null);
   const [justCopied, setJustCopied] = useState(false);
 
-  // Custom entry editor (shown when word or HI/PA translation is not found)
+  // Custom entry editor (shown when word or HI/PA translation is not found, or from Word List)
   const [customFormOpen, setCustomFormOpen] = useState(false);
   const [customWord, setCustomWord] = useState('');
   const [customPos, setCustomPos] = useState('noun');
@@ -92,14 +95,16 @@ export const DictionaryPopup: React.FC<DictionaryPopupProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const refreshCollections = useCallback(async () => {
-    const [h, wl, srcs, statuses] = await Promise.all([
+    const [h, wl, ce, srcs, statuses] = await Promise.all([
       listLookupHistory(),
       listMySavedWords(),
+      listCustomDictionaryEntries(),
       getDictionarySources(),
       getDictionaryPackStatuses(),
     ]);
     setHistory(h);
     setSavedWords(wl);
+    setCustomEntries(ce);
     setSources(srcs);
     setPackStatuses(statuses);
   }, []);
@@ -201,7 +206,9 @@ export const DictionaryPopup: React.FC<DictionaryPopupProps> = ({
     });
     setCustomFormOpen(false);
     setQuery(customWord.trim());
+    setTab('lookup');
     setReadyTick((t) => t + 1);
+    await refreshCollections();
     onNotify?.('success', `Saved custom entry for "${customWord.trim()}"`);
   };
 
@@ -334,7 +341,9 @@ export const DictionaryPopup: React.FC<DictionaryPopupProps> = ({
             }`}
           >
             <BookMarked className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">Word List ({savedWords.length})</span>
+            <span className="truncate">
+              Word List ({savedWords.length + customEntries.length})
+            </span>
           </button>
           <button
             type="button"
@@ -537,6 +546,11 @@ export const DictionaryPopup: React.FC<DictionaryPopupProps> = ({
                               {result.hindi.translit}
                             </div>
                           )}
+                          {result.hindi.isApproximate && result.hindi.viaSynonym && (
+                            <div className="text-[10px] font-medium text-amber-700 dark:text-amber-300 mt-0.5">
+                              approximate (via ‘{result.hindi.viaSynonym}’)
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <div className="mt-0.5 flex items-center justify-between gap-1 text-[10.5px] text-[#64748B] dark:text-slate-400">
@@ -579,6 +593,11 @@ export const DictionaryPopup: React.FC<DictionaryPopupProps> = ({
                               {result.punjabi.translit}
                             </div>
                           )}
+                          {result.punjabi.isApproximate && result.punjabi.viaSynonym && (
+                            <div className="text-[10px] font-medium text-amber-700 dark:text-amber-300 mt-0.5">
+                              approximate (via ‘{result.punjabi.viaSynonym}’)
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <div className="mt-0.5 flex items-center justify-between gap-1 text-[10.5px] text-[#64748B] dark:text-slate-400">
@@ -598,8 +617,8 @@ export const DictionaryPopup: React.FC<DictionaryPopupProps> = ({
                   </div>
                 </div>
 
-                {/* Meanings grouped cleanly (no rounded metadata pills) */}
-                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                {/* Meanings grouped cleanly with sense-matched Hindi & Punjabi translations */}
+                <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
                   {result.meanings.map((m, idx) => (
                     <div
                       key={`${m.posCode}-${idx}`}
@@ -613,6 +632,39 @@ export const DictionaryPopup: React.FC<DictionaryPopupProps> = ({
                           {m.definition}
                         </span>
                       </div>
+                      {((m.hiMeanings && m.hiMeanings.length > 0) ||
+                        (m.paMeanings && m.paMeanings.length > 0)) && (
+                        <div className="pl-3 pt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px]">
+                          {m.hiMeanings && m.hiMeanings.length > 0 && (
+                            <span className="font-devanagari text-[#334155] dark:text-slate-300">
+                              <span className="text-[10px] font-sans font-semibold text-[#64748B] dark:text-slate-400 mr-1">
+                                हिं:
+                              </span>
+                              {m.hiMeanings.map((hm) => hm.target).join(', ')}
+                              {m.hiMeanings[0]?.isApproximate &&
+                                m.hiMeanings[0]?.viaSynonym && (
+                                  <span className="font-sans text-[10px] text-amber-700 dark:text-amber-300 ml-1">
+                                    (approximate via ‘{m.hiMeanings[0].viaSynonym}’)
+                                  </span>
+                                )}
+                            </span>
+                          )}
+                          {m.paMeanings && m.paMeanings.length > 0 && (
+                            <span className="font-gurmukhi text-[#334155] dark:text-slate-300">
+                              <span className="text-[10px] font-sans font-semibold text-[#64748B] dark:text-slate-400 mr-1">
+                                ਪੰ:
+                              </span>
+                              {m.paMeanings.map((pm) => pm.target).join(', ')}
+                              {m.paMeanings[0]?.isApproximate &&
+                                m.paMeanings[0]?.viaSynonym && (
+                                  <span className="font-sans text-[10px] text-amber-700 dark:text-amber-300 ml-1">
+                                    (approximate via ‘{m.paMeanings[0].viaSynonym}’)
+                                  </span>
+                                )}
+                            </span>
+                          )}
+                        </div>
+                      )}
                       {m.examples.length > 0 && (
                         <div className="pl-3 space-y-0.5 text-[11px] italic text-[#5A6578] dark:text-slate-400">
                           {m.examples.slice(0, 2).map((ex, ei) => (
@@ -901,60 +953,148 @@ export const DictionaryPopup: React.FC<DictionaryPopupProps> = ({
           </div>
         )}
 
-        {/* TAB 2: MY SAVED WORD LIST */}
+        {/* TAB 2: MY SAVED WORD LIST & CUSTOM CONTRIBUTIONS */}
         {tab === 'wordlist' && (
-          <div className="space-y-2 max-h-80 overflow-y-auto pr-0.5">
-            {savedWords.length === 0 ? (
+          <div className="space-y-2.5 max-h-80 overflow-y-auto pr-0.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-[#5A6578] dark:text-slate-400">
+                Saved words &amp; custom entries
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('lookup');
+                  openCustomFormPrefilled();
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#DDE2EA] dark:border-[#283347] hover:border-[#D93025] hover:text-[#D93025] text-[10.5px] font-semibold cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Add my own entry</span>
+              </button>
+            </div>
+
+            {savedWords.length === 0 && customEntries.length === 0 ? (
               <div className="rounded-lg border border-dashed border-[#CBD2DD] dark:border-[#283347] p-6 text-center text-[11px] text-[#5A6578] dark:text-slate-400">
-                No saved words yet. Look up a word and tap “Save to my word list”.
+                No saved words or custom entries yet. Look up a word and tap “Save to my word list” or “+ Add my own entry”.
               </div>
             ) : (
-              savedWords.map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] p-2 space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => navigateToWord(item.word)}
-                      className="text-xs font-bold text-[#141B29] dark:text-slate-100 hover:text-[#D93025] text-left cursor-pointer"
-                    >
-                      {item.word}{' '}
-                      <span className="font-mono text-[10px] font-normal text-[#64748B]">
-                        ({item.pos})
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void removeSavedWord(item.id).then(() => refreshCollections())
-                      }
-                      className="p-1 text-[#64748B] hover:text-[#DC2626] cursor-pointer"
-                      aria-label={`Remove ${item.word}`}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-[#5A6578] dark:text-slate-300 leading-snug">
-                    {item.meaning}
-                  </p>
-                  {(item.hindi || item.punjabi) && (
-                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] pt-0.5">
-                      {item.hindi && (
-                        <span className="font-devanagari text-[#141B29] dark:text-slate-200">
-                          हिं: {item.hindi}
-                        </span>
-                      )}
-                      {item.punjabi && (
-                        <span className="font-gurmukhi text-[#141B29] dark:text-slate-200">
-                          ਪੰ: {item.punjabi}
-                        </span>
-                      )}
+              <div className="space-y-2">
+                {customEntries.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                      My Contributions ({customEntries.length})
                     </div>
-                  )}
-                </div>
-              ))
+                    {customEntries.map((ce) => (
+                      <div
+                        key={ce.id}
+                        className="rounded-lg border border-emerald-300/60 dark:border-emerald-700/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-2 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => navigateToWord(ce.word)}
+                            className="text-xs font-bold text-[#141B29] dark:text-slate-100 hover:text-[#D93025] text-left cursor-pointer"
+                          >
+                            {ce.word}{' '}
+                            <span className="font-mono text-[10px] font-normal text-[#64748B]">
+                              ({ce.pos}) · custom
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void deleteCustomDictionaryEntry(ce.id).then(() =>
+                                refreshCollections()
+                              )
+                            }
+                            className="p-1 text-[#64748B] hover:text-[#DC2626] cursor-pointer"
+                            aria-label={`Delete custom entry ${ce.word}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-[#5A6578] dark:text-slate-300 leading-snug">
+                          {ce.meaning}
+                        </p>
+                        {(ce.hindi || ce.punjabi) && (
+                          <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] pt-0.5">
+                            {ce.hindi && (
+                              <span className="font-devanagari text-[#141B29] dark:text-slate-200">
+                                हिं: {ce.hindi}
+                                {ce.hindiTranslit ? ` (${ce.hindiTranslit})` : ''}
+                              </span>
+                            )}
+                            {ce.punjabi && (
+                              <span className="font-gurmukhi text-[#141B29] dark:text-slate-200">
+                                ਪੰ: {ce.punjabi}
+                                {ce.punjabiTranslit ? ` (${ce.punjabiTranslit})` : ''}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {savedWords.length > 0 && (
+                  <div className="space-y-1.5">
+                    {customEntries.length > 0 && (
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                        Saved Lookups ({savedWords.length})
+                      </div>
+                    )}
+                    {savedWords.map((item) => (
+                      <div
+                        key={item.id}
+                        className="rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] p-2 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => navigateToWord(item.word)}
+                            className="text-xs font-bold text-[#141B29] dark:text-slate-100 hover:text-[#D93025] text-left cursor-pointer"
+                          >
+                            {item.word}{' '}
+                            <span className="font-mono text-[10px] font-normal text-[#64748B]">
+                              ({item.pos})
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void removeSavedWord(item.id).then(() =>
+                                refreshCollections()
+                              )
+                            }
+                            className="p-1 text-[#64748B] hover:text-[#DC2626] cursor-pointer"
+                            aria-label={`Remove ${item.word}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-[#5A6578] dark:text-slate-300 leading-snug">
+                          {item.meaning}
+                        </p>
+                        {(item.hindi || item.punjabi) && (
+                          <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] pt-0.5">
+                            {item.hindi && (
+                              <span className="font-devanagari text-[#141B29] dark:text-slate-200">
+                                हिं: {item.hindi}
+                              </span>
+                            )}
+                            {item.punjabi && (
+                              <span className="font-gurmukhi text-[#141B29] dark:text-slate-200">
+                                ਪੰ: {item.punjabi}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -990,7 +1130,7 @@ export const DictionaryPopup: React.FC<DictionaryPopupProps> = ({
                     <div className="min-w-0">
                       <span className="font-semibold">{p.label}</span>{' '}
                       <span className="text-[#64748B] dark:text-slate-400 font-mono">
-                        ({formatBytes(p.compressedBytes)})
+                        ({formatBytes(p.compressedBytes)} · {p.lemmaCount.toLocaleString()} words)
                       </span>
                     </div>
                     <span
@@ -1021,6 +1161,7 @@ export const DictionaryPopup: React.FC<DictionaryPopupProps> = ({
                   </div>
                   <div className="text-[10.5px] font-medium text-[#334155] dark:text-slate-300">
                     {src.language} · Licence: {src.license}
+                    {src.nonCommercialOnly ? ' · NonCommercial only' : ''}
                   </div>
                   <p className="text-[10.5px] text-[#5A6578] dark:text-slate-400 leading-snug">
                     {src.attribution}

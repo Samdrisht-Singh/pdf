@@ -259,11 +259,21 @@ export const ReadingAidsPanel: React.FC<ReadingAidsPanelProps> = ({
                         {dictLookup.hindi && (
                           <span className="font-devanagari text-[#D93025] font-medium">
                             {dictLookup.hindi.devanagari} ({dictLookup.hindi.translit})
+                            {dictLookup.hindi.isApproximate && dictLookup.hindi.viaSynonym && (
+                              <span className="font-sans text-[9.5px] text-amber-700 dark:text-amber-300 ml-1">
+                                [approximate via ‘{dictLookup.hindi.viaSynonym}’]
+                              </span>
+                            )}
                           </span>
                         )}
                         {dictLookup.punjabi && (
                           <span className="font-gurmukhi text-[#1D4ED8] dark:text-blue-300 font-medium">
                             {dictLookup.punjabi.gurmukhi} ({dictLookup.punjabi.translit})
+                            {dictLookup.punjabi.isApproximate && dictLookup.punjabi.viaSynonym && (
+                              <span className="font-sans text-[9.5px] text-amber-700 dark:text-amber-300 ml-1">
+                                [approximate via ‘{dictLookup.punjabi.viaSynonym}’]
+                              </span>
+                            )}
                           </span>
                         )}
                       </div>

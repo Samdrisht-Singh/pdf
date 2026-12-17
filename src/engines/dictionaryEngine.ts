@@ -13,6 +13,14 @@ import type {
 export type DictionaryPackId = 'en-core' | 'hi' | 'pa';
 export type TranslationLang = 'auto' | 'en' | 'hi' | 'pa';
 
+export interface SenseTranslationItem {
+  target: string;
+  translit: string;
+  senseGloss?: string;
+  isApproximate?: boolean;
+  viaSynonym?: string;
+}
+
 export interface DictionaryMeaningGroup {
   pos: 'noun' | 'verb' | 'adjective' | 'adverb' | 'phrase' | 'other';
   posCode: string;
@@ -21,6 +29,8 @@ export interface DictionaryMeaningGroup {
   synonyms: string[];
   antonyms: string[];
   forms: string[];
+  hiMeanings?: SenseTranslationItem[];
+  paMeanings?: SenseTranslationItem[];
 }
 
 export interface DictionaryLookupResult {
@@ -37,8 +47,18 @@ export interface DictionaryLookupResult {
   synonyms: string[];
   antonyms: string[];
   wordForms: string[];
-  hindi: {devanagari: string; translit: string} | null;
-  punjabi: {gurmukhi: string; translit: string} | null;
+  hindi: {
+    devanagari: string;
+    translit: string;
+    isApproximate?: boolean;
+    viaSynonym?: string;
+  } | null;
+  punjabi: {
+    gurmukhi: string;
+    translit: string;
+    isApproximate?: boolean;
+    viaSynonym?: string;
+  } | null;
   suggestions: string[];
   userEntry: CustomDictionaryEntry | null;
   lookupMs: number;
@@ -129,9 +149,10 @@ const FALLBACK_SOURCES: DictionarySourceMetadata[] = [
     id: 'princeton-wordnet-3',
     name: 'Princeton WordNet (wordnet-db)',
     language: 'English (en)',
-    version: '3.0 / 3.1 (wordnet-db v3.1.14)',
+    version: '3.0 / 3.1 (npm wordnet-db v3.1.14)',
     license: 'Princeton WordNet License (permissive free redistribution)',
     redistributionAllowed: true,
+    nonCommercialOnly: false,
     attribution:
       'WordNet 3.0 Copyright 2006 by Princeton University. All rights reserved. Redistributed with copyright notice and warranty disclaimer preserved.',
     notes:
@@ -144,6 +165,7 @@ const FALLBACK_SOURCES: DictionarySourceMetadata[] = [
     version: '1.0.0',
     license: 'MIT',
     redistributionAllowed: true,
+    nonCommercialOnly: false,
     attribution: 'FolioForge Contributors (MIT License).',
     notes: 'Irregular English verbs, plurals, comparatives, and superlatives.',
   },
@@ -154,10 +176,11 @@ const FALLBACK_SOURCES: DictionarySourceMetadata[] = [
     version: '1.0.0',
     license: 'CC BY-SA 4.0',
     redistributionAllowed: true,
+    nonCommercialOnly: false,
     attribution:
       'FolioForge Open Study Lexicon Contributors (CC BY-SA 4.0). Zero LDC Hindi WordNet or non-redistributable data bundled.',
     notes:
-      'Bidirectional English ↔ Hindi Devanagari & Hinglish word and short-phrase study vocabulary.',
+      'Curated core English ↔ Hindi Devanagari & Hinglish academic, scientific, and everyday vocabulary.',
   },
   {
     id: 'folioforge-pa-cc-bysa',
@@ -166,10 +189,37 @@ const FALLBACK_SOURCES: DictionarySourceMetadata[] = [
     version: '1.0.0',
     license: 'CC BY-SA 4.0',
     redistributionAllowed: true,
+    nonCommercialOnly: false,
     attribution:
       'FolioForge Open Study Lexicon Contributors (CC BY-SA 4.0). Zero restrictive or proprietary corpora bundled.',
     notes:
-      'Bidirectional English ↔ Punjabi Gurmukhi & Roman transliteration word and short-phrase study vocabulary.',
+      'Curated core English ↔ Punjabi Gurmukhi & Roman transliteration academic, scientific, and everyday vocabulary.',
+  },
+  {
+    id: 'wiktionary-hi-cc-bysa',
+    name: 'Wiktionary English–Hindi Lexicon (Wiktextract / Kaikki.org)',
+    language: 'Hindi (hi · Devanagari + Romanization)',
+    version: '2026-10-30',
+    license: 'CC BY-SA 4.0 / GFDL',
+    redistributionAllowed: true,
+    nonCommercialOnly: false,
+    attribution:
+      'Wiktionary contributors (CC BY-SA 4.0) via Kaikki.org / Wiktextract by Tatu Ylonen (extracted from enwiktionary & hiwiktionary dumps).',
+    notes:
+      'Sense-mapped English ↔ Hindi translation tables and Wiktionary entries (34,772 English headwords merged). Zero LDC or NonCommercial data bundled.',
+  },
+  {
+    id: 'wiktionary-pa-cc-bysa',
+    name: 'Wiktionary English–Punjabi Lexicon (Wiktextract / pa.wiktionary.org)',
+    language: 'Punjabi (pa · Gurmukhi + Romanization)',
+    version: '2026-10-30',
+    license: 'CC BY-SA 4.0 / GFDL',
+    redistributionAllowed: true,
+    nonCommercialOnly: false,
+    attribution:
+      'Wiktionary contributors (CC BY-SA 4.0) via Kaikki.org / Wiktextract & Punjabi Wiktionary (pa.wiktionary.org).',
+    notes:
+      'Sense-mapped English ↔ Punjabi Gurmukhi translation tables and Wiktionary entries (12,444 English headwords merged). PanLex skipped (website lists CC BY-NC-SA 4.0 without verified CC0 snapshot terms).',
   },
 ];
 
@@ -180,8 +230,8 @@ const FALLBACK_PACK_META: DictionaryPackManifestEntry[] = [
     nativeLabel: 'English',
     version: '3.1.14',
     fileName: 'en-core.pack.json.gz',
-    compressedBytes: 4255500,
-    uncompressedBytes: 14376000,
+    compressedBytes: 4255608,
+    uncompressedBytes: 14378243,
     entryCount: 117791,
     lemmaCount: 147478,
     sourceId: 'princeton-wordnet-3',
@@ -190,25 +240,25 @@ const FALLBACK_PACK_META: DictionaryPackManifestEntry[] = [
     id: 'hi',
     label: 'Hindi Dictionary & Translator',
     nativeLabel: 'हिन्दी (Devanagari)',
-    version: '1.0.0',
+    version: '2.0.0-2026-10-30',
     fileName: 'hi.pack.json.gz',
-    compressedBytes: 9700,
-    uncompressedBytes: 40000,
-    entryCount: 250,
-    lemmaCount: 250,
-    sourceId: 'folioforge-hi-cc-bysa',
+    compressedBytes: 2110566,
+    uncompressedBytes: 11565793,
+    entryCount: 34772,
+    lemmaCount: 34772,
+    sourceId: 'wiktionary-hi-cc-bysa',
   },
   {
     id: 'pa',
     label: 'Punjabi Dictionary & Translator',
     nativeLabel: 'ਪੰਜਾਬੀ (Gurmukhi)',
-    version: '1.0.0',
+    version: '2.0.0-2026-10-30',
     fileName: 'pa.pack.json.gz',
-    compressedBytes: 9700,
-    uncompressedBytes: 40000,
-    entryCount: 250,
-    lemmaCount: 250,
-    sourceId: 'folioforge-pa-cc-bysa',
+    compressedBytes: 627507,
+    uncompressedBytes: 3313500,
+    entryCount: 12444,
+    lemmaCount: 12444,
+    sourceId: 'wiktionary-pa-cc-bysa',
   },
 ];
 
@@ -415,24 +465,43 @@ function indexBilingualPack(
   const byEn = new Map<string, BilingualLexiconEntry>();
   const tokenToEn = new Map<string, string[]>();
 
+  const addToken = (tok: string, enKey: string, prioritize: boolean) => {
+    const clean = tok.toLowerCase().trim();
+    if (!clean) return;
+    const existing = tokenToEn.get(clean);
+    if (!existing) {
+      tokenToEn.set(clean, [enKey]);
+    } else if (prioritize) {
+      const idx = existing.indexOf(enKey);
+      if (idx > 0) existing.splice(idx, 1);
+      if (idx !== 0) existing.unshift(enKey);
+    } else if (existing.length < 8 && !existing.includes(enKey)) {
+      existing.push(enKey);
+    }
+  };
+
+  // Pass 1: register primary translations (slot 0) first so exact headwords (e.g., विज्ञान/ਵਿਗਿਆਨ -> science) win reverse lookups
   for (const entry of payload.entries) {
     const enKey = entry.en.toLowerCase().trim();
     if (!enKey) continue;
     byEn.set(enKey, entry);
 
-    const addToken = (tok: string) => {
-      const clean = tok.toLowerCase().trim();
-      if (!clean) return;
-      const existing = tokenToEn.get(clean);
-      if (!existing) {
-        tokenToEn.set(clean, [enKey]);
-      } else if (!existing.includes(enKey)) {
-        existing.push(enKey);
-      }
-    };
+    const primaryParts = entry.target.split(/[/,;]+/);
+    if (primaryParts[0]) addToken(primaryParts[0], enKey, true);
+  }
 
-    for (const part of entry.target.split(/[/,;]+/)) addToken(part);
-    for (const part of entry.translit.split(/[/,;]+/)) addToken(part);
+  // Pass 2: register secondary synonyms, transliterations & sense translations
+  for (const entry of payload.entries) {
+    const enKey = entry.en.toLowerCase().trim();
+    if (!enKey) continue;
+
+    for (const part of entry.target.split(/[/,;]+/).slice(1)) addToken(part, enKey, false);
+    for (const part of entry.translit.split(/[/,;]+/)) addToken(part, enKey, false);
+    if (entry.senses) {
+      for (const s of entry.senses) {
+        addToken(s.target, enKey, false);
+      }
+    }
   }
 
   if (packId === 'hi') {
@@ -568,8 +637,9 @@ export async function ensureDictionaryReady(opts?: {
           ) {
             continue;
           }
+          const manifestMeta = cachedManifest?.packs.find((p) => p.id === packId);
           const rec = await db.get('packs', packId);
-          if (rec?.payload) {
+          if (rec?.payload && (!manifestMeta || rec.version === manifestMeta.version)) {
             if (packId === 'en-core') {
               indexEnglishCorePack(rec.payload as EnglishCorePackPayload);
             } else {
@@ -586,7 +656,14 @@ export async function ensureDictionaryReady(opts?: {
                 }
               }
             } catch {
-              // stay resilient if offline before SW precache completes
+              // If offline and an older cached pack exists, fall back to it rather than leaving empty
+              if (rec?.payload) {
+                if (packId === 'en-core') {
+                  indexEnglishCorePack(rec.payload as EnglishCorePackPayload);
+                } else {
+                  indexBilingualPack(packId, rec.payload as BilingualPackPayload);
+                }
+              }
             }
           }
         }
@@ -884,14 +961,28 @@ export function suggestCloseSpellings(query: string, limit = 6): string[] {
       pool.add(w);
     }
   }
+  const maxDist = q.length >= 8 ? 3 : 2;
+  const firstCh = q[0];
+  const lastCh = q[q.length - 1];
   for (const k of hiByEn.keys()) {
-    if (!k.includes(' ') && Math.abs(k.length - q.length) <= 3) pool.add(k);
+    if (
+      !k.includes(' ') &&
+      Math.abs(k.length - q.length) <= maxDist &&
+      (k[0] === firstCh || k[k.length - 1] === lastCh)
+    ) {
+      pool.add(k);
+    }
   }
   for (const k of paByEn.keys()) {
-    if (!k.includes(' ') && Math.abs(k.length - q.length) <= 3) pool.add(k);
+    if (
+      !k.includes(' ') &&
+      Math.abs(k.length - q.length) <= maxDist &&
+      (k[0] === firstCh || k[k.length - 1] === lastCh)
+    ) {
+      pool.add(k);
+    }
   }
 
-  const maxDist = q.length >= 8 ? 3 : 2;
   const scored: Array<{word: string; dist: number; bonus: number}> = [];
   for (const cand of pool) {
     if (Math.abs(cand.length - q.length) > maxDist) continue;
@@ -912,6 +1003,238 @@ function buildPhoneticGuide(word: string): string {
   if (!word) return '';
   if (/[\u0900-\u097F\u0A00-\u0A7F]/.test(word)) return word;
   return `/${word.toLowerCase()}/`;
+}
+
+function generateMorphCandidates(wRaw: string): string[] {
+  const w = wRaw.toLowerCase().trim();
+  if (!w) return [];
+  const out: string[] = [w];
+  if (enIrregulars[w]) out.push(enIrregulars[w]);
+
+  if (w.endsWith('ies') && w.length > 4) out.push(`${w.slice(0, -3)}y`);
+  if (w.endsWith('ied') && w.length > 4) out.push(`${w.slice(0, -3)}y`);
+  if (w.endsWith('ing') && w.length > 5) {
+    const stem = w.slice(0, -3);
+    out.push(stem, `${stem}e`);
+    if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) {
+      out.push(stem.slice(0, -1));
+    }
+  }
+  if (w.endsWith('ed') && w.length > 4) {
+    const stem = w.slice(0, -2);
+    out.push(stem, `${stem}e`, w.slice(0, -1));
+    if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) {
+      out.push(stem.slice(0, -1));
+    }
+  }
+  if (w.endsWith('es') && w.length > 3) {
+    out.push(w.slice(0, -2), w.slice(0, -1));
+  }
+  if (
+    w.endsWith('s') &&
+    !w.endsWith('ss') &&
+    !w.endsWith('us') &&
+    !w.endsWith('is') &&
+    w.length > 3
+  ) {
+    out.push(w.slice(0, -1));
+  }
+  if (w.endsWith('er') && w.length > 4) {
+    const stem = w.slice(0, -2);
+    out.push(stem, `${stem}e`);
+    if (stem.endsWith('i')) out.push(`${stem.slice(0, -1)}y`);
+  }
+  if (w.endsWith('est') && w.length > 5) {
+    const stem = w.slice(0, -3);
+    out.push(stem, `${stem}e`);
+    if (stem.endsWith('i')) out.push(`${stem.slice(0, -1)}y`);
+  }
+  if (w.endsWith('ly') && w.length > 4) {
+    const stem = w.slice(0, -2);
+    out.push(stem);
+    if (stem.endsWith('i')) out.push(`${stem.slice(0, -1)}y`);
+  }
+  // UK <-> US common spelling variants
+  if (w.includes('our')) out.push(w.replace('our', 'or'));
+  if (w.includes('or') && w.length > 4) out.push(w.replace(/or$/, 'our'));
+  if (w.endsWith('re') && w.length > 4) out.push(`${w.slice(0, -2)}er`);
+  if (w.endsWith('ise') && w.length > 5) out.push(`${w.slice(0, -3)}ize`);
+  if (w.endsWith('ize') && w.length > 5) out.push(`${w.slice(0, -3)}ise`);
+
+  return Array.from(new Set(out));
+}
+
+function normalizePosTag(pos: string): 'n' | 'v' | 'a' | 'r' | 'other' {
+  const p = pos.toLowerCase().trim();
+  if (p === 'n' || p === 'noun' || p === 'propn' || p === 'name') return 'n';
+  if (p === 'v' || p === 'verb') return 'v';
+  if (p === 'a' || p === 's' || p === 'adj' || p === 'adjective') return 'a';
+  if (p === 'r' || p === 'adv' || p === 'adverb') return 'r';
+  return 'other';
+}
+
+const STOP_GLOSS_WORDS = new Set([
+  'that', 'with', 'this', 'from', 'have', 'which', 'were', 'been', 'their',
+  'they', 'used', 'having', 'being', 'some', 'such', 'into', 'than', 'then',
+  'also', 'very', 'more', 'most', 'only', 'other', 'about', 'made', 'make',
+  'state', 'act', 'relating', 'someone', 'something',
+]);
+
+function extractContentTokens(text: string): Set<string> {
+  const set = new Set<string>();
+  for (const raw of text.toLowerCase().split(/[^a-z]+/)) {
+    if (raw.length >= 4 && !STOP_GLOSS_WORDS.has(raw)) {
+      set.add(raw.slice(0, 6));
+    }
+  }
+  return set;
+}
+
+function resolveBilingualMatch(
+  candidates: string[],
+  meanings: DictionaryMeaningGroup[],
+  byEn: Map<string, BilingualLexiconEntry>
+): {
+  entry: BilingualLexiconEntry | null;
+  isApproximate: boolean;
+  viaSynonym?: string;
+  matchedDirectKey?: string;
+} {
+  // 1. Direct or morphological inflection hit
+  for (const cand of candidates) {
+    const direct = byEn.get(cand);
+    if (direct) {
+      return {entry: direct, isApproximate: false, matchedDirectKey: cand};
+    }
+  }
+
+  // 2. WordNet synonyms fallback (marked approximate via '<synonym>')
+  for (const m of meanings) {
+    for (const syn of m.synonyms) {
+      const synLow = syn.toLowerCase().trim();
+      if (!synLow) continue;
+      for (const cand of generateMorphCandidates(synLow)) {
+        const hit = byEn.get(cand);
+        if (hit) {
+          return {
+            entry: hit,
+            isApproximate: true,
+            viaSynonym: syn,
+          };
+        }
+      }
+    }
+  }
+
+  return {entry: null, isApproximate: false};
+}
+
+function mapSensesOntoWordNet(
+  meanings: DictionaryMeaningGroup[],
+  entry: BilingualLexiconEntry | null,
+  lang: 'hi' | 'pa',
+  byEn: Map<string, BilingualLexiconEntry>,
+  isHeadwordApproximate: boolean,
+  headwordViaSyn?: string
+): void {
+  if (meanings.length === 0) return;
+
+  const setList = (m: DictionaryMeaningGroup, list: SenseTranslationItem[]) => {
+    if (list.length === 0) return;
+    if (lang === 'hi') m.hiMeanings = list;
+    else m.paMeanings = list;
+  };
+
+  if (entry?.senses && entry.senses.length > 0 && !isHeadwordApproximate) {
+    const senseTokenCache = entry.senses.map((s) => extractContentTokens(s.gloss));
+
+    for (const m of meanings) {
+      const mPos = normalizePosTag(m.posCode);
+      const mTokens = extractContentTokens(
+        `${m.definition} ${m.synonyms.join(' ')}`
+      );
+      const scored: Array<{item: SenseTranslationItem; score: number}> = [];
+
+      for (let i = 0; i < entry.senses.length; i++) {
+        const s = entry.senses[i];
+        const sPos = normalizePosTag(s.pos);
+        if (mPos !== 'other' && sPos !== 'other' && mPos !== sPos) continue;
+
+        let overlap = 0;
+        for (const t of senseTokenCache[i]) {
+          if (mTokens.has(t)) overlap++;
+        }
+        const score =
+          (mPos !== 'other' && sPos === mPos ? 2 : 0) + overlap * 3;
+        if (score > 0 || entry.senses.length <= 2) {
+          scored.push({
+            item: {
+              target: s.target,
+              translit: s.translit,
+              senseGloss: s.gloss || undefined,
+            },
+            score,
+          });
+        }
+      }
+
+      if (scored.length > 0) {
+        scored.sort((a, b) => b.score - a.score);
+        const deduped: SenseTranslationItem[] = [];
+        const seenT = new Set<string>();
+        for (const sc of scored) {
+          if (seenT.has(sc.item.target)) continue;
+          seenT.add(sc.item.target);
+          deduped.push(sc.item);
+          if (deduped.length >= 2) break;
+        }
+        setList(m, deduped);
+      }
+    }
+  }
+
+  // Fill any unmapped meaning using either matching-POS synonym or headword approximation
+  for (const m of meanings) {
+    const existing = lang === 'hi' ? m.hiMeanings : m.paMeanings;
+    if (existing && existing.length > 0) continue;
+
+    // Check synonyms of this specific WordNet sense first
+    const mPos = normalizePosTag(m.posCode);
+    for (const syn of m.synonyms) {
+      const synEntry = byEn.get(syn.toLowerCase().trim());
+      if (synEntry) {
+        const matchingSense = synEntry.senses?.find(
+          (s) => normalizePosTag(s.pos) === mPos
+        );
+        const target = matchingSense?.target ?? synEntry.target.split(' / ')[0];
+        const translit =
+          matchingSense?.translit ?? synEntry.translit.split(' / ')[0];
+        setList(m, [
+          {
+            target,
+            translit,
+            senseGloss: matchingSense?.gloss || undefined,
+            isApproximate: true,
+            viaSynonym: syn,
+          },
+        ]);
+        break;
+      }
+    }
+    if (isHeadwordApproximate && headwordViaSyn && entry && !(lang === 'hi' ? m.hiMeanings : m.paMeanings)?.length) {
+      // Headword itself only had an approximate synonym translation
+      if (m.synonyms.some((s) => s.toLowerCase() === headwordViaSyn.toLowerCase())) {
+        setList(m, [
+          {
+            target: entry.target.split(' / ')[0],
+            translit: entry.translit.split(' / ')[0],
+            isApproximate: true,
+            viaSynonym: headwordViaSyn,
+          },
+        ]);
+      }
+    }
+  }
 }
 
 /**
@@ -956,43 +1279,52 @@ export function lookupWordOrPhrase(
   // 1. Check custom user entry first
   const userHit = memUserEntries.get(normalizedQuery) ?? null;
 
-  // 2. Check Hindi / Punjabi / Transliteration reverse index if input is non-English or transliterated
+  // 2. Resolve English lemma + inflections FIRST when query is Latin script in Auto/EN mode
+  // (prevents English irregular forms like "ran" from being misread as Hindi transliteration "raṇ")
   let resolvedEnKey: string | null = null;
+  let resolvedLemma: string | null = null;
+  let inflectedFrom: string | null = null;
   let effectiveDetected = detectedLang;
 
   const sourcePref = opts?.sourceLang ?? 'auto';
-  const tryHindiFirst =
-    detectedLang === 'hi' || sourcePref === 'hi' || !enLemmaIndex.has(normalizedQuery);
-  const tryPunjabiFirst =
-    detectedLang === 'pa' || sourcePref === 'pa' || !enLemmaIndex.has(normalizedQuery);
+  if (detectedLang === 'en' && (sourcePref === 'auto' || sourcePref === 'en')) {
+    const lem = lemmatizeEnglishWord(normalizedQuery);
+    if (lem) {
+      resolvedLemma = lem.lemma;
+      inflectedFrom = lem.inflectedFrom;
+    }
+  }
 
-  if (detectedLang === 'hi' || (tryHindiFirst && hiTokenToEn.has(normalizedQuery))) {
+  // 3. Check Hindi / Punjabi / Transliteration reverse index when input is Indic script,
+  // explicitly filtered to HI/PA, or an unknown Latin word (e.g. "paani", "vigyaan")
+  const tryHindiReverse =
+    detectedLang === 'hi' ||
+    sourcePref === 'hi' ||
+    (!resolvedLemma && sourcePref === 'auto');
+  const tryPunjabiReverse =
+    detectedLang === 'pa' ||
+    sourcePref === 'pa' ||
+    (!resolvedLemma && sourcePref === 'auto');
+
+  if (detectedLang === 'hi' || (tryHindiReverse && hiTokenToEn.has(normalizedQuery))) {
     const matches = hiTokenToEn.get(normalizedQuery);
     if (matches && matches.length > 0) {
       resolvedEnKey = matches[0];
+      resolvedLemma = resolvedEnKey;
+      inflectedFrom = null;
       if (detectedLang === 'en') effectiveDetected = 'translit';
     }
   }
   if (
     !resolvedEnKey &&
-    (detectedLang === 'pa' || (tryPunjabiFirst && paTokenToEn.has(normalizedQuery)))
+    (detectedLang === 'pa' || (tryPunjabiReverse && paTokenToEn.has(normalizedQuery)))
   ) {
     const matches = paTokenToEn.get(normalizedQuery);
     if (matches && matches.length > 0) {
       resolvedEnKey = matches[0];
+      resolvedLemma = resolvedEnKey;
+      inflectedFrom = null;
       if (detectedLang === 'en') effectiveDetected = 'translit';
-    }
-  }
-
-  // 3. Resolve English lemma + inflections
-  let resolvedLemma: string | null = resolvedEnKey;
-  let inflectedFrom: string | null = null;
-
-  if (!resolvedLemma && effectiveDetected === 'en') {
-    const lem = lemmatizeEnglishWord(normalizedQuery);
-    if (lem) {
-      resolvedLemma = lem.lemma;
-      inflectedFrom = lem.inflectedFrom;
     }
   }
 
@@ -1002,7 +1334,7 @@ export function lookupWordOrPhrase(
   const formSet = new Set<string>();
   if (inflectedFrom) formSet.add(inflectedFrom);
 
-  // Pull WordNet synsets for resolvedLemma (and secondary exact inflected senses if distinct)
+  // Pull WordNet synsets for resolvedLemma
   const synsetIds = resolvedLemma ? enLemmaIndex.get(resolvedLemma) ?? [] : [];
   for (const sid of synsetIds.slice(0, 14)) {
     const [posCode, words, def, examples, antonyms, forms] = enSynsets[sid];
@@ -1036,14 +1368,47 @@ export function lookupWordOrPhrase(
     });
   }
 
-  // Bilingual Hindi & Punjabi matches (ONLY if corresponding pack is installed/loaded, or userEntry)
+  // Bilingual Hindi & Punjabi matches (direct -> inflection -> WordNet synonym approximate fallback)
   const bilingualKey = (resolvedLemma ?? normalizedQuery).toLowerCase();
-  const hiMatch = hiLoaded ? hiByEn.get(bilingualKey) ?? null : null;
-  const paMatch = paLoaded ? paByEn.get(bilingualKey) ?? null : null;
+  const bilingualCandidates = Array.from(
+    new Set([
+      bilingualKey,
+      ...generateMorphCandidates(normalizedQuery),
+      ...generateMorphCandidates(bilingualKey),
+    ])
+  );
+
+  const hiResolved = hiLoaded
+    ? resolveBilingualMatch(bilingualCandidates, meanings, hiByEn)
+    : {entry: null, isApproximate: false};
+  const paResolved = paLoaded
+    ? resolveBilingualMatch(bilingualCandidates, meanings, paByEn)
+    : {entry: null, isApproximate: false};
+
+  if (hiLoaded) {
+    mapSensesOntoWordNet(
+      meanings,
+      hiResolved.entry,
+      'hi',
+      hiByEn,
+      hiResolved.isApproximate,
+      hiResolved.viaSynonym
+    );
+  }
+  if (paLoaded) {
+    mapSensesOntoWordNet(
+      meanings,
+      paResolved.entry,
+      'pa',
+      paByEn,
+      paResolved.isApproximate,
+      paResolved.viaSynonym
+    );
+  }
 
   // Fallback synthetic meaning ONLY if present in CC BY-SA Hindi/Punjabi pack without WordNet loaded
-  if (meanings.length === 0 && (hiMatch || paMatch)) {
-    const ref = hiMatch ?? paMatch!;
+  if (meanings.length === 0 && (hiResolved.entry || paResolved.entry)) {
+    const ref = hiResolved.entry ?? paResolved.entry!;
     meanings.push({
       pos: 'phrase',
       posCode: ref.pos,
@@ -1057,14 +1422,26 @@ export function lookupWordOrPhrase(
 
   const hindiResult = userHit?.hindi
     ? {devanagari: userHit.hindi, translit: userHit.hindiTranslit || ''}
-    : hiMatch
-      ? {devanagari: hiMatch.target, translit: hiMatch.translit}
+    : hiResolved.entry
+      ? {
+          devanagari: hiResolved.entry.target,
+          translit: hiResolved.entry.translit,
+          ...(hiResolved.isApproximate
+            ? {isApproximate: true, viaSynonym: hiResolved.viaSynonym}
+            : {}),
+        }
       : null;
 
   const punjabiResult = userHit?.punjabi
     ? {gurmukhi: userHit.punjabi, translit: userHit.punjabiTranslit || ''}
-    : paMatch
-      ? {gurmukhi: paMatch.target, translit: paMatch.translit}
+    : paResolved.entry
+      ? {
+          gurmukhi: paResolved.entry.target,
+          translit: paResolved.entry.translit,
+          ...(paResolved.isApproximate
+            ? {isApproximate: true, viaSynonym: paResolved.viaSynonym}
+            : {}),
+        }
       : null;
 
   const found =
