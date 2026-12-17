@@ -13,10 +13,15 @@ import type {
 } from '../types/document';
 import {addStylusStrokeToPdfPage} from './pdfAnnotateEngine';
 import {
+  NOTEBOOK_RULE_RATIO,
   resolveHeadingDisplayColor,
   type ReflowPageData,
 } from './pdfReflowEngine';
-import {hexToRgbTuple, isHexDark} from '../utils/notebookTheme';
+import {
+  getThemeLineAlignment,
+  hexToRgbTuple,
+  isHexDark,
+} from '../utils/notebookTheme';
 import {stampOptionalAttributionFooter} from './studyPackEngine';
 import {drawVectorTableOnPdfPage} from './tablePasteEngine';
 import {drawVectorChartOnPdfPage} from './chartEngine';
@@ -352,8 +357,12 @@ export async function exportNotebookViewToPdf(opts: {
     );
 
     let cursorLine = 0; // 0-indexed line from topStartY
+    const alignNudgePt =
+      getThemeLineAlignment(theme, 'notebook') * (unitPt / 24);
+    const baselineOffsetInLinePt =
+      unitPt * NOTEBOOK_RULE_RATIO - unitPt * 0.055 + alignNudgePt;
     const lineBaselineY = (lineIdx: number) =>
-      topStartY - lineIdx * unitPt - unitPt * 0.72;
+      topStartY - lineIdx * unitPt - baselineOffsetInLinePt;
     const maxLinesPerSheet = Math.max(
       8,
       Math.floor((topStartY - bottomStopY) / unitPt)

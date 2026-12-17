@@ -215,6 +215,23 @@ export function sanitizeNotebookTheme(
     ...(typeof src.footerTemplate === 'string' && src.footerTemplate.trim()
       ? {footerTemplate: src.footerTemplate.trim().slice(0, 120)}
       : {}),
+    ...(src.lineAlignmentOffsets && typeof src.lineAlignmentOffsets === 'object'
+      ? {
+          lineAlignmentOffsets: Object.fromEntries(
+            Object.entries(src.lineAlignmentOffsets)
+              .filter(
+                ([k, v]) =>
+                  typeof k === 'string' &&
+                  k.length > 0 &&
+                  k.length <= 80 &&
+                  typeof v === 'number' &&
+                  Number.isFinite(v)
+              )
+              .slice(0, 120)
+              .map(([k, v]) => [k, Number(Math.max(-10, Math.min(10, v)).toFixed(1))])
+          ),
+        }
+      : {}),
   };
 }
 
@@ -304,6 +321,46 @@ export function notebookFontFamilyCss(font: NotebookFontFamily): string {
     default:
       return 'var(--font-sans)';
   }
+}
+
+export function lineAlignmentKey(
+  templateId: string,
+  fontFamily: NotebookFontFamily
+): string {
+  const cleanTpl = (templateId || 'notebook').trim().toLowerCase() || 'notebook';
+  return `${cleanTpl}::${fontFamily || 'sans'}`;
+}
+
+export function getThemeLineAlignment(
+  theme: Pick<NotebookCustomTheme, 'fontFamily' | 'lineAlignmentOffsets'>,
+  templateId: string,
+  fontOverride?: NotebookFontFamily
+): number {
+  const font = fontOverride ?? theme.fontFamily ?? 'sans';
+  const key = lineAlignmentKey(templateId, font);
+  const raw = theme.lineAlignmentOffsets?.[key];
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.max(-10, Math.min(10, Number(raw.toFixed(1))));
+  }
+  return 0;
+}
+
+export function withThemeLineAlignment(
+  theme: NotebookCustomTheme,
+  templateId: string,
+  px: number,
+  fontOverride?: NotebookFontFamily
+): Record<string, number> {
+  const font = fontOverride ?? theme.fontFamily ?? 'sans';
+  const key = lineAlignmentKey(templateId, font);
+  const next = {...(theme.lineAlignmentOffsets ?? {})};
+  const clamped = Math.max(-10, Math.min(10, Number(px.toFixed(1))));
+  if (clamped === 0) {
+    delete next[key];
+  } else {
+    next[key] = clamped;
+  }
+  return next;
 }
 
 // ============================================================================

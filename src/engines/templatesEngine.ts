@@ -7,9 +7,14 @@ import {
   type PDFPage,
 } from '@cantoo/pdf-lib';
 import {openDB, type DBSchema, type IDBPDatabase} from 'idb';
-import type {NotebookCustomTheme, StylusStroke} from '../types/document';
+import type {
+  NotebookCustomTheme,
+  NotebookFontFamily,
+  StylusStroke,
+} from '../types/document';
 import {
   DEFAULT_NOTEBOOK_THEME,
+  getThemeLineAlignment,
   hexToRgbTuple,
   isHexDark,
 } from '../utils/notebookTheme';
@@ -98,60 +103,257 @@ export interface TemplatePageInstance {
   updatedAt: number;
 }
 
+export interface MeasuredFontMetrics {
+  ascentPx: number;
+  descentPx: number;
+  source: 'canvas' | 'opentype-table';
+}
+
 export interface TemplateGridMetrics {
   scaleRatio: number;
   lineUnitPx: number;
   fontSizePx: number;
   ascentPx: number;
+  descentPx: number;
+  naturalBaselineInLinePx: number;
   baselineInLinePx: number;
+  textShiftPx: number;
   ruleOffsetInLinePx: number;
   labelBandLines: number;
   labelBandPx: number;
+  fontMetricsSource: 'canvas' | 'opentype-table';
+}
+
+export interface TemplateGridMetricOptions {
+  fontFamily?: NotebookFontFamily | string;
+  fontSizeRatio?: number;
+  bold?: boolean;
+  sampleText?: string;
+  lineAlignmentPx?: number;
+}
+
+const OPENTYPE_FONT_RATIOS: Record<string, {ascent: number; descent: number; canvasFont: string}> = {
+  sans: {
+    ascent: 0.95,
+    descent: 0.225,
+    canvasFont: '"Public Sans", "Noto Sans Devanagari", "Noto Sans Gurmukhi", system-ui, sans-serif',
+  },
+  display: {
+    ascent: 1.038,
+    descent: 0.222,
+    canvasFont: '"Plus Jakarta Sans", "Noto Sans Devanagari", "Noto Sans Gurmukhi", system-ui, sans-serif',
+  },
+  handwriting: {
+    ascent: 1.05,
+    descent: 0.48,
+    canvasFont: '"Kalam", "Noto Sans Devanagari", "Noto Sans Gurmukhi", cursive, sans-serif',
+  },
+  serif: {
+    ascent: 0.917,
+    descent: 0.219,
+    canvasFont: 'Georgia, "Noto Serif", "Times New Roman", serif',
+  },
+  mono: {
+    ascent: 1.02,
+    descent: 0.3,
+    canvasFont: '"JetBrains Mono", ui-monospace, monospace',
+  },
+  devanagari: {
+    ascent: 1.069,
+    descent: 0.376,
+    canvasFont: '"Noto Sans Devanagari", "Public Sans", sans-serif',
+  },
+  gurmukhi: {
+    ascent: 1.055,
+    descent: 0.37,
+    canvasFont: '"Noto Sans Gurmukhi", "Public Sans", sans-serif',
+  },
+};
+
+let cachedMeasureCanvasCtx: CanvasRenderingContext2D | null = null;
+const measuredFontCache = new Map<string, MeasuredFontMetrics>();
+
+function detectScriptMetricKind(sampleText?: string): 'devanagari' | 'gurmukhi' | null {
+  if (!sampleText) return null;
+  if (/[\u0900-\u097F]/.test(sampleText)) return 'devanagari';
+  if (/[\u0A00-\u0A7F]/.test(sampleText)) return 'gurmukhi';
+  return null;
 }
 
 /**
- * Computes unified line-grid & font-baseline metrics used across TemplatePage (HTML),
- * Original & Notebook views at any zoom, and PDF export so typed text baselines sit
- * consistently ~2–3px (scaled with zoom) ABOVE each ruled line.
+ * Measures real font ascent & descent using Canvas 2D TextMetrics (`fontBoundingBoxAscent` /
+ * `fontBoundingBoxDescent`) in the browser, with exact bundled OpenType table ratios as fallback
+ * in headless Node/SSR/PDF-export contexts.
+ */
+export function measureFontMetrics(
+  fontFamily: NotebookFontFamily | string = 'sans',
+  fontSizePx: number,
+  opts?: {sampleText?: string; bold?: boolean}
+): MeasuredFontMetrics {
+  const safeSize = Math.max(6, Math.min(72, Number(fontSizePx) || 14.4));
+  const famKey = String(fontFamily || 'sans').toLowerCase();
+  const baseSpec = OPENTYPE_FONT_RATIOS[famKey] ?? OPENTYPE_FONT_RATIOS.sans;
+  const scriptKind = detectScriptMetricKind(opts?.sampleText);
+  const weight = opts?.bold ? 700 : 400;
+  const cacheKey = `${famKey}|${weight}|${safeSize.toFixed(2)}|${scriptKind ?? 'latin'}`;
+
+  const cached = measuredFontCache.get(cacheKey);
+  if (cached) return cached;
+
+  if (typeof document !== 'undefined') {
+    try {
+      if (!cachedMeasureCanvasCtx) {
+        const canvas = document.createElement('canvas');
+        cachedMeasureCanvasCtx = canvas.getContext('2d');
+      }
+      const ctx = cachedMeasureCanvasCtx;
+      if (ctx) {
+        const resolvedCss =
+          famKey in OPENTYPE_FONT_RATIOS ? baseSpec.canvasFont : String(fontFamily);
+        ctx.font = `${weight} ${safeSize}px ${resolvedCss}`;
+        const probeText =
+          scriptKind === 'devanagari'
+            ? 'कखगहिन्दी'
+            : scriptKind === 'gurmukhi'
+              ? 'ਕਖਗਪੰਜਾਬੀ'
+              : 'HgpxqyÅ';
+        const tm = ctx.measureText(probeText);
+        if (
+          typeof tm.fontBoundingBoxAscent === 'number' &&
+          typeof tm.fontBoundingBoxDescent === 'number' &&
+          tm.fontBoundingBoxAscent > 0
+        ) {
+          let asc = tm.fontBoundingBoxAscent;
+          let desc = tm.fontBoundingBoxDescent;
+          // When primary font is Latin & sample contains Hindi/Punjabi fallback characters,
+          // Chromium uses the larger script metrics if the script font expands the line box.
+          if (scriptKind) {
+            const scriptSpec = OPENTYPE_FONT_RATIOS[scriptKind];
+            ctx.font = `${weight} ${safeSize}px ${scriptSpec.canvasFont}`;
+            const stm = ctx.measureText(probeText);
+            if (
+              typeof stm.fontBoundingBoxAscent === 'number' &&
+              stm.fontBoundingBoxAscent > 0
+            ) {
+              asc = Math.max(asc, stm.fontBoundingBoxAscent);
+              desc = Math.max(desc, stm.fontBoundingBoxDescent);
+            }
+          }
+          const result: MeasuredFontMetrics = {
+            ascentPx: Number(asc.toFixed(3)),
+            descentPx: Number(desc.toFixed(3)),
+            source: 'canvas',
+          };
+          measuredFontCache.set(cacheKey, result);
+          return result;
+        }
+      }
+    } catch {
+      // Fallback cleanly to measured OpenType metrics below
+    }
+  }
+
+  let ascentRatio = baseSpec.ascent;
+  let descentRatio = baseSpec.descent;
+  if (scriptKind) {
+    const sc = OPENTYPE_FONT_RATIOS[scriptKind];
+    ascentRatio = Math.max(ascentRatio, sc.ascent);
+    descentRatio = Math.max(descentRatio, sc.descent);
+  }
+  const fallback: MeasuredFontMetrics = {
+    ascentPx: Number((safeSize * ascentRatio).toFixed(3)),
+    descentPx: Number((safeSize * descentRatio).toFixed(3)),
+    source: 'opentype-table',
+  };
+  return fallback;
+}
+
+/**
+ * Computes exact CSS baseline position inside a line box from measured font ascent,
+ * descent, and lineHeight:
+ *   baselineOffset = (lineHeight - (ascent + descent)) / 2 + ascent
+ */
+export function computeBaselineOffsetInLineBox(
+  lineHeightPx: number,
+  ascentPx: number,
+  descentPx: number
+): number {
+  return Number(((lineHeightPx - (ascentPx + descentPx)) / 2 + ascentPx).toFixed(3));
+}
+
+/**
+ * ONE shared baseline-alignment & line-grid function for Original view, Notebook view,
+ * template pages, and PDF export across every font, size, script (incl. Hindi & Punjabi),
+ * bold weight, and zoom level (75%–250%).
  */
 export function computeTemplateGridMetrics(
   pageWidthPx: number,
-  baseLineHeight = 24
+  baseLineHeight = 24,
+  opts?: TemplateGridMetricOptions
 ): TemplateGridMetrics {
   const safeBase = Math.max(16, Math.min(36, baseLineHeight || 24));
   const scaleRatio = Number(
-    Math.max(0.55, Math.min(2.5, (pageWidthPx || 680) / 680)).toFixed(4)
+    Math.max(0.4, Math.min(4.0, (pageWidthPx || 680) / 680)).toFixed(4)
   );
-  const lineUnitPx = Math.max(15, Math.round(safeBase * scaleRatio));
+  // Keep smooth floating precision so 40-line pages never drift relative to scaled PDF coordinates
+  const lineUnitPx = Number(Math.max(12, safeBase * scaleRatio).toFixed(3));
+  const safeRatio = Math.max(0.5, Math.min(0.72, opts?.fontSizeRatio ?? 0.6));
   const fontSizePx = Number(
-    Math.max(9.5, Math.min(22, lineUnitPx * 0.6)).toFixed(2)
+    Math.max(9.5, Math.min(72, lineUnitPx * safeRatio)).toFixed(2)
   );
-  // Measured typographic ascent/descent proportions for Helvetica & Inter
-  const ascentPx = Number((fontSizePx * 0.78).toFixed(2));
-  const descentPx = Number((fontSizePx * 0.22).toFixed(2));
-  const baselineInLinePx = Number(
-    ((lineUnitPx + ascentPx - descentPx) / 2).toFixed(2)
+
+  // Reference baseline establishes fixed rule line spacing (baseline + ~2–3px scaled with zoom)
+  const refFontSize = Number(Math.max(9.5, Math.min(72, lineUnitPx * 0.6)).toFixed(2));
+  const refMeasured = measureFontMetrics('sans', refFontSize);
+  const refBaseline = computeBaselineOffsetInLineBox(
+    lineUnitPx,
+    refMeasured.ascentPx,
+    refMeasured.descentPx
   );
-  const desiredGap = 2.5 * scaleRatio;
-  const ruleOffsetInLinePx = Math.min(
-    lineUnitPx - 1,
-    Math.max(
-      Math.ceil(baselineInLinePx + 1.4),
-      Math.round(baselineInLinePx + desiredGap)
-    )
+  const desiredGap = Number(
+    Math.max(1.9, Math.min(4.5, 2.28 * scaleRatio)).toFixed(2)
   );
+  const ruleOffsetInLinePx = Number(
+    Math.min(
+      lineUnitPx - 0.75,
+      Math.max(refBaseline + 1.4, refBaseline + desiredGap)
+    ).toFixed(2)
+  );
+
+  // Active font/size/bold/script measured baseline -> computes exact textShiftPx so letters land ON the line
+  const activeMeasured = measureFontMetrics(opts?.fontFamily ?? 'sans', fontSizePx, {
+    bold: opts?.bold,
+    sampleText: opts?.sampleText,
+  });
+  const naturalBaselineInLinePx = computeBaselineOffsetInLineBox(
+    lineUnitPx,
+    activeMeasured.ascentPx,
+    activeMeasured.descentPx
+  );
+  const alignNudgeScaled = (opts?.lineAlignmentPx ?? 0) * scaleRatio;
+  const targetBaselineInLinePx = Number(
+    (ruleOffsetInLinePx - desiredGap + alignNudgeScaled).toFixed(2)
+  );
+  const textShiftPx = Number(
+    (targetBaselineInLinePx - naturalBaselineInLinePx).toFixed(2)
+  );
+
   const labelBandLines = 1;
-  const labelBandPx = labelBandLines * lineUnitPx;
+  const labelBandPx = Number((labelBandLines * lineUnitPx).toFixed(3));
 
   return {
     scaleRatio,
     lineUnitPx,
     fontSizePx,
-    ascentPx,
-    baselineInLinePx,
+    ascentPx: activeMeasured.ascentPx,
+    descentPx: activeMeasured.descentPx,
+    naturalBaselineInLinePx,
+    baselineInLinePx: targetBaselineInLinePx,
+    textShiftPx,
     ruleOffsetInLinePx,
     labelBandLines,
     labelBandPx,
+    fontMetricsSource: activeMeasured.source,
   };
 }
 
@@ -459,10 +661,10 @@ export const PAPER_TEMPLATES: TemplateDefinition[] = [
     category: 'structured',
     tagline: 'Single-line notebook sheet with editable header and ruled writing area',
     zones: [
-      {id: 'topic', label: 'Topic / Subject', placeholder: 'Chapter or topic...', x: 0.12, y: 0.02, w: 0.56, h: 0.055, accent: true, shape: 'underline'},
-      {id: 'date', label: 'Date', placeholder: 'DD/MM/YYYY', x: 0.70, y: 0.02, w: 0.14, h: 0.055, accent: true, shape: 'box'},
-      {id: 'pageNo', label: 'Page', placeholder: '01', x: 0.85, y: 0.02, w: 0.11, h: 0.055, accent: true, shape: 'box'},
-      {id: 'body', label: 'Notes', placeholder: 'Click anywhere to type directly on the ruled lines, or draw with stylus...', x: 0.12, y: 0.09, w: 0.84, h: 0.87, shape: 'box'},
+      {id: 'topic', label: 'Topic / Subject', placeholder: 'Chapter or topic...', x: 0.12, y: 0.015, w: 0.56, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YYYY', x: 0.70, y: 0.015, w: 0.14, h: 0.058, accent: true, shape: 'box'},
+      {id: 'pageNo', label: 'Page', placeholder: '01', x: 0.85, y: 0.015, w: 0.11, h: 0.058, accent: true, shape: 'box'},
+      {id: 'body', label: 'Notes', placeholder: 'Click anywhere to type directly on the ruled lines, or draw with stylus...', x: 0.12, y: 0.088, w: 0.84, h: 0.872, shape: 'box'},
     ],
   },
   {
@@ -471,11 +673,11 @@ export const PAPER_TEMPLATES: TemplateDefinition[] = [
     category: 'structured',
     tagline: 'Cream register with double red margin, Date/Page box & ruled body',
     zones: [
-      {id: 'topic', label: 'Subject / Topic', placeholder: 'Class, Subject & Chapter...', x: 0.14, y: 0.02, w: 0.54, h: 0.06, accent: true, shape: 'underline'},
-      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.02, w: 0.14, h: 0.06, accent: true, shape: 'box'},
-      {id: 'pageNo', label: 'Page', placeholder: '01', x: 0.85, y: 0.02, w: 0.11, h: 0.06, accent: true, shape: 'box'},
-      {id: 'marginNotes', label: 'Q / Mrk', placeholder: 'Q1.', x: 0.02, y: 0.095, w: 0.10, h: 0.865, shape: 'box'},
-      {id: 'body', label: 'Register Lines', placeholder: 'Write your classwork or answers on the ruled lines...', x: 0.14, y: 0.095, w: 0.82, h: 0.865, shape: 'box'},
+      {id: 'topic', label: 'Subject / Topic', placeholder: 'Class, Subject & Chapter...', x: 0.14, y: 0.015, w: 0.54, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.015, w: 0.14, h: 0.058, accent: true, shape: 'box'},
+      {id: 'pageNo', label: 'Page', placeholder: '01', x: 0.85, y: 0.015, w: 0.11, h: 0.058, accent: true, shape: 'box'},
+      {id: 'marginNotes', label: 'Q / Mrk', placeholder: 'Q1.', x: 0.02, y: 0.088, w: 0.10, h: 0.872, shape: 'box'},
+      {id: 'body', label: 'Register Lines', placeholder: 'Write your classwork or answers on the ruled lines...', x: 0.14, y: 0.088, w: 0.82, h: 0.872, shape: 'box'},
     ],
   },
   {
@@ -484,10 +686,10 @@ export const PAPER_TEMPLATES: TemplateDefinition[] = [
     category: 'structured',
     tagline: 'Paired parallel guide lines for Hindi & clean handwriting',
     zones: [
-      {id: 'topic', label: 'विषय / Topic', placeholder: 'पाठ या विषय...', x: 0.12, y: 0.02, w: 0.56, h: 0.055, accent: true, shape: 'underline'},
-      {id: 'date', label: 'दिनांक / Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.02, w: 0.14, h: 0.055, accent: true, shape: 'box'},
-      {id: 'pageNo', label: 'Page', placeholder: '01', x: 0.85, y: 0.02, w: 0.11, h: 0.055, accent: true, shape: 'box'},
-      {id: 'body', label: 'Double-Line Writing', placeholder: 'यहाँ लिखें या टाइप करें...', x: 0.12, y: 0.09, w: 0.84, h: 0.87, shape: 'box'},
+      {id: 'topic', label: 'विषय / Topic', placeholder: 'पाठ या विषय...', x: 0.12, y: 0.015, w: 0.56, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'date', label: 'दिनांक / Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.015, w: 0.14, h: 0.058, accent: true, shape: 'box'},
+      {id: 'pageNo', label: 'Page', placeholder: '01', x: 0.85, y: 0.015, w: 0.11, h: 0.058, accent: true, shape: 'box'},
+      {id: 'body', label: 'Double-Line Writing', placeholder: 'यहाँ लिखें या टाइप करें...', x: 0.12, y: 0.088, w: 0.84, h: 0.872, shape: 'box'},
     ],
   },
   {
@@ -496,10 +698,10 @@ export const PAPER_TEMPLATES: TemplateDefinition[] = [
     category: 'structured',
     tagline: 'Four-line handwriting grid with editable header',
     zones: [
-      {id: 'topic', label: 'Topic / Name', placeholder: 'Lesson or Name...', x: 0.12, y: 0.02, w: 0.56, h: 0.055, accent: true, shape: 'underline'},
-      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.02, w: 0.14, h: 0.055, accent: true, shape: 'box'},
-      {id: 'pageNo', label: 'Page', placeholder: '01', x: 0.85, y: 0.02, w: 0.11, h: 0.055, accent: true, shape: 'box'},
-      {id: 'body', label: 'Four-Line Practice', placeholder: 'Type or write with stylus on the four-line guides...', x: 0.12, y: 0.09, w: 0.84, h: 0.87, shape: 'box'},
+      {id: 'topic', label: 'Topic / Name', placeholder: 'Lesson or Name...', x: 0.12, y: 0.015, w: 0.56, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.015, w: 0.14, h: 0.058, accent: true, shape: 'box'},
+      {id: 'pageNo', label: 'Page', placeholder: '01', x: 0.85, y: 0.015, w: 0.11, h: 0.058, accent: true, shape: 'box'},
+      {id: 'body', label: 'Four-Line Practice', placeholder: 'Type or write with stylus on the four-line guides...', x: 0.12, y: 0.088, w: 0.84, h: 0.872, shape: 'box'},
     ],
   },
   {
@@ -508,10 +710,10 @@ export const PAPER_TEMPLATES: TemplateDefinition[] = [
     category: 'structured',
     tagline: 'Maths square grid with editable title and calculation area',
     zones: [
-      {id: 'topic', label: 'Exercise / Topic', placeholder: 'Maths Exercise...', x: 0.05, y: 0.02, w: 0.63, h: 0.055, accent: true, shape: 'underline'},
-      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.02, w: 0.14, h: 0.055, accent: true, shape: 'box'},
-      {id: 'pageNo', label: 'Page', placeholder: '01', x: 0.85, y: 0.02, w: 0.10, h: 0.055, accent: true, shape: 'box'},
-      {id: 'body', label: 'Grid Workspace', placeholder: 'Work through steps, equations, or sketch diagrams...', x: 0.05, y: 0.09, w: 0.90, h: 0.87, shape: 'box'},
+      {id: 'topic', label: 'Exercise / Topic', placeholder: 'Maths Exercise...', x: 0.05, y: 0.015, w: 0.63, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.015, w: 0.14, h: 0.058, accent: true, shape: 'box'},
+      {id: 'pageNo', label: 'Page', placeholder: '01', x: 0.85, y: 0.015, w: 0.10, h: 0.058, accent: true, shape: 'box'},
+      {id: 'body', label: 'Grid Workspace', placeholder: 'Work through steps, equations, or sketch diagrams...', x: 0.05, y: 0.088, w: 0.90, h: 0.872, shape: 'box'},
     ],
   },
   {
@@ -520,9 +722,9 @@ export const PAPER_TEMPLATES: TemplateDefinition[] = [
     category: 'visual',
     tagline: '5×5 millimetre graph sheet with scale box and plotting workspace',
     zones: [
-      {id: 'topic', label: 'Graph Title', placeholder: 'Experiment / Plot Title...', x: 0.05, y: 0.02, w: 0.55, h: 0.055, accent: true, shape: 'underline'},
-      {id: 'scale', label: 'Scale (X / Y)', placeholder: '1 cm = ...', x: 0.62, y: 0.02, w: 0.33, h: 0.055, accent: true, shape: 'box'},
-      {id: 'body', label: 'Graph Plot & Observations', placeholder: 'Label axes, plot with stylus, or type observations...', x: 0.05, y: 0.09, w: 0.90, h: 0.87, shape: 'box'},
+      {id: 'topic', label: 'Graph Title', placeholder: 'Experiment / Plot Title...', x: 0.05, y: 0.015, w: 0.55, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'scale', label: 'Scale (X / Y)', placeholder: '1 cm = ...', x: 0.62, y: 0.015, w: 0.33, h: 0.058, accent: true, shape: 'box'},
+      {id: 'body', label: 'Graph Plot & Observations', placeholder: 'Label axes, plot with stylus, or type observations...', x: 0.05, y: 0.088, w: 0.90, h: 0.872, shape: 'box'},
     ],
   },
   {
@@ -531,9 +733,9 @@ export const PAPER_TEMPLATES: TemplateDefinition[] = [
     category: 'visual',
     tagline: 'Bullet-journal dot grid with editable header & flexible notes area',
     zones: [
-      {id: 'topic', label: 'Title', placeholder: 'Page title...', x: 0.05, y: 0.02, w: 0.63, h: 0.055, accent: true, shape: 'underline'},
-      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.02, w: 0.25, h: 0.055, accent: true, shape: 'box'},
-      {id: 'body', label: 'Dot Grid Notes', placeholder: 'Type structured notes, checklists, or draw freely...', x: 0.05, y: 0.09, w: 0.90, h: 0.87, shape: 'box'},
+      {id: 'topic', label: 'Title', placeholder: 'Page title...', x: 0.05, y: 0.015, w: 0.63, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.015, w: 0.25, h: 0.058, accent: true, shape: 'box'},
+      {id: 'body', label: 'Dot Grid Notes', placeholder: 'Type structured notes, checklists, or draw freely...', x: 0.05, y: 0.088, w: 0.90, h: 0.872, shape: 'box'},
     ],
   },
   {
@@ -542,8 +744,8 @@ export const PAPER_TEMPLATES: TemplateDefinition[] = [
     category: 'visual',
     tagline: 'Clean unruled canvas with optional header & full freeform area',
     zones: [
-      {id: 'topic', label: 'Title', placeholder: 'Untitled page...', x: 0.05, y: 0.02, w: 0.90, h: 0.055, accent: true, shape: 'underline'},
-      {id: 'body', label: 'Freeform Workspace', placeholder: 'Type anywhere, paste images/tables, or sketch with stylus...', x: 0.05, y: 0.09, w: 0.90, h: 0.87, shape: 'box'},
+      {id: 'topic', label: 'Title', placeholder: 'Untitled page...', x: 0.05, y: 0.015, w: 0.90, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'body', label: 'Freeform Workspace', placeholder: 'Type anywhere, paste images/tables, or sketch with stylus...', x: 0.05, y: 0.088, w: 0.90, h: 0.872, shape: 'box'},
     ],
   },
   {
@@ -565,12 +767,35 @@ export const PAPER_TEMPLATES: TemplateDefinition[] = [
     category: 'visual',
     tagline: 'Framed drawing & diagramming canvas with editable header',
     zones: [
-      {id: 'topic', label: 'Sketch / Diagram Title', placeholder: 'Diagram title...', x: 0.05, y: 0.02, w: 0.63, h: 0.055, accent: true, shape: 'underline'},
-      {id: 'date', label: 'Date / Page', placeholder: 'DD/MM/YY', x: 0.70, y: 0.02, w: 0.25, h: 0.055, accent: true, shape: 'box'},
-      {id: 'body', label: 'Sketch & Notes Canvas', placeholder: 'Sketch with stylus or click to type annotations...', x: 0.05, y: 0.09, w: 0.90, h: 0.87, shape: 'rounded'},
+      {id: 'topic', label: 'Sketch / Diagram Title', placeholder: 'Diagram title...', x: 0.05, y: 0.015, w: 0.63, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date / Page', placeholder: 'DD/MM/YY', x: 0.70, y: 0.015, w: 0.25, h: 0.058, accent: true, shape: 'box'},
+      {id: 'body', label: 'Sketch & Notes Canvas', placeholder: 'Sketch with stylus or click to type annotations...', x: 0.05, y: 0.088, w: 0.90, h: 0.872, shape: 'rounded'},
     ],
   },
 ];
+
+export const PAPER_TEMPLATE_IDS = new Set(PAPER_TEMPLATES.map((t) => t.id));
+
+export const PDF_DRAWN_RULE_TEMPLATE_IDS = new Set([
+  'ruled',
+  'school-copy',
+  'double-line',
+  'four-line',
+  'grid',
+  'graph',
+  'dotted',
+  'visual-cornell',
+  'visual-sketch',
+]);
+
+/**
+ * Paper sheets (like Indian School Copy) start directly on the first ruled writing line
+ * without consuming a row for a "REGISTER LINES" or "Q / Mrk" label strip.
+ */
+export function shouldHideZoneLabelBand(templateId: string, zoneId: string): boolean {
+  if (!PAPER_TEMPLATE_IDS.has(templateId)) return false;
+  return zoneId === 'body' || zoneId === 'marginNotes';
+}
 
 /**
  * Computes clean edge-to-edge connectors from the Mind Map `center` zone
@@ -883,56 +1108,66 @@ function paintPaperPattern(
   page: PDFPage,
   theme: NotebookCustomTheme,
   width: number,
-  height: number
+  height: number,
+  defId: string,
+  grid: TemplateGridMetrics
 ): void {
   const paperRgb = toPdfRgb(theme.paperColor);
   const lineRgb = toPdfRgb(theme.lineColor);
+  const marginRgb = toPdfRgb(theme.marginColor);
   const darkPaper = isHexDark(theme.paperColor);
   page.drawRectangle({x: 0, y: 0, width, height, color: paperRgb});
 
-  const step = Math.max(15, Math.min(28, theme.lineHeight * 0.78));
+  if (defId === 'blank' || defId === 'mindmap') return;
+
+  const isPaperCopy = PAPER_TEMPLATE_IDS.has(defId);
   const opacity = darkPaper ? 0.25 : 0.38;
 
-  if (theme.paperStyle === 'ruled' || theme.paperStyle === 'cornell' || theme.paperStyle === 'twocolumn') {
-    for (let y = height - 28; y >= 24; y -= step) {
+  if (isPaperCopy && defId !== 'grid' && defId !== 'graph' && defId !== 'dotted' && defId !== 'visual-cornell' && defId !== 'visual-sketch') {
+    const marginX = Math.max(62, width * 0.125);
+    const headerY = height * (1 - 0.081);
+    page.drawLine({
+      start: {x: 0, y: headerY},
+      end: {x: width, y: headerY},
+      thickness: 0.85,
+      color: marginRgb,
+      opacity: 0.72,
+    });
+    if (defId === 'school-copy') {
       page.drawLine({
-        start: {x: 18, y},
-        end: {x: width - 18, y},
-        thickness: 0.45,
-        color: lineRgb,
-        opacity,
+        start: {x: 0, y: headerY - 3},
+        end: {x: width, y: headerY - 3},
+        thickness: 0.65,
+        color: marginRgb,
+        opacity: 0.55,
       });
     }
-  } else if (theme.paperStyle === 'grid') {
-    for (let y = height - 28; y >= 24; y -= step) {
+    page.drawLine({
+      start: {x: marginX, y: 0},
+      end: {x: marginX, y: height},
+      thickness: 0.85,
+      color: marginRgb,
+      opacity: 0.72,
+    });
+    if (defId === 'school-copy') {
       page.drawLine({
-        start: {x: 18, y},
-        end: {x: width - 18, y},
-        thickness: 0.4,
-        color: lineRgb,
-        opacity,
+        start: {x: marginX + 3, y: 0},
+        end: {x: marginX + 3, y: height},
+        thickness: 0.65,
+        color: marginRgb,
+        opacity: 0.55,
       });
     }
+  } else if (defId === 'grid' || theme.paperStyle === 'grid') {
+    const step = grid.lineUnitPx;
     for (let x = 24; x <= width - 24; x += step) {
       page.drawLine({
         start: {x, y: 24},
         end: {x, y: height - 24},
         thickness: 0.4,
         color: lineRgb,
-        opacity,
+        opacity: opacity * 0.75,
       });
-    }
-  } else if (theme.paperStyle === 'dotted') {
-    for (let y = height - 28; y >= 24; y -= step) {
-      for (let x = 24; x <= width - 24; x += step) {
-        page.drawCircle({
-          x,
-          y,
-          size: 0.75,
-          color: lineRgb,
-          opacity: opacity + 0.12,
-        });
-      }
     }
   }
 }
@@ -953,8 +1188,15 @@ export async function stampTemplateInstanceOnPdfPage(
   const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
+  const alignOffsetPx = getThemeLineAlignment(theme, def.id);
+  const grid = computeTemplateGridMetrics(width, theme.lineHeight || 24, {
+    fontFamily: theme.fontFamily,
+    fontSizeRatio: theme.fontSizeRatio,
+    lineAlignmentPx: alignOffsetPx,
+  });
+
   if (opts?.paintPaper !== false) {
-    paintPaperPattern(page, theme, width, height);
+    paintPaperPattern(page, theme, width, height, def.id, grid);
   }
 
   const inkRgb = toPdfRgb(theme.inkColor);
@@ -972,16 +1214,17 @@ export async function stampTemplateInstanceOnPdfPage(
       ? computeMindMapConnectors(activeZones)
       : def.connectors ?? [];
 
-  const padTop = 20;
-  const padBottom = 16;
-  const usableH = height - padTop - padBottom;
+  const isPaperSheet = PAPER_TEMPLATE_IDS.has(def.id);
+  const effPadTop = isPaperSheet ? 0 : 20;
+  const padBottom = isPaperSheet ? 0 : 16;
+  const effUsableH = height - effPadTop - padBottom;
 
   // Draw connectors (Mind map, Flow, Cycle, Compare)
   for (const c of activeConnectors) {
     const sx = c.x1 * width;
-    const sy = height - padTop - c.y1 * usableH;
+    const sy = height - effPadTop - c.y1 * effUsableH;
     const ex = c.x2 * width;
-    const ey = height - padTop - c.y2 * usableH;
+    const ey = height - effPadTop - c.y2 * effUsableH;
     page.drawLine({
       start: {x: sx, y: sy},
       end: {x: ex, y: ey},
@@ -1013,16 +1256,14 @@ export async function stampTemplateInstanceOnPdfPage(
     }
   }
 
-  // Unified grid metrics shared with HTML TemplatePage
-  const grid = computeTemplateGridMetrics(width, theme.lineHeight || 24);
-  const labelBandH = grid.labelBandPx;
-
   for (const zone of activeZones) {
     const zx = zone.x * width;
     const zw = zone.w * width;
-    const zh = zone.h * usableH;
-    const zyTop = height - padTop - zone.y * usableH;
+    const zh = zone.h * effUsableH;
+    const zyTop = height - effPadTop - zone.y * effUsableH;
     const zyBottom = zyTop - zh;
+    const hideHeaderBand = shouldHideZoneLabelBand(def.id, zone.id);
+    const labelBandH = hideHeaderBand ? 0 : grid.labelBandPx;
     const content = (instance.zoneValues[zone.id] ?? '').trim();
     const imgUrl = instance.zoneImages?.[zone.id];
 
@@ -1033,75 +1274,76 @@ export async function stampTemplateInstanceOnPdfPage(
     }
 
     if (!isOverlayOnly || def.id === 'mindmap') {
-      if (zone.shape === 'underline') {
-        page.drawRectangle({
-          x: zx,
-          y: zyTop - labelBandH,
-          width: zw,
-          height: labelBandH,
-          color: paperRgb,
-          opacity: 0.94,
-        });
-        page.drawLine({
-          start: {x: zx, y: zyBottom},
-          end: {x: zx + zw, y: zyBottom},
-          thickness: zone.accent ? 1.2 : 0.75,
-          color: zone.accent ? marginRgb : lineRgb,
-        });
-      } else {
-        // Subtle box frame
-        page.drawRectangle({
-          x: zx,
-          y: zyBottom,
-          width: zw,
-          height: zh,
-          borderColor: zone.accent ? marginRgb : lineRgb,
-          borderWidth: zone.accent ? 0.9 : 0.65,
-          color: zone.accent
-            ? darkPaper
-              ? rgb(0.14, 0.16, 0.21)
-              : rgb(0.995, 0.985, 0.96)
-            : paperRgb,
-          opacity: zone.accent ? 0.88 : 0.65,
-        });
-        // Clean dedicated label header band (masks ruled lines behind the label!)
-        page.drawRectangle({
-          x: zx + 0.6,
-          y: zyTop - labelBandH,
-          width: Math.max(1, zw - 1.2),
-          height: Math.min(labelBandH - 0.6, zh - 1.2),
-          color: zone.accent
-            ? darkPaper
-              ? rgb(0.18, 0.21, 0.28)
-              : rgb(0.97, 0.95, 0.92)
-            : paperRgb,
-          opacity: 0.96,
+      if (!hideHeaderBand) {
+        if (zone.shape === 'underline') {
+          page.drawRectangle({
+            x: zx,
+            y: zyTop - labelBandH,
+            width: zw,
+            height: labelBandH,
+            color: paperRgb,
+            opacity: 0.94,
+          });
+          page.drawLine({
+            start: {x: zx, y: zyBottom},
+            end: {x: zx + zw, y: zyBottom},
+            thickness: zone.accent ? 1.2 : 0.75,
+            color: zone.accent ? marginRgb : lineRgb,
+          });
+        } else if (def.id === 'mindmap') {
+          // Subtle box frame for Mind Map nodes
+          page.drawRectangle({
+            x: zx,
+            y: zyBottom,
+            width: zw,
+            height: zh,
+            borderColor: zone.accent ? marginRgb : lineRgb,
+            borderWidth: zone.accent ? 0.9 : 0.65,
+            color: zone.accent
+              ? darkPaper
+                ? rgb(0.14, 0.16, 0.21)
+                : rgb(0.995, 0.985, 0.96)
+              : paperRgb,
+            opacity: zone.accent ? 0.88 : 0.65,
+          });
+          page.drawRectangle({
+            x: zx + 0.6,
+            y: zyTop - labelBandH,
+            width: Math.max(1, zw - 1.2),
+            height: Math.min(labelBandH - 0.6, zh - 1.2),
+            color: zone.accent
+              ? darkPaper
+                ? rgb(0.18, 0.21, 0.28)
+                : rgb(0.97, 0.95, 0.92)
+              : paperRgb,
+            opacity: 0.96,
+          });
+        }
+
+        // Zone heading strictly inside labelBandH
+        page.drawText(safePdfText(zone.label), {
+          x: zx + 6,
+          y: zyTop - Math.max(11, labelBandH * 0.65),
+          size: 8.2,
+          font: fontBold,
+          color: zone.accent ? marginRgb : inkRgb,
         });
       }
-
-      // Zone heading strictly inside labelBandH
-      page.drawText(safePdfText(zone.label), {
-        x: zx + 6,
-        y: zyTop - Math.max(11, labelBandH * 0.65),
-        size: 8.2,
-        font: fontBold,
-        color: zone.accent ? marginRgb : inkRgb,
-      });
 
       // Ruled guide lines strictly BELOW labelBandH aligned to ruleOffsetInLinePx
       if (zh > labelBandH + grid.lineUnitPx && theme.paperStyle !== 'plain' && def.id !== 'mindmap') {
         const step = grid.lineUnitPx;
         for (
           let ly = zyTop - labelBandH - grid.ruleOffsetInLinePx;
-          ly >= zyBottom + 6;
+          ly >= zyBottom + 4;
           ly -= step
         ) {
           page.drawLine({
-            start: {x: zx + 6, y: ly},
-            end: {x: zx + zw - 6, y: ly},
-            thickness: 0.35,
+            start: {x: zx + 4, y: ly},
+            end: {x: zx + zw - 4, y: ly},
+            thickness: 0.4,
             color: lineRgb,
-            opacity: 0.38,
+            opacity: 0.42,
           });
         }
       }
@@ -1135,7 +1377,7 @@ export async function stampTemplateInstanceOnPdfPage(
 
     // Typed content strictly below labelBandH, aligned so baseline sits above ruleOffsetInLinePx
     if (content) {
-      const bodySize = Math.max(8.5, Math.min(grid.fontSizePx, zh < 42 ? 9.5 : 12));
+      const bodySize = Math.max(8.5, Math.min(grid.fontSizePx, zh < 42 ? 9.5 : 14));
       const lineStep = grid.lineUnitPx;
       const lines = wrapZoneLines(content, fontRegular, bodySize, Math.max(40, zw - 12));
       let cursorY = bodyStartTopY - grid.baselineInLinePx;

@@ -24,6 +24,8 @@ import type {
 import {
   PAPER_COLOR_SWATCHES,
   assessReadabilityContrast,
+  getThemeLineAlignment,
+  withThemeLineAlignment,
 } from '../utils/notebookTheme';
 
 interface NotebookCustomisePanelProps {
@@ -31,6 +33,7 @@ interface NotebookCustomisePanelProps {
   applyScope: 'file' | 'all';
   hasFileOverride: boolean;
   presets: NotebookPreset[];
+  activeTemplateId?: string;
   onChangeScope: (scope: 'file' | 'all') => void;
   onPatchTheme: (patch: Partial<NotebookCustomTheme>) => void;
   onSavePreset: (name: string) => void;
@@ -69,6 +72,7 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
   applyScope,
   hasFileOverride,
   presets,
+  activeTemplateId = 'notebook',
   onChangeScope,
   onPatchTheme,
   onSavePreset,
@@ -82,6 +86,7 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
   const [presetName, setPresetName] = useState('');
 
   const contrast = assessReadabilityContrast(theme.inkColor, theme.paperColor);
+  const currentLineAlignPx = getThemeLineAlignment(theme, activeTemplateId);
 
   return (
     <FloatingPanel
@@ -401,6 +406,68 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
                 }
                 className="w-full accent-[#D93025] cursor-pointer"
               />
+            </div>
+
+            {/* Line Alignment Nudge (-10..+10 px, saved per template & per font) */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="nb-line-alignment"
+                  className="text-[11px] font-semibold text-[#475569] dark:text-slate-300"
+                >
+                  Line alignment
+                </label>
+                <div className="flex items-center gap-1.5">
+                  {currentLineAlignPx !== 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onPatchTheme({
+                          lineAlignmentOffsets: withThemeLineAlignment(
+                            theme,
+                            activeTemplateId,
+                            0
+                          ),
+                        })
+                      }
+                      className="text-[10px] font-medium text-[#D93025] hover:underline cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  )}
+                  <span className="text-[11px] font-mono tabular-nums text-[#64748B] dark:text-slate-400">
+                    {currentLineAlignPx > 0
+                      ? `+${currentLineAlignPx.toFixed(1)}`
+                      : currentLineAlignPx.toFixed(1)}{' '}
+                    px
+                  </span>
+                </div>
+              </div>
+              <input
+                id="nb-line-alignment"
+                data-line-alignment-slider="true"
+                type="range"
+                min={-10}
+                max={10}
+                step={0.5}
+                value={currentLineAlignPx}
+                onChange={(e) =>
+                  onPatchTheme({
+                    lineAlignmentOffsets: withThemeLineAlignment(
+                      theme,
+                      activeTemplateId,
+                      Number(e.target.value)
+                    ),
+                  })
+                }
+                className="w-full accent-[#D93025] cursor-pointer"
+              />
+              <div className="text-[10px] text-[#64748B] dark:text-slate-400 flex items-center justify-between">
+                <span>Nudge text up/down</span>
+                <span className="font-mono truncate max-w-[160px]">
+                  {activeTemplateId} · {theme.fontFamily}
+                </span>
+              </div>
             </div>
 
             {/* Page Width & Side Margins */}

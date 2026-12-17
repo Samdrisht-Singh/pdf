@@ -10874,6 +10874,7 @@ export default function App() {
           instances={docTemplateInstances}
           readOnlyOriginal={isViewingOriginal}
           spellCheck={Boolean(preferences.templateSpellcheck)}
+          onPatchTheme={handlePatchNotebookTheme}
           onSaveInstance={handleSaveTemplateInstance}
           onDeleteInstance={handleDeleteTemplateInstance}
           onSaveCustomTemplate={handleSaveCustomTemplate}

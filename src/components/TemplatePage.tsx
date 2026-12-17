@@ -11,6 +11,7 @@ import React, {useMemo, useRef, useState} from 'react';
 import {
   computeMindMapConnectors,
   computeTemplateGridMetrics,
+  shouldHideZoneLabelBand,
   type TemplateDefinition,
   type TemplateGridMetrics,
   type TemplatePageInstance,
@@ -21,7 +22,12 @@ import type {
   StylusSettings,
   StylusStroke,
 } from '../types/document';
-import {hexToRgba, isHexDark} from '../utils/notebookTheme';
+import {
+  getThemeLineAlignment,
+  hexToRgba,
+  isHexDark,
+  notebookFontFamilyCss,
+} from '../utils/notebookTheme';
 import {StylusInkLayer} from './StylusInkLayer';
 
 export interface TemplatePageProps {
@@ -174,10 +180,17 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
     return def.connectors ?? [];
   }, [isMindMap, zones, def.connectors]);
 
-  // Unified grid metrics shared with PDF export so baselines land cleanly above every rule
+  const lineAlignNudgePx = getThemeLineAlignment(theme, def.id);
+
+  // Unified grid metrics shared with PDF export & Notebook view so baselines land cleanly above every rule
   const grid = useMemo(
-    () => computeTemplateGridMetrics(width, theme.lineHeight || 24),
-    [width, theme.lineHeight]
+    () =>
+      computeTemplateGridMetrics(width, theme.lineHeight || 24, {
+        fontFamily: theme.fontFamily,
+        fontSizeRatio: theme.fontSizeRatio,
+        lineAlignmentPx: lineAlignNudgePx,
+      }),
+    [width, theme.lineHeight, theme.fontFamily, theme.fontSizeRatio, lineAlignNudgePx]
   );
 
   const patchInstance = (
@@ -348,17 +361,11 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
   };
 
   const paperBgColor = overlayOnPdf ? 'transparent' : theme.paperColor;
-  const writingLinesStyle = useMemo(
-    () =>
-      overlayOnPdf
-        ? {}
-        : buildWritingLinesBackground(
-            def.id === 'mindmap' ? 'mindmap' : def.id,
-            theme,
-            grid
-          ),
-    [overlayOnPdf, def.id, theme, grid]
-  );
+  const isRuledPaperSheet =
+    def.id === 'school-copy' ||
+    def.id === 'ruled' ||
+    def.id === 'double-line' ||
+    def.id === 'four-line';
 
   return (
     <div
@@ -378,6 +385,56 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
         overlayOnPdf ? 'pointer-events-none' : 'rounded-sm shadow-xl ring-1 ring-black/15'
       }`}
     >
+      {/* Paper margin & header divider guides when rendered standalone (non-PDF-overlay) */}
+      {!overlayOnPdf && isRuledPaperSheet && (
+        <svg
+          aria-hidden="true"
+          viewBox={`0 0 ${width} ${height}`}
+          className="pointer-events-none absolute inset-0 w-full h-full"
+          style={{zIndex: 1}}
+        >
+          <line
+            x1={0}
+            y1={height * 0.081}
+            x2={width}
+            y2={height * 0.081}
+            stroke={theme.marginColor}
+            strokeOpacity={0.62}
+            strokeWidth={1}
+          />
+          {def.id === 'school-copy' && (
+            <line
+              x1={0}
+              y1={height * 0.081 + 3}
+              x2={width}
+              y2={height * 0.081 + 3}
+              stroke={theme.marginColor}
+              strokeOpacity={0.45}
+              strokeWidth={0.8}
+            />
+          )}
+          <line
+            x1={Math.max(62, width * 0.125)}
+            y1={0}
+            x2={Math.max(62, width * 0.125)}
+            y2={height}
+            stroke={theme.marginColor}
+            strokeOpacity={0.62}
+            strokeWidth={1}
+          />
+          {def.id === 'school-copy' && (
+            <line
+              x1={Math.max(62, width * 0.125) + 3.5}
+              y1={0}
+              x2={Math.max(62, width * 0.125) + 3.5}
+              y2={height}
+              stroke={theme.marginColor}
+              strokeOpacity={0.45}
+              strokeWidth={0.8}
+            />
+          )}
+        </svg>
+      )}
       {/* Hidden local image input for adding pictures inside any Mind Map / template box */}
       <input
         ref={imageInputRef}
@@ -498,16 +555,32 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
       {zones.map((z) => {
         const borderCol = z.accent ? theme.marginColor : theme.lineColor;
         const isCompactHeader = z.h <= 0.085;
+        const hideHeaderBand = !isMindMap && shouldHideZoneLabelBand(def.id, z.id);
         const isSelected = selectedZoneId === z.id;
         const zoneImage = instance.zoneImages?.[z.id];
-        const rawTopPx = Math.round(z.y * height);
-        const snappedTopPx =
-          isMindMap || isCompactHeader
-            ? rawTopPx
-            : Math.round(rawTopPx / grid.lineUnitPx) * grid.lineUnitPx;
+        const snappedTopPx = isMindMap
+          ? Math.round(z.y * height)
+          : Number((z.y * height).toFixed(2));
         const zonePxHeight = Math.round(z.h * height);
         const rawText = instance.zoneValues[z.id] ?? '';
         const textLinesCount = Math.max(1, rawText.split('\n').length);
+
+        const zoneGrid = computeTemplateGridMetrics(width, theme.lineHeight || 24, {
+          fontFamily: theme.fontFamily,
+          fontSizeRatio: isCompactHeader
+            ? Math.max(0.5, (theme.fontSizeRatio || 0.6) * 0.9)
+            : theme.fontSizeRatio,
+          sampleText: rawText || z.placeholder,
+          lineAlignmentPx: lineAlignNudgePx,
+        });
+        const zoneLinesStyle =
+          overlayOnPdf || isCompactHeader
+            ? undefined
+            : buildWritingLinesBackground(
+                isMindMap ? 'mindmap' : def.id,
+                theme,
+                zoneGrid
+              );
 
         const zoneBg = isMindMap
           ? z.accent
@@ -549,46 +622,14 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
             className={`group pointer-events-auto absolute flex flex-col overflow-hidden transition-colors ${
               isMindMap
                 ? 'border rounded-lg shadow-xs'
-                : z.shape === 'underline'
-                  ? 'border border-transparent border-b border-b-current/25 group-hover:border-slate-400/40 focus-within:border-[#D93025]/55'
-                  : 'border border-transparent rounded-[2px] group-hover:border group-hover:border-slate-400/40 focus-within:border-[#D93025]/55'
+                : 'border border-transparent rounded-[2px] group-hover:border group-hover:border-slate-400/40 focus-within:border-[#D93025]/55'
             }`}
           >
-            {/* Dedicated Label Band (exact 1 × lineUnitPx tall, strictly above the 1st ruled line; subtle bar only on hover/focus) */}
-            <div
-              data-template-zone-label="true"
-              title={z.label}
-              onPointerDown={
-                isMindMap ? (e) => handleStartZoneDrag(e, z, 'move') : undefined
-              }
-              style={{
-                height: `${grid.labelBandPx}px`,
-                minHeight: `${grid.labelBandPx}px`,
-                lineHeight: `${grid.labelBandPx}px`,
-                color: z.accent ? theme.marginColor : theme.inkColor,
-              }}
-              className={`shrink-0 px-1.5 flex items-center justify-between gap-1 select-none transition-colors ${
-                isMindMap
-                  ? 'bg-black/[0.03] dark:bg-white/[0.04] border-b border-current/15'
-                  : 'bg-transparent group-hover:bg-black/[0.03] group-focus-within:bg-[#D93025]/[0.05] dark:group-hover:bg-white/[0.04]'
-              } ${
-                isMindMap && !readOnly && !drawMode ? 'cursor-grab active:cursor-grabbing' : ''
-              }`}
-            >
-              <div className="flex items-center gap-1 min-w-0">
-                {isMindMap && !readOnly && !drawMode && (
-                  <GripHorizontal className="w-2.5 h-2.5 opacity-55 shrink-0" />
-                )}
-                <span
-                  style={{fontSize: `${Math.max(8, Math.round(9.5 * grid.scaleRatio))}px`}}
-                  className="font-bold uppercase tracking-wide truncate opacity-80 group-hover:opacity-100"
-                >
-                  {z.label}
-                </span>
-              </div>
-
-              {!readOnly && !drawMode && (isMindMap || !isCompactHeader) && (
-                <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
+            {/* Paper writing zones hide the header strip completely so row 1 is 100% usable */}
+            {hideHeaderBand ? (
+              !readOnly &&
+              !drawMode && (
+                <div className="absolute top-0.5 right-1 z-20 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
                   <button
                     type="button"
                     onPointerDown={(e) => e.stopPropagation()}
@@ -597,30 +638,91 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                       imageTargetZoneRef.current = z.id;
                       imageInputRef.current?.click();
                     }}
-                    className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 opacity-70 hover:opacity-100 cursor-pointer"
+                    className="p-0.5 rounded bg-white/80 dark:bg-slate-800/80 hover:bg-black/10 dark:hover:bg-white/10 opacity-75 hover:opacity-100 cursor-pointer shadow-2xs"
                     title={`Add image to ${z.label}`}
                     aria-label={`Add image to ${z.label}`}
                   >
                     <ImagePlus className="w-2.5 h-2.5" />
                   </button>
-                  {isMindMap && z.id !== 'center' && (
+                </div>
+              )
+            ) : (
+              /* Dedicated Label Band (exact 1 × lineUnitPx tall for structured blocks & header strip) */
+              <div
+                data-template-zone-label="true"
+                title={z.label}
+                onPointerDown={
+                  isMindMap ? (e) => handleStartZoneDrag(e, z, 'move') : undefined
+                }
+                style={{
+                  height: `${zoneGrid.labelBandPx}px`,
+                  minHeight: `${zoneGrid.labelBandPx}px`,
+                  lineHeight: `${zoneGrid.labelBandPx}px`,
+                  color: z.accent ? theme.marginColor : theme.inkColor,
+                }}
+                className={`shrink-0 px-1.5 flex items-center justify-between gap-1 select-none transition-colors ${
+                  isMindMap
+                    ? 'bg-black/[0.03] dark:bg-white/[0.04] border-b border-current/15'
+                    : 'bg-transparent group-hover:bg-black/[0.03] group-focus-within:bg-[#D93025]/[0.05] dark:group-hover:bg-white/[0.04]'
+                } ${
+                  isMindMap && !readOnly && !drawMode
+                    ? 'cursor-grab active:cursor-grabbing'
+                    : ''
+                }`}
+              >
+                <div className="flex items-center gap-1 min-w-0">
+                  {isMindMap && !readOnly && !drawMode && (
+                    <GripHorizontal className="w-2.5 h-2.5 opacity-55 shrink-0" />
+                  )}
+                  <span
+                    style={{
+                      fontSize: `${Math.max(8, Math.round(9.5 * zoneGrid.scaleRatio))}px`,
+                    }}
+                    className={`font-bold uppercase tracking-wide truncate ${
+                      isCompactHeader
+                        ? 'opacity-65 group-hover:opacity-100 group-focus-within:opacity-100'
+                        : 'opacity-75 group-hover:opacity-100'
+                    }`}
+                  >
+                    {z.label}
+                  </span>
+                </div>
+
+                {!readOnly && !drawMode && (isMindMap || !isCompactHeader) && (
+                  <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
                     <button
                       type="button"
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
-                        handleRemoveMindMapBranch(z.id);
+                        imageTargetZoneRef.current = z.id;
+                        imageInputRef.current?.click();
                       }}
-                      className="p-0.5 rounded hover:bg-red-500/15 hover:text-[#DC2626] opacity-70 hover:opacity-100 cursor-pointer"
-                      title="Remove branch"
-                      aria-label={`Remove ${z.label}`}
+                      className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 opacity-70 hover:opacity-100 cursor-pointer"
+                      title={`Add image to ${z.label}`}
+                      aria-label={`Add image to ${z.label}`}
                     >
-                      <Trash2 className="w-2.5 h-2.5" />
+                      <ImagePlus className="w-2.5 h-2.5" />
                     </button>
-                  )}
-                </div>
-              )}
-            </div>
+                    {isMindMap && z.id !== 'center' && (
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveMindMapBranch(z.id);
+                        }}
+                        className="p-0.5 rounded hover:bg-red-500/15 hover:text-[#DC2626] opacity-70 hover:opacity-100 cursor-pointer"
+                        title="Remove branch"
+                        aria-label={`Remove ${z.label}`}
+                      >
+                        <Trash2 className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Optional Picture Inside Box (height snapped to whole lineUnitPx multiples) */}
             {zoneImage && (
@@ -630,8 +732,8 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                   height: `${
                     Math.max(
                       2,
-                      Math.ceil(Math.min(z.h * height * 0.42, 160) / grid.lineUnitPx)
-                    ) * grid.lineUnitPx
+                      Math.ceil(Math.min(z.h * height * 0.42, 160) / zoneGrid.lineUnitPx)
+                    ) * zoneGrid.lineUnitPx
                   }px`,
                 }}
               >
@@ -664,41 +766,51 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
               </div>
             )}
 
-            {/* Real Editable Writing Area — zero vertical padding so baseline sits 2-3px ABOVE ruled line */}
-            <textarea
-              ref={(el) => {
-                textareaRefs.current[z.id] = el;
-              }}
-              data-template-field={z.id}
-              data-line-count={textLinesCount}
-              spellCheck={spellCheck}
-              disabled={readOnly || drawMode}
-              value={rawText}
-              onPointerDown={(e) => e.stopPropagation()}
-              onKeyDown={(e) => e.stopPropagation()}
-              onChange={(e) => {
-                const val = e.target.value;
-                patchInstance((prev) => ({
-                  ...prev,
-                  zoneValues: {
-                    ...prev.zoneValues,
-                    [z.id]: val,
-                  },
-                }));
-              }}
-              placeholder={z.placeholder}
-              style={{
-                color: theme.inkColor,
-                fontSize: `${
-                  isCompactHeader
-                    ? Math.max(9, Math.round(grid.fontSizePx * 0.9 * 10) / 10)
-                    : grid.fontSizePx
-                }px`,
-                lineHeight: `${grid.lineUnitPx}px`,
-                ...(isCompactHeader ? {} : writingLinesStyle),
-              }}
-              className="flex-1 w-full min-h-0 px-1.5 py-0 bg-transparent resize-none overflow-y-auto focus:outline-none placeholder:opacity-40 select-text"
-            />
+            {/* Ruled Background Layer (stationary) + Real Editable Textarea (shifted cleanly by textShiftPx) */}
+            <div className="relative flex-1 w-full min-h-0">
+              {zoneLinesStyle && (
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 pointer-events-none overflow-hidden"
+                  style={zoneLinesStyle}
+                />
+              )}
+              <textarea
+                ref={(el) => {
+                  textareaRefs.current[z.id] = el;
+                }}
+                data-template-field={z.id}
+                data-line-count={textLinesCount}
+                data-baseline-shift={zoneGrid.textShiftPx}
+                spellCheck={spellCheck}
+                disabled={readOnly || drawMode}
+                value={rawText}
+                onPointerDown={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  patchInstance((prev) => ({
+                    ...prev,
+                    zoneValues: {
+                      ...prev.zoneValues,
+                      [z.id]: val,
+                    },
+                  }));
+                }}
+                placeholder={z.placeholder}
+                style={{
+                  color: theme.inkColor,
+                  fontFamily: notebookFontFamilyCss(theme.fontFamily),
+                  fontSize: `${zoneGrid.fontSizePx}px`,
+                  lineHeight: `${zoneGrid.lineUnitPx}px`,
+                  transform:
+                    zoneGrid.textShiftPx !== 0
+                      ? `translateY(${zoneGrid.textShiftPx}px)`
+                      : undefined,
+                }}
+                className="relative z-10 block w-full h-full min-h-0 px-1.5 py-0 bg-transparent resize-none overflow-y-auto focus:outline-none placeholder:opacity-40 select-text"
+              />
+            </div>
 
             {/* Mind Map Bottom-Right Resize Grip */}
             {isMindMap && !readOnly && !drawMode && (

@@ -13,6 +13,7 @@ import type {
 } from '../types/document';
 import {
   BUILTIN_TEMPLATES,
+  computeTemplateGridMetrics,
   type BuiltinTemplateId,
   type TemplateDefinition,
 } from './templatesEngine';
@@ -375,20 +376,26 @@ function drawPaperTemplate(
   page: PDFPage,
   templateId: PaperTemplateId,
   fontRegular: PDFFont,
-  fontBold: PDFFont,
+  _fontBold: PDFFont,
   pageNumberLabel?: string
 ): void {
   const {width, height} = page.getSize();
+  const grid = computeTemplateGridMetrics(width, 24);
+  const step = grid.lineUnitPx;
+  const rOff = grid.ruleOffsetInLinePx;
+  // Paper zone anchors shared identically with PAPER_TEMPLATES in templatesEngine.ts
+  const headerSepY = height * (1 - 0.081);
+  const bodyTopY = height * (1 - 0.088);
+  const bodyBotY = height * (1 - (0.088 + 0.872));
 
   if (templateId === 'blank') {
     page.drawRectangle({x: 0, y: 0, width, height, color: rgb(1, 1, 1)});
   } else if (templateId === 'ruled') {
     page.drawRectangle({x: 0, y: 0, width, height, color: rgb(1, 1, 1)});
-    const marginX = Math.max(54, width * 0.11);
-    const headerY = height - 62;
+    const marginX = Math.max(54, width * 0.125);
     page.drawLine({
-      start: {x: 0, y: headerY},
-      end: {x: width, y: headerY},
+      start: {x: 0, y: headerSepY},
+      end: {x: width, y: headerSepY},
       thickness: 0.9,
       color: rgb(0.84, 0.27, 0.27),
       opacity: 0.65,
@@ -401,11 +408,11 @@ function drawPaperTemplate(
       opacity: 0.55,
     });
     drawRuledLines(page, width, height, {
-      topY: headerY - 22,
-      bottomY: 36,
+      topY: bodyTopY - rOff,
+      bottomY: bodyBotY + 2,
       leftX: 0,
       rightX: width,
-      step: 22,
+      step,
       color: rgb(0.55, 0.68, 0.84),
       opacity: 0.55,
     });
@@ -419,18 +426,17 @@ function drawPaperTemplate(
       color: rgb(0.992, 0.976, 0.925),
     });
     const marginX = Math.max(62, width * 0.125);
-    const headerY = height - 66;
-    // Double red header lines
+    // Double red header lines cleanly above bodyTopY (0.088)
     page.drawLine({
-      start: {x: 0, y: headerY},
-      end: {x: width, y: headerY},
+      start: {x: 0, y: headerSepY},
+      end: {x: width, y: headerSepY},
       thickness: 0.85,
       color: rgb(0.82, 0.2, 0.2),
       opacity: 0.72,
     });
     page.drawLine({
-      start: {x: 0, y: headerY - 3},
-      end: {x: width, y: headerY - 3},
+      start: {x: 0, y: headerSepY - 2.6},
+      end: {x: width, y: headerSepY - 2.6},
       thickness: 0.65,
       color: rgb(0.82, 0.2, 0.2),
       opacity: 0.55,
@@ -453,21 +459,20 @@ function drawPaperTemplate(
     // Keep only non-duplicating visual guides (double red margin + header separator + ruled body lines).
     // Live DATE, PAGE, SUBJECT/TOPIC, Q/MRK and REGISTER LINES fields are provided once by TemplatePage.
     drawRuledLines(page, width, height, {
-      topY: headerY - 24,
-      bottomY: 32,
+      topY: bodyTopY - rOff,
+      bottomY: bodyBotY + 2,
       leftX: 0,
       rightX: width,
-      step: 22,
+      step,
       color: rgb(0.42, 0.62, 0.84),
       opacity: 0.58,
     });
   } else if (templateId === 'double-line') {
     page.drawRectangle({x: 0, y: 0, width, height, color: rgb(0.996, 0.99, 0.965)});
-    const marginX = Math.max(58, width * 0.115);
-    const headerY = height - 62;
+    const marginX = Math.max(58, width * 0.12);
     page.drawLine({
-      start: {x: 0, y: headerY},
-      end: {x: width, y: headerY},
+      start: {x: 0, y: headerSepY},
+      end: {x: width, y: headerSepY},
       thickness: 0.9,
       color: rgb(0.82, 0.22, 0.22),
       opacity: 0.7,
@@ -479,28 +484,33 @@ function drawPaperTemplate(
       color: rgb(0.82, 0.22, 0.22),
       opacity: 0.65,
     });
-    const bandStep = 28;
-    const innerGap = 11;
-    for (let y = headerY - 22; y >= 36; y -= bandStep) {
+    const topGuideOff = Math.max(2, Math.round(grid.baselineInLinePx - grid.ascentPx * 0.72));
+    for (let rowTop = bodyTopY; rowTop - rOff >= bodyBotY + 2; rowTop -= step) {
       page.drawLine({
-        start: {x: 0, y},
-        end: {x: width, y},
-        thickness: 0.55,
+        start: {x: 0, y: rowTop - topGuideOff},
+        end: {x: width, y: rowTop - topGuideOff},
+        thickness: 0.5,
         color: rgb(0.42, 0.62, 0.84),
-        opacity: 0.62,
+        opacity: 0.55,
       });
       page.drawLine({
-        start: {x: 0, y: y - innerGap},
-        end: {x: width, y: y - innerGap},
+        start: {x: 0, y: rowTop - rOff},
+        end: {x: width, y: rowTop - rOff},
         thickness: 0.55,
         color: rgb(0.42, 0.62, 0.84),
-        opacity: 0.62,
+        opacity: 0.65,
       });
     }
   } else if (templateId === 'four-line') {
     page.drawRectangle({x: 0, y: 0, width, height, color: rgb(0.998, 0.994, 0.98)});
-    const marginX = Math.max(58, width * 0.115);
-    const headerY = height - 62;
+    const marginX = Math.max(58, width * 0.12);
+    page.drawLine({
+      start: {x: 0, y: headerSepY},
+      end: {x: width, y: headerSepY},
+      thickness: 0.85,
+      color: rgb(0.82, 0.22, 0.22),
+      opacity: 0.6,
+    });
     page.drawLine({
       start: {x: marginX, y: 0},
       end: {x: marginX, y: height},
@@ -508,22 +518,23 @@ function drawPaperTemplate(
       color: rgb(0.82, 0.22, 0.22),
       opacity: 0.65,
     });
-    const rowStep = 34;
-    const g = 7.5;
-    for (let y = headerY - 14; y >= 44; y -= rowStep) {
+    const l1 = Math.max(2, Math.round(step * 0.14));
+    const l2 = Math.max(l1 + 2, Math.round(grid.baselineInLinePx - grid.ascentPx * 0.62));
+    const l3 = rOff;
+    const l4 = Math.min(step - 1, Math.max(l3 + 2, step - 2));
+    for (let rowTop = bodyTopY; rowTop - l4 >= bodyBotY + 2; rowTop -= step) {
       // Top red ascender line
-      page.drawLine({start: {x: 0, y}, end: {x: width, y}, thickness: 0.55, color: rgb(0.84, 0.28, 0.28), opacity: 0.6});
-      // Middle two blue x-height lines
-      page.drawLine({start: {x: 0, y: y - g}, end: {x: width, y: y - g}, thickness: 0.55, color: rgb(0.38, 0.58, 0.84), opacity: 0.65});
-      page.drawLine({start: {x: 0, y: y - g * 2}, end: {x: width, y: y - g * 2}, thickness: 0.55, color: rgb(0.38, 0.58, 0.84), opacity: 0.65});
+      page.drawLine({start: {x: 0, y: rowTop - l1}, end: {x: width, y: rowTop - l1}, thickness: 0.5, color: rgb(0.84, 0.28, 0.28), opacity: 0.58});
+      // Middle two blue x-height & baseline lines
+      page.drawLine({start: {x: 0, y: rowTop - l2}, end: {x: width, y: rowTop - l2}, thickness: 0.5, color: rgb(0.38, 0.58, 0.84), opacity: 0.65});
+      page.drawLine({start: {x: 0, y: rowTop - l3}, end: {x: width, y: rowTop - l3}, thickness: 0.55, color: rgb(0.38, 0.58, 0.84), opacity: 0.68});
       // Bottom red descender line
-      page.drawLine({start: {x: 0, y: y - g * 3}, end: {x: width, y: y - g * 3}, thickness: 0.55, color: rgb(0.84, 0.28, 0.28), opacity: 0.6});
+      page.drawLine({start: {x: 0, y: rowTop - l4}, end: {x: width, y: rowTop - l4}, thickness: 0.5, color: rgb(0.84, 0.28, 0.28), opacity: 0.58});
     }
   } else if (templateId === 'grid') {
     page.drawRectangle({x: 0, y: 0, width, height, color: rgb(1, 1, 1)});
-    const step = 18;
     const gridColor = rgb(0.68, 0.76, 0.85);
-    for (let y = height - 24; y >= 24; y -= step) {
+    for (let y = bodyTopY; y >= bodyBotY; y -= step) {
       page.drawLine({
         start: {x: 24, y},
         end: {x: width - 24, y},
@@ -534,8 +545,8 @@ function drawPaperTemplate(
     }
     for (let x = 24; x <= width - 24; x += step) {
       page.drawLine({
-        start: {x, y: 24},
-        end: {x, y: height - 24},
+        start: {x, y: bodyBotY},
+        end: {x, y: bodyTopY},
         thickness: 0.45,
         color: gridColor,
         opacity: 0.55,
@@ -543,26 +554,26 @@ function drawPaperTemplate(
     }
   } else if (templateId === 'graph') {
     page.drawRectangle({x: 0, y: 0, width, height, color: rgb(0.992, 1, 0.992)});
-    const minor = 6;
+    const minor = Math.max(4, step / 4);
     const majorEvery = 5;
-    const pad = 24;
+    const padX = 24;
     let xi = 0;
-    for (let x = pad; x <= width - pad; x += minor, xi++) {
+    for (let x = padX; x <= width - padX; x += minor, xi++) {
       const isMajor = xi % majorEvery === 0;
       page.drawLine({
-        start: {x, y: pad},
-        end: {x, y: height - pad},
+        start: {x, y: bodyBotY},
+        end: {x, y: bodyTopY},
         thickness: isMajor ? 0.65 : 0.25,
         color: rgb(0.28, 0.64, 0.44),
         opacity: isMajor ? 0.55 : 0.26,
       });
     }
     let yi = 0;
-    for (let y = pad; y <= height - pad; y += minor, yi++) {
+    for (let y = bodyTopY; y >= bodyBotY; y -= minor, yi++) {
       const isMajor = yi % majorEvery === 0;
       page.drawLine({
-        start: {x: pad, y},
-        end: {x: width - pad, y},
+        start: {x: padX, y},
+        end: {x: width - padX, y},
         thickness: isMajor ? 0.65 : 0.25,
         color: rgb(0.28, 0.64, 0.44),
         opacity: isMajor ? 0.55 : 0.26,
@@ -570,9 +581,8 @@ function drawPaperTemplate(
     }
   } else if (templateId === 'dotted') {
     page.drawRectangle({x: 0, y: 0, width, height, color: rgb(1, 1, 1)});
-    const step = 18;
     const dotColor = rgb(0.55, 0.62, 0.7);
-    for (let y = height - 28; y >= 28; y -= step) {
+    for (let y = bodyTopY - rOff; y >= bodyBotY; y -= step) {
       for (let x = 28; x <= width - 28; x += step) {
         page.drawCircle({
           x,
@@ -593,14 +603,15 @@ function drawPaperTemplate(
       color: rgb(0.996, 0.992, 0.975),
     });
 
-    const m = 28;
-    const innerW = width - m * 2;
-    const headerH = Math.round(height * 0.085);
-    const summaryH = Math.max(108, Math.round(height * 0.185));
-    const headerBottomY = height - m - headerH;
-    const summaryTopY = m + summaryH;
-    const cueW = innerW * (2.5 / 8.5);
-    const dividerX = m + cueW;
+    const mX = Math.round(width * 0.04);
+    const frameBot = Math.round(height * 0.032);
+    const frameTop = Math.round(height * (1 - 0.014));
+    const innerW = width - mX * 2;
+    const headerBottomY = height * (1 - 0.087);
+    const summaryTopY = height * (1 - 0.775);
+    const cuesTopY = height * (1 - 0.095);
+    const summaryZoneTopY = height * (1 - 0.785);
+    const dividerX = width * 0.34;
 
     const borderCol = rgb(0.24, 0.3, 0.4);
     const accentCol = rgb(0.84, 0.2, 0.16);
@@ -608,57 +619,57 @@ function drawPaperTemplate(
 
     // Outer frame
     page.drawRectangle({
-      x: m,
-      y: m,
+      x: mX,
+      y: frameBot,
       width: innerW,
-      height: height - m * 2,
+      height: frameTop - frameBot,
       borderColor: borderCol,
-      borderWidth: 0.95,
+      borderWidth: 0.9,
     });
 
-    // Subtle header accent rule
+    // Subtle header accent rule cleanly below header zones (0.02 + 0.06 = 0.08)
     page.drawLine({
-      start: {x: m, y: headerBottomY},
-      end: {x: width - m, y: headerBottomY},
-      thickness: 1.1,
-      color: accentCol,
-      opacity: 0.75,
-    });
-
-    // Vertical 2.5":6" divider
-    page.drawLine({
-      start: {x: dividerX, y: summaryTopY},
-      end: {x: dividerX, y: headerBottomY},
+      start: {x: mX, y: headerBottomY},
+      end: {x: width - mX, y: headerBottomY},
       thickness: 1.05,
       color: accentCol,
       opacity: 0.75,
     });
 
-    // Ruled lines inside Notes & Cue body
+    // Vertical divider between Cue & Notes columns
+    page.drawLine({
+      start: {x: dividerX, y: summaryTopY},
+      end: {x: dividerX, y: headerBottomY},
+      thickness: 1.0,
+      color: accentCol,
+      opacity: 0.75,
+    });
+
+    // Ruled lines inside Notes & Cue body (starting strictly below labelBandPx)
     drawRuledLines(page, width, height, {
-      topY: headerBottomY - 22,
-      bottomY: summaryTopY + 12,
-      leftX: m + 4,
-      rightX: width - m - 4,
-      step: 20,
+      topY: cuesTopY - grid.labelBandPx - rOff,
+      bottomY: summaryTopY + 4,
+      leftX: mX + 4,
+      rightX: width - mX - 4,
+      step,
       color: lineCol,
       opacity: 0.45,
     });
 
     // Summary horizontal divider & ruled lines
     page.drawLine({
-      start: {x: m, y: summaryTopY},
-      end: {x: width - m, y: summaryTopY},
-      thickness: 1.1,
+      start: {x: mX, y: summaryTopY},
+      end: {x: width - mX, y: summaryTopY},
+      thickness: 1.05,
       color: accentCol,
       opacity: 0.75,
     });
     drawRuledLines(page, width, height, {
-      topY: summaryTopY - 24,
-      bottomY: m + 12,
-      leftX: m + 6,
-      rightX: width - m - 6,
-      step: 19,
+      topY: summaryZoneTopY - grid.labelBandPx - rOff,
+      bottomY: frameBot + 4,
+      leftX: mX + 4,
+      rightX: width - mX - 4,
+      step,
       color: lineCol,
       opacity: 0.42,
     });
@@ -673,9 +684,8 @@ function drawPaperTemplate(
       borderColor: rgb(0.78, 0.82, 0.88),
       borderWidth: 0.85,
     });
-    // Faint dot grid inside canvas (live title & canvas zones sit cleanly in TemplatePage)
-    const step = 22;
-    for (let y = height - m - 24; y >= m + 16; y -= step) {
+    // Faint dot grid inside canvas aligned to unified grid
+    for (let y = bodyTopY - rOff; y >= bodyBotY; y -= step) {
       for (let x = m + 16; x <= width - m - 16; x += step) {
         page.drawCircle({
           x,
@@ -709,6 +719,10 @@ function drawBuiltinStudyTemplate(
   pageNumberLabel?: string
 ): void {
   const {width, height} = page.getSize();
+  const grid = computeTemplateGridMetrics(width, 24);
+  const step = grid.lineUnitPx;
+  const rOff = grid.ruleOffsetInLinePx;
+
   // Soft cream notebook sheet (visual guides only — no duplicate labels or static title text!)
   page.drawRectangle({
     x: 0,
@@ -721,29 +735,12 @@ function drawBuiltinStudyTemplate(
   const accentCol = rgb(0.84, 0.2, 0.16);
   const lineCol = rgb(0.66, 0.73, 0.82);
 
-  // Subtle horizontal background guide lines aligned cleanly to unified grid
-  if (def.id !== 'mindmap') {
-    drawRuledLines(page, width, height, {
-      topY: height - 30,
-      bottomY: 22,
-      leftX: 18,
-      rightX: width - 18,
-      step: 20,
-      color: lineCol,
-      opacity: 0.26,
-    });
-  }
-
-  const padTop = 28;
-  const padBottom = 22;
-  const usableH = height - padTop - padBottom;
-
   if (def.connectors) {
     for (const c of def.connectors) {
       const sx = c.x1 * width;
-      const sy = height - padTop - c.y1 * usableH;
+      const sy = height - c.y1 * height;
       const ex = c.x2 * width;
-      const ey = height - padTop - c.y2 * usableH;
+      const ey = height - c.y2 * height;
       page.drawLine({
         start: {x: sx, y: sy},
         end: {x: ex, y: ey},
@@ -779,8 +776,8 @@ function drawBuiltinStudyTemplate(
   for (const zone of def.zones) {
     const zx = zone.x * width;
     const zw = zone.w * width;
-    const zh = zone.h * usableH;
-    const zyTop = height - padTop - zone.y * usableH;
+    const zh = zone.h * height;
+    const zyTop = height - zone.y * height;
     const zyBottom = zyTop - zh;
 
     if (zone.shape === 'underline') {
@@ -791,7 +788,7 @@ function drawBuiltinStudyTemplate(
         color: zone.accent ? accentCol : lineCol,
         opacity: 0.65,
       });
-    } else {
+    } else if (def.id === 'mindmap') {
       page.drawRectangle({
         x: zx,
         y: zyBottom,
@@ -800,6 +797,19 @@ function drawBuiltinStudyTemplate(
         borderColor: zone.accent ? accentCol : lineCol,
         borderWidth: zone.accent ? 0.85 : 0.6,
         borderOpacity: 0.55,
+      });
+    }
+
+    // Draw ruled writing lines inside multi-line zones strictly below labelBandPx on the unified grid
+    if (zh > grid.labelBandPx + step && def.id !== 'mindmap') {
+      drawRuledLines(page, width, height, {
+        topY: zyTop - grid.labelBandPx - rOff,
+        bottomY: zyBottom + 3,
+        leftX: zx + 4,
+        rightX: zx + zw - 4,
+        step,
+        color: lineCol,
+        opacity: 0.34,
       });
     }
   }

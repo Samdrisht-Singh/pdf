@@ -92,6 +92,7 @@ import {
   DEFAULT_NOTEBOOK_THEME,
   EMPTY_NOTEBOOK_DOC_STATE,
   STICKY_NOTE_COLORS,
+  getThemeLineAlignment,
   hexToRgba,
   isHexDark,
   notebookFontFamilyCss,
@@ -667,14 +668,21 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     ]
   );
 
+  const notebookAlignPx = getThemeLineAlignment(effectiveTheme, 'notebook');
   const typo = useMemo(
     () =>
       computeNotebookTypography(
         metrics.unitPx,
         effectiveTheme.fontSizeRatio,
-        effectiveTheme.fontFamily
+        effectiveTheme.fontFamily,
+        {lineAlignmentPx: notebookAlignPx}
       ),
-    [metrics.unitPx, effectiveTheme.fontSizeRatio, effectiveTheme.fontFamily]
+    [
+      metrics.unitPx,
+      effectiveTheme.fontSizeRatio,
+      effectiveTheme.fontFamily,
+      notebookAlignPx,
+    ]
   );
 
   const pageMarkups = useMemo(
@@ -2108,7 +2116,8 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   }
 
   // Honest Fallback: show original PDF page with clear explanation (never drop content!)
-  if (reflowData && !reflowData.reflowable && !forceReflow) {
+  // Wait: if pageTemplateInstance exists (a live writable template/notebook page), render it in Notebook view instead of dropping to static canvas!
+  if (!pageTemplateInstance && reflowData && !reflowData.reflowable && !forceReflow) {
     return (
       <div
         ref={sheetRef}
@@ -2206,8 +2215,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   const isCornell = paperStyle === 'cornell';
   const isTwoCol = paperStyle === 'twocolumn' && metrics.pageWidthPx >= 640;
 
-  const surfaceClass =
-    paperStyle === 'ruled' || paperStyle === 'cornell' || paperStyle === 'twocolumn'
+  const surfaceClass = pageTemplateInstance
+    ? ''
+    : paperStyle === 'ruled' || paperStyle === 'cornell' || paperStyle === 'twocolumn'
       ? 'ff-nb-ruled-surface'
       : paperStyle === 'grid'
         ? 'ff-nb-grid-surface'
@@ -2456,6 +2466,8 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
               key={item.id}
               lang={item.lang}
               style={{
+                position: 'relative',
+                top: `${typo.body.baselineShiftPx}px`,
                 fontSize: `${typo.body.fontSizePx}px`,
                 lineHeight: `${unit}px`,
                 paddingLeft: `${Math.round(unit * 1.15)}px`,
@@ -2781,6 +2793,8 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
               }
             }}
             style={{
+              position: 'relative',
+              top: `${typo.body.baselineShiftPx}px`,
               fontSize: `${typo.body.fontSizePx}px`,
               lineHeight: `${unit}px`,
               color: resolvedInkColor,
@@ -2794,12 +2808,15 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
         ) : (
           <p
             lang={block.lang}
+            data-baseline-shift={typo.body.baselineShiftPx}
             onDoubleClick={() => {
               if (readOnlyOriginal || !onPatchDocState) return;
               setEditingBlockId(block.id);
               setEditingBlockDraft(paraDisplay);
             }}
             style={{
+              position: 'relative',
+              top: `${typo.body.baselineShiftPx}px`,
               fontSize: `${typo.body.fontSizePx}px`,
               lineHeight: `${unit}px`,
               marginTop: 0,
@@ -3111,7 +3128,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
         )}
 
         {/* Classic Double Vertical Margin Line (customizable colour, position & toggle) */}
-        {effectiveTheme.showMarginLine && !isCornell && !isTwoCol && (
+        {!pageTemplateInstance && effectiveTheme.showMarginLine && !isCornell && !isTwoCol && (
           <div
             aria-hidden="true"
             style={{
@@ -3219,11 +3236,13 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           style={{
             minHeight: `${unit * 20}px`,
             paddingTop: 0,
-            paddingBottom: `${metrics.paddingBottomPx}px`,
-            paddingLeft: isCornell
-              ? `${Math.max(24, Math.round(metrics.marginRightPx))}px`
-              : `${metrics.marginLeftPx}px`,
-            paddingRight: `${metrics.marginRightPx}px`,
+            paddingBottom: pageTemplateInstance ? 16 : `${metrics.paddingBottomPx}px`,
+            paddingLeft: pageTemplateInstance
+              ? 0
+              : isCornell
+                ? `${Math.max(24, Math.round(metrics.marginRightPx))}px`
+                : `${metrics.marginLeftPx}px`,
+            paddingRight: pageTemplateInstance ? 0 : `${metrics.marginRightPx}px`,
           }}
         >
           {/* Optional Revealed Headers / Footers / Watermarks Strip */}
@@ -3254,8 +3273,42 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             </div>
           )}
 
-          {/* CORNELL PAPER LAYOUT: Left Cue Column + Right Notes Reflow + Bottom Summary */}
-          {isCornell ? (
+          {/* WRITABLE TEMPLATE PAGE (in Notebook View) or CORNELL / STANDARD REFLOW */}
+          {pageTemplateInstance ? (
+            <div
+              data-notebook-template-page="true"
+              className="relative z-10 w-full flex justify-center py-2"
+            >
+              <TemplatePage
+                instance={pageTemplateInstance}
+                def={getWritableTemplateDefinition(
+                  pageTemplateInstance.templateId,
+                  customTemplates
+                )}
+                theme={effectiveTheme}
+                stylusSettings={stylusSettings ?? DEFAULT_STYLUS_SETTINGS}
+                width={Math.max(460, Math.min(760, Math.round(metrics.pageWidthPx - 32)))}
+                height={Math.round(
+                  Math.max(460, Math.min(760, Math.round(metrics.pageWidthPx - 32))) *
+                    1.36
+                )}
+                readOnly={readOnlyOriginal}
+                spellCheck={templateSpellcheck}
+                drawMode={stylusActive || notebookDrawMode === 'pen'}
+                showMiniToolbar={!readOnlyOriginal}
+                onRemoveTemplate={
+                  onRemoveTemplateInstance && !readOnlyOriginal
+                    ? () => {
+                        void onRemoveTemplateInstance(pageTemplateInstance);
+                      }
+                    : undefined
+                }
+                onChange={(next) => {
+                  void onSaveTemplateInstance?.(next);
+                }}
+              />
+            </div>
+          ) : isCornell ? (
             <div className="flex flex-col">
               <div className="flex flex-col sm:flex-row">
                 {/* Left Cue Column locked to --nb-unit */}
@@ -3287,6 +3340,8 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                     placeholder="Key terms, questions..."
                     rows={10}
                     style={{
+                      position: 'relative',
+                      top: `${typo.body.baselineShiftPx}px`,
                       lineHeight: `${unit}px`,
                       fontSize: `${typo.body.fontSizePx}px`,
                       fontFamily: 'var(--font-handwriting)',
@@ -3554,41 +3609,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                     </div>
                   )}
 
-                  {pageTemplateInstance ? (
-                    <div
-                      data-notebook-template-page="true"
-                      className="relative z-10 w-full flex justify-center py-2"
-                    >
-                      <TemplatePage
-                        instance={pageTemplateInstance}
-                        def={getWritableTemplateDefinition(
-                          pageTemplateInstance.templateId,
-                          customTemplates
-                        )}
-                        theme={effectiveTheme}
-                        stylusSettings={stylusSettings ?? DEFAULT_STYLUS_SETTINGS}
-                        width={Math.max(460, Math.min(760, Math.round(metrics.pageWidthPx - 56)))}
-                        height={Math.round(
-                          Math.max(460, Math.min(760, Math.round(metrics.pageWidthPx - 56))) *
-                            1.36
-                        )}
-                        readOnly={readOnlyOriginal}
-                        spellCheck={templateSpellcheck}
-                        drawMode={stylusActive || notebookDrawMode === 'pen'}
-                        showMiniToolbar={!readOnlyOriginal}
-                        onRemoveTemplate={
-                          onRemoveTemplateInstance && !readOnlyOriginal
-                            ? () => {
-                                void onRemoveTemplateInstance(pageTemplateInstance);
-                              }
-                            : undefined
-                        }
-                        onChange={(next) => {
-                          void onSaveTemplateInstance?.(next);
-                        }}
-                      />
-                    </div>
-                  ) : visibleBlocksWithMeta.length > 0 ? (
+                  {visibleBlocksWithMeta.length > 0 ? (
                     visibleBlocksWithMeta.map(
                       ({block, collapsedCount}, vIdx) =>
                         renderBlock(block, vIdx, collapsedCount)
@@ -3710,6 +3731,8 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                   placeholder="Summarise this page in 2–3 lines..."
                   rows={3}
                   style={{
+                    position: 'relative',
+                    top: `${typo.body.baselineShiftPx}px`,
                     lineHeight: `${unit}px`,
                     fontSize: `${typo.body.fontSizePx}px`,
                     fontFamily: 'var(--font-handwriting)',

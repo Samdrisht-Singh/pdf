@@ -67,6 +67,8 @@ export interface NotebookCustomTheme {
   autoHeaderFooter?: boolean;
   headerTemplate?: string;
   footerTemplate?: string;
+  /** Per-template & per-font vertical baseline alignment nudge (-10..+10 px, keyed `${templateId}::${fontFamily}`) */
+  lineAlignmentOffsets?: Record<string, number>;
 }
 
 export interface CustomStampPreset {

@@ -8,6 +8,10 @@ import {
   type ViewportRect,
 } from './textSelectionGeometry';
 import type {NormalizedRect, PdfAnnotation} from '../types/document';
+import {
+  computeBaselineOffsetInLineBox,
+  measureFontMetrics,
+} from './templatesEngine';
 
 // PDF.js OPS numeric constants (stable across PDF.js v3–v5)
 const PDF_OPS = {
@@ -329,8 +333,6 @@ export function computeScaledFigureBox(
  * Blue rule sits at 0.75 * unitPx (exact integer px on 20, 24, and 32px grids: 15, 18, 24px).
  */
 export const NOTEBOOK_RULE_RATIO = 0.75;
-const PUBLIC_SANS_K = 0.3625;
-const PLUS_JAKARTA_K = 0.408;
 
 export interface BaselineAlignedTextSpec {
   fontSizePx: number;
@@ -354,6 +356,13 @@ export interface NotebookTypographySpec {
   caption: BaselineAlignedTextSpec;
 }
 
+export type NotebookFontKind =
+  | 'sans'
+  | 'display'
+  | 'handwriting'
+  | 'serif'
+  | 'mono';
+
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
@@ -361,12 +370,23 @@ function round2(n: number): number {
 function makeAlignedSpec(
   unitPx: number,
   sizeRatio: number,
-  fontK: number,
-  targetBaselinePx: number
+  fontKind: NotebookFontKind | string,
+  targetBaselinePx: number,
+  opts?: {bold?: boolean; sampleText?: string}
 ): BaselineAlignedTextSpec {
   const fontSizePx = round2(unitPx * sizeRatio);
   const lineHeightPx = unitPx;
-  const rawBaselinePx = round2(lineHeightPx * 0.5 + fontSizePx * fontK);
+  const measured = measureFontMetrics(fontKind, fontSizePx, {
+    bold: opts?.bold,
+    sampleText: opts?.sampleText,
+  });
+  const rawBaselinePx = round2(
+    computeBaselineOffsetInLineBox(
+      lineHeightPx,
+      measured.ascentPx,
+      measured.descentPx
+    )
+  );
   const baselineShiftPx = round2(targetBaselinePx - rawBaselinePx);
   const alignedBaselinePx = round2(rawBaselinePx + baselineShiftPx);
   return {
@@ -378,69 +398,65 @@ function makeAlignedSpec(
   };
 }
 
-export type NotebookFontKind =
-  | 'sans'
-  | 'display'
-  | 'handwriting'
-  | 'serif'
-  | 'mono';
-
-const BODY_FONT_K: Record<NotebookFontKind, number> = {
-  sans: PUBLIC_SANS_K,
-  display: PLUS_JAKARTA_K,
-  handwriting: 0.375,
-  serif: 0.355,
-  mono: 0.37,
-};
-
 /**
  * Computes exact baseline-locked font sizes and CSS relative baseline shifts
- * for Body, H1, H2, H3, and Captions so every text line sits on the exact same
- * ruled baseline regardless of grid size (20–32px), font choice, font size, or zoom factor.
+ * for Body, H1, H2, H3, and Captions using ONE shared measured-metrics model
+ * across all fonts, scripts (incl. Hindi & Punjabi), sizes, zoom factors, and user alignment nudge.
  */
 export function computeNotebookTypography(
   unitPx: number,
   fontSizeRatio = 0.62,
-  fontKind: NotebookFontKind = 'sans'
+  fontKind: NotebookFontKind = 'sans',
+  opts?: {lineAlignmentPx?: number; sampleText?: string}
 ): NotebookTypographySpec {
   const safeU = Math.max(12, Math.round(unitPx));
   const safeRatio = Math.max(0.52, Math.min(0.72, fontSizeRatio));
-  const bodyK = BODY_FONT_K[fontKind] ?? PUBLIC_SANS_K;
-  const bodyFontSizePx = round2(safeU * safeRatio);
-  // Anchor target baseline consistently right above the 0.75*unit blue rule
-  const targetBaselinePx = round2(safeU * 0.5 + round2(safeU * 0.62) * PUBLIC_SANS_K);
-
-  const body = makeAlignedSpec(safeU, safeRatio, bodyK, targetBaselinePx);
+  const ruleOffsetPx = round2(safeU * NOTEBOOK_RULE_RATIO);
   const scaleFactor = safeRatio / 0.62;
+  const alignNudgeScaled = (opts?.lineAlignmentPx ?? 0) * (safeU / 24);
+  // Anchor target baseline right above the 0.75 * unit rule (0.055 * unit -> ~1.3–3.1px scaled)
+  const targetBaselinePx = round2(
+    ruleOffsetPx - round2(safeU * 0.055) + alignNudgeScaled
+  );
+
+  const body = makeAlignedSpec(safeU, safeRatio, fontKind, targetBaselinePx, {
+    sampleText: opts?.sampleText,
+  });
+  const headingKind: NotebookFontKind =
+    fontKind === 'handwriting' ? 'handwriting' : 'display';
 
   return {
     unitPx: safeU,
-    ruleOffsetPx: round2(safeU * NOTEBOOK_RULE_RATIO),
+    ruleOffsetPx,
     targetBaselinePx,
     body,
     h1: makeAlignedSpec(
       safeU,
       Math.min(0.96, 0.9 * scaleFactor),
-      PLUS_JAKARTA_K,
-      targetBaselinePx
+      headingKind,
+      targetBaselinePx,
+      {bold: true, sampleText: opts?.sampleText}
     ),
     h2: makeAlignedSpec(
       safeU,
       Math.min(0.86, 0.78 * scaleFactor),
-      PLUS_JAKARTA_K,
-      targetBaselinePx
+      headingKind,
+      targetBaselinePx,
+      {bold: true, sampleText: opts?.sampleText}
     ),
     h3: makeAlignedSpec(
       safeU,
       Math.min(0.76, 0.68 * scaleFactor),
-      PLUS_JAKARTA_K,
-      targetBaselinePx
+      headingKind,
+      targetBaselinePx,
+      {bold: true, sampleText: opts?.sampleText}
     ),
     caption: makeAlignedSpec(
       safeU,
       Math.max(0.46, 0.52 * scaleFactor),
-      bodyK,
-      targetBaselinePx
+      fontKind,
+      targetBaselinePx,
+      {sampleText: opts?.sampleText}
     ),
   };
 }

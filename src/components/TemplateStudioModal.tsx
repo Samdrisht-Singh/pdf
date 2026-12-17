@@ -28,8 +28,14 @@ import type {
   NotebookCustomTheme,
   StylusSettings,
 } from '../types/document';
-import {downloadPdfBytes} from '../utils/download';
-import {isHexDark} from '../utils/notebookTheme';
+import {
+  downloadPdfBytes,
+} from '../utils/download';
+import {
+  getThemeLineAlignment,
+  isHexDark,
+  withThemeLineAlignment,
+} from '../utils/notebookTheme';
 import {TemplatePage} from './TemplatePage';
 
 interface TemplateStudioModalProps {
@@ -44,6 +50,7 @@ interface TemplateStudioModalProps {
   instances: TemplatePageInstance[];
   readOnlyOriginal?: boolean;
   spellCheck?: boolean;
+  onPatchTheme?: (patch: Partial<NotebookCustomTheme>) => void;
   onSaveInstance: (inst: TemplatePageInstance) => Promise<void>;
   onDeleteInstance: (id: string) => Promise<void>;
   onSaveCustomTemplate: (def: TemplateDefinition) => Promise<void>;
@@ -161,6 +168,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
   instances,
   readOnlyOriginal = false,
   spellCheck = false,
+  onPatchTheme,
   onSaveInstance,
   onDeleteInstance,
   onSaveCustomTemplate,
@@ -667,6 +675,45 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                               : `Overlay on p.${activeInstance.pageNumber}`}
                           </span>
                         </button>
+                      )}
+
+                      {onPatchTheme && (
+                        <div
+                          className="h-7 px-2 rounded-lg border border-[#DDE2EA] dark:border-[#283347] inline-flex items-center gap-1.5 text-[11px]"
+                          title={`Adjust text baseline on ruled lines for ${activeDef.name} (${theme.fontFamily})`}
+                        >
+                          <label
+                            htmlFor="tpl-studio-line-align"
+                            className="text-[#475569] dark:text-slate-300 font-medium whitespace-nowrap"
+                          >
+                            Line alignment
+                          </label>
+                          <input
+                            id="tpl-studio-line-align"
+                            data-line-alignment-slider="true"
+                            type="range"
+                            min={-10}
+                            max={10}
+                            step={0.5}
+                            value={getThemeLineAlignment(theme, activeDef.id)}
+                            onChange={(e) =>
+                              onPatchTheme({
+                                lineAlignmentOffsets: withThemeLineAlignment(
+                                  theme,
+                                  activeDef.id,
+                                  Number(e.target.value)
+                                ),
+                              })
+                            }
+                            className="w-16 sm:w-20 accent-[#D93025] cursor-pointer"
+                          />
+                          <span className="font-mono tabular-nums text-[10.5px] text-[#5A6578] dark:text-slate-400 w-9 text-right">
+                            {(() => {
+                              const v = getThemeLineAlignment(theme, activeDef.id);
+                              return v > 0 ? `+${v.toFixed(1)}` : v.toFixed(1);
+                            })()}
+                          </span>
+                        </div>
                       )}
 
                       <button

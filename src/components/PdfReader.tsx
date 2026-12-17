@@ -2928,6 +2928,15 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               applyScope={notebookApplyScope}
               hasFileOverride={hasFileNotebookOverride}
               presets={notebookPresets}
+              activeTemplateId={
+                templateInstances.find((t) => {
+                  const curId = tab.pageIds?.[tab.currentPage - 1];
+                  return (
+                    (t.pageId ? t.pageId === curId : t.pageNumber === tab.currentPage) &&
+                    t.placement !== 'studio'
+                  );
+                })?.templateId ?? 'notebook'
+              }
               onChangeScope={(scope) => onChangeNotebookScope?.(scope)}
               onPatchTheme={(patch) => {
                 onPatchNotebookTheme?.(patch);
