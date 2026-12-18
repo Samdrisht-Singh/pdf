@@ -678,6 +678,7 @@ export type StraightenedShapeKind =
   | 'line'
   | 'arrow'
   | 'rect'
+  | 'diamond'
   | 'ellipse'
   | 'triangle';
 

@@ -544,17 +544,30 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     return () => obs.disconnect();
   }, []);
 
-  // Report rendered sheet height to PdfReader for exact continuous virtualisation
+  // Report rendered sheet height & internal sheet size with one unified ResizeObserver
   useEffect(() => {
     const el = sheetRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    let lastReported = 0;
-    const obs = new ResizeObserver((entries) => {
-      const h = Math.ceil(entries[0]?.contentRect.height ?? 0);
-      if (h > 40 && Math.abs(h - lastReported) >= 2) {
-        lastReported = h;
-        onMeasuredHeightRef.current?.(pageNumber, h);
+    let lastReportedH = 0;
+    const syncDims = (w: number, h: number) => {
+      const rw = Math.round(w);
+      const rh = Math.ceil(h);
+      if (rw > 20 && rh > 20) {
+        setSheetSize((prev) =>
+          Math.abs(prev.w - rw) < 2 && Math.abs(prev.h - rh) < 2 ? prev : {w: rw, h: rh}
+        );
       }
+      if (rh > 40 && Math.abs(rh - lastReportedH) >= 2) {
+        lastReportedH = rh;
+        onMeasuredHeightRef.current?.(pageNumber, rh);
+      }
+    };
+    const initRect = el.getBoundingClientRect();
+    syncDims(initRect.width, initRect.height);
+    const obs = new ResizeObserver((entries) => {
+      const cr = entries[0]?.contentRect;
+      if (!cr) return;
+      syncDims(cr.width, cr.height);
     });
     obs.observe(el);
     return () => obs.disconnect();
@@ -848,25 +861,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     [onNotify]
   );
 
-  useEffect(() => {
-    const el = sheetRef.current;
-    if (!el) return;
-    const measure = () => {
-      const rect = el.getBoundingClientRect();
-      const w = Math.round(rect.width);
-      const h = Math.round(rect.height);
-      if (w > 20 && h > 20) {
-        setSheetSize((prev) =>
-          Math.abs(prev.w - w) < 2 && Math.abs(prev.h - h) < 2 ? prev : {w, h}
-        );
-      }
-    };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const obs = new ResizeObserver(measure);
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, [loading, forceReflow, reflowData, effectiveTheme, docState.collapsedHeadings.length, zoomFactor]);
+  // (sheetSize is kept in sync by the unified ResizeObserver above)
 
   const getReflowBlockRects = useCallback((): BlockRect[] => {
     const sheet = sheetRef.current;

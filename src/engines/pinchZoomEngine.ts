@@ -197,3 +197,51 @@ export function createTwoFingerPinchTracker() {
     },
   };
 }
+
+export interface GpuPinchTransformInput {
+  curTx: number;
+  curTy: number;
+  curRatio: number;
+  nextRatio: number;
+  stageRectLeft: number;
+  stageRectTop: number;
+  prevFocalX: number;
+  prevFocalY: number;
+  nextFocalX: number;
+  nextFocalY: number;
+}
+
+export interface GpuPinchTransformOutput {
+  tx: number;
+  ty: number;
+  ratio: number;
+}
+
+/**
+ * Computes incremental GPU CSS transform `translate3d(tx, ty, 0) scale(ratio)` (with
+ * `transformOrigin: 0 0`) so the document point under `(prevFocalX, prevFocalY)`
+ * tracks cleanly to `(nextFocalX, nextFocalY)` at `nextRatio` with 0 React renders.
+ */
+export function computeGpuPinchTransformStep(
+  input: GpuPinchTransformInput
+): GpuPinchTransformOutput {
+  const safeCurRatio =
+    Number.isFinite(input.curRatio) && input.curRatio > 0 ? input.curRatio : 1;
+  const safeNextRatio =
+    Number.isFinite(input.nextRatio) && input.nextRatio > 0
+      ? input.nextRatio
+      : safeCurRatio;
+
+  const localX = (input.prevFocalX - input.stageRectLeft) / safeCurRatio;
+  const localY = (input.prevFocalY - input.stageRectTop) / safeCurRatio;
+
+  const panDx = input.nextFocalX - input.prevFocalX;
+  const panDy = input.nextFocalY - input.prevFocalY;
+
+  return {
+    tx: input.curTx + panDx + localX * (safeCurRatio - safeNextRatio),
+    ty: input.curTy + panDy + localY * (safeCurRatio - safeNextRatio),
+    ratio: safeNextRatio,
+  };
+}
+

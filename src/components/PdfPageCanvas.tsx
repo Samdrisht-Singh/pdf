@@ -1,6 +1,6 @@
 import {ScanText, Square} from 'lucide-react';
 import type {PDFDocumentProxy, PageViewport} from 'pdfjs-dist';
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {
   NOTEBOOK_STICKERS,
   STICKY_FLAG_MEANINGS,
@@ -564,8 +564,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
     setLocalRetryNonce((n) => n + 1);
   }, []);
 
-  // Sync reserved dimensions immediately when precomputed layout changes (e.g. zoom)
-  useEffect(() => {
+  // Sync reserved dimensions synchronously before paint when precomputed layout changes (e.g. zoom)
+  useLayoutEffect(() => {
     if (expectedWidth && expectedWidth > 0 && expectedHeight && expectedHeight > 0) {
       const nextW = Math.floor(expectedWidth);
       const nextH = Math.floor(expectedHeight);
@@ -981,9 +981,19 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         const frag = document.createDocumentFragment();
         let matchCounter = 0;
         let selectableCharCount = 0;
+        const CHUNK_SIZE = 320;
+        let processed = 0;
 
         for (const item of items) {
+          if (cancelled) return;
           if (!item.str) continue;
+          processed++;
+          if (processed % CHUNK_SIZE === 0 && items.length > CHUNK_SIZE) {
+            await new Promise<void>((resolve) =>
+              window.requestAnimationFrame(() => resolve())
+            );
+            if (cancelled) return;
+          }
           const trimmedLen = item.str.trim().length;
           selectableCharCount += trimmedLen;
 
@@ -1073,6 +1083,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           frag.appendChild(span);
         }
 
+        if (cancelled) return;
         textContainer.appendChild(frag);
         setHasTextLayer(selectableCharCount > 0);
       } catch {
@@ -1961,16 +1972,24 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
     onDefineWordText(hit.word, hit.rect);
   };
 
-  const pageHighlights = annotations.filter(
-    (a) => a.pageNumber === pageNumber && a.tool === 'highlight'
+  const pageHighlights = useMemo(
+    () =>
+      annotations.filter(
+        (a) => a.pageNumber === pageNumber && a.tool === 'highlight'
+      ),
+    [annotations, pageNumber]
   );
-  const pageBehindImages = annotations.filter(
-    (a) =>
-      !a.deleted &&
-      a.pageNumber === pageNumber &&
-      (a.tool === 'image' || a.tool === 'signature') &&
-      Boolean(a.imageDataUrl) &&
-      a.imageFormat?.wrapMode === 'behind'
+  const pageBehindImages = useMemo(
+    () =>
+      annotations.filter(
+        (a) =>
+          !a.deleted &&
+          a.pageNumber === pageNumber &&
+          (a.tool === 'image' || a.tool === 'signature') &&
+          Boolean(a.imageDataUrl) &&
+          a.imageFormat?.wrapMode === 'behind'
+      ),
+    [annotations, pageNumber]
   );
 
   const filterClass = notebookMode
@@ -2125,10 +2144,11 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           </>
         )}
 
-        {/* 1. Rendered PDF Canvas (double-buffered atomic paint — never blinks on zoom or annotations) */}
+        {/* 1. Rendered PDF Canvas (double-buffered atomic paint — scales smoothly during zoom commit with zero blink) */}
         <canvas
           ref={canvasRef}
-          className={`block transition-[filter] duration-150 ${filterClass}`}
+          style={{width: size.w, height: size.h}}
+          className={`block ${performanceMode ? '' : 'transition-[filter] duration-150 '} ${filterClass}`}
         />
 
         {/* Calm static exact-height placeholder while queued/rendering first frame (shows Retry after 3 auto-retries) */}

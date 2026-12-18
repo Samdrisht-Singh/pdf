@@ -1436,7 +1436,9 @@ export default function App() {
     };
   }, []);
 
-  const flushSessionState = useCallback(
+  const sessionFlushTimerRef = useRef<number | null>(null);
+
+  const flushSessionStateNow = useCallback(
     (syncOnly = false) => {
       if (!sessionRestoredRef.current) return;
       const {openTabs, activeId} = buildCurrentSessionTabs();
@@ -1470,6 +1472,28 @@ export default function App() {
       }
     },
     [buildCurrentSessionTabs]
+  );
+
+  const flushSessionState = useCallback(
+    (syncOnly = false) => {
+      if (!sessionRestoredRef.current) return;
+      if (syncOnly) {
+        if (sessionFlushTimerRef.current !== null) {
+          window.clearTimeout(sessionFlushTimerRef.current);
+          sessionFlushTimerRef.current = null;
+        }
+        flushSessionStateNow(true);
+        return;
+      }
+      if (sessionFlushTimerRef.current !== null) {
+        window.clearTimeout(sessionFlushTimerRef.current);
+      }
+      sessionFlushTimerRef.current = window.setTimeout(() => {
+        sessionFlushTimerRef.current = null;
+        flushSessionStateNow(false);
+      }, 450);
+    },
+    [flushSessionStateNow]
   );
 
   // Keyboard Lock API lifecycle for Ctrl+W in Chromium fullscreen / installed PWA (honest fallback otherwise)
@@ -2189,10 +2213,11 @@ export default function App() {
   );
 
   // Annotation mutations with full undo/redo stack (blocked in read-only Original view)
+  // Using tabsRef prevents handler identity churn across zoom/page/annotation updates so React.memo holds.
   const handleAddAnnotation = useCallback(
     (ann: PdfAnnotation) => {
       if (!activeTabId) return;
-      const cur = tabs.find((t) => t.id === activeTabId);
+      const cur = tabsRef.current.find((t) => t.id === activeTabId);
       if (cur?.copyViewMode === 'original') {
         notify('info', 'Viewing read-only Original', 'Switch to "My copy" to save edits.');
         return;
@@ -2216,13 +2241,13 @@ export default function App() {
         })
       );
     },
-    [activeTabId, notify, tabs]
+    [activeTabId, notify]
   );
 
   const handleUpdateAnnotation = useCallback(
     (id: string, patch: Partial<PdfAnnotation>) => {
       if (!activeTabId) return;
-      const cur = tabs.find((t) => t.id === activeTabId);
+      const cur = tabsRef.current.find((t) => t.id === activeTabId);
       if (cur?.copyViewMode === 'original') return;
       setTabs((prev) =>
         prev.map((t) =>
@@ -2238,13 +2263,13 @@ export default function App() {
         )
       );
     },
-    [activeTabId, tabs]
+    [activeTabId]
   );
 
   const handleDeleteAnnotation = useCallback(
     (id: string) => {
       if (!activeTabId) return;
-      const cur = tabs.find((t) => t.id === activeTabId);
+      const cur = tabsRef.current.find((t) => t.id === activeTabId);
       if (cur?.copyViewMode === 'original') return;
       setTabs((prev) =>
         prev.map((t) => {
@@ -2276,13 +2301,13 @@ export default function App() {
         })
       );
     },
-    [activeTabId, tabs]
+    [activeTabId]
   );
 
   const handleDeleteAnnotations = useCallback(
     (ids: string[]) => {
       if (!activeTabId || ids.length === 0) return;
-      const cur = tabs.find((t) => t.id === activeTabId);
+      const cur = tabsRef.current.find((t) => t.id === activeTabId);
       if (cur?.copyViewMode === 'original') return;
       if (cur) {
         const bulkPlan = planBulkDeleteTextItems(cur.annotations, ids);
@@ -2331,7 +2356,7 @@ export default function App() {
         })
       );
     },
-    [activeTabId, tabs]
+    [activeTabId]
   );
 
   const handleRepairPageLayout = useCallback(

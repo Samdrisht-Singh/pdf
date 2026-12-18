@@ -452,20 +452,185 @@ function interpolateSegment(
   return out;
 }
 
+function distPointToClosedEdges(
+  px: number,
+  py: number,
+  poly: Array<{x: number; y: number}>
+): number {
+  let minD = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const d = pointToSegmentDist(px, py, a.x, a.y, b.x, b.y);
+    if (d < minD) minD = d;
+  }
+  return minD;
+}
+
+function dedupeConsecutivePoints(
+  rawPoints: CanvasPoint[],
+  minDist = 0.75
+): CanvasPoint[] {
+  if (rawPoints.length <= 2) return rawPoints.slice();
+  const out: CanvasPoint[] = [rawPoints[0]];
+  for (let i = 1; i < rawPoints.length - 1; i++) {
+    const prev = out[out.length - 1];
+    if (Math.hypot(rawPoints[i].x - prev.x, rawPoints[i].y - prev.y) >= minDist) {
+      out.push(rawPoints[i]);
+    }
+  }
+  out.push(rawPoints[rawPoints.length - 1]);
+  return out;
+}
+
+function resampleClosedLoop(
+  points: CanvasPoint[],
+  targetCount: number,
+  avgP: number
+): CanvasPoint[] {
+  const n = points.length;
+  const cum: number[] = [0];
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % n];
+    total += Math.hypot(b.x - a.x, b.y - a.y);
+    cum.push(total);
+  }
+  if (total < 1e-3) return points.slice();
+
+  const step = total / targetCount;
+  const out: CanvasPoint[] = [];
+  let edgeIdx = 0;
+  for (let k = 0; k < targetCount; k++) {
+    const targetDist = k * step;
+    while (edgeIdx < n - 1 && cum[edgeIdx + 1] < targetDist) {
+      edgeIdx++;
+    }
+    const a = points[edgeIdx];
+    const b = points[(edgeIdx + 1) % n];
+    const segStart = cum[edgeIdx];
+    const segLen = Math.max(1e-6, cum[edgeIdx + 1] - segStart);
+    const t = Math.max(0, Math.min(1, (targetDist - segStart) / segLen));
+    out.push({
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+      p: avgP,
+    });
+  }
+  return out;
+}
+
+function computePolygonAreaAndCentroid(poly: CanvasPoint[]): {
+  signedArea: number;
+  area: number;
+  cx: number;
+  cy: number;
+} {
+  let doubleArea = 0;
+  let cxSum = 0;
+  let cySum = 0;
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const p0 = poly[i];
+    const p1 = poly[(i + 1) % n];
+    const cross = p0.x * p1.y - p1.x * p0.y;
+    doubleArea += cross;
+    cxSum += (p0.x + p1.x) * cross;
+    cySum += (p0.y + p1.y) * cross;
+  }
+  const signedArea = doubleArea * 0.5;
+  const area = Math.abs(signedArea);
+  if (Math.abs(doubleArea) < 1e-4) {
+    let sx = 0;
+    let sy = 0;
+    for (const p of poly) {
+      sx += p.x;
+      sy += p.y;
+    }
+    return {signedArea: 0, area: 0, cx: sx / Math.max(1, n), cy: sy / Math.max(1, n)};
+  }
+  return {
+    signedArea,
+    area,
+    cx: cxSum / (3 * doubleArea),
+    cy: cySum / (3 * doubleArea),
+  };
+}
+
+function countSharpCorners(loop: CanvasPoint[], k = 5): number {
+  const n = loop.length;
+  if (n < k * 3) return 0;
+  const turns = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const prev = loop[(i - k + n) % n];
+    const curr = loop[i];
+    const next = loop[(i + k) % n];
+    const ax = curr.x - prev.x;
+    const ay = curr.y - prev.y;
+    const bx = next.x - curr.x;
+    const by = next.y - curr.y;
+    const la = Math.hypot(ax, ay);
+    const lb = Math.hypot(bx, by);
+    if (la < 1e-3 || lb < 1e-3) continue;
+    const cos = Math.max(-1, Math.min(1, (ax * bx + ay * by) / (la * lb)));
+    turns[i] = Math.acos(cos);
+  }
+  const minTurnRad = (36 * Math.PI) / 180;
+  const peaks: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (turns[i] < minTurnRad) continue;
+    let isMax = true;
+    for (let off = -5; off <= 5; off++) {
+      if (off === 0) continue;
+      if (turns[(i + off + n) % n] > turns[i]) {
+        isMax = false;
+        break;
+      }
+    }
+    if (isMax) {
+      const tooClose = peaks.some((pIdx) => {
+        const d = Math.abs(i - pIdx);
+        return Math.min(d, n - d) < 6;
+      });
+      if (!tooClose) peaks.push(i);
+    }
+  }
+  return peaks.length;
+}
+
+function snapNearAxisPointPair(
+  a: {x: number; y: number},
+  b: {x: number; y: number},
+  degThresh = 6
+): {x: number; y: number} {
+  let endX = b.x;
+  let endY = b.y;
+  const angleDeg = Math.abs((Math.atan2(endY - a.y, endX - a.x) * 180) / Math.PI);
+  if (angleDeg < degThresh || angleDeg > 180 - degThresh) {
+    endY = a.y;
+  } else if (Math.abs(angleDeg - 90) < degThresh) {
+    endX = a.x;
+  }
+  return {x: endX, y: endY};
+}
+
 export interface StraightenedShapeResult {
   kind: StraightenedShapeKind;
   points: CanvasPoint[];
 }
 
 /**
- * Recognises rough hand-drawn geometric shapes (straight lines, circles/ellipses,
- * rectangles/squares, and triangles) and returns clean straightened CanvasPoints.
- * Returns null if the stroke is freehand handwriting/doodling.
+ * Recognises rough hand-drawn geometric shapes (straight lines, arrows,
+ * circles/ellipses, upright & rotated rectangles/squares, diamonds, and triangles)
+ * using uniform arc-length resampling, Shoelace area/circularity invariants,
+ * and scale-free orthogonal fit errors. Returns null for cursive handwriting.
  */
 export function recognizeAndStraightenShape(
   rawPoints: CanvasPoint[]
 ): StraightenedShapeResult | null {
-  if (rawPoints.length < 4) return null;
+  const ptsInput = dedupeConsecutivePoints(rawPoints, 0.75);
+  if (ptsInput.length < 4) return null;
 
   let minX = Infinity;
   let maxX = -Infinity;
@@ -474,8 +639,8 @@ export function recognizeAndStraightenShape(
   let pathLen = 0;
   let sumP = 0;
 
-  for (let i = 0; i < rawPoints.length; i++) {
-    const pt = rawPoints[i];
+  for (let i = 0; i < ptsInput.length; i++) {
+    const pt = ptsInput[i];
     if (pt.x < minX) minX = pt.x;
     if (pt.x > maxX) maxX = pt.x;
     if (pt.y < minY) minY = pt.y;
@@ -483,8 +648,8 @@ export function recognizeAndStraightenShape(
     sumP += pt.p;
     if (i > 0) {
       pathLen += Math.hypot(
-        pt.x - rawPoints[i - 1].x,
-        pt.y - rawPoints[i - 1].y
+        pt.x - ptsInput[i - 1].x,
+        pt.y - ptsInput[i - 1].y
       );
     }
   }
@@ -494,151 +659,532 @@ export function recognizeAndStraightenShape(
   const diag = Math.hypot(bboxW, bboxH);
   if (diag < 22 || pathLen < 22) return null;
 
-  const avgP = Math.max(0.25, Math.min(0.95, sumP / rawPoints.length));
-  const first = rawPoints[0];
-  const last = rawPoints[rawPoints.length - 1];
+  const avgP = Math.max(0.25, Math.min(0.95, sumP / ptsInput.length));
+  const first = ptsInput[0];
+  const last = ptsInput[ptsInput.length - 1];
   const chordLen = Math.hypot(last.x - first.x, last.y - first.y);
 
   // 1. STRAIGHT LINE detection
-  if (chordLen >= 22 && chordLen / pathLen >= 0.88) {
+  if (chordLen >= 22 && chordLen / pathLen >= 0.87) {
     let maxDev = 0;
-    for (const pt of rawPoints) {
+    for (const pt of ptsInput) {
       const d = pointToSegmentDist(pt.x, pt.y, first.x, first.y, last.x, last.y);
       if (d > maxDev) maxDev = d;
     }
     if (maxDev <= Math.max(8, chordLen * 0.085)) {
-      let endX = last.x;
-      let endY = last.y;
-      // Snap gently to pure horizontal or vertical within 7 degrees
-      const angleDeg = Math.abs((Math.atan2(endY - first.y, endX - first.x) * 180) / Math.PI);
-      if (angleDeg < 7 || angleDeg > 173) {
-        endY = first.y;
-      } else if (Math.abs(angleDeg - 90) < 7) {
-        endX = first.x;
-      }
+      const snappedEnd = snapNearAxisPointPair(first, last, 6.5);
       const steps = Math.max(6, Math.min(28, Math.round(chordLen / 18)));
       return {
         kind: 'line',
-        points: interpolateSegment(first, {x: endX, y: endY}, avgP, steps),
+        points: interpolateSegment(first, snappedEnd, avgP, steps),
       };
     }
   }
 
-  // Closed-shape checks (start & end close relative to diagonal)
-  const isClosed = chordLen <= Math.max(28, diag * 0.32) && bboxW >= 16 && bboxH >= 16;
+  // 1b. SINGLE-STROKE ARROW detection (straight shaft + small angled return barb at tip)
+  if (ptsInput.length >= 6 && chordLen >= 30) {
+    let tipIdx = -1;
+    let maxDistFromStart = 0;
+    for (let i = 2; i < ptsInput.length - 1; i++) {
+      const d = Math.hypot(ptsInput[i].x - first.x, ptsInput[i].y - first.y);
+      if (d > maxDistFromStart) {
+        maxDistFromStart = d;
+        tipIdx = i;
+      }
+    }
+    if (
+      tipIdx >= 2 &&
+      tipIdx < ptsInput.length - 1 &&
+      maxDistFromStart >= 36
+    ) {
+      const tip = ptsInput[tipIdx];
+      let shaftLen = 0;
+      let maxShaftDev = 0;
+      for (let i = 1; i <= tipIdx; i++) {
+        shaftLen += Math.hypot(
+          ptsInput[i].x - ptsInput[i - 1].x,
+          ptsInput[i].y - ptsInput[i - 1].y
+        );
+        const dev = pointToSegmentDist(
+          ptsInput[i].x,
+          ptsInput[i].y,
+          first.x,
+          first.y,
+          tip.x,
+          tip.y
+        );
+        if (dev > maxShaftDev) maxShaftDev = dev;
+      }
+      let headLen = 0;
+      let maxHeadDistFromTip = 0;
+      for (let i = tipIdx + 1; i < ptsInput.length; i++) {
+        headLen += Math.hypot(
+          ptsInput[i].x - ptsInput[i - 1].x,
+          ptsInput[i].y - ptsInput[i - 1].y
+        );
+        const dt = Math.hypot(ptsInput[i].x - tip.x, ptsInput[i].y - tip.y);
+        if (dt > maxHeadDistFromTip) maxHeadDistFromTip = dt;
+      }
+      const ux = (tip.x - first.x) / maxDistFromStart;
+      const uy = (tip.y - first.y) / maxDistFromStart;
+      const backDx = last.x - tip.x;
+      const backDy = last.y - tip.y;
+      const backLen = Math.hypot(backDx, backDy);
+      const backDot = ux * backDx + uy * backDy;
+      const backCos = backLen > 1 ? -backDot / backLen : 0;
+      const backAngleDeg = (Math.acos(Math.max(-1, Math.min(1, backCos))) * 180) / Math.PI;
+
+      if (
+        maxDistFromStart / Math.max(1, shaftLen) >= 0.88 &&
+        maxShaftDev <= Math.max(8, maxDistFromStart * 0.08) &&
+        maxHeadDistFromTip >= 8 &&
+        maxHeadDistFromTip <= Math.min(maxDistFromStart * 0.36, 48) &&
+        headLen <= maxDistFromStart * 0.72 &&
+        backDot < 0 &&
+        backAngleDeg >= 16 &&
+        backAngleDeg <= 64
+      ) {
+        const snappedTip = snapNearAxisPointPair(first, tip, 6);
+        const sLen = Math.hypot(snappedTip.x - first.x, snappedTip.y - first.y);
+        const sx = (snappedTip.x - first.x) / Math.max(1, sLen);
+        const sy = (snappedTip.y - first.y) / Math.max(1, sLen);
+        const barbSize = Math.max(11, Math.min(24, sLen * 0.18));
+        const headAng = (28 * Math.PI) / 180;
+        const cosA = Math.cos(headAng);
+        const sinA = Math.sin(headAng);
+        const w1 = {
+          x: snappedTip.x - barbSize * (sx * cosA - sy * sinA),
+          y: snappedTip.y - barbSize * (sx * sinA + sy * cosA),
+        };
+        const w2 = {
+          x: snappedTip.x - barbSize * (sx * cosA + sy * sinA),
+          y: snappedTip.y - barbSize * (-sx * sinA + sy * cosA),
+        };
+        const steps = Math.max(6, Math.min(24, Math.round(sLen / 18)));
+        const ptsArrow: CanvasPoint[] = [
+          ...interpolateSegment(first, snappedTip, avgP, steps),
+          ...interpolateSegment(snappedTip, w1, avgP, 4).slice(1),
+          ...interpolateSegment(w1, snappedTip, avgP, 2).slice(1),
+          ...interpolateSegment(snappedTip, w2, avgP, 4).slice(1),
+        ];
+        return {kind: 'arrow', points: ptsArrow};
+      }
+    }
+  }
+
+  // 2. CLOSED-SHAPE analysis (uniform arc-length resampling -> removes speed bias!)
+  const isClosed = chordLen <= Math.max(30, diag * 0.34) && bboxW >= 16 && bboxH >= 16;
   if (!isClosed) return null;
 
-  const cx = (minX + maxX) / 2;
-  const cy = (minY + maxY) / 2;
-  const rx = bboxW / 2;
-  const ry = bboxH / 2;
-
-  // 2. POLYGON corner analysis via Ramer-Douglas-Peucker
-  const simplified = rdpSimplify(rawPoints, Math.max(6, diag * 0.065));
-  // Remove closing duplicate vertex if close to first
-  const verts = simplified.slice();
-  if (
-    verts.length > 2 &&
-    Math.hypot(
-      verts[verts.length - 1].x - verts[0].x,
-      verts[verts.length - 1].y - verts[0].y
-    ) < Math.max(24, diag * 0.25)
-  ) {
-    verts.pop();
+  let loop = resampleClosedLoop(ptsInput, 72, avgP);
+  const polyStats = computePolygonAreaAndCentroid(loop);
+  if (polyStats.signedArea < 0) {
+    loop = loop.slice().reverse();
   }
 
-  // 3. TRIANGLE detection (3 distinct vertices)
-  if (verts.length === 3) {
-    const side1 = Math.hypot(verts[1].x - verts[0].x, verts[1].y - verts[0].y);
-    const side2 = Math.hypot(verts[2].x - verts[1].x, verts[2].y - verts[1].y);
-    const side3 = Math.hypot(verts[0].x - verts[2].x, verts[0].y - verts[2].y);
-    const minSide = Math.min(side1, side2, side3);
-    if (minSide >= diag * 0.25) {
+  const area = polyStats.area;
+  const aabbArea = bboxW * bboxH;
+  const aabbFill = area / Math.max(1, aabbArea);
+
+  let closedPerim = 0;
+  for (let i = 0; i < loop.length; i++) {
+    const a = loop[i];
+    const b = loop[(i + 1) % loop.length];
+    closedPerim += Math.hypot(b.x - a.x, b.y - a.y);
+  }
+  if (area < 120 || aabbFill < 0.24 || closedPerim / diag > 3.65) {
+    return null;
+  }
+
+  const circularity = (4 * Math.PI * area) / Math.max(1, closedPerim * closedPerim);
+  const normScale = Math.max(12, Math.sqrt(aabbArea));
+  const sharpCorners = countSharpCorners(loop, 5);
+  const cxBbox = (minX + maxX) / 2;
+  const cyBbox = (minY + maxY) / 2;
+  const aspect = bboxW / Math.max(1, bboxH);
+
+  // Covariance PCA orientation
+  let cxx = 0;
+  let cyy = 0;
+  let cxy = 0;
+  for (const pt of loop) {
+    const dx = pt.x - polyStats.cx;
+    const dy = pt.y - polyStats.cy;
+    cxx += dx * dx;
+    cyy += dy * dy;
+    cxy += dx * dy;
+  }
+  cxx /= loop.length;
+  cyy /= loop.length;
+  cxy /= loop.length;
+  const pcaAngle = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+
+  interface ShapeCandidate {
+    kind: StraightenedShapeKind;
+    adjErr: number;
+    points: CanvasPoint[];
+  }
+  const candidates: ShapeCandidate[] = [];
+
+  // Candidate A: TRIANGLE (Max-area inscribed 3-vertex polygon with local refinement)
+  {
+    const n = loop.length;
+    let i0 = 0;
+    let bestD0 = -1;
+    for (let i = 0; i < n; i++) {
+      const d = Math.hypot(loop[i].x - polyStats.cx, loop[i].y - polyStats.cy);
+      if (d > bestD0) {
+        bestD0 = d;
+        i0 = i;
+      }
+    }
+    let i1 = 0;
+    let bestD1 = -1;
+    for (let i = 0; i < n; i++) {
+      const d = Math.hypot(loop[i].x - loop[i0].x, loop[i].y - loop[i0].y);
+      if (d > bestD1) {
+        bestD1 = d;
+        i1 = i;
+      }
+    }
+    let i2 = 0;
+    let bestTriArea = -1;
+    const triAreaIdx = (a: number, b: number, c: number) =>
+      Math.abs(
+        (loop[b].x - loop[a].x) * (loop[c].y - loop[a].y) -
+          (loop[b].y - loop[a].y) * (loop[c].x - loop[a].x)
+      ) * 0.5;
+    for (let i = 0; i < n; i++) {
+      const ta = triAreaIdx(i0, i1, i);
+      if (ta > bestTriArea) {
+        bestTriArea = ta;
+        i2 = i;
+      }
+    }
+    // 2 coordinate-descent passes across all indices to guarantee exact optimal triangle
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < n; i++) {
+        const ta = triAreaIdx(i, i1, i2);
+        if (ta > bestTriArea) {
+          bestTriArea = ta;
+          i0 = i;
+        }
+      }
+      for (let i = 0; i < n; i++) {
+        const ta = triAreaIdx(i0, i, i2);
+        if (ta > bestTriArea) {
+          bestTriArea = ta;
+          i1 = i;
+        }
+      }
+      for (let i = 0; i < n; i++) {
+        const ta = triAreaIdx(i0, i1, i);
+        if (ta > bestTriArea) {
+          bestTriArea = ta;
+          i2 = i;
+        }
+      }
+    }
+
+    const triIdx = [i0, i1, i2].sort((a, b) => a - b);
+    const v0 = {x: loop[triIdx[0]].x, y: loop[triIdx[0]].y};
+    const v1 = {x: loop[triIdx[1]].x, y: loop[triIdx[1]].y};
+    const v2 = {x: loop[triIdx[2]].x, y: loop[triIdx[2]].y};
+    const s0 = Math.hypot(v1.x - v0.x, v1.y - v0.y);
+    const s1 = Math.hypot(v2.x - v1.x, v2.y - v1.y);
+    const s2 = Math.hypot(v0.x - v2.x, v0.y - v2.y);
+    const minSide = Math.min(s0, s1, s2);
+    const triPoly = [v0, v1, v2];
+    const triAreaRatio = area / Math.max(1, bestTriArea);
+
+    let errSum = 0;
+    let maxErr = 0;
+    for (const pt of loop) {
+      const d = distPointToClosedEdges(pt.x, pt.y, triPoly);
+      errSum += d;
+      if (d > maxErr) maxErr = d;
+    }
+    const meanTriErr = errSum / loop.length / normScale;
+    const maxTriErr = maxErr / normScale;
+
+    if (
+      minSide >= diag * 0.25 &&
+      triAreaRatio >= 0.76 &&
+      triAreaRatio <= 1.28 &&
+      circularity < 0.76 &&
+      meanTriErr < 0.072 &&
+      maxTriErr < 0.21
+    ) {
       const triPts: CanvasPoint[] = [
-        ...interpolateSegment(verts[0], verts[1], avgP, 8).slice(0, -1),
-        ...interpolateSegment(verts[1], verts[2], avgP, 8).slice(0, -1),
-        ...interpolateSegment(verts[2], verts[0], avgP, 8),
+        ...interpolateSegment(v0, v1, avgP, 8).slice(0, -1),
+        ...interpolateSegment(v1, v2, avgP, 8).slice(0, -1),
+        ...interpolateSegment(v2, v0, avgP, 8),
       ];
-      return {kind: 'triangle', points: triPts};
+      candidates.push({kind: 'triangle', adjErr: meanTriErr, points: triPts});
     }
   }
 
-  // 4. ELLIPSE / CIRCLE vs RECTANGLE discrimination
-  // Measure normalised radial error against ellipse vs bounding rectangle edges
-  let ellipseErrSum = 0;
-  let rectErrSum = 0;
-  for (const pt of rawPoints) {
-    const nx = (pt.x - cx) / Math.max(1, rx);
-    const ny = (pt.y - cy) / Math.max(1, ry);
-    const radial = Math.hypot(nx, ny);
-    ellipseErrSum += Math.abs(radial - 1);
-
-    const distToBoxEdge = Math.min(
-      Math.abs(pt.x - minX),
-      Math.abs(pt.x - maxX),
-      Math.abs(pt.y - minY),
-      Math.abs(pt.y - maxY)
-    );
-    rectErrSum += distToBoxEdge / Math.max(1, Math.min(bboxW, bboxH) * 0.5);
-  }
-  const meanEllipseErr = ellipseErrSum / rawPoints.length;
-  const meanRectErr = rectErrSum / rawPoints.length;
-
-  // Prefer Rectangle when simplified into 4 corners OR clearly closer to box perimeter
-  if (
-    (verts.length === 4 && meanRectErr < 0.24) ||
-    (meanRectErr < 0.16 && meanRectErr < meanEllipseErr * 0.92)
-  ) {
-    // Snap near-squares to exact square
-    let rectW = bboxW;
-    let rectH = bboxH;
-    const aspect = bboxW / Math.max(1, bboxH);
-    if (aspect >= 0.85 && aspect <= 1.18) {
-      const side = (bboxW + bboxH) / 2;
-      rectW = side;
-      rectH = side;
-    }
-    const x0 = cx - rectW / 2;
-    const y0 = cy - rectH / 2;
-    const x1 = cx + rectW / 2;
-    const y1 = cy + rectH / 2;
-    const c0 = {x: x0, y: y0};
-    const c1 = {x: x1, y: y0};
-    const c2 = {x: x1, y: y1};
-    const c3 = {x: x0, y: y1};
-    const rectPts: CanvasPoint[] = [
-      ...interpolateSegment(c0, c1, avgP, 8).slice(0, -1),
-      ...interpolateSegment(c1, c2, avgP, 8).slice(0, -1),
-      ...interpolateSegment(c2, c3, avgP, 8).slice(0, -1),
-      ...interpolateSegment(c3, c0, avgP, 8),
+  // Candidate B: DIAMOND (4 vertices near Top / Right / Bottom / Left midpoints)
+  {
+    const useSym = aspect >= 0.85 && aspect <= 1.18;
+    const hw = useSym ? (bboxW + bboxH) / 4 : bboxW / 2;
+    const hh = useSym ? (bboxW + bboxH) / 4 : bboxH / 2;
+    const diamPoly = [
+      {x: cxBbox, y: cyBbox - hh},
+      {x: cxBbox + hw, y: cyBbox},
+      {x: cxBbox, y: cyBbox + hh},
+      {x: cxBbox - hw, y: cyBbox},
     ];
-    return {kind: 'rect', points: rectPts};
+    let errSum = 0;
+    let maxErr = 0;
+    for (const pt of loop) {
+      const d = distPointToClosedEdges(pt.x, pt.y, diamPoly);
+      errSum += d;
+      if (d > maxErr) maxErr = d;
+    }
+    const meanDiamErr = errSum / loop.length / normScale;
+    const maxDiamErr = maxErr / normScale;
+
+    if (
+      aabbFill >= 0.36 &&
+      aabbFill <= 0.66 &&
+      circularity < 0.86 &&
+      meanDiamErr < 0.07 &&
+      maxDiamErr < 0.20
+    ) {
+      const diamPts: CanvasPoint[] = [
+        ...interpolateSegment(diamPoly[0], diamPoly[1], avgP, 8).slice(0, -1),
+        ...interpolateSegment(diamPoly[1], diamPoly[2], avgP, 8).slice(0, -1),
+        ...interpolateSegment(diamPoly[2], diamPoly[3], avgP, 8).slice(0, -1),
+        ...interpolateSegment(diamPoly[3], diamPoly[0], avgP, 8),
+      ];
+      candidates.push({kind: 'diamond', adjErr: meanDiamErr, points: diamPts});
+    }
   }
 
-  // Ellipse / Circle
-  if (meanEllipseErr < 0.23) {
-    let erx = rx;
-    let ery = ry;
-    const aspect = rx / Math.max(1, ry);
-    if (aspect >= 0.84 && aspect <= 1.19) {
-      const r = (rx + ry) / 2;
-      erx = r;
-      ery = r;
+  // Candidate C1: UPRIGHT RECTANGLE / SQUARE
+  {
+    let errSum = 0;
+    let maxErr = 0;
+    for (const pt of loop) {
+      const d = Math.min(
+        Math.abs(pt.x - minX),
+        Math.abs(pt.x - maxX),
+        Math.abs(pt.y - minY),
+        Math.abs(pt.y - maxY)
+      );
+      errSum += d;
+      if (d > maxErr) maxErr = d;
     }
-    const segs = 44;
-    const ellPts: CanvasPoint[] = [];
-    for (let i = 0; i <= segs; i++) {
-      const theta = (i / segs) * Math.PI * 2;
-      ellPts.push({
-        x: cx + Math.cos(theta) * erx,
-        y: cy + Math.sin(theta) * ery,
-        p: avgP,
+    const meanRectErr = errSum / loop.length / normScale;
+    const maxRectErr = maxErr / normScale;
+
+    if (aabbFill >= 0.75 && meanRectErr < 0.072 && maxRectErr < 0.22) {
+      let rectW = bboxW;
+      let rectH = bboxH;
+      // Only snap to 1:1 square when truly near 1:1 aspect ratio
+      if (aspect >= 0.86 && aspect <= 1.16) {
+        const side = (bboxW + bboxH) / 2;
+        rectW = side;
+        rectH = side;
+      }
+      const c0 = {x: cxBbox - rectW / 2, y: cyBbox - rectH / 2};
+      const c1 = {x: cxBbox + rectW / 2, y: cyBbox - rectH / 2};
+      const c2 = {x: cxBbox + rectW / 2, y: cyBbox + rectH / 2};
+      const c3 = {x: cxBbox - rectW / 2, y: cyBbox + rectH / 2};
+      const rectPts: CanvasPoint[] = [
+        ...interpolateSegment(c0, c1, avgP, 8).slice(0, -1),
+        ...interpolateSegment(c1, c2, avgP, 8).slice(0, -1),
+        ...interpolateSegment(c2, c3, avgP, 8).slice(0, -1),
+        ...interpolateSegment(c3, c0, avgP, 8),
+      ];
+      const rectBonus = aabbFill >= 0.84 && sharpCorners >= 3 ? 0.88 : 1.0;
+      candidates.push({kind: 'rect', adjErr: meanRectErr * rectBonus, points: rectPts});
+    }
+  }
+
+  // Candidate C2: ROTATED RECTANGLE (when drawn clearly angled 15°..75° and not a diamond)
+  {
+    const cosT = Math.cos(pcaAngle);
+    const sinT = Math.sin(pcaAngle);
+    const degMod90 = Math.abs(((pcaAngle * 180) / Math.PI) % 90);
+    const tilted = degMod90 > 14 && degMod90 < 76;
+    if (tilted) {
+      let minU = Infinity;
+      let maxU = -Infinity;
+      let minV = Infinity;
+      let maxV = -Infinity;
+      for (const pt of loop) {
+        const dx = pt.x - polyStats.cx;
+        const dy = pt.y - polyStats.cy;
+        const u = dx * cosT + dy * sinT;
+        const v = -dx * sinT + dy * cosT;
+        if (u < minU) minU = u;
+        if (u > maxU) maxU = u;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+      }
+      const obbW = maxU - minU;
+      const obbH = maxV - minV;
+      const obbFill = area / Math.max(1, obbW * obbH);
+      const obbAspect = obbW / Math.max(1, obbH);
+      if (obbFill >= 0.78 && (obbAspect < 0.82 || obbAspect > 1.22)) {
+        const cu = (minU + maxU) / 2;
+        const cv = (minV + maxV) / 2;
+        const toWorld = (u: number, v: number) => ({
+          x: polyStats.cx + u * cosT - v * sinT,
+          y: polyStats.cy + u * sinT + v * cosT,
+        });
+        const corners = [
+          toWorld(minU, minV),
+          toWorld(maxU, minV),
+          toWorld(maxU, maxV),
+          toWorld(minU, maxV),
+        ];
+        void cu;
+        void cv;
+        let errSum = 0;
+        let maxErr = 0;
+        for (const pt of loop) {
+          const d = distPointToClosedEdges(pt.x, pt.y, corners);
+          errSum += d;
+          if (d > maxErr) maxErr = d;
+        }
+        const meanObbErr = errSum / loop.length / normScale;
+        const maxObbErr = maxErr / normScale;
+        if (meanObbErr < 0.068 && maxObbErr < 0.21) {
+          const rectPts: CanvasPoint[] = [
+            ...interpolateSegment(corners[0], corners[1], avgP, 8).slice(0, -1),
+            ...interpolateSegment(corners[1], corners[2], avgP, 8).slice(0, -1),
+            ...interpolateSegment(corners[2], corners[3], avgP, 8).slice(0, -1),
+            ...interpolateSegment(corners[3], corners[0], avgP, 8),
+          ];
+          candidates.push({kind: 'rect', adjErr: meanObbErr * 1.02, points: rectPts});
+        }
+      }
+    }
+  }
+
+  // Candidate D: CIRCLE / ELLIPSE (orthogonal distance error, never collapses to square)
+  {
+    const evaluateEllipse = (
+      ecx: number,
+      ecy: number,
+      erx: number,
+      ery: number,
+      ang: number
+    ) => {
+      const cosT = Math.cos(ang);
+      const sinT = Math.sin(ang);
+      let errSum = 0;
+      let maxErr = 0;
+      for (const pt of loop) {
+        const dx = pt.x - ecx;
+        const dy = pt.y - ecy;
+        const u = dx * cosT + dy * sinT;
+        const v = -dx * sinT + dy * cosT;
+        const f = (u * u) / (erx * erx) + (v * v) / (ery * ery) - 1;
+        const grad = 2 * Math.hypot(u / (erx * erx), v / (ery * ery));
+        const d = Math.abs(f) / Math.max(1e-6, grad);
+        errSum += d;
+        if (d > maxErr) maxErr = d;
+      }
+      const meanErr = errSum / loop.length / normScale;
+      const maxE = maxErr / normScale;
+      const fillRatio = area / Math.max(1, Math.PI * erx * ery);
+      return {meanErr, maxErr: maxE, fillRatio};
+    };
+
+    const uprightRx = Math.max(4, bboxW / 2);
+    const uprightRy = Math.max(4, bboxH / 2);
+    const uprightEval = evaluateEllipse(cxBbox, cyBbox, uprightRx, uprightRy, 0);
+
+    let bestEval = uprightEval;
+    let bestCx = cxBbox;
+    let bestCy = cyBbox;
+    let bestRx = uprightRx;
+    let bestRy = uprightRy;
+    let bestAngle = 0;
+
+    // Also test PCA-tilted ellipse when visibly non-circular and angled
+    const degMod90 = Math.abs(((pcaAngle * 180) / Math.PI) % 90);
+    if (degMod90 > 12 && degMod90 < 78) {
+      const cosT = Math.cos(pcaAngle);
+      const sinT = Math.sin(pcaAngle);
+      let minU = Infinity;
+      let maxU = -Infinity;
+      let minV = Infinity;
+      let maxV = -Infinity;
+      for (const pt of loop) {
+        const dx = pt.x - polyStats.cx;
+        const dy = pt.y - polyStats.cy;
+        const u = dx * cosT + dy * sinT;
+        const v = -dx * sinT + dy * cosT;
+        if (u < minU) minU = u;
+        if (u > maxU) maxU = u;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+      }
+      const prx = Math.max(4, (maxU - minU) / 2);
+      const pry = Math.max(4, (maxV - minV) / 2);
+      const pRatio = prx / pry;
+      if (pRatio < 0.82 || pRatio > 1.22) {
+        const cu = (minU + maxU) / 2;
+        const cv = (minV + maxV) / 2;
+        const pcx = polyStats.cx + cu * cosT - cv * sinT;
+        const pcy = polyStats.cy + cu * sinT + cv * cosT;
+        const pcaEval = evaluateEllipse(pcx, pcy, prx, pry, pcaAngle);
+        if (pcaEval.meanErr < uprightEval.meanErr * 0.86) {
+          bestEval = pcaEval;
+          bestCx = pcx;
+          bestCy = pcy;
+          bestRx = prx;
+          bestRy = pry;
+          bestAngle = pcaAngle;
+        }
+      }
+    }
+
+    if (
+      bestEval.fillRatio >= 0.74 &&
+      bestEval.fillRatio <= 1.26 &&
+      bestEval.meanErr < 0.08 &&
+      bestEval.maxErr < 0.23
+    ) {
+      const ellAspect = bestRx / Math.max(1, bestRy);
+      if (ellAspect >= 0.84 && ellAspect <= 1.19) {
+        const r = (bestRx + bestRy) / 2;
+        bestRx = r;
+        bestRy = r;
+        bestAngle = 0;
+      }
+      const segs = 48;
+      const cosT = Math.cos(bestAngle);
+      const sinT = Math.sin(bestAngle);
+      const ellPts: CanvasPoint[] = [];
+      for (let i = 0; i <= segs; i++) {
+        const theta = (i / segs) * Math.PI * 2;
+        const lx = Math.cos(theta) * bestRx;
+        const ly = Math.sin(theta) * bestRy;
+        ellPts.push({
+          x: bestCx + lx * cosT - ly * sinT,
+          y: bestCy + lx * sinT + ly * cosT,
+          p: avgP,
+        });
+      }
+      const ellBonus = circularity >= 0.84 && sharpCorners <= 2 ? 0.85 : 1.0;
+      candidates.push({
+        kind: 'ellipse',
+        adjErr: bestEval.meanErr * ellBonus,
+        points: ellPts,
       });
     }
-    return {kind: 'ellipse', points: ellPts};
   }
 
-  return null;
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.adjErr - b.adjErr);
+  const winner = candidates[0];
+  return {kind: winner.kind, points: winner.points};
 }
 
 // ============================================================================
@@ -933,13 +1479,51 @@ export function drawStylusStrokeOnCanvas(
     opacity?: number;
     isDarkSurface?: boolean;
     seed?: number;
+    shapeKind?: StraightenedShapeKind;
   }
 ): void {
   if (points.length === 0) return;
-  const {tool, color, baseWidthPx, isDarkSurface = false} = options;
-  const smoothed = smoothCanvasPoints(points);
+  const {tool, color, baseWidthPx, isDarkSurface = false, shapeKind} = options;
 
   ctx.save();
+
+  // Crisp vector path rendering for snapped geometric shapes (no corner rounding or end-cap seams)
+  if (shapeKind) {
+    const isClosedShape =
+      shapeKind === 'rect' ||
+      shapeKind === 'diamond' ||
+      shapeKind === 'triangle' ||
+      shapeKind === 'ellipse';
+    if (tool === 'highlighter') {
+      ctx.globalCompositeOperation = isDarkSurface ? 'screen' : 'multiply';
+      ctx.globalAlpha = options.opacity ?? (isDarkSurface ? 0.42 : 0.46);
+      ctx.lineWidth = Math.max(8, baseWidthPx);
+    } else if (tool === 'pencil') {
+      ctx.globalAlpha = options.opacity ?? 0.72;
+      ctx.lineWidth = Math.max(1.2, baseWidthPx * 0.88);
+    } else {
+      ctx.globalAlpha = options.opacity ?? 0.96;
+      ctx.lineWidth = Math.max(1.2, baseWidthPx * 0.92);
+    }
+    ctx.strokeStyle = color;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    ctx.beginPath();
+    ctx.moveTo(points[0].x, points[0].y);
+    const limit = isClosedShape ? points.length - 1 : points.length;
+    for (let i = 1; i < limit; i++) {
+      ctx.lineTo(points[i].x, points[i].y);
+    }
+    if (isClosedShape) {
+      ctx.closePath();
+    }
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  const smoothed = smoothCanvasPoints(points);
 
   if (tool === 'highlighter') {
     ctx.globalCompositeOperation = isDarkSurface ? 'screen' : 'multiply';

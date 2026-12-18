@@ -168,7 +168,7 @@ async function main() {
     assert.equal(isPenBarrelEraser({pointerType: 'touch', button: 5, buttons: 32}), false);
   });
 
-  await test('3. Shape straightening: line (with H-snap), circle/ellipse, rectangle, triangle, and cursive non-snap', () => {
+  await test('3. Shape straightening: line, arrow, circle/oval, square/wide/tilted rect, diamond, triangle & cursive non-snap', () => {
     // Slightly wobbly near-horizontal line -> snaps to exact horizontal line
     const linePts: CanvasPoint[] = [];
     for (let i = 0; i <= 20; i++) {
@@ -186,24 +186,64 @@ async function main() {
       'near-horizontal line should snap level'
     );
 
-    // Hand-drawn circle
+    // Single-stroke arrow (shaft + angled barb)
+    const arrowPts: CanvasPoint[] = [];
+    for (let i = 0; i <= 14; i++) {
+      arrowPts.push({x: 40 + i * 12, y: 120 + Math.sin(i * 0.5) * 1.5, p: 0.55});
+    }
+    const tipX = 40 + 14 * 12;
+    for (let j = 1; j <= 5; j++) {
+      arrowPts.push({x: tipX - j * 5, y: 120 - j * 4, p: 0.55});
+    }
+    const arrowRes = recognizeAndStraightenShape(arrowPts);
+    assert.ok(arrowRes && arrowRes.kind === 'arrow', 'should recognize single-stroke arrow');
+
+    // Hand-drawn circle WITH extra dense start/end points (previously collapsed to a square!)
     const circlePts: CanvasPoint[] = [];
     for (let i = 0; i <= 48; i++) {
       const a = (i / 48) * Math.PI * 2;
       circlePts.push({
-        x: 200 + Math.cos(a) * (50 + Math.sin(a * 3) * 2),
-        y: 200 + Math.sin(a) * (50 + Math.cos(a * 2) * 2),
+        x: 200 + Math.cos(a) * (50 + Math.sin(a * 3) * 2.5),
+        y: 200 + Math.sin(a) * (50 + Math.cos(a * 2) * 2.5),
         p: 0.55,
       });
+      if (i < 5 || i > 43) {
+        circlePts.push({
+          x: 200 + Math.cos(a + 0.015) * 50,
+          y: 200 + Math.sin(a + 0.015) * 50,
+          p: 0.55,
+        });
+      }
     }
     const circleRes = recognizeAndStraightenShape(circlePts);
-    assert.ok(circleRes && circleRes.kind === 'ellipse', 'should recognize circle/ellipse');
+    assert.ok(circleRes && circleRes.kind === 'ellipse', 'circle with dense endpoints must recognize as ellipse, not rect');
+    let cMinX = Infinity, cMaxX = -Infinity, cMinY = Infinity, cMaxY = -Infinity;
+    for (const pt of circleRes.points) {
+      cMinX = Math.min(cMinX, pt.x);
+      cMaxX = Math.max(cMaxX, pt.x);
+      cMinY = Math.min(cMinY, pt.y);
+      cMaxY = Math.max(cMaxY, pt.y);
+    }
+    assert.ok(Math.abs((cMaxX - cMinX) - (cMaxY - cMinY)) < 2, 'circle should snap to symmetric radii');
 
-    // Hand-drawn rectangle
+    // Elongated oval (must stay ellipse and preserve wide aspect, never collapse to square)
+    const ovalPts: CanvasPoint[] = [];
+    for (let i = 0; i <= 48; i++) {
+      const a = (i / 48) * Math.PI * 2;
+      ovalPts.push({
+        x: 250 + Math.cos(a) * 110,
+        y: 200 + Math.sin(a) * 48,
+        p: 0.5,
+      });
+    }
+    const ovalRes = recognizeAndStraightenShape(ovalPts);
+    assert.ok(ovalRes && ovalRes.kind === 'ellipse', 'oval should recognize as ellipse');
+
+    // Wide rectangle (must preserve 2.2:1 aspect ratio, NOT turn into a square!)
     const rectCorners = [
       {x: 60, y: 60},
-      {x: 220, y: 62},
-      {x: 218, y: 160},
+      {x: 280, y: 62},
+      {x: 278, y: 160},
       {x: 58, y: 158},
       {x: 60, y: 60},
     ];
@@ -217,9 +257,57 @@ async function main() {
       }
     }
     const rectRes = recognizeAndStraightenShape(rectPts);
-    assert.ok(rectRes && rectRes.kind === 'rect', 'should recognize rectangle');
+    assert.ok(rectRes && rectRes.kind === 'rect', 'should recognize wide rectangle');
+    let rMinX = Infinity, rMaxX = -Infinity, rMinY = Infinity, rMaxY = -Infinity;
+    for (const pt of rectRes.points) {
+      rMinX = Math.min(rMinX, pt.x);
+      rMaxX = Math.max(rMaxX, pt.x);
+      rMinY = Math.min(rMinY, pt.y);
+      rMaxY = Math.max(rMaxY, pt.y);
+    }
+    assert.ok((rMaxX - rMinX) / Math.max(1, rMaxY - rMinY) > 1.9, 'wide rectangle must keep elongated width');
 
-    // Hand-drawn triangle
+    // Near-square (102x100 -> snaps to 1:1 square)
+    const sqCorners = [
+      {x: 80, y: 80},
+      {x: 182, y: 81},
+      {x: 180, y: 181},
+      {x: 79, y: 180},
+      {x: 80, y: 80},
+    ];
+    const sqPts: CanvasPoint[] = [];
+    for (let s = 0; s < sqCorners.length - 1; s++) {
+      const a = sqCorners[s];
+      const b = sqCorners[s + 1];
+      for (let t = 0; t < 10; t++) {
+        const f = t / 10;
+        sqPts.push({x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, p: 0.5});
+      }
+    }
+    const sqRes = recognizeAndStraightenShape(sqPts);
+    assert.ok(sqRes && sqRes.kind === 'rect', 'should recognize square');
+
+    // Diamond (45-deg rhombus -> must identify as diamond, NOT upright square)
+    const diamCorners = [
+      {x: 200, y: 80},
+      {x: 265, y: 145},
+      {x: 200, y: 210},
+      {x: 135, y: 145},
+      {x: 200, y: 80},
+    ];
+    const diamPts: CanvasPoint[] = [];
+    for (let s = 0; s < diamCorners.length - 1; s++) {
+      const a = diamCorners[s];
+      const b = diamCorners[s + 1];
+      for (let t = 0; t < 10; t++) {
+        const f = t / 10;
+        diamPts.push({x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, p: 0.5});
+      }
+    }
+    const diamRes = recognizeAndStraightenShape(diamPts);
+    assert.ok(diamRes && diamRes.kind === 'diamond', `expected diamond, got ${diamRes?.kind}`);
+
+    // Hand-drawn triangle (slightly rounded vertices, must stay triangle)
     const triCorners = [
       {x: 150, y: 40},
       {x: 240, y: 190},

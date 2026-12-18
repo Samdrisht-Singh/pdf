@@ -75,6 +75,48 @@ function hashStrokeSeed(id: string): number {
   return Math.abs(h % 997) + 1;
 }
 
+function describeSnappedShape(
+  kind: StraightenedShapeKind,
+  points: CanvasPoint[]
+): string {
+  if (kind === 'line') return 'Line';
+  if (kind === 'arrow') return 'Arrow';
+  if (kind === 'diamond') return 'Diamond';
+  if (kind === 'triangle') return 'Triangle';
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const pt of points) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  const w = Math.max(1, maxX - minX);
+  const h = Math.max(1, maxY - minY);
+
+  if (kind === 'ellipse') {
+    return Math.abs(w - h) <= Math.max(4, Math.max(w, h) * 0.08)
+      ? 'Circle'
+      : 'Oval';
+  }
+
+  // Rotation-invariant aspect check when points come from 4x8-segment rectangle
+  if (points.length === 33) {
+    const e1 = Math.hypot(points[8].x - points[0].x, points[8].y - points[0].y);
+    const e2 = Math.hypot(
+      points[16].x - points[8].x,
+      points[16].y - points[8].y
+    );
+    const ratio = e1 / Math.max(1, e2);
+    return ratio >= 0.94 && ratio <= 1.06 ? 'Square' : 'Rectangle';
+  }
+  const ratio = w / h;
+  return ratio >= 0.94 && ratio <= 1.06 ? 'Square' : 'Rectangle';
+}
+
 const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   pageNumber,
   surface,
@@ -129,6 +171,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     lastY: number;
     lastPressure: number;
     snappedShape: {kind: StraightenedShapeKind; points: CanvasPoint[]} | null;
+    snappedHoldPos: {x: number; y: number} | null;
     holdTimer: ReturnType<typeof setTimeout> | null;
     erasedIds: Set<string>;
     areaWorkingStrokes: StylusStroke[] | null;
@@ -235,6 +278,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         opacity: stroke.opacity,
         isDarkSurface,
         seed: hashStrokeSeed(stroke.id),
+        shapeKind: stroke.shapeKind,
       });
     }
 
@@ -381,6 +425,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
           baseWidthPx: baseW,
           isDarkSurface,
           seed: 42,
+          shapeKind: draw.snappedShape?.kind,
         });
         liveDrawnCountRef.current =
           (draw.mode === 'pen' || draw.mode === 'pencil') && !draw.snappedShape
@@ -564,6 +609,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       lastY: pt.y,
       lastPressure: initialPressure,
       snappedShape: null,
+      snappedHoldPos: null,
       holdTimer: null,
       erasedIds: new Set<string>(),
       areaWorkingStrokes: mode === 'eraser-area' ? strokesRef.current.slice() : null,
@@ -648,19 +694,10 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       const recognized = recognizeAndStraightenShape(current.points);
       if (recognized) {
         current.snappedShape = recognized;
+        current.snappedHoldPos = {x: current.lastX, y: current.lastY};
         liveDrawnCountRef.current = 0;
         liveNeedsFullClearRef.current = true;
-        setSnappedBadge(
-          recognized.kind === 'line'
-            ? 'Line'
-            : recognized.kind === 'rect'
-              ? 'Rectangle'
-              : recognized.kind === 'ellipse'
-                ? 'Circle'
-                : recognized.kind === 'triangle'
-                  ? 'Triangle'
-                  : 'Shape'
-        );
+        setSnappedBadge(describeSnappedShape(recognized.kind, recognized.points));
         scheduleLivePaint();
       }
     }, 420);
@@ -754,7 +791,16 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
 
     if (movedSignificantly) {
       if (draw.snappedShape) {
+        // Ignore sub-9px tremor at hold position so preview stays rock-steady while holding
+        const holdPos = draw.snappedHoldPos;
+        const distFromHold = holdPos
+          ? Math.hypot(draw.lastX - holdPos.x, draw.lastY - holdPos.y)
+          : Infinity;
+        if (distFromHold < 9) {
+          return;
+        }
         draw.snappedShape = null;
+        draw.snappedHoldPos = null;
         liveDrawnCountRef.current = 0;
         liveNeedsFullClearRef.current = true;
         setSnappedBadge(null);
@@ -876,13 +922,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         finalCanvasPoints = snapped.points;
         shapeKind = snapped.kind;
         onHint?.(
-          `Straightened ${
-            snapped.kind === 'rect'
-              ? 'rectangle'
-              : snapped.kind === 'ellipse'
-                ? 'circle'
-                : snapped.kind
-          }`
+          `Straightened ${describeSnappedShape(snapped.kind, snapped.points).toLowerCase()}`
         );
       }
     }

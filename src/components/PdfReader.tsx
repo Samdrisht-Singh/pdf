@@ -62,6 +62,7 @@ import {getTotalPageExpansionNorm} from '../engines/pageReflowShiftEngine';
 import {
   clampDocZoom,
   computeCursorAnchoredScroll,
+  computeGpuPinchTransformStep,
   createTwoFingerPinchTracker,
   getReadingWidthCapPx,
   normalizeWheelPinchScale,
@@ -794,6 +795,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const [exportingNotebookPdf, setExportingNotebookPdf] = useState(false);
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const pagesStageRef = useRef<HTMLDivElement | null>(null);
+  const pinchZoomHudRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [containerSize, setContainerSize] = useState<{w: number; h: number}>(
     () => ({
@@ -1171,13 +1174,20 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             if (!active) return;
             nextPage = end + 1;
             if (nextPage <= doc.numPages) {
-              probeTimer = window.setTimeout(() => void probeBatch(), 16);
+              const scheduleIdle =
+                typeof window !== 'undefined' && 'requestIdleCallback' in window
+                  ? (cb: () => void) =>
+                      (window as Window & {
+                        requestIdleCallback: (fn: () => void, opts?: {timeout: number}) => number;
+                      }).requestIdleCallback(cb, {timeout: 120})
+                  : (cb: () => void) => window.setTimeout(cb, 32);
+              probeTimer = scheduleIdle(() => void probeBatch()) as unknown as number;
             } else if (totalDiffs > 0) {
               setPageSizesMap(new Map(discovered));
             }
           };
 
-          probeTimer = window.setTimeout(() => void probeBatch(), 40);
+          probeTimer = window.setTimeout(() => void probeBatch(), 60);
         }
       } catch (err) {
         if (!active) return;
@@ -1227,7 +1237,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   useEffect(() => {
     setRenderEpoch((e) => e + 1);
-  }, [tab.zoom, tab.fitMode, containerSize.w, containerSize.h]);
+  }, [containerSize.w, containerSize.h]);
 
   useEffect(() => {
     if (rerenderAllPagesRef) {
@@ -1549,6 +1559,19 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     scrollLeft: number;
     scrollTop: number;
   } | null>(null);
+  const pendingGpuCommitAnchorRef = useRef<{
+    expectedScale: number;
+    pageNumber: number | null;
+    relX: number;
+    relY: number;
+    targetClientX: number;
+    targetClientY: number;
+    fallbackOldScale: number;
+    fallbackCursorVpX: number;
+    fallbackCursorVpY: number;
+    fallbackScrollLeft: number;
+    fallbackScrollTop: number;
+  } | null>(null);
 
   useLayoutEffect(() => {
     const prevKey = prevAnchorKeyRef.current;
@@ -1570,10 +1593,90 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       pdfDoc,
     };
 
+    // Always clear any temporary GPU pinch compositor transform synchronously before paint
+    const stageEl = pagesStageRef.current;
+    if (stageEl && stageEl.style.transform) {
+      stageEl.style.transform = '';
+      stageEl.style.willChange = 'auto';
+    }
+    if (pinchZoomHudRef.current) {
+      pinchZoomHudRef.current.style.opacity = '0';
+    }
+
     const el = viewportRef.current;
     let resolvedScrollTop = el ? el.scrollTop : scrollTopRef.current;
 
     if (
+      el &&
+      pendingGpuCommitAnchorRef.current &&
+      Math.abs(prevKey.scale - effectiveScale) > 0.0005
+    ) {
+      const gpuAnchor = pendingGpuCommitAnchorRef.current;
+      pendingGpuCommitAnchorRef.current = null;
+
+      let anchoredDone = false;
+      if (stageEl && gpuAnchor.pageNumber !== null) {
+        const targetPageEl = stageEl.querySelector<HTMLElement>(
+          `[data-page-number="${gpuAnchor.pageNumber}"]`
+        );
+        if (targetPageEl) {
+          const newRect = targetPageEl.getBoundingClientRect();
+          if (newRect.width > 10 && newRect.height > 10) {
+            const curClientX = newRect.left + gpuAnchor.relX * newRect.width;
+            const curClientY = newRect.top + gpuAnchor.relY * newRect.height;
+            const nextLeft = Math.max(0, el.scrollLeft + (curClientX - gpuAnchor.targetClientX));
+            const nextTop = Math.max(0, el.scrollTop + (curClientY - gpuAnchor.targetClientY));
+            if (tab.viewMode === 'continuous' && pdfDoc) {
+              const anchoredPage = findCurrentPageAtScroll(
+                continuousLayout,
+                nextTop,
+                Math.max(containerSize.h, 400)
+              );
+              scrollGuardRef.current.lockForProgrammaticScroll(anchoredPage, 160);
+              scrollAnchorRef.current = captureScrollAnchor(
+                continuousLayout,
+                nextTop,
+                Math.max(containerSize.h, 400)
+              );
+            }
+            el.scrollLeft = nextLeft;
+            el.scrollTop = nextTop;
+            resolvedScrollTop = nextTop;
+            anchoredDone = true;
+          }
+        }
+      }
+
+      if (!anchoredDone) {
+        const isPhone = containerSize.w < 640;
+        const nextPos = computeCursorAnchoredScroll({
+          oldScale: gpuAnchor.fallbackOldScale,
+          newScale: effectiveScale,
+          cursorViewportX: gpuAnchor.fallbackCursorVpX,
+          cursorViewportY: gpuAnchor.fallbackCursorVpY,
+          scrollLeft: gpuAnchor.fallbackScrollLeft,
+          scrollTop: gpuAnchor.fallbackScrollTop,
+          contentOriginX: isPhone ? 12 : 40,
+          contentOriginY: isPhone ? 20 : 32,
+        });
+        if (tab.viewMode === 'continuous' && pdfDoc) {
+          const anchoredPage = findCurrentPageAtScroll(
+            continuousLayout,
+            nextPos.scrollTop,
+            Math.max(containerSize.h, 400)
+          );
+          scrollGuardRef.current.lockForProgrammaticScroll(anchoredPage, 160);
+          scrollAnchorRef.current = captureScrollAnchor(
+            continuousLayout,
+            nextPos.scrollTop,
+            Math.max(containerSize.h, 400)
+          );
+        }
+        el.scrollLeft = nextPos.scrollLeft;
+        el.scrollTop = nextPos.scrollTop;
+        resolvedScrollTop = nextPos.scrollTop;
+      }
+    } else if (
       el &&
       pendingPinchAnchorRef.current &&
       Math.abs(prevKey.scale - effectiveScale) > 0.0005
@@ -2069,7 +2172,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     [onUpdateTab]
   );
 
-  // Page-only pinch-zoom on the document viewport:
+  // Page-only pinch-zoom on the document viewport (zero-lag GPU compositor phase + single crisp commit):
   // 1) Trackpad pinch (wheel with ctrlKey && !physicalCtrlHeld) on Chrome/Edge/Firefox
   // 2) Safari Mac trackpad gesturestart / gesturechange / gestureend
   // 3) Touchscreen two-finger Pointer Events pinch (stylus pen ignored; cursor/midpoint anchored)
@@ -2077,12 +2180,33 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const effectiveScaleRef = useRef(effectiveScale);
   effectiveScaleRef.current = effectiveScale;
   const physicalCtrlHeldRef = useRef(false);
-  const pinchPendingScaleRef = useRef<{
+  const gpuPinchStateRef = useRef<{
+    active: boolean;
+    baseScale: number;
     targetScale: number;
-    clientX: number;
-    clientY: number;
-  } | null>(null);
+    tx: number;
+    ty: number;
+    appliedRatio: number;
+    prevFocalX: number;
+    prevFocalY: number;
+    nextFocalX: number;
+    nextFocalY: number;
+    allowPan: boolean;
+  }>({
+    active: false,
+    baseScale: 1,
+    targetScale: 1,
+    tx: 0,
+    ty: 0,
+    appliedRatio: 1,
+    prevFocalX: 0,
+    prevFocalY: 0,
+    nextFocalX: 0,
+    nextFocalY: 0,
+    allowPan: false,
+  });
   const pinchRafRef = useRef<number | null>(null);
+  const pinchCommitTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2109,31 +2233,170 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
   }, []);
 
-  const schedulePinchZoom = useCallback(
-    (nextScale: number, clientX: number, clientY: number) => {
+  const applyGpuPinchFrame = useCallback(() => {
+    pinchRafRef.current = null;
+    const state = gpuPinchStateRef.current;
+    const stage = pagesStageRef.current;
+    if (!state.active || !stage || state.baseScale <= 0) return;
+
+    const nextRatio = state.targetScale / state.baseScale;
+    const stageRect = stage.getBoundingClientRect();
+    const out = computeGpuPinchTransformStep({
+      curTx: state.tx,
+      curTy: state.ty,
+      curRatio: state.appliedRatio,
+      nextRatio,
+      stageRectLeft: stageRect.left,
+      stageRectTop: stageRect.top,
+      prevFocalX: state.allowPan ? state.prevFocalX : state.nextFocalX,
+      prevFocalY: state.allowPan ? state.prevFocalY : state.nextFocalY,
+      nextFocalX: state.nextFocalX,
+      nextFocalY: state.nextFocalY,
+    });
+
+    stage.style.willChange = 'transform';
+    stage.style.transform = `translate3d(${out.tx.toFixed(2)}px, ${out.ty.toFixed(2)}px, 0) scale(${out.ratio.toFixed(5)})`;
+
+    state.tx = out.tx;
+    state.ty = out.ty;
+    state.appliedRatio = out.ratio;
+    state.prevFocalX = state.nextFocalX;
+    state.prevFocalY = state.nextFocalY;
+
+    if (pinchZoomHudRef.current) {
+      pinchZoomHudRef.current.textContent = `${Math.round(state.targetScale * 100)}%`;
+      pinchZoomHudRef.current.style.opacity = '1';
+    }
+  }, []);
+
+  const commitGpuPinch = useCallback(() => {
+    if (pinchCommitTimerRef.current !== null) {
+      window.clearTimeout(pinchCommitTimerRef.current);
+      pinchCommitTimerRef.current = null;
+    }
+    if (pinchRafRef.current !== null) {
+      window.cancelAnimationFrame(pinchRafRef.current);
+      pinchRafRef.current = null;
+      applyGpuPinchFrame();
+    }
+
+    const state = gpuPinchStateRef.current;
+    if (!state.active) return;
+    const finalScale = state.targetScale;
+    const oldScale = effectiveScaleRef.current;
+    const focalX = state.nextFocalX;
+    const focalY = state.nextFocalY;
+    state.active = false;
+    state.tx = 0;
+    state.ty = 0;
+    state.appliedRatio = 1;
+
+    const el = viewportRef.current;
+    const stage = pagesStageRef.current;
+
+    if (!el || !stage || Math.abs(finalScale - oldScale) < 0.004) {
+      if (stage) {
+        stage.style.transform = '';
+        stage.style.willChange = 'auto';
+      }
+      if (pinchZoomHudRef.current) {
+        pinchZoomHudRef.current.style.opacity = '0';
+      }
+      return;
+    }
+
+    // Snapshot exact visual anchor on the transformed stage BEFORE React commits finalScale
+    let bestPageEl: HTMLElement | null = null;
+    let bestDist = Infinity;
+    const pageEls = stage.querySelectorAll<HTMLElement>('[data-page-number]');
+    pageEls.forEach((pEl) => {
+      const r = pEl.getBoundingClientRect();
+      const dy = focalY < r.top ? r.top - focalY : focalY > r.bottom ? focalY - r.bottom : 0;
+      const dx = focalX < r.left ? r.left - focalX : focalX > r.right ? focalX - r.right : 0;
+      const d = dx + dy;
+      if (d < bestDist) {
+        bestDist = d;
+        bestPageEl = pEl;
+      }
+    });
+
+    let pageNumber: number | null = null;
+    let relX = 0.5;
+    let relY = 0.5;
+    if (bestPageEl) {
+      const pEl: HTMLElement = bestPageEl;
+      const r = pEl.getBoundingClientRect();
+      const pNum = Number(pEl.dataset.pageNumber);
+      if (Number.isFinite(pNum) && r.width > 10 && r.height > 10) {
+        pageNumber = pNum;
+        relX = (focalX - r.left) / r.width;
+        relY = (focalY - r.top) / r.height;
+      }
+    }
+
+    const vpRect = el.getBoundingClientRect();
+    pendingGpuCommitAnchorRef.current = {
+      expectedScale: finalScale,
+      pageNumber,
+      relX,
+      relY,
+      targetClientX: focalX,
+      targetClientY: focalY,
+      fallbackOldScale: oldScale,
+      fallbackCursorVpX: focalX - vpRect.left,
+      fallbackCursorVpY: focalY - vpRect.top,
+      fallbackScrollLeft: el.scrollLeft,
+      fallbackScrollTop: el.scrollTop,
+    };
+
+    setZoomCustom(finalScale);
+  }, [applyGpuPinchFrame, setZoomCustom]);
+
+  const scheduleGpuPinchZoom = useCallback(
+    (
+      nextScale: number,
+      clientX: number,
+      clientY: number,
+      opts: {allowPan?: boolean; debounceCommitMs?: number} = {}
+    ) => {
       const clamped = clampDocZoom(nextScale);
-      pinchPendingScaleRef.current = {targetScale: clamped, clientX, clientY};
-      if (pinchRafRef.current !== null) return;
-      pinchRafRef.current = window.requestAnimationFrame(() => {
-        pinchRafRef.current = null;
-        const pending = pinchPendingScaleRef.current;
-        pinchPendingScaleRef.current = null;
-        const el = viewportRef.current;
-        if (!pending || !el) return;
-        const oldScale = effectiveScaleRef.current;
-        if (Math.abs(pending.targetScale - oldScale) < 0.004) return;
-        const rect = el.getBoundingClientRect();
-        pendingPinchAnchorRef.current = {
-          oldScale,
-          cursorViewportX: pending.clientX - rect.left,
-          cursorViewportY: pending.clientY - rect.top,
-          scrollLeft: el.scrollLeft,
-          scrollTop: el.scrollTop,
-        };
-        setZoomCustom(pending.targetScale);
-      });
+      const state = gpuPinchStateRef.current;
+
+      if (!state.active) {
+        // If starting a rapid follow-up gesture cleanly while stage was idle
+        const stage = pagesStageRef.current;
+        if (stage && stage.style.transform) {
+          stage.style.transform = '';
+          stage.style.willChange = 'auto';
+        }
+        state.active = true;
+        state.baseScale = effectiveScaleRef.current;
+        state.tx = 0;
+        state.ty = 0;
+        state.appliedRatio = 1;
+        state.prevFocalX = clientX;
+        state.prevFocalY = clientY;
+      }
+
+      state.targetScale = clamped;
+      state.nextFocalX = clientX;
+      state.nextFocalY = clientY;
+      state.allowPan = Boolean(opts.allowPan);
+
+      if (pinchRafRef.current === null) {
+        pinchRafRef.current = window.requestAnimationFrame(applyGpuPinchFrame);
+      }
+
+      if (opts.debounceCommitMs && opts.debounceCommitMs > 0) {
+        if (pinchCommitTimerRef.current !== null) {
+          window.clearTimeout(pinchCommitTimerRef.current);
+        }
+        pinchCommitTimerRef.current = window.setTimeout(() => {
+          commitGpuPinch();
+        }, opts.debounceCommitMs);
+      }
     },
-    [setZoomCustom]
+    [applyGpuPinchFrame, commitGpuPinch]
   );
 
   useEffect(() => {
@@ -2154,10 +2417,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         return;
       }
       e.preventDefault();
-      const base =
-        pinchPendingScaleRef.current?.targetScale ?? effectiveScaleRef.current;
+      const state = gpuPinchStateRef.current;
+      const base = state.active ? state.targetScale : effectiveScaleRef.current;
       const next = normalizeWheelPinchScale(base, e.deltaY, e.deltaMode);
-      schedulePinchZoom(next, e.clientX, e.clientY);
+      scheduleGpuPinchZoom(next, e.clientX, e.clientY, {
+        allowPan: false,
+        debounceCommitMs: 135,
+      });
     };
 
     const getEventCenter = (ev: Event): {x: number; y: number} => {
@@ -2172,7 +2438,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     const onGestureStart = (e: Event) => {
       if (pinchZoomTarget !== 'page') return;
       e.preventDefault();
-      gestureBaseScale = effectiveScaleRef.current;
+      const state = gpuPinchStateRef.current;
+      gestureBaseScale = state.active ? state.targetScale : effectiveScaleRef.current;
     };
 
     const onGestureChange = (e: Event) => {
@@ -2181,33 +2448,40 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       const ge = e as Event & {scale?: number};
       if (typeof ge.scale === 'number') {
         const pt = getEventCenter(e);
-        schedulePinchZoom(clampDocZoom(gestureBaseScale * ge.scale), pt.x, pt.y);
+        scheduleGpuPinchZoom(clampDocZoom(gestureBaseScale * ge.scale), pt.x, pt.y, {
+          allowPan: false,
+        });
       }
     };
 
     const onGestureEnd = (e: Event) => {
       if (pinchZoomTarget !== 'page') return;
       e.preventDefault();
+      commitGpuPinch();
     };
 
     const onPointerDown = (e: PointerEvent) => {
       if (pinchZoomTarget !== 'page') return;
-      tracker.onPointerDown(
-        e,
-        pinchPendingScaleRef.current?.targetScale ?? effectiveScaleRef.current
-      );
+      const state = gpuPinchStateRef.current;
+      const base = state.active ? state.targetScale : effectiveScaleRef.current;
+      tracker.onPointerDown(e, base);
     };
 
     const onPointerMove = (e: PointerEvent) => {
       if (pinchZoomTarget !== 'page') return;
       const snap = tracker.onPointerMove(e);
       if (snap) {
-        schedulePinchZoom(snap.targetScale, snap.midX, snap.midY);
+        scheduleGpuPinchZoom(snap.targetScale, snap.midX, snap.midY, {
+          allowPan: true,
+        });
       }
     };
 
     const onPointerUpOrCancel = (e: PointerEvent) => {
-      tracker.onPointerUpOrCancel(e.pointerId);
+      const wasTracked = tracker.onPointerUpOrCancel(e.pointerId);
+      if (wasTracked && tracker.getTouchCount() < 2 && gpuPinchStateRef.current.active) {
+        commitGpuPinch();
+      }
     };
 
     el.addEventListener('wheel', onWheel, {passive: false});
@@ -2224,6 +2498,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         window.cancelAnimationFrame(pinchRafRef.current);
         pinchRafRef.current = null;
       }
+      if (pinchCommitTimerRef.current !== null) {
+        window.clearTimeout(pinchCommitTimerRef.current);
+        pinchCommitTimerRef.current = null;
+      }
+      gpuPinchStateRef.current.active = false;
       tracker.reset();
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('gesturestart', onGestureStart);
@@ -2234,7 +2513,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       el.removeEventListener('pointerup', onPointerUpOrCancel);
       el.removeEventListener('pointercancel', onPointerUpOrCancel);
     };
-  }, [pinchZoomTarget, schedulePinchZoom]);
+  }, [pinchZoomTarget, scheduleGpuPinchZoom, commitGpuPinch]);
 
   const resolvedBookmarkItems = useMemo(
     () => reconcileBookmarkItems(tab.bookmarks, tab.bookmarkItems),
@@ -2394,6 +2673,31 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     notePowerStore?.feel.paperRustleSound,
     notePowerStore?.feel.pageTurnAnimation,
   ]);
+
+  const handleClickBookmarkRibbon = useCallback(() => {
+    onChangeLeftPanel('bookmarks');
+  }, [onChangeLeftPanel]);
+
+  const templateInstanceByPage = useMemo(() => {
+    const map = new Map<number, TemplatePageInstance>();
+    const total = pdfDoc?.numPages ?? tab.numPages;
+    for (let pNum = 1; pNum <= total; pNum++) {
+      const currentPageId = tab.pageIds?.[pNum - 1];
+      const inst = templateInstances.find(
+        (t) =>
+          (currentPageId && t.pageId
+            ? t.pageId === currentPageId
+            : t.pageNumber === pNum) &&
+          shouldRenderTemplateOnPdfPage(
+            t,
+            Boolean(tab.isNotebookPdf),
+            currentPageId
+          )
+      );
+      if (inst) map.set(pNum, inst);
+    }
+    return map;
+  }, [pdfDoc?.numPages, tab.numPages, tab.pageIds, tab.isNotebookPdf, templateInstances]);
 
   // Step 10: Per-page pinned stickers, washi tapes & sticky flags
   const pagePlacementsByPage = useMemo(() => {
@@ -3178,10 +3482,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
             {!loadingDoc && !loadError && pdfDoc && (
               <div
+                ref={pagesStageRef}
+                data-pinch-stage="true"
+                style={{transformOrigin: '0 0'}}
                 className={`${
                   tab.viewMode === 'double'
-                    ? 'flex flex-wrap items-start justify-center gap-6 min-h-full'
-                    : 'flex flex-col items-center gap-7 min-h-full'
+                    ? 'flex flex-wrap items-start justify-center gap-6 min-h-full w-full'
+                    : 'flex flex-col items-center gap-7 min-h-full w-fit min-w-full'
                 } ${
                   notePowerStore?.feel.pageTurnAnimation
                     ? 'transition-opacity duration-200'
@@ -3277,7 +3584,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       selectionMode={selectionMode}
                       highlightedChangeId={highlightedChangeId}
                       pageBookmark={bookmarkByPage.get(pNum) ?? null}
-                      onClickBookmarkRibbon={() => onChangeLeftPanel('bookmarks')}
+                      onClickBookmarkRibbon={handleClickBookmarkRibbon}
                       onReadAloudText={handleReadAloudSelection}
                       onDefineWordText={onDefineWordText}
                       openDictionaryOnDoubleClick={openDictionaryOnDoubleClick}
@@ -3294,16 +3601,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onJumpToPage={goToPage}
                       onNotify={onNotify}
                       pageTemplateInstance={(() => {
-                        const currentPageId = tab.pageIds?.[pNum - 1];
-                        const inst = templateInstances.find(
-                          (t) =>
-                            (currentPageId && t.pageId ? t.pageId === currentPageId : t.pageNumber === pNum) &&
-                            shouldRenderTemplateOnPdfPage(
-                              t,
-                              Boolean(tab.isNotebookPdf),
-                              currentPageId
-                            )
-                        );
+                        const inst = templateInstanceByPage.get(pNum) ?? null;
                         return inst && inst.placement !== 'overlay' ? inst : null;
                       })()}
                       customTemplates={customTemplates}
@@ -3382,7 +3680,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       highlightedChangeId={highlightedChangeId}
                       highlightOpacity={highlightOpacity}
                       pageBookmark={bookmarkByPage.get(pNum) ?? null}
-                      onClickBookmarkRibbon={() => onChangeLeftPanel('bookmarks')}
+                      onClickBookmarkRibbon={handleClickBookmarkRibbon}
                       onReadAloudText={handleReadAloudSelection}
                       onDefineWordText={onDefineWordText}
                       openDictionaryOnDoubleClick={openDictionaryOnDoubleClick}
@@ -3411,20 +3709,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onCreateChartFromTable={onCreateChartFromTable}
                       onCaptureSnip={onCaptureSnip}
                       onNotify={onNotify}
-                      pageTemplateInstance={(() => {
-                        const currentPageId = tab.pageIds?.[pNum - 1];
-                        return (
-                          templateInstances.find(
-                            (t) =>
-                              (currentPageId && t.pageId ? t.pageId === currentPageId : t.pageNumber === pNum) &&
-                              shouldRenderTemplateOnPdfPage(
-                                t,
-                                Boolean(tab.isNotebookPdf),
-                                currentPageId
-                              )
-                          ) ?? null
-                        );
-                      })()}
+                      pageTemplateInstance={templateInstanceByPage.get(pNum) ?? null}
                       customTemplates={customTemplates}
                       notebookTheme={activeNbTheme}
                       readOnlyOriginal={readOnlyOriginal}
@@ -3448,6 +3733,16 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 )}
               </div>
             )}
+          </div>
+
+          {/* Non-blocking live zoom % indicator controlled via DOM ref during GPU pinch */}
+          <div
+            ref={pinchZoomHudRef}
+            aria-hidden="true"
+            style={{opacity: 0}}
+            className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-30 rounded-full bg-[#141B29]/85 text-white px-2.5 py-0.5 text-[11px] font-mono tabular-nums shadow-sm transition-opacity duration-100"
+          >
+            100%
           </div>
 
           {/* Step 8 & 11: Non-blocking Reading Ruler, Spotlight, Sprint Dimming, Warm Tint & Quiet Daily Goal Ink Bar */}

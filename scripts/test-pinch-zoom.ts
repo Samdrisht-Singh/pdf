@@ -6,6 +6,7 @@ import {
   MIN_DOC_ZOOM,
   clampDocZoom,
   computeCursorAnchoredScroll,
+  computeGpuPinchTransformStep,
   createTwoFingerPinchTracker,
   getReadingWidthCapPx,
   normalizeWheelPinchScale,
@@ -164,9 +165,45 @@ test('PdfReader & Settings wiring for trackpad wheel, Safari gesture, Pointer to
     'Settings must include Pinch zooms: Page only / Whole app'
   );
   assert.ok(
+    readerSrc.includes('computeGpuPinchTransformStep') &&
+      readerSrc.includes('pagesStageRef') &&
+      readerSrc.includes('pendingGpuCommitAnchorRef'),
+    'PdfReader must use two-phase GPU compositor pinch transform before atomic commit'
+  );
+  assert.ok(
+    appSrc.includes('flushSessionStateNow') && appSrc.includes('450'),
+    'App session persistence must debounce frequent non-sync state writes'
+  );
+  assert.ok(
     !appSrc.includes("e.key === '+'") && !appSrc.includes("e.key === '='"),
     'App keyboard shortcuts must NOT intercept Ctrl++/Ctrl+-/Ctrl+0'
   );
+});
+
+test('GPU compositor pinch transform keeps focal document point invariant across zoom + 2-finger pan', () => {
+  // Stage visual top-left starts at (50, 80) in viewport at ratio=1.0
+  // Local point under (250, 280) is (200, 200).
+  const step1 = computeGpuPinchTransformStep({
+    curTx: 0,
+    curTy: 0,
+    curRatio: 1.0,
+    nextRatio: 1.5,
+    stageRectLeft: 50,
+    stageRectTop: 80,
+    prevFocalX: 250,
+    prevFocalY: 280,
+    nextFocalX: 265,
+    nextFocalY: 295,
+  });
+
+  // At tx + panDx + local*(1 - 1.5):
+  // New visual origin = (50 + tx, 80 + ty)
+  // Visual pos of local (200, 200) must equal nextFocal (265, 295)
+  const mappedX = 50 + step1.tx + 200 * step1.ratio;
+  const mappedY = 80 + step1.ty + 200 * step1.ratio;
+  assert.ok(Math.abs(mappedX - 265) < 1e-6, `expected mappedX=265, got ${mappedX}`);
+  assert.ok(Math.abs(mappedY - 295) < 1e-6, `expected mappedY=295, got ${mappedY}`);
+  assert.equal(step1.ratio, 1.5);
 });
 
 console.log(`\n${passed} passed, ${process.exitCode ? 'some failed' : '0 failed'}.\n`);
