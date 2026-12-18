@@ -413,7 +413,9 @@ async function main() {
     // Reset nudge & switch font to Book Serif + largest size (0.72) -> check gap still 1-5px!
     await slider.fill('0');
     await slider.dispatchEvent('change');
-    await customisePanel.locator('button', {hasText: /Book Serif/i}).click();
+    await customisePanel.locator('[data-customise-tab="writing"]').click();
+    await customisePanel.locator('[data-writing-font-id="serif"]').click();
+    await customisePanel.locator('[data-customise-tab="layout"]').click();
     await page.locator('#nb-font-size').fill('0.72');
     await page.locator('#nb-font-size').dispatchEvent('change');
     await page.waitForTimeout(250);

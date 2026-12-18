@@ -550,6 +550,10 @@ export default function App() {
       const prefs = loadPreferences();
       return sanitizeNotebookTheme({
         ...saved,
+        fontFamily:
+          saved.fontFamily && saved.fontFamily !== 'sans'
+            ? saved.fontFamily
+            : prefs.defaultWritingFont || saved.fontFamily,
         paperStyle: saved.paperStyle ?? prefs.notebookPaper,
         lineHeight: saved.lineHeight ?? prefs.notebookLineHeight,
       });
@@ -1644,6 +1648,7 @@ export default function App() {
               ),
               annotations: targetCopy.annotations ?? [],
               pageReflowShifts: targetCopy.pageReflowShifts,
+              pageIds: targetCopy.pageIds,
               undoStack: [],
               redoStack: [],
               hideAnnotations: false,
@@ -4052,7 +4057,10 @@ export default function App() {
   }, []);
 
   const handleResetNotebookTheme = useCallback(() => {
-    const def = sanitizeNotebookTheme(DEFAULT_NOTEBOOK_THEME);
+    const def = sanitizeNotebookTheme({
+      ...DEFAULT_NOTEBOOK_THEME,
+      fontFamily: preferencesRef.current.defaultWritingFont ?? 'kalam',
+    });
     if (notebookApplyScope === 'file' && activeDocKey) {
       setFileNotebookOverrides((prev) => {
         const copy = {...prev};
@@ -10388,6 +10396,7 @@ export default function App() {
               splitScreenOpen && syncSplitScroll ? externalSyncScrollRatio : null
             }
             templateInstances={isViewingOriginal ? EMPTY_TEMPLATE_INSTANCES : docTemplateInstances}
+            defaultWritingFont={preferences.defaultWritingFont}
             customTemplates={customTemplates}
             templateSpellcheck={Boolean(preferences.templateSpellcheck)}
             onSaveTemplateInstance={handleSaveTemplateInstance}
@@ -10493,6 +10502,23 @@ export default function App() {
                   canRedo={activeTab.redoStack.length > 0}
                   formatPainterActive={formatPainterStyle !== null}
                   editHistory={textEditHistory}
+                  notebookTheme={activeNotebookTheme}
+                  activeTemplateId={
+                    docTemplateInstances.find((t) => {
+                      const curId = activeTab.pageIds?.[activeTab.currentPage - 1];
+                      return (
+                        (curId && t.pageId
+                          ? t.pageId === curId
+                          : t.pageNumber === activeTab.currentPage) &&
+                        t.placement !== 'studio'
+                      );
+                    })?.templateId ??
+                    (activeNotebookTheme.paperStyle === 'cornell'
+                      ? 'cornell'
+                      : 'notebook')
+                  }
+                  defaultWritingFont={preferences.defaultWritingFont}
+                  onPatchNotebookTheme={handlePatchNotebookTheme}
                   onPatchFormat={handlePatchTextEditFormat}
                   onChangeCase={handleChangeSelectedTextCase}
                   onToggleBullets={handleToggleSelectedBullets}
@@ -10874,6 +10900,7 @@ export default function App() {
           instances={docTemplateInstances}
           readOnlyOriginal={isViewingOriginal}
           spellCheck={Boolean(preferences.templateSpellcheck)}
+          defaultWritingFont={preferences.defaultWritingFont}
           onPatchTheme={handlePatchNotebookTheme}
           onSaveInstance={handleSaveTemplateInstance}
           onDeleteInstance={handleDeleteTemplateInstance}
@@ -11185,9 +11212,19 @@ export default function App() {
         onClose={() => setFilesDrawerOpen(false)}
         activeTab={activeTab}
         preferences={preferences}
-        onUpdatePreferences={(patch) =>
-          setPreferences((prev) => ({...prev, ...patch}))
-        }
+        onUpdatePreferences={(patch) => {
+          setPreferences((prev) => ({...prev, ...patch}));
+          if (patch.defaultWritingFont) {
+            setGlobalNotebookTheme((prev) => {
+              const nextTheme = sanitizeNotebookTheme({
+                ...prev,
+                fontFamily: patch.defaultWritingFont,
+              });
+              saveGlobalNotebookTheme(nextTheme);
+              return nextTheme;
+            });
+          }
+        }}
         onResetPreferences={() => {
           setPreferences(clearPreferences());
           notify('info', 'Preferences reset to defaults');

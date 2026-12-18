@@ -15,12 +15,26 @@
 @import "@fontsource/noto-sans-gurmukhi/600.css";
 @import "@fontsource/kalam/400.css";
 @import "@fontsource/kalam/700.css";
+@import "@fontsource/caveat/400.css";
+@import "@fontsource/caveat/700.css";
+@import "@fontsource/patrick-hand/400.css";
+@import "@fontsource/indie-flower/400.css";
+@import "@fontsource/shadows-into-light/400.css";
+@import "@fontsource/reenie-beanie/400.css";
+@import "@fontsource/nanum-pen-script/400.css";
+@import "@fontsource/handlee/400.css";
+@import "@fontsource/gloria-hallelujah/400.css";
+@import "@fontsource/architects-daughter/400.css";
+@import "@fontsource/covered-by-your-grace/400.css";
+@import "@fontsource/homemade-apple/400.css";
+@import "@fontsource/baloo-paaji-2/400.css";
+@import "@fontsource/baloo-paaji-2/600.css";
 
 @theme {
   --font-display: "Plus Jakarta Sans", "Noto Sans Devanagari", "Noto Sans Gurmukhi", system-ui, -apple-system, sans-serif;
   --font-sans: "Public Sans", "Noto Sans Devanagari", "Noto Sans Gurmukhi", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-  --font-handwriting: "Kalam", "Noto Sans Devanagari", "Noto Sans Gurmukhi", cursive, sans-serif;
+  --font-handwriting: "Kalam", "Noto Sans Devanagari", "Baloo Paaji 2", "Noto Sans Gurmukhi", cursive, sans-serif;
 }
 
 @layer base {
@@ -514,19 +528,43 @@
 }
 
 .ff-perf-mode .ff-notebook-spine,
-.ff-perf-mode .ff-nb-spiral-spine {
+.ff-perf-mode .ff-nb-spiral-spine,
+.ff-perf-mode .ff-paper-pencil-grain {
   display: none !important;
 }
 
+/* Subtle "feels like paper" effects (graphite pencil grain & word-level ink pressure) */
+.ff-paper-pencil-grain {
+  background-image:
+    radial-gradient(rgba(30, 41, 59, 0.045) 0.65px, transparent 0.65px),
+    radial-gradient(rgba(30, 41, 59, 0.03) 0.55px, transparent 0.55px);
+  background-size: 7px 7px, 11px 11px;
+  background-position: 0 0, 3px 4px;
+}
 
+.dark .ff-paper-pencil-grain {
+  background-image:
+    radial-gradient(rgba(241, 245, 249, 0.04) 0.65px, transparent 0.65px),
+    radial-gradient(rgba(241, 245, 249, 0.025) 0.55px, transparent 0.55px);
+}
 
+.ff-pencil-stroke-text {
+  filter: contrast(0.92);
+  text-shadow: 0.35px 0 0 currentColor, -0.25px 0.2px 0 rgba(100, 116, 139, 0.16);
+}
+
+.ff-wobble-word {
+  display: inline-block;
+  transform-origin: 50% 80%;
+  will-change: auto;
+}
 
 .font-devanagari {
-  font-family: "Noto Sans Devanagari", var(--font-sans);
+  font-family: "Kalam", "Noto Sans Devanagari", var(--font-sans);
 }
 
 .font-gurmukhi {
-  font-family: "Noto Sans Gurmukhi", var(--font-sans);
+  font-family: "Baloo Paaji 2", "Noto Sans Gurmukhi", var(--font-sans);
 }
 
 html, body, #root {

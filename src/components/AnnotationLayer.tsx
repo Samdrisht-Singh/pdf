@@ -3123,6 +3123,14 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   attachmentImage: ann.attachmentImage,
                   attachmentAudio: ann.attachmentAudio,
                   stickyFontSize: ann.stickyFontSize,
+                  stickyFontFamily: ann.stickyFontFamily,
+                  stickyFontSizePx: ann.stickyFontSizePx,
+                  stickyBold: ann.stickyBold,
+                  stickyItalic: ann.stickyItalic,
+                  stickyTextAlign: ann.stickyTextAlign,
+                  stickyLineHeight: ann.stickyLineHeight,
+                  fitTextToSticker: ann.fitTextToSticker,
+                  stickyRichSegments: ann.stickyRichSegments,
                   createdAt: ann.createdAt,
                   updatedAt: ann.updatedAt,
                 }}
@@ -3815,6 +3823,15 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   inkStrokes: ann.inkStrokes,
                   attachmentImage: ann.attachmentImage,
                   attachmentAudio: ann.attachmentAudio,
+                  stickyFontSize: ann.stickyFontSize,
+                  stickyFontFamily: ann.stickyFontFamily,
+                  stickyFontSizePx: ann.stickyFontSizePx,
+                  stickyBold: ann.stickyBold,
+                  stickyItalic: ann.stickyItalic,
+                  stickyTextAlign: ann.stickyTextAlign,
+                  stickyLineHeight: ann.stickyLineHeight,
+                  fitTextToSticker: ann.fitTextToSticker,
+                  stickyRichSegments: ann.stickyRichSegments,
                   createdAt: ann.createdAt,
                   updatedAt: ann.updatedAt,
                 }}
@@ -3878,6 +3895,33 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       : {}),
                     ...(patch.attachmentAudio !== undefined
                       ? {attachmentAudio: patch.attachmentAudio}
+                      : {}),
+                    ...(patch.stickyFontSize !== undefined
+                      ? {stickyFontSize: patch.stickyFontSize}
+                      : {}),
+                    ...(patch.stickyFontFamily !== undefined
+                      ? {stickyFontFamily: patch.stickyFontFamily}
+                      : {}),
+                    ...(patch.stickyFontSizePx !== undefined
+                      ? {stickyFontSizePx: patch.stickyFontSizePx}
+                      : {}),
+                    ...(patch.stickyBold !== undefined
+                      ? {stickyBold: patch.stickyBold}
+                      : {}),
+                    ...(patch.stickyItalic !== undefined
+                      ? {stickyItalic: patch.stickyItalic}
+                      : {}),
+                    ...(patch.stickyTextAlign !== undefined
+                      ? {stickyTextAlign: patch.stickyTextAlign}
+                      : {}),
+                    ...(patch.stickyLineHeight !== undefined
+                      ? {stickyLineHeight: patch.stickyLineHeight}
+                      : {}),
+                    ...(patch.fitTextToSticker !== undefined
+                      ? {fitTextToSticker: patch.fitTextToSticker}
+                      : {}),
+                    ...(patch.stickyRichSegments !== undefined
+                      ? {stickyRichSegments: patch.stickyRichSegments}
                       : {}),
                     commentBox: nextBox,
                     updatedAt: Date.now(),

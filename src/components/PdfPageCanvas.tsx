@@ -58,6 +58,7 @@ import type {
   AnnotationTool,
   ChartData,
   NotebookBookmark,
+  NotebookFontFamily,
   NotebookPaperStyle,
   OriginalPageReflowShift,
   PdfAnnotation,
@@ -257,6 +258,7 @@ interface PdfPageCanvasProps {
   showMeaningInSelectionPopup?: boolean;
   readOnlyOriginal?: boolean;
   templateSpellcheck?: boolean;
+  defaultWritingFont?: NotebookFontFamily;
   onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
   onDismissTemplateOverlay?: (inst: TemplatePageInstance) => Promise<void> | void;
   onRemoveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
@@ -378,6 +380,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   showMeaningInSelectionPopup = true,
   readOnlyOriginal = false,
   templateSpellcheck = false,
+  defaultWritingFont,
   onSaveTemplateInstance,
   onDismissTemplateOverlay,
   onRemoveTemplateInstance,
@@ -2473,6 +2476,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             height={displayPageHeight}
             readOnly={readOnlyOriginal}
             spellCheck={templateSpellcheck}
+            defaultWritingFont={defaultWritingFont}
             overlayOnPdf={true}
             drawMode={stylusActive}
             showMiniToolbar={!readOnlyOriginal}

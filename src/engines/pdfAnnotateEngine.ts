@@ -34,6 +34,13 @@ import {
 } from './pageReflowShiftEngine';
 import {validatePdfBytes} from './pdfEngine';
 import {
+  drawMixedScriptTextLine,
+  embedPdfFontSet,
+  type EmbeddedPdfFontSet,
+  isHandwritingFont,
+  measureMixedScriptWidth,
+} from './handwritingFontsEngine';
+import {
   buildVariableWidthOutline,
   scaleStrokeWidthForSurface,
   smoothCanvasPoints,
@@ -540,6 +547,30 @@ export async function bakeAnnotationsToPdf(
     ? await tryEmbedDevanagariFont(doc, options?.devanagariFontBytes)
     : null;
 
+  const fontCache = new Map<string, EmbeddedPdfFontSet>();
+  const getAnnFontSet = async (
+    family: string | undefined,
+    bold: boolean,
+    italic: boolean,
+    sampleText: string
+  ): Promise<EmbeddedPdfFontSet> => {
+    const key = `${family || 'sans'}|${bold ? 1 : 0}|${italic ? 1 : 0}`;
+    const existing = fontCache.get(key);
+    if (existing) return existing;
+    const fs = await embedPdfFontSet(doc, family, {bold, italic, sampleText});
+    fontCache.set(key, fs);
+    return fs;
+  };
+
+  const GURMUKHI_RE = /[\u0A00-\u0A7F]/;
+  const usesCustomBundledFont = (ann: PdfAnnotation, textStr: string) =>
+    isHandwritingFont(ann.fontFamily) ||
+    isHandwritingFont(ann.stickyFontFamily) ||
+    ann.fontFamily === 'devanagari' ||
+    ann.fontFamily === 'gurmukhi' ||
+    DEVANAGARI_RE.test(textStr) ||
+    GURMUKHI_RE.test(textStr);
+
   const pickPdfFont = (ann: PdfAnnotation, textStr: string) => {
     if ((DEVANAGARI_RE.test(textStr) || ann.fontFamily === 'devanagari') && devanagariFont) {
       return devanagariFont;
@@ -788,10 +819,20 @@ export async function bakeAnnotationsToPdf(
             6,
             Math.min(48, ann.fontSize ?? Math.round(quadHeight * 0.82))
           );
+          const useBundled = usesCustomBundledFont(ann, replacement);
+          const fontSet = useBundled
+            ? await getAnnFontSet(
+                ann.fontFamily,
+                Boolean(ann.isBold),
+                Boolean(ann.isItalic),
+                replacement
+              )
+            : null;
           const hasDev = DEVANAGARI_RE.test(replacement);
           const chosenFont = pickPdfFont(ann, replacement);
-          const safeText =
-            hasDev && !devanagariFont
+          const safeText = fontSet
+            ? replacement
+            : hasDev && !devanagariFont
               ? replacement.replace(/[^\x20-\x7E\n]/g, '?')
               : replacement;
 
@@ -825,12 +866,15 @@ export async function bakeAnnotationsToPdf(
           const hasHl =
             ann.highlightBgColor && ann.highlightBgColor !== 'transparent';
           const hlRgb = hasHl ? hexToRgb(ann.highlightBgColor!) : null;
+          const cTuple: [number, number, number] = hexToRgbTuple(ann.color || '#141B29');
 
           lines.forEach((line, idx) => {
             const offsetDown = size * 0.86 + idx * size * lhMult;
             let textW = line.length * size * 0.5;
             try {
-              textW = chosenFont.widthOfTextAtSize(line, size);
+              textW = fontSet
+                ? measureMixedScriptWidth(fontSet, line, size)
+                : chosenFont.widthOfTextAtSize(line, size);
             } catch {
               // fallback estimate
             }
@@ -855,14 +899,23 @@ export async function bakeAnnotationsToPdf(
               });
             }
 
-            page.drawText(line, {
-              x: drawX,
-              y: drawY,
-              size,
-              font: chosenFont,
-              color,
-              rotate: Math.abs(angleDeg) > 0.5 ? degrees(angleDeg) : undefined,
-            });
+            if (fontSet && Math.abs(angleDeg) <= 0.5) {
+              drawMixedScriptTextLine(page, fontSet, line, {
+                x: drawX,
+                y: drawY,
+                size,
+                colorRgb: cTuple,
+              });
+            } else {
+              page.drawText(line, {
+                x: drawX,
+                y: drawY,
+                size,
+                font: chosenFont,
+                color,
+                rotate: Math.abs(angleDeg) > 0.5 ? degrees(angleDeg) : undefined,
+              });
+            }
 
             if (ann.isUnderline) {
               page.drawLine({
@@ -955,10 +1008,20 @@ export async function bakeAnnotationsToPdf(
         const text = (ann.text ?? '').trim();
         if (!text) break;
         const size = Math.max(6, Math.min(64, ann.fontSize ?? 13));
+        const useBundled = usesCustomBundledFont(ann, text);
+        const fontSet = useBundled
+          ? await getAnnFontSet(
+              ann.fontFamily,
+              Boolean(ann.isBold),
+              Boolean(ann.isItalic),
+              text
+            )
+          : null;
         const hasDev = DEVANAGARI_RE.test(text);
         const chosenFont = pickPdfFont(ann, text);
-        const safeText =
-          hasDev && !devanagariFont
+        const safeText = fontSet
+          ? text
+          : hasDev && !devanagariFont
             ? text.replace(/[^\x20-\x7E\n]/g, '?')
             : text;
         const lhMult = Math.max(1.0, Math.min(2.2, ann.lineHeight ?? 1.28));
@@ -971,12 +1034,15 @@ export async function bakeAnnotationsToPdf(
         const hasHl =
           ann.highlightBgColor && ann.highlightBgColor !== 'transparent';
         const hlRgb = hasHl ? hexToRgb(ann.highlightBgColor!) : null;
+        const tTuple: [number, number, number] = hexToRgbTuple(ann.color || '#141B29');
 
         let curY = pageH - ann.y * pageH - size;
         for (const line of lines) {
           let lineW = line.length * size * 0.5;
           try {
-            lineW = chosenFont.widthOfTextAtSize(line, size);
+            lineW = fontSet
+              ? measureMixedScriptWidth(fontSet, line, size)
+              : chosenFont.widthOfTextAtSize(line, size);
           } catch {
             // fallback
           }
@@ -999,14 +1065,23 @@ export async function bakeAnnotationsToPdf(
             });
           }
 
-          page.drawText(line, {
-            x: drawX,
-            y: curY,
-            size,
-            font: chosenFont,
-            color,
-            rotate: Math.abs(rotDeg) > 0.5 ? degrees(rotDeg) : undefined,
-          });
+          if (fontSet && Math.abs(rotDeg) <= 0.5) {
+            drawMixedScriptTextLine(page, fontSet, line, {
+              x: drawX,
+              y: curY,
+              size,
+              colorRgb: tTuple,
+            });
+          } else {
+            page.drawText(line, {
+              x: drawX,
+              y: curY,
+              size,
+              font: chosenFont,
+              color,
+              rotate: Math.abs(rotDeg) > 0.5 ? degrees(rotDeg) : undefined,
+            });
+          }
 
           if (ann.isUnderline) {
             page.drawLine({
@@ -1033,37 +1108,80 @@ export async function bakeAnnotationsToPdf(
 
       case 'note': {
         const noteText = (ann.text ?? 'Note').trim() || 'Note';
-        const boxW = Math.max(130, Math.min(220, pageW - rectX - 16));
-        const lines = wrapLines(noteText, 28).slice(0, 6);
-        const boxH = 22 + lines.length * 13;
+        const stickySizePx = Math.max(
+          8,
+          Math.min(
+            72,
+            ann.stickyFontSizePx ??
+              (ann.stickyFontSize === 'sm' ? 11 : ann.stickyFontSize === 'lg' ? 17 : 13)
+          )
+        );
+        const stickySizePt = Number((stickySizePx * 0.75).toFixed(2));
+        const stickyLh = Math.max(1.1, Math.min(2.0, ann.stickyLineHeight ?? 1.38));
+        const lineStepPt = stickySizePt * stickyLh;
+        const boxW = Math.max(
+          130,
+          Math.min(pageW - rectX - 12, ann.w > 0.06 ? rectW : 210)
+        );
+        const innerW = Math.max(60, boxW - 16);
+        const stickyFontFamily = ann.stickyFontFamily ?? 'sans';
+        const noteFontSet = await getAnnFontSet(
+          stickyFontFamily,
+          Boolean(ann.stickyBold),
+          Boolean(ann.stickyItalic),
+          noteText
+        );
+        const approxCharW = Math.max(3.5, stickySizePt * 0.54);
+        const lines = wrapLines(noteText, Math.max(6, Math.floor(innerW / approxCharW)));
+        const minBoxH = 26 + Math.max(1, lines.length) * lineStepPt;
+        const boxH = Math.max(
+          ann.h > 0.06 ? rectH : 64,
+          Math.min(pageH - 24, minBoxH)
+        );
         const topY = pageH - ann.y * pageH;
         const bottomY = Math.max(12, topY - boxH);
+
+        const paperRgb = hexToRgb(ann.color || '#fef08a');
+        const noteInkHex = ann.textColor || '#231f20';
+        const noteInkTuple: [number, number, number] = hexToRgbTuple(noteInkHex);
 
         page.drawRectangle({
           x: rectX,
           y: bottomY,
           width: boxW,
           height: boxH,
-          color: rgb(1, 0.97, 0.8),
-          borderColor: rgb(0.85, 0.65, 0.1),
-          borderWidth: 1,
+          color: paperRgb,
+          borderColor: rgb(0.55, 0.45, 0.16),
+          borderWidth: 0.9,
         });
-        page.drawText('NOTE', {
-          x: rectX + 7,
+        const headerLabel = (ann.title || 'NOTE').slice(0, 34);
+        page.drawText(headerLabel.replace(/[^\x20-\x7E]/g, ' '), {
+          x: rectX + 8,
           y: bottomY + boxH - 13,
-          size: 8,
+          size: 7.8,
           font: fontBold,
-          color: rgb(0.6, 0.42, 0.04),
+          color: rgb(0.45, 0.32, 0.06),
         });
-        lines.forEach((line, idx) => {
-          page.drawText(line, {
-            x: rectX + 7,
-            y: bottomY + boxH - 26 - idx * 12.5,
-            size: 9.5,
-            font: fontRegular,
-            color: rgb(0.15, 0.15, 0.15),
+        const align = ann.stickyTextAlign ?? 'left';
+        let curLineY = bottomY + boxH - 18 - stickySizePt;
+        for (let idx = 0; idx < lines.length; idx++) {
+          if (curLineY < bottomY + 5) break;
+          const line = lines[idx];
+          const lw = measureMixedScriptWidth(noteFontSet, line, stickySizePt);
+          const xOffset =
+            align === 'center'
+              ? Math.max(0, (innerW - lw) / 2)
+              : align === 'right'
+                ? Math.max(0, innerW - lw)
+                : 0;
+          drawMixedScriptTextLine(page, noteFontSet, line, {
+            x: rectX + 8 + xOffset,
+            y: curLineY,
+            size: stickySizePt,
+            colorRgb: noteInkTuple,
           });
-        });
+          curLineY -= lineStepPt;
+        }
         break;
       }
 

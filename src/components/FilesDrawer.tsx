@@ -79,10 +79,16 @@ import {
   reconcileRecentDocumentsList,
 } from '../engines/fileDisplayEngine';
 import {useOnlineStatus} from '../hooks/useOnlineStatus';
+import {
+  FONT_CATALOG,
+  getBundledFontLicencesReport,
+  resolveFontSpec,
+} from '../engines/handwritingFontsEngine';
 import type {
   AppPreferences,
   DocumentTab,
   HistoryEntry,
+  NotebookFontFamily,
   NotebookPaperStyle,
   PageSizeKey,
   PinchZoomTarget,
@@ -236,6 +242,9 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   const webpOk = detectWebpEncodeSupport();
   const dirPickerSupported = hasDirectoryPickerSupport();
 
+  const onVaultChangedRef = useRef(onVaultChanged);
+  onVaultChangedRef.current = onVaultChanged;
+
   const refreshVault = useCallback(async () => {
     const seq = ++vaultRefreshSeqRef.current;
     try {
@@ -253,11 +262,11 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
       setStats(st);
       setSafetyStats(svStats);
       setMirrorSettings(loadAutoMirrorSettings());
-      onVaultChanged?.();
+      onVaultChangedRef.current?.();
     } catch {
       // ignore if IndexedDB is restricted
     }
-  }, [onVaultChanged]);
+  }, []);
 
   const applyOptimisticMove = useCallback(
     async (ids: string[], folderId: string | null) => {
@@ -1219,6 +1228,62 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                       aria-label="Shared notebook line height"
                     />
                   </div>
+
+                  {/* Default Font for New Pages */}
+                  <div className="pt-2 border-t border-[#DDE2EA] dark:border-[#283347] space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="settings-default-writing-font"
+                        className="text-[11px] font-semibold text-[#5A6578] dark:text-slate-400"
+                      >
+                        Default font for new pages &amp; templates
+                      </label>
+                      <span
+                        className="text-[11.5px] font-semibold text-[#141B29] dark:text-slate-100"
+                        style={{
+                          fontFamily: resolveFontSpec(
+                            preferences.defaultWritingFont ?? 'kalam'
+                          ).cssFamily,
+                        }}
+                      >
+                        {
+                          resolveFontSpec(preferences.defaultWritingFont ?? 'kalam')
+                            .shortLabel
+                        }
+                      </span>
+                    </div>
+                    <select
+                      id="settings-default-writing-font"
+                      data-default-writing-font-select="true"
+                      value={preferences.defaultWritingFont ?? 'kalam'}
+                      onChange={(e) =>
+                        onUpdatePreferences({
+                          defaultWritingFont: e.target.value as NotebookFontFamily,
+                        })
+                      }
+                      style={{
+                        fontFamily: resolveFontSpec(
+                          preferences.defaultWritingFont ?? 'kalam'
+                        ).cssFamily,
+                      }}
+                      className="w-full h-9 px-2.5 rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F] text-xs cursor-pointer"
+                    >
+                      {FONT_CATALOG.filter(
+                        (f) => !['devanagari', 'gurmukhi'].includes(f.id)
+                      ).map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.label} — {f.scriptCoverage}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-[10.5px] text-[#5A6578] dark:text-slate-400">
+                      Used on new notebook &amp; template pages before per-template style overrides.{' '}
+                      {
+                        resolveFontSpec(preferences.defaultWritingFont ?? 'kalam')
+                          .fallbackNote
+                      }
+                    </p>
+                  </div>
                 </div>
 
                 {/* Highlighter Toolbar Dots Count (4 / 5 / 6) */}
@@ -2126,9 +2191,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                     <span>@cantoo/pdf-lib · MIT</span>
                     <span>tesseract.js + core · Apache-2.0</span>
                     <span>@tesseract.js-data/eng+hin · Apache-2.0</span>
-                    <span>fontkit · MIT</span>
-                    <span>Noto Sans Devanagari · OFL-1.1</span>
-                    <span>@fontsource/kalam · OFL-1.1</span>
+                    <span>@pdf-lib/fontkit · MIT</span>
                     <span>docx · MIT</span>
                     <span>xlsx (SheetJS CE) · Apache-2.0</span>
                     <span>pptxgenjs · MIT</span>
@@ -2138,9 +2201,59 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                     <span>idb · ISC</span>
                     <span>jszip · MIT</span>
                     <span>vite-plugin-pwa · MIT</span>
-                    <span>@fontsource/* · OFL-1.1 / MIT</span>
                     <span>react / tailwindcss · MIT</span>
                     <span>lucide-react · ISC</span>
+                  </div>
+                </div>
+
+                <div
+                  data-bundled-font-licences="true"
+                  className="border border-[#DDE2EA] dark:border-[#283347] rounded-md divide-y divide-[#DDE2EA] dark:divide-[#283347]"
+                >
+                  <div className="px-3 py-2 font-semibold bg-[#F7F8FA] dark:bg-[#0F141E] flex items-center justify-between gap-2">
+                    <span>Locally Bundled Offline Fonts &amp; Script Coverage</span>
+                    <span className="text-[10.5px] font-normal text-[#5A6578] dark:text-slate-400">
+                      Zero external Google Fonts CDN calls
+                    </span>
+                  </div>
+                  <div className="px-3 py-2 space-y-1.5 text-[11px] text-[#5A6578] dark:text-slate-300">
+                    <p className="text-[10.5px] text-[#475569] dark:text-slate-400">
+                      <strong>Devanagari (Hindi) &amp; Gurmukhi (Punjabi) coverage:</strong>{' '}
+                      Kalam covers Latin + Devanagari; Baloo Paaji 2 covers Latin + Gurmukhi. Other Latin-only handwriting fonts fall back locally to Kalam / Noto Sans Devanagari (Hindi) and Baloo Paaji 2 / Noto Sans Gurmukhi (Punjabi).
+                    </p>
+                    <div className="divide-y divide-[#E2E8F0] dark:divide-[#243044]">
+                      {getBundledFontLicencesReport()
+                        .filter((f) => f.id !== 'serif')
+                        .map((font) => (
+                          <div
+                            key={font.id}
+                            className="py-1.5 flex flex-wrap items-baseline justify-between gap-1.5"
+                          >
+                            <div className="min-w-0">
+                              <span
+                                className="font-semibold text-[#141B29] dark:text-slate-100 mr-1.5 text-[12.5px]"
+                                style={{fontFamily: resolveFontSpec(font.id).cssFamily}}
+                              >
+                                {font.label}
+                              </span>
+                              <span className="font-mono text-[10px] text-[#64748B] dark:text-slate-400">
+                                {font.packageName}@{font.version}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[#334155] dark:text-slate-300">
+                                {font.scriptCoverage}
+                              </span>
+                              <span className="font-mono font-semibold text-[#0F766E] dark:text-emerald-400">
+                                {font.license}
+                              </span>
+                              <span className="text-[#64748B] dark:text-slate-400">
+                                {font.attribution}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                    </div>
                   </div>
                 </div>
               </div>

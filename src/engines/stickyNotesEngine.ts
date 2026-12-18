@@ -1,11 +1,13 @@
 import {PDFDocument, StandardFonts, rgb} from '@cantoo/pdf-lib';
 import type {
+  NotebookFontFamily,
   NotebookStickyNote,
   PdfAnnotation,
   ReadingFilter,
   StickyNotePaperStyle,
   StickyNoteTemplate,
   StickyNoteType,
+  StickyRichSegment,
   StickyZoomRect,
 } from '../types/document';
 
@@ -315,6 +317,223 @@ export function buildZoomRectPatch(
     ...(existingZoomPositions ?? {}),
     [zoomBucketKey(zoom)]: rect,
   };
+}
+
+export const STICKY_SIZE_PRESETS = [
+  {id: 'sm', label: 'S', px: 11},
+  {id: 'md', label: 'M', px: 14},
+  {id: 'lg', label: 'L', px: 18},
+  {id: 'xl', label: 'XL', px: 24},
+] as const;
+
+export function clampStickyFontSizePx(val: number | undefined | null): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return 14;
+  return Math.max(8, Math.min(72, Math.round(val)));
+}
+
+export function resolveStickyFontSizePx(note: {
+  stickyFontSizePx?: number;
+  stickyFontSize?: 'sm' | 'md' | 'lg';
+}): number {
+  if (typeof note.stickyFontSizePx === 'number' && Number.isFinite(note.stickyFontSizePx)) {
+    return clampStickyFontSizePx(note.stickyFontSizePx);
+  }
+  if (note.stickyFontSize === 'sm') return 11;
+  if (note.stickyFontSize === 'lg') return 18;
+  return 14;
+}
+
+export function computeFitStickyFontSizePx(
+  text: string,
+  boxWidthPx: number,
+  bodyHeightPx: number,
+  lineHeight: number,
+  preferredPx: number
+): number {
+  const safeW = Math.max(120, boxWidthPx - 18);
+  const safeH = Math.max(48, bodyHeightPx - 8);
+  const safeLh = Math.max(1.1, Math.min(2.0, lineHeight || 1.4));
+  const cleanText = (text || 'Sample').trim() || 'Sample';
+  const paragraphs = cleanText.split('\n');
+  for (let size = 72; size >= 8; size -= 1) {
+    const avgCharW = size * 0.56;
+    const charsPerLine = Math.max(4, Math.floor(safeW / avgCharW));
+    let totalLines = 0;
+    for (const p of paragraphs) {
+      totalLines += Math.max(1, Math.ceil(Math.max(1, p.length) / charsPerLine));
+    }
+    if (totalLines * size * safeLh <= safeH && size <= Math.max(preferredPx, 72)) {
+      return Math.max(8, Math.min(72, size));
+    }
+  }
+  return 8;
+}
+
+export interface StickySegmentBaseStyle {
+  bold?: boolean;
+  italic?: boolean;
+  color?: string;
+  fontSizePx?: number;
+  fontFamily?: NotebookFontFamily;
+}
+
+function segmentsEqual(a: StickySegmentBaseStyle, b: StickySegmentBaseStyle): boolean {
+  return (
+    Boolean(a.bold) === Boolean(b.bold) &&
+    Boolean(a.italic) === Boolean(b.italic) &&
+    (a.color ?? '') === (b.color ?? '') &&
+    (a.fontSizePx ?? 0) === (b.fontSizePx ?? 0) &&
+    (a.fontFamily ?? '') === (b.fontFamily ?? '')
+  );
+}
+
+export function normalizeStickyRichSegments(
+  text: string,
+  segments: StickyRichSegment[] | undefined,
+  base: StickySegmentBaseStyle
+): StickyRichSegment[] {
+  if (!text) return [];
+  const raw: StickyRichSegment[] =
+    segments && segments.length > 0 && segments.map((s) => s.text).join('') === text
+      ? segments
+      : [{text, ...base}];
+  const merged: StickyRichSegment[] = [];
+  for (const seg of raw) {
+    if (!seg.text) continue;
+    const normalized: StickyRichSegment = {
+      text: seg.text,
+      ...(seg.bold ? {bold: true} : {}),
+      ...(seg.italic ? {italic: true} : {}),
+      ...(seg.color ? {color: seg.color} : {}),
+      ...(typeof seg.fontSizePx === 'number'
+        ? {fontSizePx: clampStickyFontSizePx(seg.fontSizePx)}
+        : {}),
+      ...(seg.fontFamily ? {fontFamily: seg.fontFamily} : {}),
+    };
+    const prev = merged[merged.length - 1];
+    if (prev && segmentsEqual(prev, normalized)) {
+      prev.text += normalized.text;
+    } else {
+      merged.push(normalized);
+    }
+  }
+  return merged;
+}
+
+export function applyPatchToStickySegments(
+  text: string,
+  existingSegments: StickyRichSegment[] | undefined,
+  start: number,
+  end: number,
+  patch: Partial<StickySegmentBaseStyle>,
+  base: StickySegmentBaseStyle
+): StickyRichSegment[] {
+  if (!text) return [];
+  const sIdx = Math.max(0, Math.min(text.length, Math.min(start, end)));
+  const eIdx = Math.max(sIdx, Math.min(text.length, Math.max(start, end)));
+  const baseSegs = normalizeStickyRichSegments(text, existingSegments, base);
+  if (sIdx === eIdx) return baseSegs;
+
+  const out: StickyRichSegment[] = [];
+  let cursor = 0;
+  for (const seg of baseSegs) {
+    const segStart = cursor;
+    const segEnd = cursor + seg.text.length;
+    cursor = segEnd;
+    if (segEnd <= sIdx || segStart >= eIdx) {
+      out.push({...seg});
+      continue;
+    }
+    if (segStart < sIdx) {
+      out.push({...seg, text: seg.text.slice(0, sIdx - segStart)});
+    }
+    const midFrom = Math.max(0, sIdx - segStart);
+    const midTo = Math.min(seg.text.length, eIdx - segStart);
+    if (midTo > midFrom) {
+      out.push({
+        ...seg,
+        ...patch,
+        text: seg.text.slice(midFrom, midTo),
+      });
+    }
+    if (segEnd > eIdx) {
+      out.push({...seg, text: seg.text.slice(eIdx - segStart)});
+    }
+  }
+  return normalizeStickyRichSegments(text, out, base);
+}
+
+export function syncStickySegmentsOnTextChange(
+  prevText: string,
+  nextText: string,
+  prevSegments: StickyRichSegment[] | undefined,
+  base: StickySegmentBaseStyle
+): StickyRichSegment[] | undefined {
+  if (!prevSegments || prevSegments.length === 0) return undefined;
+  const full = normalizeStickyRichSegments(prevText, prevSegments, base);
+  if (full.length === 0) return undefined;
+  if (!nextText) return [];
+
+  let prefixLen = 0;
+  const minLen = Math.min(prevText.length, nextText.length);
+  while (prefixLen < minLen && prevText[prefixLen] === nextText[prefixLen]) {
+    prefixLen += 1;
+  }
+  let suffixLen = 0;
+  while (
+    suffixLen < minLen - prefixLen &&
+    prevText[prevText.length - 1 - suffixLen] ===
+      nextText[nextText.length - 1 - suffixLen]
+  ) {
+    suffixLen += 1;
+  }
+
+  // Extract styles for [0..prefixLen) and [prevText.length - suffixLen .. prevText.length)
+  const out: StickyRichSegment[] = [];
+  const prevEndKeepStart = prevText.length - suffixLen;
+  let cursor = 0;
+  let insertStyle: StickySegmentBaseStyle = {...base};
+
+  for (const seg of full) {
+    const segStart = cursor;
+    const segEnd = cursor + seg.text.length;
+    cursor = segEnd;
+    if (prefixLen > 0 && prefixLen - 1 >= segStart && prefixLen - 1 < segEnd) {
+      insertStyle = {
+        bold: seg.bold,
+        italic: seg.italic,
+        color: seg.color,
+        fontSizePx: seg.fontSizePx,
+        fontFamily: seg.fontFamily,
+      };
+    }
+    if (segStart < prefixLen) {
+      const sliceEnd = Math.min(segEnd, prefixLen) - segStart;
+      if (sliceEnd > 0) {
+        out.push({...seg, text: seg.text.slice(0, sliceEnd)});
+      }
+    }
+  }
+
+  const insertedText = nextText.slice(prefixLen, nextText.length - suffixLen);
+  if (insertedText.length > 0) {
+    out.push({...insertStyle, text: insertedText});
+  }
+
+  if (suffixLen > 0) {
+    cursor = 0;
+    for (const seg of full) {
+      const segStart = cursor;
+      const segEnd = cursor + seg.text.length;
+      cursor = segEnd;
+      if (segEnd > prevEndKeepStart) {
+        const from = Math.max(0, prevEndKeepStart - segStart);
+        out.push({...seg, text: seg.text.slice(from)});
+      }
+    }
+  }
+
+  return normalizeStickyRichSegments(nextText, out, base);
 }
 
 export interface UnifiedNoteCommentItem {

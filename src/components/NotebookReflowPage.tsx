@@ -74,6 +74,7 @@ import type {
   NotebookBookmark,
   NotebookCustomTheme,
   NotebookDocState,
+  NotebookFontFamily,
   NotebookImageAlign,
   NotebookImageLayout,
   NotebookImageSize,
@@ -93,10 +94,17 @@ import {
   EMPTY_NOTEBOOK_DOC_STATE,
   STICKY_NOTE_COLORS,
   getThemeLineAlignment,
+  getWritingStyleForTemplate,
   hexToRgba,
   isHexDark,
   notebookFontFamilyCss,
 } from '../utils/notebookTheme';
+import {
+  getDeterministicWordJitter,
+  isHandwritingFont,
+  resolveEffectiveInkColor,
+  splitWordsPreservingWhitespace,
+} from '../engines/handwritingFontsEngine';
 import {EditableTableBlock} from './EditableTableBlock';
 import {CustomSelectionOverlay} from './CustomSelectionOverlay';
 import {PdfPageCanvas} from './PdfPageCanvas';
@@ -231,6 +239,7 @@ interface NotebookReflowPageProps {
   pageTemplateInstance?: TemplatePageInstance | null;
   customTemplates?: TemplateDefinition[];
   templateSpellcheck?: boolean;
+  defaultWritingFont?: NotebookFontFamily;
   onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
   onRemoveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
 }
@@ -417,6 +426,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   pageTemplateInstance = null,
   customTemplates = [],
   templateSpellcheck = false,
+  defaultWritingFont,
   onSaveTemplateInstance,
   onRemoveTemplateInstance,
 }) => {
@@ -496,15 +506,28 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     cachedReflowData ? `cached-${pageNumber}` : null
   );
 
-  // Merge legacy props + full custom theme seamlessly
+  // Merge legacy props + full custom theme + remembered per-template writing style
   const effectiveTheme: NotebookCustomTheme = useMemo(() => {
-    if (notebookTheme) return notebookTheme;
+    const base: NotebookCustomTheme = notebookTheme
+      ? notebookTheme
+      : {
+          ...DEFAULT_NOTEBOOK_THEME,
+          paperStyle: notebookPaper,
+          lineHeight: notebookLineHeight,
+        };
+    const tplKey = base.paperStyle === 'cornell' ? 'cornell' : 'notebook';
+    const ws = getWritingStyleForTemplate(base, tplKey, defaultWritingFont);
     return {
-      ...DEFAULT_NOTEBOOK_THEME,
-      paperStyle: notebookPaper,
-      lineHeight: notebookLineHeight,
+      ...base,
+      fontFamily: ws.fontFamily,
+      fontSizeRatio: ws.fontSizeRatio,
+      inkStyleId: ws.inkStyleId,
+      inkColor: ws.inkColor,
+      inkTexture: ws.inkTexture,
+      pencilGrain: ws.pencilGrain,
+      baselineWobble: ws.baselineWobble,
     };
-  }, [notebookTheme, notebookPaper, notebookLineHeight]);
+  }, [notebookTheme, notebookPaper, notebookLineHeight, defaultWritingFont]);
 
   useEffect(() => {
     if (
@@ -1914,17 +1937,87 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     const chunks = mergeRunsWithAnnotations(text, runs, pageMarkups);
     const qLower = searchQuery.trim().toLowerCase();
 
+    const hasPaperEffects = Boolean(
+      effectiveTheme.baselineWobble ||
+        effectiveTheme.inkTexture ||
+        effectiveTheme.pencilGrain
+    );
+    let globalWordIdx = 0;
+    const renderWobblyWords = (raw: string, keyPrefix: string): React.ReactNode => {
+      if (!hasPaperEffects || !raw) return raw;
+      const tokens = splitWordsPreservingWhitespace(raw);
+      return tokens.map((tok, ti) => {
+        if (tok.isWhitespace) return tok.value;
+        const wIdx = globalWordIdx++;
+        const jitter = getDeterministicWordJitter(
+          `nb-p${pageNumber}-${text.slice(0, 24)}`,
+          wIdx,
+          {
+            baselineWobble: effectiveTheme.baselineWobble,
+            inkTexture: effectiveTheme.inkTexture,
+            pencilGrain: effectiveTheme.pencilGrain,
+            scale: zoomFactor,
+          }
+        );
+        const hasTx = jitter.dyPx !== 0 || jitter.rotateDeg !== 0;
+        return (
+          <span
+            key={`${keyPrefix}-w-${ti}`}
+            className={hasTx ? 'ff-wobble-word' : undefined}
+            style={{
+              transform: hasTx
+                ? `translateY(${jitter.dyPx}px) rotate(${jitter.rotateDeg}deg)`
+                : undefined,
+              opacity: jitter.opacityFactor < 1 ? jitter.opacityFactor : undefined,
+            }}
+          >
+            {tok.value}
+          </span>
+        );
+      });
+    };
+
     const renderBionicWords = (raw: string, keyPrefix: string) => {
-      if (!bionicReading || isHeadingContext) return raw;
+      if (!bionicReading || isHeadingContext) {
+        return renderWobblyWords(raw, keyPrefix);
+      }
       const tokens = raw.split(/(\s+)/);
       return tokens.map((tok, ti) => {
         if (!tok || /^\s+$/.test(tok)) return tok;
         const {bold, rest} = splitWordForBionic(tok);
+        const wIdx = globalWordIdx++;
+        const jitter = hasPaperEffects
+          ? getDeterministicWordJitter(
+              `nb-p${pageNumber}-${text.slice(0, 24)}`,
+              wIdx,
+              {
+                baselineWobble: effectiveTheme.baselineWobble,
+                inkTexture: effectiveTheme.inkTexture,
+                pencilGrain: effectiveTheme.pencilGrain,
+                scale: zoomFactor,
+              }
+            )
+          : null;
+        const hasTx = jitter && (jitter.dyPx !== 0 || jitter.rotateDeg !== 0);
         return (
-          <React.Fragment key={`${keyPrefix}-b-${ti}`}>
+          <span
+            key={`${keyPrefix}-b-${ti}`}
+            className={hasTx ? 'ff-wobble-word' : undefined}
+            style={
+              jitter
+                ? {
+                    transform: hasTx
+                      ? `translateY(${jitter.dyPx}px) rotate(${jitter.rotateDeg}deg)`
+                      : undefined,
+                    opacity:
+                      jitter.opacityFactor < 1 ? jitter.opacityFactor : undefined,
+                  }
+                : undefined
+            }
+          >
             <strong className="font-semibold">{bold}</strong>
             {rest}
-          </React.Fragment>
+          </span>
         );
       });
     };
@@ -2072,11 +2165,18 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     effectiveTheme.paperColor.toLowerCase() ===
       DEFAULT_NOTEBOOK_THEME.paperColor.toLowerCase() &&
     effectiveTheme.inkColor.toLowerCase() ===
-      DEFAULT_NOTEBOOK_THEME.inkColor.toLowerCase();
+      DEFAULT_NOTEBOOK_THEME.inkColor.toLowerCase() &&
+    (!effectiveTheme.inkStyleId || effectiveTheme.inkStyleId === 'custom');
   const autoDark = isDefaultCream && (readingFilter === 'dark' || docIsDark);
 
   const resolvedPaperColor = autoDark ? '#1e1d1a' : effectiveTheme.paperColor;
-  const resolvedInkColor = autoDark ? '#EFEAE0' : effectiveTheme.inkColor;
+  const resolvedInkColor = autoDark
+    ? '#EFEAE0'
+    : resolveEffectiveInkColor({
+        paperColor: resolvedPaperColor,
+        inkColor: effectiveTheme.inkColor,
+        inkStyleId: effectiveTheme.inkStyleId,
+      });
   const isDarkPaper = isHexDark(resolvedPaperColor);
   const resolvedLineRgba = hexToRgba(
     effectiveTheme.lineColor,
@@ -2390,10 +2490,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                 top: `${spec.baselineShiftPx}px`,
                 fontSize: `${spec.fontSizePx}px`,
                 lineHeight: `${spec.lineHeightPx}px`,
-                fontFamily:
-                  effectiveTheme.fontFamily === 'handwriting'
-                    ? bodyFontCss
-                    : 'var(--font-display)',
+                fontFamily: isHandwritingFont(effectiveTheme.fontFamily)
+                  ? bodyFontCss
+                  : 'var(--font-display)',
                 fontWeight: block.isBold ? 700 : 500,
                 color: displayColor ?? resolvedInkColor,
                 overflow: 'hidden',
@@ -2417,10 +2516,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                 lineHeight: `${spec.lineHeightPx}px`,
                 marginTop: 0,
                 marginBottom: 0,
-                fontFamily:
-                  effectiveTheme.fontFamily === 'handwriting'
-                    ? bodyFontCss
-                    : 'var(--font-display)',
+                fontFamily: isHandwritingFont(effectiveTheme.fontFamily)
+                  ? bodyFontCss
+                  : 'var(--font-display)',
                 fontWeight: block.isBold ? 700 : 500,
                 color: displayColor ?? resolvedInkColor,
               }}
@@ -2683,7 +2781,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
               fontSize: `${Math.max(11, Math.round(typo.caption.fontSizePx))}px`,
               lineHeight: `${unit}px`,
               color: effectiveTheme.marginColor,
-              fontFamily: 'var(--font-handwriting)',
+              fontFamily: isHandwritingFont(effectiveTheme.fontFamily)
+                ? bodyFontCss
+                : 'var(--font-handwriting)',
             }}
             className="absolute text-left break-words opacity-90 hover:opacity-100 cursor-pointer select-none"
             title="Click to edit margin note"
@@ -2867,7 +2967,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
               lineHeight: `${unit}px`,
               borderLeft: `2px solid ${effectiveTheme.marginColor}`,
               color: effectiveTheme.marginColor,
-              fontFamily: 'var(--font-handwriting)',
+              fontFamily: isHandwritingFont(effectiveTheme.fontFamily)
+                ? bodyFontCss
+                : 'var(--font-handwriting)',
             }}
             className="block w-full text-left pl-2.5 mt-0 opacity-90 hover:opacity-100 cursor-pointer"
             title="Tap to edit margin note"
@@ -3109,10 +3211,16 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
       }}
       className={`relative rounded-[2px] shrink-0 overflow-visible ${
         performanceMode ? 'shadow-none' : 'shadow-sm'
-      } ring-1 ring-black/10 dark:ring-white/10`}
+      } ${effectiveTheme.pencilGrain ? 'ff-pencil-stroke-text' : ''} ring-1 ring-black/10 dark:ring-white/10`}
     >
       {/* Inner sheet frame: unruled header band on top, ruled/grid/dotted writing body below */}
       <div className="relative w-full h-full rounded-[2px] overflow-hidden flex flex-col">
+        {effectiveTheme.pencilGrain && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 ff-paper-pencil-grain z-0"
+          />
+        )}
         {/* Spine Binding Style (Stitched / Spiral / None) */}
         {effectiveTheme.spineStyle === 'stitched' && (
           <div
@@ -3294,6 +3402,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                 )}
                 readOnly={readOnlyOriginal}
                 spellCheck={templateSpellcheck}
+                defaultWritingFont={defaultWritingFont}
                 drawMode={stylusActive || notebookDrawMode === 'pen'}
                 showMiniToolbar={!readOnlyOriginal}
                 onRemoveTemplate={
@@ -3344,7 +3453,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                       top: `${typo.body.baselineShiftPx}px`,
                       lineHeight: `${unit}px`,
                       fontSize: `${typo.body.fontSizePx}px`,
-                      fontFamily: 'var(--font-handwriting)',
+                      fontFamily: isHandwritingFont(effectiveTheme.fontFamily)
+                        ? bodyFontCss
+                        : 'var(--font-handwriting)',
                       color: resolvedInkColor,
                       paddingTop: 0,
                       paddingBottom: 0,
@@ -3735,7 +3846,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                     top: `${typo.body.baselineShiftPx}px`,
                     lineHeight: `${unit}px`,
                     fontSize: `${typo.body.fontSizePx}px`,
-                    fontFamily: 'var(--font-handwriting)',
+                    fontFamily: isHandwritingFont(effectiveTheme.fontFamily)
+                      ? bodyFontCss
+                      : 'var(--font-handwriting)',
                     color: resolvedInkColor,
                     paddingTop: 0,
                     paddingBottom: 0,

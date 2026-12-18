@@ -19,15 +19,22 @@ import {
 } from '../engines/templatesEngine';
 import type {
   NotebookCustomTheme,
+  NotebookFontFamily,
   StylusSettings,
   StylusStroke,
 } from '../types/document';
 import {
   getThemeLineAlignment,
+  getWritingStyleForTemplate,
   hexToRgba,
   isHexDark,
   notebookFontFamilyCss,
 } from '../utils/notebookTheme';
+import {
+  getDeterministicWordJitter,
+  resolveEffectiveInkColor,
+  splitWordsPreservingWhitespace,
+} from '../engines/handwritingFontsEngine';
 import {StylusInkLayer} from './StylusInkLayer';
 
 export interface TemplatePageProps {
@@ -51,6 +58,8 @@ export interface TemplatePageProps {
   onDismissOverlay?: () => void;
   /** Explicitly remove this template layer from the current page (with undo/safety) */
   onRemoveTemplate?: () => void;
+  /** Default font preference fallback for newly opened pages/templates */
+  defaultWritingFont?: NotebookFontFamily;
   onChange: (updated: TemplatePageInstance) => void;
 }
 
@@ -148,6 +157,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
   showMiniToolbar = true,
   onDismissOverlay,
   onRemoveTemplate,
+  defaultWritingFont,
   onChange,
 }) => {
   const [localDrawMode, setLocalDrawMode] = useState(false);
@@ -163,9 +173,43 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const imageTargetZoneRef = useRef<string | null>(null);
   const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
+  const mirrorRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   const isMindMap = def.id === 'mindmap';
   const darkPaper = isHexDark(theme.paperColor);
+
+  const writingStyle = useMemo(
+    () => getWritingStyleForTemplate(theme, def.id, defaultWritingFont),
+    [theme, def.id, defaultWritingFont]
+  );
+
+  const resolvedInkColor = useMemo(
+    () =>
+      resolveEffectiveInkColor({
+        paperColor: theme.paperColor,
+        inkColor: writingStyle.inkColor,
+        inkStyleId: writingStyle.inkStyleId,
+      }),
+    [theme.paperColor, writingStyle.inkColor, writingStyle.inkStyleId]
+  );
+
+  const effectiveThemeForRender: NotebookCustomTheme = useMemo(
+    () => ({
+      ...theme,
+      fontFamily: writingStyle.fontFamily,
+      fontSizeRatio: writingStyle.fontSizeRatio,
+      inkStyleId: writingStyle.inkStyleId,
+      inkColor: resolvedInkColor,
+      inkTexture: writingStyle.inkTexture,
+      pencilGrain: writingStyle.pencilGrain,
+      baselineWobble: writingStyle.baselineWobble,
+    }),
+    [theme, writingStyle, resolvedInkColor]
+  );
+
+  const hasPaperFeelEffects = Boolean(
+    writingStyle.baselineWobble || writingStyle.inkTexture || writingStyle.pencilGrain
+  );
 
   const zones: TemplateZoneDef[] = useMemo(() => {
     if (liveZones) return liveZones;
@@ -180,17 +224,27 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
     return def.connectors ?? [];
   }, [isMindMap, zones, def.connectors]);
 
-  const lineAlignNudgePx = getThemeLineAlignment(theme, def.id);
+  const lineAlignNudgePx = getThemeLineAlignment(
+    effectiveThemeForRender,
+    def.id,
+    writingStyle.fontFamily
+  );
 
   // Unified grid metrics shared with PDF export & Notebook view so baselines land cleanly above every rule
   const grid = useMemo(
     () =>
       computeTemplateGridMetrics(width, theme.lineHeight || 24, {
-        fontFamily: theme.fontFamily,
-        fontSizeRatio: theme.fontSizeRatio,
+        fontFamily: writingStyle.fontFamily,
+        fontSizeRatio: writingStyle.fontSizeRatio,
         lineAlignmentPx: lineAlignNudgePx,
       }),
-    [width, theme.lineHeight, theme.fontFamily, theme.fontSizeRatio, lineAlignNudgePx]
+    [
+      width,
+      theme.lineHeight,
+      writingStyle.fontFamily,
+      writingStyle.fontSizeRatio,
+      lineAlignNudgePx,
+    ]
   );
 
   const patchInstance = (
@@ -372,6 +426,8 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
       data-template-page="true"
       data-template-id={def.id}
       data-template-instance-id={instance.id}
+      data-writing-font={writingStyle.fontFamily}
+      data-ink-style={writingStyle.inkStyleId}
       onPointerMove={dragAction ? handleZonePointerMove : undefined}
       onPointerUp={dragAction ? handleZonePointerUp : undefined}
       onPointerCancel={dragAction ? handleZonePointerUp : undefined}
@@ -379,12 +435,20 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
         width,
         height,
         backgroundColor: paperBgColor,
-        color: theme.inkColor,
+        color: resolvedInkColor,
       }}
       className={`relative select-none overflow-hidden ${
         overlayOnPdf ? 'pointer-events-none' : 'rounded-sm shadow-xl ring-1 ring-black/15'
       }`}
     >
+      {/* Subtle graphite grain overlay on paper when Pencil grey / grain feel is enabled */}
+      {!overlayOnPdf && writingStyle.pencilGrain && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 ff-paper-pencil-grain"
+          style={{zIndex: 0}}
+        />
+      )}
       {/* Paper margin & header divider guides when rendered standalone (non-PDF-overlay) */}
       {!overlayOnPdf && isRuledPaperSheet && (
         <svg
@@ -566,10 +630,10 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
         const textLinesCount = Math.max(1, rawText.split('\n').length);
 
         const zoneGrid = computeTemplateGridMetrics(width, theme.lineHeight || 24, {
-          fontFamily: theme.fontFamily,
+          fontFamily: writingStyle.fontFamily,
           fontSizeRatio: isCompactHeader
-            ? Math.max(0.5, (theme.fontSizeRatio || 0.6) * 0.9)
-            : theme.fontSizeRatio,
+            ? Math.max(0.5, (writingStyle.fontSizeRatio || 0.6) * 0.9)
+            : writingStyle.fontSizeRatio,
           sampleText: rawText || z.placeholder,
           lineAlignmentPx: lineAlignNudgePx,
         });
@@ -578,7 +642,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
             ? undefined
             : buildWritingLinesBackground(
                 isMindMap ? 'mindmap' : def.id,
-                theme,
+                effectiveThemeForRender,
                 zoneGrid
               );
 
@@ -619,7 +683,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
               backgroundColor: zoneBg,
               zIndex: isSelected ? 12 : 4,
             }}
-            className={`group pointer-events-auto absolute flex flex-col overflow-hidden transition-colors ${
+            className={`group pointer-events-auto absolute flex flex-col overflow-clip transition-colors ${
               isMindMap
                 ? 'border rounded-lg shadow-xs'
                 : 'border border-transparent rounded-[2px] group-hover:border group-hover:border-slate-400/40 focus-within:border-[#D93025]/55'
@@ -766,7 +830,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
               </div>
             )}
 
-            {/* Ruled Background Layer (stationary) + Real Editable Textarea (shifted cleanly by textShiftPx) */}
+            {/* Ruled Background Layer (stationary) + Real Editable Textarea (with optional paper-feel mirror) */}
             <div className="relative flex-1 w-full min-h-0">
               {zoneLinesStyle && (
                 <div
@@ -774,6 +838,72 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                   className="absolute inset-0 pointer-events-none overflow-hidden"
                   style={zoneLinesStyle}
                 />
+              )}
+              {hasPaperFeelEffects && rawText.length > 0 && (
+                <div
+                  ref={(el) => {
+                    mirrorRefs.current[z.id] = el;
+                  }}
+                  data-paper-feel-overlay="true"
+                  aria-hidden="true"
+                  style={{
+                    color: resolvedInkColor,
+                    fontFamily: notebookFontFamilyCss(writingStyle.fontFamily),
+                    fontSize: `${zoneGrid.fontSizePx}px`,
+                    lineHeight: `${zoneGrid.lineUnitPx}px`,
+                    paddingTop:
+                      zoneGrid.textShiftPx > 0
+                        ? `${zoneGrid.textShiftPx}px`
+                        : undefined,
+                    transform:
+                      zoneGrid.textShiftPx < 0
+                        ? `translateY(${zoneGrid.textShiftPx}px)`
+                        : undefined,
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                  }}
+                  className={`pointer-events-none absolute inset-0 z-10 w-full h-full min-h-0 px-1.5 overflow-clip select-none ${
+                    writingStyle.pencilGrain ? 'ff-pencil-stroke-text' : ''
+                  }`}
+                >
+                  {(() => {
+                    let wordCounter = 0;
+                    const tokens = splitWordsPreservingWhitespace(rawText);
+                    return tokens.map((tok, ti) => {
+                      if (tok.isWhitespace) return tok.value;
+                      const wIdx = wordCounter++;
+                      const jitter = getDeterministicWordJitter(
+                        `${instance.id}::${z.id}`,
+                        wIdx,
+                        {
+                          baselineWobble: writingStyle.baselineWobble,
+                          inkTexture: writingStyle.inkTexture,
+                          pencilGrain: writingStyle.pencilGrain,
+                          scale: zoneGrid.scaleRatio,
+                        }
+                      );
+                      const hasTransform =
+                        jitter.dyPx !== 0 || jitter.rotateDeg !== 0;
+                      return (
+                        <span
+                          key={ti}
+                          className={hasTransform ? 'ff-wobble-word' : undefined}
+                          style={{
+                            transform: hasTransform
+                              ? `translateY(${jitter.dyPx}px) rotate(${jitter.rotateDeg}deg)`
+                              : undefined,
+                            opacity:
+                              jitter.opacityFactor < 1
+                                ? jitter.opacityFactor
+                                : undefined,
+                          }}
+                        >
+                          {tok.value}
+                        </span>
+                      );
+                    });
+                  })()}
+                </div>
               )}
               <textarea
                 ref={(el) => {
@@ -787,6 +917,12 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                 value={rawText}
                 onPointerDown={(e) => e.stopPropagation()}
                 onKeyDown={(e) => e.stopPropagation()}
+                onScroll={(e) => {
+                  const mirror = mirrorRefs.current[z.id];
+                  if (mirror) {
+                    mirror.scrollTop = e.currentTarget.scrollTop;
+                  }
+                }}
                 onChange={(e) => {
                   const val = e.target.value;
                   patchInstance((prev) => ({
@@ -799,16 +935,24 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                 }}
                 placeholder={z.placeholder}
                 style={{
-                  color: theme.inkColor,
-                  fontFamily: notebookFontFamilyCss(theme.fontFamily),
+                  color:
+                    hasPaperFeelEffects && rawText.length > 0
+                      ? 'transparent'
+                      : resolvedInkColor,
+                  caretColor: resolvedInkColor,
+                  fontFamily: notebookFontFamilyCss(writingStyle.fontFamily),
                   fontSize: `${zoneGrid.fontSizePx}px`,
                   lineHeight: `${zoneGrid.lineUnitPx}px`,
+                  paddingTop:
+                    zoneGrid.textShiftPx > 0
+                      ? `${zoneGrid.textShiftPx}px`
+                      : undefined,
                   transform:
-                    zoneGrid.textShiftPx !== 0
+                    zoneGrid.textShiftPx < 0
                       ? `translateY(${zoneGrid.textShiftPx}px)`
                       : undefined,
                 }}
-                className="relative z-10 block w-full h-full min-h-0 px-1.5 py-0 bg-transparent resize-none overflow-y-auto focus:outline-none placeholder:opacity-40 select-text"
+                className="relative z-20 block w-full h-full min-h-0 px-1.5 bg-transparent resize-none overflow-y-auto focus:outline-none placeholder:opacity-40 select-text"
               />
             </div>
 

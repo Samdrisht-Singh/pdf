@@ -1,11 +1,19 @@
 import type {
+  InkStyleId,
   NotebookCustomTheme,
   NotebookDocState,
   NotebookFontFamily,
   NotebookPaperStyle,
   NotebookPreset,
   NotebookSpineStyle,
+  TemplateWritingStyle,
 } from '../types/document';
+import {
+  getBundledFontCss,
+  getDefaultTemplateWritingStyle,
+  getInkStylePreset,
+  isValidNotebookFontFamily,
+} from '../engines/handwritingFontsEngine';
 
 const GLOBAL_THEME_KEY = 'folioforge_nb_theme_global_v1';
 const FILE_THEMES_KEY = 'folioforge_nb_theme_files_v1';
@@ -132,12 +140,13 @@ const VALID_PAPER_STYLES: NotebookPaperStyle[] = [
   'cornell',
   'twocolumn',
 ];
-const VALID_FONTS: NotebookFontFamily[] = [
-  'sans',
-  'display',
-  'handwriting',
-  'serif',
-  'mono',
+const VALID_INK_STYLES: InkStyleId[] = [
+  'custom',
+  'blue-ballpoint',
+  'black-gel',
+  'fountain-blue-black',
+  'pencil-grey',
+  'correction-red',
 ];
 const VALID_SPINES: NotebookSpineStyle[] = ['stitched', 'spiral', 'none'];
 
@@ -152,10 +161,72 @@ export function sanitizeHexColor(val: unknown, fallback: string): string {
   return fallback;
 }
 
+function sanitizeTemplateWritingStyle(
+  raw: Partial<TemplateWritingStyle> | null | undefined,
+  fallbackTheme: Pick<NotebookCustomTheme, 'fontFamily' | 'fontSizeRatio' | 'inkColor' | 'inkStyleId'>
+): TemplateWritingStyle {
+  const src = raw ?? {};
+  const inkStyleId: InkStyleId = VALID_INK_STYLES.includes(src.inkStyleId as InkStyleId)
+    ? (src.inkStyleId as InkStyleId)
+    : fallbackTheme.inkStyleId ?? 'custom';
+  const preset = getInkStylePreset(inkStyleId);
+  return {
+    fontFamily: isValidNotebookFontFamily(src.fontFamily)
+      ? src.fontFamily
+      : fallbackTheme.fontFamily,
+    fontSizeRatio:
+      typeof src.fontSizeRatio === 'number' && Number.isFinite(src.fontSizeRatio)
+        ? Number(Math.max(0.5, Math.min(0.78, src.fontSizeRatio)).toFixed(2))
+        : fallbackTheme.fontSizeRatio,
+    inkStyleId,
+    inkColor: sanitizeHexColor(
+      src.inkColor,
+      preset?.inkColor ?? fallbackTheme.inkColor
+    ),
+    inkTexture:
+      typeof src.inkTexture === 'boolean'
+        ? src.inkTexture
+        : preset?.defaultInkTexture ?? false,
+    pencilGrain:
+      typeof src.pencilGrain === 'boolean'
+        ? src.pencilGrain
+        : preset?.defaultPencilGrain ?? false,
+    baselineWobble: Boolean(src.baselineWobble),
+  };
+}
+
 export function sanitizeNotebookTheme(
   raw: Partial<NotebookCustomTheme> | null | undefined
 ): NotebookCustomTheme {
   const src = raw ?? {};
+  const fontFamily = isValidNotebookFontFamily(src.fontFamily)
+    ? src.fontFamily
+    : DEFAULT_NOTEBOOK_THEME.fontFamily;
+  const fontSizeRatio =
+    typeof src.fontSizeRatio === 'number' && Number.isFinite(src.fontSizeRatio)
+      ? Number(Math.max(0.5, Math.min(0.78, src.fontSizeRatio)).toFixed(2))
+      : DEFAULT_NOTEBOOK_THEME.fontSizeRatio;
+  const inkColor = sanitizeHexColor(src.inkColor, DEFAULT_NOTEBOOK_THEME.inkColor);
+  const inkStyleId: InkStyleId | undefined = VALID_INK_STYLES.includes(
+    src.inkStyleId as InkStyleId
+  )
+    ? (src.inkStyleId as InkStyleId)
+    : undefined;
+
+  let cleanWritingStylesByTemplate: Record<string, TemplateWritingStyle> | undefined;
+  if (src.writingStylesByTemplate && typeof src.writingStylesByTemplate === 'object') {
+    const entries = Object.entries(src.writingStylesByTemplate)
+      .filter(([k, v]) => typeof k === 'string' && k.trim().length > 0 && k.length <= 64 && v && typeof v === 'object')
+      .slice(0, 60)
+      .map(([k, v]) => [
+        k.trim().toLowerCase(),
+        sanitizeTemplateWritingStyle(v, {fontFamily, fontSizeRatio, inkColor, inkStyleId}),
+      ]);
+    if (entries.length > 0) {
+      cleanWritingStylesByTemplate = Object.fromEntries(entries);
+    }
+  }
+
   return {
     paperStyle: VALID_PAPER_STYLES.includes(src.paperStyle as NotebookPaperStyle)
       ? (src.paperStyle as NotebookPaperStyle)
@@ -164,18 +235,13 @@ export function sanitizeNotebookTheme(
     deskColor: sanitizeHexColor(src.deskColor, DEFAULT_NOTEBOOK_THEME.deskColor),
     lineColor: sanitizeHexColor(src.lineColor, DEFAULT_NOTEBOOK_THEME.lineColor),
     marginColor: sanitizeHexColor(src.marginColor, DEFAULT_NOTEBOOK_THEME.marginColor),
-    inkColor: sanitizeHexColor(src.inkColor, DEFAULT_NOTEBOOK_THEME.inkColor),
+    inkColor,
     lineHeight:
       typeof src.lineHeight === 'number' && Number.isFinite(src.lineHeight)
         ? Math.max(20, Math.min(32, Math.round(src.lineHeight)))
         : DEFAULT_NOTEBOOK_THEME.lineHeight,
-    fontFamily: VALID_FONTS.includes(src.fontFamily as NotebookFontFamily)
-      ? (src.fontFamily as NotebookFontFamily)
-      : DEFAULT_NOTEBOOK_THEME.fontFamily,
-    fontSizeRatio:
-      typeof src.fontSizeRatio === 'number' && Number.isFinite(src.fontSizeRatio)
-        ? Number(Math.max(0.54, Math.min(0.72, src.fontSizeRatio)).toFixed(2))
-        : DEFAULT_NOTEBOOK_THEME.fontSizeRatio,
+    fontFamily,
+    fontSizeRatio,
     pageWidth:
       typeof src.pageWidth === 'number' && Number.isFinite(src.pageWidth)
         ? Math.max(600, Math.min(1100, Math.round(src.pageWidth)))
@@ -196,6 +262,15 @@ export function sanitizeNotebookTheme(
     spineStyle: VALID_SPINES.includes(src.spineStyle as NotebookSpineStyle)
       ? (src.spineStyle as NotebookSpineStyle)
       : DEFAULT_NOTEBOOK_THEME.spineStyle,
+    ...(inkStyleId ? {inkStyleId} : {}),
+    ...(typeof src.inkTexture === 'boolean' ? {inkTexture: src.inkTexture} : {}),
+    ...(typeof src.pencilGrain === 'boolean' ? {pencilGrain: src.pencilGrain} : {}),
+    ...(typeof src.baselineWobble === 'boolean'
+      ? {baselineWobble: src.baselineWobble}
+      : {}),
+    ...(cleanWritingStylesByTemplate
+      ? {writingStylesByTemplate: cleanWritingStylesByTemplate}
+      : {}),
     ...(typeof src.lineSpacingMm === 'number' && Number.isFinite(src.lineSpacingMm)
       ? {
           lineSpacingMm: Number(
@@ -308,19 +383,51 @@ export function assessReadabilityContrast(
   return {ratio, level: 'ok', suggestedInkHex};
 }
 
-export function notebookFontFamilyCss(font: NotebookFontFamily): string {
-  switch (font) {
-    case 'display':
-      return 'var(--font-display)';
-    case 'handwriting':
-      return 'var(--font-handwriting)';
-    case 'serif':
-      return 'Georgia, "Noto Serif", "Times New Roman", serif';
-    case 'mono':
-      return 'var(--font-mono)';
-    default:
-      return 'var(--font-sans)';
+export function notebookFontFamilyCss(font: NotebookFontFamily | string): string {
+  return getBundledFontCss(font);
+}
+
+export function getWritingStyleForTemplate(
+  theme: NotebookCustomTheme,
+  templateId: string,
+  defaultFont?: NotebookFontFamily
+): TemplateWritingStyle {
+  const key = (templateId || 'notebook').trim().toLowerCase() || 'notebook';
+  const saved = theme.writingStylesByTemplate?.[key];
+  if (saved) {
+    return sanitizeTemplateWritingStyle(saved, theme);
   }
+  return getDefaultTemplateWritingStyle(theme, defaultFont);
+}
+
+export function withTemplateWritingStyle(
+  theme: NotebookCustomTheme,
+  templateId: string,
+  patch: Partial<TemplateWritingStyle>,
+  syncRootFields = true
+): NotebookCustomTheme {
+  const key = (templateId || 'notebook').trim().toLowerCase() || 'notebook';
+  const current = getWritingStyleForTemplate(theme, key);
+  const nextStyle = sanitizeTemplateWritingStyle({...current, ...patch}, theme);
+  const nextMap = {
+    ...(theme.writingStylesByTemplate ?? {}),
+    [key]: nextStyle,
+  };
+  return sanitizeNotebookTheme({
+    ...theme,
+    writingStylesByTemplate: nextMap,
+    ...(syncRootFields
+      ? {
+          fontFamily: nextStyle.fontFamily,
+          fontSizeRatio: nextStyle.fontSizeRatio,
+          inkStyleId: nextStyle.inkStyleId,
+          inkColor: nextStyle.inkColor,
+          inkTexture: nextStyle.inkTexture,
+          pencilGrain: nextStyle.pencilGrain,
+          baselineWobble: nextStyle.baselineWobble,
+        }
+      : {}),
+  });
 }
 
 export function lineAlignmentKey(

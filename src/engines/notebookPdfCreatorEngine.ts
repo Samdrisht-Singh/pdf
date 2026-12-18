@@ -809,7 +809,7 @@ function drawBuiltinStudyTemplate(
         rightX: zx + zw - 4,
         step,
         color: lineCol,
-        opacity: 0.34,
+        opacity: 0.52,
       });
     }
   }

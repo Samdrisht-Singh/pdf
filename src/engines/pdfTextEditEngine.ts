@@ -5,6 +5,7 @@ import type {
   TextEditFontFamily,
   TextEditFormatStyle,
 } from '../types/document';
+import {FONT_CATALOG, resolveFontSpec} from './handwritingFontsEngine';
 
 export interface RawPdfTextItem {
   str: string;
@@ -80,33 +81,17 @@ export const TEXT_EDIT_FONTS: Array<{
   id: TextEditFontFamily;
   label: string;
   cssFamily: string;
-}> = [
-  {
-    id: 'sans',
-    label: 'Sans (Jakarta)',
-    cssFamily: "'Plus Jakarta Sans', 'Public Sans', system-ui, sans-serif",
-  },
-  {
-    id: 'serif',
-    label: 'Serif',
-    cssFamily: "Georgia, 'Times New Roman', serif",
-  },
-  {
-    id: 'mono',
-    label: 'Mono (JetBrains)',
-    cssFamily: "'JetBrains Mono', ui-monospace, monospace",
-  },
-  {
-    id: 'devanagari',
-    label: 'Devanagari (Noto)',
-    cssFamily: "'Noto Sans Devanagari', 'Plus Jakarta Sans', sans-serif",
-  },
-  {
-    id: 'handwriting',
-    label: 'Handwriting (Kalam)',
-    cssFamily: "'Kalam', cursive",
-  },
-];
+  category: 'handwriting' | 'core';
+  previewSample: string;
+  scriptCoverage: string;
+}> = FONT_CATALOG.map((entry) => ({
+  id: entry.id as TextEditFontFamily,
+  label: entry.label,
+  cssFamily: entry.cssFamily,
+  category: entry.category,
+  previewSample: entry.previewSample,
+  scriptCoverage: entry.scriptCoverage,
+}));
 
 export const DEFAULT_TEXT_EDIT_FORMAT: TextEditFormatStyle = {
   fontFamily: 'sans',
@@ -122,10 +107,7 @@ export const DEFAULT_TEXT_EDIT_FORMAT: TextEditFormatStyle = {
 };
 
 export function getCssFontFamily(family?: TextEditFontFamily): string {
-  return (
-    TEXT_EDIT_FONTS.find((f) => f.id === family)?.cssFamily ??
-    TEXT_EDIT_FONTS[0].cssFamily
-  );
+  return resolveFontSpec(family).cssFamily;
 }
 
 export function extractFormatFromAnnotation(
@@ -174,12 +156,14 @@ export function applyFormatToAnnotationPatch(
 }
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
+const GURMUKHI_RE = /[\u0A00-\u0A7F]/;
 
 export function inferFontFamily(
   fontName: string | undefined,
   text: string
 ): TextEditFontFamily {
   if (DEVANAGARI_RE.test(text)) return 'devanagari';
+  if (GURMUKHI_RE.test(text)) return 'gurmukhi';
   const f = (fontName ?? '').toLowerCase();
   if (/courier|mono|consolas|code|fixed|menlo|inconsolata|jetbrains/.test(f)) {
     return 'mono';

@@ -15,9 +15,19 @@ import type {
 import {
   DEFAULT_NOTEBOOK_THEME,
   getThemeLineAlignment,
+  getWritingStyleForTemplate,
   hexToRgbTuple,
   isHexDark,
 } from '../utils/notebookTheme';
+import {
+  drawMixedScriptTextLine,
+  embedPdfFontSet,
+  type EmbeddedPdfFontSet,
+  FONT_CATALOG,
+  measureMixedScriptWidth,
+  resolveEffectiveInkColor,
+  resolveFontSpec,
+} from './handwritingFontsEngine';
 import {addStylusStrokeToPdfPage} from './pdfAnnotateEngine';
 
 export type BuiltinTemplateId =
@@ -133,40 +143,16 @@ export interface TemplateGridMetricOptions {
 }
 
 const OPENTYPE_FONT_RATIOS: Record<string, {ascent: number; descent: number; canvasFont: string}> = {
-  sans: {
-    ascent: 0.95,
-    descent: 0.225,
-    canvasFont: '"Public Sans", "Noto Sans Devanagari", "Noto Sans Gurmukhi", system-ui, sans-serif',
-  },
-  display: {
-    ascent: 1.038,
-    descent: 0.222,
-    canvasFont: '"Plus Jakarta Sans", "Noto Sans Devanagari", "Noto Sans Gurmukhi", system-ui, sans-serif',
-  },
+  ...Object.fromEntries(
+    FONT_CATALOG.map((f) => [
+      f.id,
+      {ascent: f.ascentRatio, descent: f.descentRatio, canvasFont: f.cssFamily},
+    ])
+  ),
   handwriting: {
-    ascent: 1.05,
-    descent: 0.48,
-    canvasFont: '"Kalam", "Noto Sans Devanagari", "Noto Sans Gurmukhi", cursive, sans-serif',
-  },
-  serif: {
-    ascent: 0.917,
-    descent: 0.219,
-    canvasFont: 'Georgia, "Noto Serif", "Times New Roman", serif',
-  },
-  mono: {
-    ascent: 1.02,
-    descent: 0.3,
-    canvasFont: '"JetBrains Mono", ui-monospace, monospace',
-  },
-  devanagari: {
-    ascent: 1.069,
-    descent: 0.376,
-    canvasFont: '"Noto Sans Devanagari", "Public Sans", sans-serif',
-  },
-  gurmukhi: {
-    ascent: 1.055,
-    descent: 0.37,
-    canvasFont: '"Noto Sans Gurmukhi", "Public Sans", sans-serif',
+    ascent: 1.063,
+    descent: 0.531,
+    canvasFont: resolveFontSpec('kalam').cssFamily,
   },
 };
 
@@ -179,6 +165,14 @@ function detectScriptMetricKind(sampleText?: string): 'devanagari' | 'gurmukhi' 
   if (/[\u0A00-\u0A7F]/.test(sampleText)) return 'gurmukhi';
   return null;
 }
+
+const FONT_OPTICAL_HOVER_RATIO: Record<string, number> = {
+  kalam: 0.038,
+  handwriting: 0.038,
+  'reenie-beanie': 0.038,
+  'nanum-pen-script': 0.038,
+  'indie-flower': 0.02,
+};
 
 /**
  * Measures real font ascent & descent using Canvas 2D TextMetrics (`fontBoundingBoxAscent` /
@@ -202,12 +196,16 @@ export function measureFontMetrics(
 
   if (typeof document !== 'undefined') {
     try {
+      const primaryCssFamily = resolveFontSpec(famKey).canvasFontName;
+      const fontReady =
+        typeof document.fonts?.check !== 'function' ||
+        document.fonts.check(`${weight} 16px "${primaryCssFamily}"`);
       if (!cachedMeasureCanvasCtx) {
         const canvas = document.createElement('canvas');
         cachedMeasureCanvasCtx = canvas.getContext('2d');
       }
       const ctx = cachedMeasureCanvasCtx;
-      if (ctx) {
+      if (ctx && fontReady) {
         const resolvedCss =
           famKey in OPENTYPE_FONT_RATIOS ? baseSpec.canvasFont : String(fontFamily);
         ctx.font = `${weight} ${safeSize}px ${resolvedCss}`;
@@ -297,7 +295,7 @@ export function computeTemplateGridMetrics(
   );
   // Keep smooth floating precision so 40-line pages never drift relative to scaled PDF coordinates
   const lineUnitPx = Number(Math.max(12, safeBase * scaleRatio).toFixed(3));
-  const safeRatio = Math.max(0.5, Math.min(0.72, opts?.fontSizeRatio ?? 0.6));
+  const safeRatio = Math.max(0.5, Math.min(0.78, opts?.fontSizeRatio ?? 0.6));
   const fontSizePx = Number(
     Math.max(9.5, Math.min(72, lineUnitPx * safeRatio)).toFixed(2)
   );
@@ -311,16 +309,17 @@ export function computeTemplateGridMetrics(
     refMeasured.descentPx
   );
   const desiredGap = Number(
-    Math.max(1.9, Math.min(4.5, 2.28 * scaleRatio)).toFixed(2)
+    Math.max(1.5, Math.min(4.75, 2.0 * scaleRatio)).toFixed(3)
   );
   const ruleOffsetInLinePx = Number(
     Math.min(
       lineUnitPx - 0.75,
-      Math.max(refBaseline + 1.4, refBaseline + desiredGap)
+      Math.max(refBaseline + 1.5, refBaseline + desiredGap)
     ).toFixed(2)
   );
 
   // Active font/size/bold/script measured baseline -> computes exact textShiftPx so letters land ON the line
+  const famKey = String(opts?.fontFamily ?? 'sans').toLowerCase();
   const activeMeasured = measureFontMetrics(opts?.fontFamily ?? 'sans', fontSizePx, {
     bold: opts?.bold,
     sampleText: opts?.sampleText,
@@ -331,8 +330,24 @@ export function computeTemplateGridMetrics(
     activeMeasured.descentPx
   );
   const alignNudgeScaled = (opts?.lineAlignmentPx ?? 0) * scaleRatio;
+  const scriptKind = detectScriptMetricKind(opts?.sampleText);
+  const opticalHoverRatio = FONT_OPTICAL_HOVER_RATIO[famKey] ?? 0;
+  const opticalHoverPx =
+    scriptKind === null && opticalHoverRatio > 0 && fontSizePx > 14
+      ? Number(
+          Math.min(
+            desiredGap - 1.05,
+            opticalHoverRatio * 1.9 * (fontSizePx - 14)
+          ).toFixed(2)
+        )
+      : 0;
   const targetBaselineInLinePx = Number(
-    (ruleOffsetInLinePx - desiredGap + alignNudgeScaled).toFixed(2)
+    (
+      ruleOffsetInLinePx -
+      desiredGap +
+      opticalHoverPx +
+      alignNudgeScaled
+    ).toFixed(2)
   );
   const textShiftPx = Number(
     (targetBaselineInLinePx - naturalBaselineInLinePx).toFixed(2)
@@ -1074,16 +1089,16 @@ function safePdfText(text: string): string {
     .replace(/[^\x20-\x7E\xA1-\xFF]/g, ' ');
 }
 
-function wrapZoneLines(
+function wrapZoneLinesMixed(
   text: string,
-  font: PDFFont,
+  fontSet: EmbeddedPdfFontSet,
   fontSize: number,
   maxWidth: number
 ): string[] {
   const out: string[] = [];
   const paragraphs = text.split('\n');
   for (const para of paragraphs) {
-    const clean = safePdfText(para).trim();
+    const clean = para.replace(/\r/g, '').trim();
     if (!clean) {
       out.push('');
       continue;
@@ -1092,7 +1107,7 @@ function wrapZoneLines(
     let current = '';
     for (const w of words) {
       const trial = current ? `${current} ${w}` : w;
-      if (font.widthOfTextAtSize(trial, fontSize) <= maxWidth || !current) {
+      if (measureMixedScriptWidth(fontSet, trial, fontSize) <= maxWidth || !current) {
         current = trial;
       } else {
         out.push(current);
@@ -1185,21 +1200,51 @@ export async function stampTemplateInstanceOnPdfPage(
   opts?: {paintPaper?: boolean; skipEmptyText?: boolean}
 ): Promise<void> {
   const {width, height} = page.getSize();
-  const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const writingStyle = getWritingStyleForTemplate(theme, def.id);
+  const effectiveThemeForTemplate: NotebookCustomTheme = {
+    ...theme,
+    fontFamily: writingStyle.fontFamily,
+    fontSizeRatio: writingStyle.fontSizeRatio,
+    inkStyleId: writingStyle.inkStyleId,
+    inkColor: resolveEffectiveInkColor({
+      paperColor: theme.paperColor,
+      inkColor: writingStyle.inkColor,
+      inkStyleId: writingStyle.inkStyleId,
+    }),
+    inkTexture: writingStyle.inkTexture,
+    pencilGrain: writingStyle.pencilGrain,
+    baselineWobble: writingStyle.baselineWobble,
+  };
+  const allSampleText = Object.values(instance.zoneValues ?? {}).join(' ');
+  const fontSet = await embedPdfFontSet(pdfDoc, writingStyle.fontFamily, {
+    sampleText: allSampleText,
+  });
   const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
-  const alignOffsetPx = getThemeLineAlignment(theme, def.id);
-  const grid = computeTemplateGridMetrics(width, theme.lineHeight || 24, {
-    fontFamily: theme.fontFamily,
-    fontSizeRatio: theme.fontSizeRatio,
-    lineAlignmentPx: alignOffsetPx,
-  });
+  const alignOffsetPx = getThemeLineAlignment(
+    effectiveThemeForTemplate,
+    def.id,
+    writingStyle.fontFamily
+  );
+  const grid = computeTemplateGridMetrics(
+    width,
+    effectiveThemeForTemplate.lineHeight || 24,
+    {
+      fontFamily: writingStyle.fontFamily,
+      fontSizeRatio: writingStyle.fontSizeRatio,
+      sampleText: allSampleText,
+      lineAlignmentPx: alignOffsetPx,
+    }
+  );
 
   if (opts?.paintPaper !== false) {
-    paintPaperPattern(page, theme, width, height, def.id, grid);
+    paintPaperPattern(page, effectiveThemeForTemplate, width, height, def.id, grid);
   }
 
-  const inkRgb = toPdfRgb(theme.inkColor);
+  const inkHex = effectiveThemeForTemplate.inkColor;
+  const inkRgb = toPdfRgb(inkHex);
+  const [inkR, inkG, inkB] = hexToRgbTuple(inkHex);
+  const inkTuple: [number, number, number] = [inkR / 255, inkG / 255, inkB / 255];
   const marginRgb = toPdfRgb(theme.marginColor);
   const lineRgb = toPdfRgb(theme.lineColor);
   const paperRgb = toPdfRgb(theme.paperColor);
@@ -1377,19 +1422,24 @@ export async function stampTemplateInstanceOnPdfPage(
 
     // Typed content strictly below labelBandH, aligned so baseline sits above ruleOffsetInLinePx
     if (content) {
-      const bodySize = Math.max(8.5, Math.min(grid.fontSizePx, zh < 42 ? 9.5 : 14));
+      const bodySize = Math.max(8.5, Math.min(grid.fontSizePx, zh < 42 ? 10.5 : 16));
       const lineStep = grid.lineUnitPx;
-      const lines = wrapZoneLines(content, fontRegular, bodySize, Math.max(40, zw - 12));
+      const lines = wrapZoneLinesMixed(content, fontSet, bodySize, Math.max(40, zw - 12));
       let cursorY = bodyStartTopY - grid.baselineInLinePx;
-      for (const ln of lines) {
+      for (let li = 0; li < lines.length; li++) {
+        const ln = lines[li];
         if (cursorY < zyBottom + 4) break;
         if (ln) {
-          page.drawText(ln, {
+          drawMixedScriptTextLine(page, fontSet, ln, {
             x: zx + 6,
             y: cursorY,
             size: bodySize,
-            font: fontRegular,
-            color: inkRgb,
+            colorRgb: inkTuple,
+            seedKey: `${instance.id}::${zone.id}`,
+            lineIndex: li,
+            baselineWobble: writingStyle.baselineWobble,
+            inkTexture: writingStyle.inkTexture,
+            pencilGrain: writingStyle.pencilGrain,
           });
         }
         cursorY -= lineStep;

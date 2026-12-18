@@ -3,6 +3,7 @@ import * as fontkit from 'fontkit';
 import {exportInfiniteCanvasToPdf} from './infiniteCanvasEngine';
 import {exportBlocksToMarkdown} from './noteBlocksEngine';
 import {exportNoteBlocksStandalonePdf} from './noteBlocksPdfEngine';
+import {loadBundledFontBytes} from './handwritingFontsEngine';
 import type {
   NotebookPaperStyle,
   StudyNoteEntry,
@@ -691,13 +692,21 @@ async function tryEmbedUnicodeFont(
 ): Promise<PDFFont | null> {
   try {
     let fontBytes = devanagariFontBytes;
-    if (!fontBytes && typeof window !== 'undefined' && typeof fetch === 'function') {
-      const base = window.location?.href
-        ? new URL('./', window.location.href).href
-        : './';
-      const resp = await fetch(`${base}fonts/noto-sans-devanagari-regular.woff`);
-      if (resp.ok) {
-        fontBytes = new Uint8Array(await resp.arrayBuffer());
+    if (!fontBytes) {
+      try {
+        fontBytes = await loadBundledFontBytes(
+          'noto-sans-devanagari-devanagari-400-normal.woff2'
+        );
+      } catch {
+        if (typeof window !== 'undefined' && typeof fetch === 'function') {
+          const base = window.location?.href
+            ? new URL('./', window.location.href).href
+            : './';
+          const resp = await fetch(`${base}fonts/noto-sans-devanagari-regular.woff`);
+          if (resp.ok) {
+            fontBytes = new Uint8Array(await resp.arrayBuffer());
+          }
+        }
       }
     }
     if (!fontBytes || fontBytes.byteLength === 0) return null;

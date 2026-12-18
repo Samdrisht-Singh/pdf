@@ -118,6 +118,7 @@ import type {
   NotebookBookmark,
   NotebookCustomTheme,
   NotebookDocState,
+  NotebookFontFamily,
   NotebookPaperStyle,
   NotebookPreset,
   NotebookStickyNote,
@@ -396,6 +397,7 @@ interface PdfReaderProps {
   templateInstances?: TemplatePageInstance[];
   customTemplates?: TemplateDefinition[];
   templateSpellcheck?: boolean;
+  defaultWritingFont?: NotebookFontFamily;
   onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
   onDismissTemplateOverlay?: (inst: TemplatePageInstance) => Promise<void> | void;
   onRemoveTemplateFromPage?: (inst: TemplatePageInstance) => Promise<void> | void;
@@ -575,6 +577,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   templateInstances = [],
   customTemplates = [],
   templateSpellcheck = false,
+  defaultWritingFont,
   onSaveTemplateInstance,
   onDismissTemplateOverlay,
   onRemoveTemplateFromPage,
@@ -2932,11 +2935,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 templateInstances.find((t) => {
                   const curId = tab.pageIds?.[tab.currentPage - 1];
                   return (
-                    (t.pageId ? t.pageId === curId : t.pageNumber === tab.currentPage) &&
+                    (curId && t.pageId ? t.pageId === curId : t.pageNumber === tab.currentPage) &&
                     t.placement !== 'studio'
                   );
-                })?.templateId ?? 'notebook'
+                })?.templateId ??
+                (activeNbTheme.paperStyle === 'cornell' ? 'cornell' : 'notebook')
               }
+              defaultWritingFont={defaultWritingFont}
               onChangeScope={(scope) => onChangeNotebookScope?.(scope)}
               onPatchTheme={(patch) => {
                 onPatchNotebookTheme?.(patch);
@@ -3292,7 +3297,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                         const currentPageId = tab.pageIds?.[pNum - 1];
                         const inst = templateInstances.find(
                           (t) =>
-                            (t.pageId ? t.pageId === currentPageId : t.pageNumber === pNum) &&
+                            (currentPageId && t.pageId ? t.pageId === currentPageId : t.pageNumber === pNum) &&
                             shouldRenderTemplateOnPdfPage(
                               t,
                               Boolean(tab.isNotebookPdf),
@@ -3303,6 +3308,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       })()}
                       customTemplates={customTemplates}
                       templateSpellcheck={templateSpellcheck}
+                      defaultWritingFont={defaultWritingFont}
                       onSaveTemplateInstance={onSaveTemplateInstance}
                       onRemoveTemplateInstance={onRemoveTemplateFromPage}
                     />
@@ -3410,7 +3416,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                         return (
                           templateInstances.find(
                             (t) =>
-                              (t.pageId ? t.pageId === currentPageId : t.pageNumber === pNum) &&
+                              (currentPageId && t.pageId ? t.pageId === currentPageId : t.pageNumber === pNum) &&
                               shouldRenderTemplateOnPdfPage(
                                 t,
                                 Boolean(tab.isNotebookPdf),
@@ -3423,6 +3429,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       notebookTheme={activeNbTheme}
                       readOnlyOriginal={readOnlyOriginal}
                       templateSpellcheck={templateSpellcheck}
+                      defaultWritingFont={defaultWritingFont}
                       onSaveTemplateInstance={onSaveTemplateInstance}
                       onDismissTemplateOverlay={onDismissTemplateOverlay}
                       onRemoveTemplateInstance={onRemoveTemplateFromPage}

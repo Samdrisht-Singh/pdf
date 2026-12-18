@@ -6,6 +6,7 @@ import {
   Bold,
   CaseSensitive,
   Eraser,
+  Feather,
   Highlighter,
   History,
   IndentDecrease,
@@ -28,15 +29,19 @@ import {
   X,
 } from 'lucide-react';
 import React, {useState} from 'react';
+import {resolveFontSpec} from '../engines/handwritingFontsEngine';
 import {getClearedTextFormat, getParagraphStylePreset} from '../engines/insertExtrasEngine';
 import {TEXT_EDIT_FONTS} from '../engines/pdfTextEditEngine';
 import type {
+  NotebookCustomTheme,
+  NotebookFontFamily,
   ParagraphStyleId,
   TextCaseMode,
   TextEditFontFamily,
   TextEditFormatStyle,
   TextEditHistoryEntry,
 } from '../types/document';
+import {WritingStyleControls} from './WritingStyleControls';
 
 interface TextEditStudioBarProps {
   notebookMode: boolean;
@@ -47,6 +52,10 @@ interface TextEditStudioBarProps {
   canRedo: boolean;
   formatPainterActive: boolean;
   editHistory: TextEditHistoryEntry[];
+  notebookTheme?: NotebookCustomTheme;
+  activeTemplateId?: string;
+  defaultWritingFont?: NotebookFontFamily;
+  onPatchNotebookTheme?: (patch: Partial<NotebookCustomTheme>) => void;
   onPatchFormat: (patch: Partial<TextEditFormatStyle>) => void;
   onChangeCase?: (mode: TextCaseMode) => void;
   onToggleBullets?: () => void;
@@ -103,6 +112,10 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
   canRedo,
   formatPainterActive,
   editHistory,
+  notebookTheme,
+  activeTemplateId = 'notebook',
+  defaultWritingFont,
+  onPatchNotebookTheme,
   onPatchFormat,
   onChangeCase,
   onToggleBullets,
@@ -117,7 +130,7 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
   onClose,
 }) => {
   const [popover, setPopover] = useState<
-    'none' | 'spacing' | 'find' | 'history' | 'more-format'
+    'none' | 'spacing' | 'find' | 'history' | 'more-format' | 'writing-style'
   >('none');
   const [findQuery, setFindQuery] = useState('');
   const [replaceValue, setReplaceValue] = useState('');
@@ -135,6 +148,63 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
       role="region"
       aria-label="Text Editing Toolbar"
     >
+      {/* Contextual Popover: Live Writing Style + Paper Feel */}
+      {popover === 'writing-style' && (
+        <div
+          data-writing-style-popover="true"
+          className="w-80 sm:w-96 rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-3.5 space-y-2.5 text-xs text-[#141B29] dark:text-slate-100 max-h-[65vh] overflow-y-auto"
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-semibold">Writing Style &amp; Paper Feel</span>
+            <button
+              type="button"
+              onClick={() => setPopover('none')}
+              className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              aria-label="Close Writing Style popover"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {notebookTheme && onPatchNotebookTheme ? (
+            <WritingStyleControls
+              theme={notebookTheme}
+              activeTemplateId={activeTemplateId}
+              defaultWritingFont={defaultWritingFont}
+              onPatchTheme={onPatchNotebookTheme}
+              compact={true}
+              onSelectFontExtra={(fontId) => onPatchFormat({fontFamily: fontId})}
+            />
+          ) : (
+            <div className="grid grid-cols-1 gap-1 max-h-60 overflow-y-auto">
+              {TEXT_EDIT_FONTS.map((f) => {
+                const spec = resolveFontSpec(f.id);
+                const selected = format.fontFamily === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    data-writing-font-id={f.id}
+                    onClick={() => onPatchFormat({fontFamily: f.id})}
+                    className={`w-full text-left px-2.5 py-1.5 rounded-lg border cursor-pointer ${
+                      selected
+                        ? 'border-[#D93025] bg-[#D93025]/8 text-[#D93025]'
+                        : 'border-[#E2E8F0] dark:border-[#283347] hover:border-[#94A3B8]'
+                    }`}
+                  >
+                    <div
+                      className="text-[13px] font-medium truncate"
+                      style={{fontFamily: spec.cssFamily}}
+                    >
+                      {f.label}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Contextual Popover: More Home Formatting (Case, Lists, Indent, Clear) */}
       {popover === 'more-format' && (
         <div className="w-80 rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-3.5 space-y-3 text-xs text-[#141B29] dark:text-slate-100">
@@ -427,14 +497,16 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
 
       {/* Main Formatting Bar */}
       <div className="flex flex-wrap items-center justify-center gap-1 px-2.5 py-1.5 rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl text-xs text-[#141B29] dark:text-slate-100">
-        {/* Bundled Font Picker */}
+        {/* Bundled Font Picker + Live-Preview Writing Style Trigger */}
         <select
           value={format.fontFamily}
-          onChange={(e) =>
-            onPatchFormat({fontFamily: e.target.value as TextEditFontFamily})
-          }
+          onChange={(e) => {
+            const nextFont = e.target.value as TextEditFontFamily;
+            onPatchFormat({fontFamily: nextFont});
+          }}
           aria-label="Font family"
-          className="h-8 px-2 rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] text-xs cursor-pointer"
+          style={{fontFamily: resolveFontSpec(format.fontFamily).cssFamily}}
+          className="h-8 max-w-[160px] px-2 rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] text-xs cursor-pointer"
         >
           {TEXT_EDIT_FONTS.map((f) => (
             <option key={f.id} value={f.id}>
@@ -442,6 +514,23 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
             </option>
           ))}
         </select>
+
+        <button
+          type="button"
+          data-writing-style-trigger="true"
+          onClick={() =>
+            setPopover((p) => (p === 'writing-style' ? 'none' : 'writing-style'))
+          }
+          title="Writing style picker with live handwriting previews & paper feel"
+          className={`h-8 px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer ${
+            popover === 'writing-style'
+              ? 'bg-[#D93025]/15 text-[#D93025]'
+              : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Feather className="w-3.5 h-3.5" />
+          <span className="hidden md:inline">Writing style</span>
+        </button>
 
         {/* Font Size + Grow / Shrink */}
         <div className="flex items-center gap-0.5">

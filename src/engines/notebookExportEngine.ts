@@ -27,6 +27,13 @@ import {drawVectorTableOnPdfPage} from './tablePasteEngine';
 import {drawVectorChartOnPdfPage} from './chartEngine';
 import {drawVectorDiagramOnPdfPage} from './diagramEngine';
 import {drawNoteBlocksOnPdf} from './noteBlocksPdfEngine';
+import {
+  drawMixedScriptTextLine,
+  embedPdfFontSet,
+  type EmbeddedPdfFontSet,
+  measureMixedScriptWidth,
+  resolveEffectiveInkColor,
+} from './handwritingFontsEngine';
 
 function toPdfRgb(hex: string) {
   const [r, g, b] = hexToRgbTuple(hex);
@@ -298,9 +305,28 @@ export async function exportNotebookViewToPdf(opts: {
   );
   const fontMono = await pdfDoc.embedFont(StandardFonts.Courier);
 
+  const allSampleText = pages
+    .flatMap((p) =>
+      p.blocks.map((b) =>
+        b.kind === 'heading' || b.kind === 'paragraph'
+          ? b.text
+          : b.kind === 'list'
+            ? b.items.map((it) => it.text).join(' ')
+            : ''
+      )
+    )
+    .join(' ');
+  const bodyFontSet = await embedPdfFontSet(pdfDoc, theme.fontFamily, {
+    sampleText: allSampleText,
+  });
+  const bodyBoldFontSet = await embedPdfFontSet(pdfDoc, theme.fontFamily, {
+    bold: true,
+    sampleText: allSampleText,
+  });
+
   const [pageW, pageH] = PageSizes.A4; // 595.28 x 841.89 pt
   const unitPt = Math.max(14, Math.min(24, Math.round(theme.lineHeight * 0.75)));
-  const bodySize = Math.max(8.5, Math.min(14, unitPt * theme.fontSizeRatio));
+  const bodySize = Math.max(8.5, Math.min(15.5, unitPt * theme.fontSizeRatio));
   const h1Size = Math.min(unitPt * 0.94, bodySize * 1.42);
   const h2Size = Math.min(unitPt * 0.84, bodySize * 1.24);
   const h3Size = Math.min(unitPt * 0.74, bodySize * 1.1);
@@ -315,8 +341,40 @@ export async function exportNotebookViewToPdf(opts: {
   const contentWidth = Math.max(180, pageW - marginLeftPt - marginRightPt);
   const topStartY = pageH - 54;
   const bottomStopY = 44;
-  const inkRgb = toPdfRgb(theme.inkColor);
+  const effectiveInkHex = resolveEffectiveInkColor(theme);
+  const inkRgb = toPdfRgb(effectiveInkHex);
+  const [inkR, inkG, inkB] = hexToRgbTuple(effectiveInkHex);
+  const inkTuple: [number, number, number] = [inkR / 255, inkG / 255, inkB / 255];
   const darkPaper = isHexDark(theme.paperColor);
+
+  const wrapMixedLines = (
+    rawText: string,
+    fontSet: EmbeddedPdfFontSet,
+    fontSizePt: number,
+    maxW: number
+  ): string[] => {
+    const out: string[] = [];
+    for (const para of rawText.split('\n')) {
+      const clean = para.replace(/\r/g, '').trim();
+      if (!clean) {
+        out.push('');
+        continue;
+      }
+      const words = clean.split(/\s+/);
+      let cur = '';
+      for (const w of words) {
+        const trial = cur ? `${cur} ${w}` : w;
+        if (measureMixedScriptWidth(fontSet, trial, fontSizePt) <= maxW || !cur) {
+          cur = trial;
+        } else {
+          out.push(cur);
+          cur = w;
+        }
+      }
+      if (cur) out.push(cur);
+    }
+    return out;
+  };
 
   const collapsedSet = new Set(docState.collapsedHeadings);
   const sourcePages = pages.length > 0 ? pages : [];
@@ -441,23 +499,35 @@ export async function exportNotebookViewToPdf(opts: {
 
         const size =
           block.level === 1 ? h1Size : block.level === 2 ? h2Size : h3Size;
-        const font = block.isBold ? fontBold : fontRegular;
+        const hFontSet = block.isBold ? bodyBoldFontSet : bodyFontSet;
         const displayColor = resolveHeadingDisplayColor(block.colorHex, darkPaper);
-        const color = displayColor ? toPdfRgb(displayColor) : inkRgb;
+        const headingTuple: [number, number, number] = displayColor
+          ? (() => {
+              const [r, g, b] = hexToRgbTuple(displayColor);
+              return [r / 255, g / 255, b / 255];
+            })()
+          : inkTuple;
 
         const editedHeading =
           docState.notebookTextEdits?.[`${reflowPage.pageNumber}::${block.id}`] ??
           block.text;
-        const wrapped = wrapTextToWidth(editedHeading, font, size, contentWidth);
+        const wrapped = wrapMixedLines(editedHeading, hFontSet, size, contentWidth);
         ensureLines(Math.max(1, wrapped.length));
-        for (const ln of wrapped) {
-          pdfPage.drawText(ln, {
-            x: marginLeftPt,
-            y: lineBaselineY(cursorLine),
-            size,
-            font,
-            color,
-          });
+        for (let li = 0; li < wrapped.length; li++) {
+          const ln = wrapped[li];
+          if (ln) {
+            drawMixedScriptTextLine(pdfPage, hFontSet, ln, {
+              x: marginLeftPt,
+              y: lineBaselineY(cursorLine),
+              size,
+              colorRgb: headingTuple,
+              seedKey: `nb::${block.id}`,
+              lineIndex: li,
+              baselineWobble: theme.baselineWobble,
+              inkTexture: theme.inkTexture,
+              pencilGrain: theme.pencilGrain,
+            });
+          }
           cursorLine += 1;
         }
 
@@ -479,23 +549,30 @@ export async function exportNotebookViewToPdf(opts: {
           block.runs.length > 0 &&
           block.runs.filter((r) => r.bold).reduce((s, r) => s + r.text.length, 0) >
             block.text.length * 0.6;
-        const font = isMostlyBold ? fontBold : fontRegular;
+        const pFontSet = isMostlyBold ? bodyBoldFontSet : bodyFontSet;
         const editedPara =
           docState.notebookTextEdits?.[`${reflowPage.pageNumber}::${block.id}`] ??
           block.text;
-        const wrapped = wrapTextToWidth(editedPara, font, bodySize, contentWidth);
+        const wrapped = wrapMixedLines(editedPara, pFontSet, bodySize, contentWidth);
         ensureLines(Math.max(1, wrapped.length));
 
         const startLine = cursorLine;
-        for (const ln of wrapped) {
+        for (let li = 0; li < wrapped.length; li++) {
+          const ln = wrapped[li];
           ensureLines(1);
-          pdfPage.drawText(ln, {
-            x: marginLeftPt,
-            y: lineBaselineY(cursorLine),
-            size: bodySize,
-            font,
-            color: inkRgb,
-          });
+          if (ln) {
+            drawMixedScriptTextLine(pdfPage, pFontSet, ln, {
+              x: marginLeftPt,
+              y: lineBaselineY(cursorLine),
+              size: bodySize,
+              colorRgb: inkTuple,
+              seedKey: `nb::${block.id}`,
+              lineIndex: li,
+              baselineWobble: theme.baselineWobble,
+              inkTexture: theme.inkTexture,
+              pencilGrain: theme.pencilGrain,
+            });
+          }
           cursorLine += 1;
         }
 
@@ -503,20 +580,21 @@ export async function exportNotebookViewToPdf(opts: {
         const marginNote = docState.marginNotes[block.id]?.trim();
         if (marginNote && marginLeftPt >= 64) {
           const noteMaxW = Math.max(36, marginLeftPt - 28);
-          const noteLines = wrapTextToWidth(
+          const [mR, mG, mB] = hexToRgbTuple(theme.marginColor);
+          const marginTuple: [number, number, number] = [mR / 255, mG / 255, mB / 255];
+          const noteLines = wrapMixedLines(
             marginNote,
-            fontItalic,
+            bodyFontSet,
             Math.max(7.5, bodySize * 0.8),
             noteMaxW
           ).slice(0, Math.max(2, wrapped.length));
           noteLines.forEach((nl, nIdx) => {
             if (startLine + nIdx < maxLinesPerSheet) {
-              pdfPage.drawText(nl, {
+              drawMixedScriptTextLine(pdfPage, bodyFontSet, nl, {
                 x: 18,
                 y: lineBaselineY(startLine + nIdx),
                 size: Math.max(7.5, bodySize * 0.8),
-                font: fontItalic,
-                color: toPdfRgb(theme.marginColor),
+                colorRgb: marginTuple,
               });
             }
           });
@@ -528,9 +606,9 @@ export async function exportNotebookViewToPdf(opts: {
         );
       } else if (block.kind === 'list') {
         for (const item of block.items) {
-          const wrapped = wrapTextToWidth(
+          const wrapped = wrapMixedLines(
             item.text,
-            fontRegular,
+            bodyFontSet,
             bodySize,
             Math.max(120, contentWidth - 18)
           );
@@ -545,12 +623,16 @@ export async function exportNotebookViewToPdf(opts: {
                 color: toPdfRgb(theme.marginColor),
               });
             }
-            pdfPage.drawText(ln, {
+            drawMixedScriptTextLine(pdfPage, bodyFontSet, ln, {
               x: marginLeftPt + 16,
               y: lineBaselineY(cursorLine),
               size: bodySize,
-              font: fontRegular,
-              color: inkRgb,
+              colorRgb: inkTuple,
+              seedKey: `nb::${item.id}`,
+              lineIndex: idx,
+              baselineWobble: theme.baselineWobble,
+              inkTexture: theme.inkTexture,
+              pencilGrain: theme.pencilGrain,
             });
             cursorLine += 1;
           });
@@ -765,9 +847,9 @@ export async function exportNotebookViewToPdf(opts: {
       ).trim();
       if (cueText) {
         const cueMaxW = Math.max(80, Math.round(pageW * 0.28) - 28);
-        const cueLines = wrapTextToWidth(
+        const cueLines = wrapMixedLines(
           cueText,
-          fontItalic,
+          bodyFontSet,
           Math.max(8, bodySize * 0.88),
           cueMaxW
         );
@@ -779,13 +861,19 @@ export async function exportNotebookViewToPdf(opts: {
           color: toPdfRgb(theme.marginColor),
         });
         cueLines.slice(0, Math.max(1, maxLinesPerSheet - 4)).forEach((cl, idx) => {
-          firstSheet.drawText(cl, {
-            x: 20,
-            y: lineBaselineY(idx + 1),
-            size: Math.max(8, bodySize * 0.88),
-            font: fontItalic,
-            color: inkRgb,
-          });
+          if (cl) {
+            drawMixedScriptTextLine(firstSheet, bodyFontSet, cl, {
+              x: 20,
+              y: lineBaselineY(idx + 1),
+              size: Math.max(8, bodySize * 0.88),
+              colorRgb: inkTuple,
+              seedKey: `nb::cornell-cue::${reflowPage.pageNumber}`,
+              lineIndex: idx,
+              baselineWobble: theme.baselineWobble,
+              inkTexture: theme.inkTexture,
+              pencilGrain: theme.pencilGrain,
+            });
+          }
         });
       }
 
@@ -806,20 +894,26 @@ export async function exportNotebookViewToPdf(opts: {
           font: fontBold,
           color: toPdfRgb(theme.marginColor),
         });
-        const sumLines = wrapTextToWidth(
+        const sumLines = wrapMixedLines(
           summaryText,
-          fontItalic,
+          bodyFontSet,
           Math.max(8, bodySize * 0.88),
           pageW - 44
         ).slice(0, 2);
         sumLines.forEach((sl, idx) => {
-          pdfPage.drawText(sl, {
-            x: 20,
-            y: sumRuleY - unitPt * (1.72 + idx),
-            size: Math.max(8, bodySize * 0.88),
-            font: fontItalic,
-            color: inkRgb,
-          });
+          if (sl) {
+            drawMixedScriptTextLine(pdfPage, bodyFontSet, sl, {
+              x: 20,
+              y: sumRuleY - unitPt * (1.72 + idx),
+              size: Math.max(8, bodySize * 0.88),
+              colorRgb: inkTuple,
+              seedKey: `nb::cornell-sum::${reflowPage.pageNumber}`,
+              lineIndex: idx,
+              baselineWobble: theme.baselineWobble,
+              inkTexture: theme.inkTexture,
+              pencilGrain: theme.pencilGrain,
+            });
+          }
         });
       }
     }
@@ -829,8 +923,34 @@ export async function exportNotebookViewToPdf(opts: {
       (s) => s.pageNumber === reflowPage.pageNumber
     );
     for (const sticky of pageStickies) {
-      const sw = 128;
-      const sh = 74;
+      const stickySizePx = Math.max(
+        8,
+        Math.min(
+          72,
+          sticky.stickyFontSizePx ??
+            (sticky.stickyFontSize === 'sm' ? 11 : sticky.stickyFontSize === 'lg' ? 17 : 13)
+        )
+      );
+      const stickySizePt = Number((stickySizePx * 0.72).toFixed(2));
+      const stickyLh = Math.max(1.1, Math.min(2.0, sticky.stickyLineHeight ?? 1.38));
+      const lineStepPt = stickySizePt * stickyLh;
+      const stickyFontSet = await embedPdfFontSet(
+        pdfDoc,
+        sticky.stickyFontFamily ?? theme.fontFamily,
+        {bold: Boolean(sticky.stickyBold), sampleText: sticky.text}
+      );
+      const sw = sticky.w && sticky.w > 0.08 ? Math.max(115, Math.round(sticky.w * pageW)) : 148;
+      const stickyLines = wrapMixedLines(
+        sticky.text || 'Sticky note',
+        stickyFontSet,
+        stickySizePt,
+        sw - 14
+      );
+      const minSh = Math.max(70, 22 + stickyLines.length * lineStepPt);
+      const sh = Math.max(
+        sticky.h && sticky.h > 0.06 ? Math.round(sticky.h * pageH) : 78,
+        Math.min(pageH * 0.65, minSh)
+      );
       const sx = Math.max(18, Math.min(pageW - sw - 18, sticky.x * pageW));
       const sy = Math.max(
         bottomStopY,
@@ -843,24 +963,31 @@ export async function exportNotebookViewToPdf(opts: {
         height: sh,
         color: toPdfRgb(sticky.color || '#fef08a'),
         borderColor: rgb(0.45, 0.35, 0.1),
-        borderWidth: 0.6,
-        opacity: 0.94,
+        borderWidth: 0.7,
+        opacity: 0.95,
       });
-      const stickyLines = wrapTextToWidth(
-        sticky.text || 'Sticky note',
-        fontRegular,
-        8.5,
-        sw - 12
-      ).slice(0, 5);
-      stickyLines.forEach((sl, idx) => {
-        firstSheet.drawText(sl, {
-          x: sx + 6,
-          y: sy + sh - 14 - idx * 11,
-          size: 8.5,
-          font: fontRegular,
-          color: rgb(0.15, 0.12, 0.08),
+      const [sR, sG, sB] = hexToRgbTuple(sticky.textColor || '#261f14');
+      const stickyInkTuple: [number, number, number] = [sR / 255, sG / 255, sB / 255];
+      const align = sticky.stickyTextAlign ?? 'left';
+      const innerW = sw - 14;
+      let curSY = sy + sh - 10 - stickySizePt;
+      for (const sl of stickyLines) {
+        if (curSY < sy + 4) break;
+        const lw = measureMixedScriptWidth(stickyFontSet, sl, stickySizePt);
+        const xOff =
+          align === 'center'
+            ? Math.max(0, (innerW - lw) / 2)
+            : align === 'right'
+              ? Math.max(0, innerW - lw)
+              : 0;
+        drawMixedScriptTextLine(firstSheet, stickyFontSet, sl, {
+          x: sx + 7 + xOff,
+          y: curSY,
+          size: stickySizePt,
+          colorRgb: stickyInkTuple,
         });
-      });
+        curSY -= lineStepPt;
+      }
     }
 
     // Draw Stylus Doodle strokes for this notebook page (pressure pen, pencil & multiply highlighter)

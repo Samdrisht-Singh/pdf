@@ -20,6 +20,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   pinchZoomTarget: 'page',
   openDictionaryOnDoubleClick: false,
   showMeaningInSelectionPopup: true,
+  defaultWritingFont: 'kalam',
 };
 
 export function clampNotebookLineHeight(val: unknown): number {
@@ -94,6 +95,10 @@ export function loadPreferences(): AppPreferences {
         parsed.showMeaningInSelectionPopup === undefined
           ? true
           : Boolean(parsed.showMeaningInSelectionPopup),
+      defaultWritingFont:
+        typeof parsed.defaultWritingFont === 'string' && parsed.defaultWritingFont.trim()
+          ? (parsed.defaultWritingFont.trim() as AppPreferences['defaultWritingFont'])
+          : DEFAULT_PREFERENCES.defaultWritingFont,
     };
   } catch {
     return {...DEFAULT_PREFERENCES};

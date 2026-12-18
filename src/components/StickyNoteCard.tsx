@@ -1,5 +1,8 @@
 import {
   AlertCircle,
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   BookOpen,
   Check,
   CheckSquare,
@@ -28,21 +31,31 @@ import {
   X,
 } from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
+import {FONT_CATALOG, resolveFontSpec} from '../engines/handwritingFontsEngine';
 import {
+  applyPatchToStickySegments,
   buildZoomRectPatch,
+  clampStickyFontSizePx,
+  computeFitStickyFontSizePx,
   getStickyRectForZoom,
+  resolveStickyFontSizePx,
   resolveStickyPalette,
   STICKY_COLOR_PRESETS,
   STICKY_NOTE_TEMPLATES,
   STICKY_NOTE_TYPES,
   STICKY_PAPER_STYLES,
+  STICKY_SIZE_PRESETS,
+  syncStickySegmentsOnTextChange,
+  type StickySegmentBaseStyle,
 } from '../engines/stickyNotesEngine';
 import type {
+  NotebookFontFamily,
   ReadingFilter,
   StickyInkStroke,
   StickyNotePaperStyle,
   StickyNoteTemplate,
   StickyNoteType,
+  StickyRichSegment,
   StickyZoomRect,
 } from '../types/document';
 
@@ -75,6 +88,14 @@ export interface StickyNoteCardData {
   attachmentImage?: string;
   attachmentAudio?: string;
   stickyFontSize?: 'sm' | 'md' | 'lg';
+  stickyFontFamily?: NotebookFontFamily;
+  stickyFontSizePx?: number; // 8..72 px
+  stickyBold?: boolean;
+  stickyItalic?: boolean;
+  stickyTextAlign?: 'left' | 'center' | 'right';
+  stickyLineHeight?: number; // 1.1..2.0
+  fitTextToSticker?: boolean;
+  stickyRichSegments?: StickyRichSegment[];
   createdAt: number;
   updatedAt?: number;
 }
@@ -159,15 +180,53 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
   const [tagInput, setTagInput] = useState('');
   const [pageLinkInput, setPageLinkInput] = useState('');
   const [showPageLinkInput, setShowPageLinkInput] = useState(false);
+  const [applyScope, setApplyScope] = useState<'whole' | 'selection'>('whole');
+  const [selectionRange, setSelectionRange] = useState<{start: number; end: number}>({
+    start: 0,
+    end: 0,
+  });
   const [undoHistory, setUndoHistory] = useState<
-    Array<{title: string; text: string}>
+    Array<{title: string; text: string; stickyRichSegments?: StickyRichSegment[]}>
   >([]);
 
   const bodyRef = useRef<HTMLTextAreaElement | null>(null);
+  const mirrorRef = useRef<HTMLDivElement | null>(null);
   const inkCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const activeStrokeRef = useRef<StickyInkStroke | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+
+  const chosenFontSizePx = resolveStickyFontSizePx(note);
+  const stickyFontFamily: NotebookFontFamily = note.stickyFontFamily ?? 'sans';
+  const stickyFontSpec = resolveFontSpec(stickyFontFamily);
+  const stickyLineHeight =
+    typeof note.stickyLineHeight === 'number' && Number.isFinite(note.stickyLineHeight)
+      ? Math.max(1.1, Math.min(2.0, note.stickyLineHeight))
+      : 1.45;
+  const stickyTextAlign = note.stickyTextAlign ?? 'left';
+  const fitTextToSticker = Boolean(note.fitTextToSticker);
+  const displayFontSizePx = fitTextToSticker
+    ? computeFitStickyFontSizePx(
+        note.text ?? '',
+        cardWidth,
+        Math.max(68, cardHeight - 96),
+        stickyLineHeight,
+        chosenFontSizePx
+      )
+    : chosenFontSizePx;
+
+  const baseSegmentStyle: StickySegmentBaseStyle = {
+    bold: Boolean(note.stickyBold),
+    italic: Boolean(note.stickyItalic),
+    color: note.textColor || palette.text,
+    fontSizePx: chosenFontSizePx,
+    fontFamily: stickyFontFamily,
+  };
+
+  const hasValidRichSegments =
+    Array.isArray(note.stickyRichSegments) &&
+    note.stickyRichSegments.length > 0 &&
+    note.stickyRichSegments.map((s) => s.text).join('') === (note.text ?? '');
 
   const dragStateRef = useRef<{
     mode: 'move' | 'resize';
@@ -182,7 +241,11 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
   const pushUndo = () => {
     setUndoHistory((prev) => [
       ...prev.slice(-19),
-      {title: note.title ?? '', text: note.text ?? ''},
+      {
+        title: note.title ?? '',
+        text: note.text ?? '',
+        stickyRichSegments: note.stickyRichSegments,
+      },
     ]);
   };
 
@@ -193,8 +256,57 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
     onUpdate({
       title: prev.title,
       text: prev.text,
+      stickyRichSegments: prev.stickyRichSegments,
       updatedAt: Date.now(),
     });
+  };
+
+  const updateTextareaSelection = () => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? 0;
+    setSelectionRange({start, end});
+    if (end > start) {
+      setApplyScope('selection');
+    }
+  };
+
+  const applyRichOrWholeStyle = (
+    wholePatch: Partial<StickyNoteCardData>,
+    segmentPatch: Partial<StickySegmentBaseStyle>
+  ) => {
+    const el = bodyRef.current;
+    const curStart = el?.selectionStart ?? selectionRange.start;
+    const curEnd = el?.selectionEnd ?? selectionRange.end;
+    const hasSelection = curEnd > curStart && (note.text?.length ?? 0) > 0;
+    if (applyScope === 'selection' && hasSelection) {
+      const nextSegs = applyPatchToStickySegments(
+        note.text ?? '',
+        hasValidRichSegments ? note.stickyRichSegments : undefined,
+        curStart,
+        curEnd,
+        segmentPatch,
+        baseSegmentStyle
+      );
+      onUpdate({stickyRichSegments: nextSegs, updatedAt: Date.now()});
+    } else {
+      const nextSegs = hasValidRichSegments
+        ? applyPatchToStickySegments(
+            note.text ?? '',
+            note.stickyRichSegments,
+            0,
+            (note.text ?? '').length,
+            segmentPatch,
+            baseSegmentStyle
+          )
+        : undefined;
+      onUpdate({
+        ...wholePatch,
+        ...(nextSegs ? {stickyRichSegments: nextSegs} : {}),
+        updatedAt: Date.now(),
+      });
+    }
   };
 
   const handleDragPointerDown = (
@@ -569,19 +681,70 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
           <div className="flex flex-wrap items-center gap-0.5 px-1.5 py-1 border-b border-black/10 dark:border-white/10 text-[10px]">
             <button
               type="button"
-              onClick={() => insertFormatting('**', '**')}
-              className="px-1.5 py-0.5 rounded hover:bg-black/10 font-bold cursor-pointer"
-              title="Bold"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() =>
+                applyRichOrWholeStyle(
+                  {stickyBold: !note.stickyBold},
+                  {bold: !note.stickyBold}
+                )
+              }
+              aria-pressed={Boolean(note.stickyBold)}
+              className={`px-1.5 py-0.5 rounded font-bold cursor-pointer ${
+                note.stickyBold ? 'bg-[#D93025] text-white' : 'hover:bg-black/10'
+              }`}
+              title="Bold (selection or whole note)"
             >
               B
             </button>
             <button
               type="button"
-              onClick={() => insertFormatting('*', '*')}
-              className="px-1.5 py-0.5 rounded hover:bg-black/10 italic cursor-pointer"
-              title="Italic"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() =>
+                applyRichOrWholeStyle(
+                  {stickyItalic: !note.stickyItalic},
+                  {italic: !note.stickyItalic}
+                )
+              }
+              aria-pressed={Boolean(note.stickyItalic)}
+              className={`px-1.5 py-0.5 rounded italic cursor-pointer ${
+                note.stickyItalic ? 'bg-[#D93025] text-white' : 'hover:bg-black/10'
+              }`}
+              title="Italic (selection or whole note)"
             >
               I
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const next = clampStickyFontSizePx(chosenFontSizePx - 2);
+                applyRichOrWholeStyle({stickyFontSizePx: next}, {fontSizePx: next});
+              }}
+              className="px-1 py-0.5 rounded hover:bg-black/10 font-semibold cursor-pointer"
+              title="Decrease text size"
+              aria-label="Decrease sticky font size"
+            >
+              A-
+            </button>
+            <span
+              data-sticky-font-size-readout="true"
+              className="px-1 font-mono tabular-nums text-[9.5px] opacity-80"
+              title="Current sticky text size"
+            >
+              {chosenFontSizePx}px
+            </span>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const next = clampStickyFontSizePx(chosenFontSizePx + 2);
+                applyRichOrWholeStyle({stickyFontSizePx: next}, {fontSizePx: next});
+              }}
+              className="px-1 py-0.5 rounded hover:bg-black/10 font-semibold cursor-pointer"
+              title="Increase text size"
+              aria-label="Increase sticky font size"
+            >
+              A+
             </button>
             <button
               type="button"
@@ -766,7 +929,197 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                 </label>
               </div>
 
-              {/* Text Ink Color + Font Size */}
+              {/* Scope: Selected text vs Whole note */}
+              <div className="flex items-center justify-between gap-1 pb-0.5">
+                <span className="opacity-70">Apply format to:</span>
+                <div className="inline-flex rounded border border-black/15 overflow-hidden">
+                  <button
+                    type="button"
+                    data-sticky-scope="whole"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setApplyScope('whole')}
+                    className={`px-1.5 py-0.5 cursor-pointer ${
+                      applyScope === 'whole'
+                        ? 'bg-[#D93025] text-white font-semibold'
+                        : 'hover:bg-black/5'
+                    }`}
+                  >
+                    Whole note
+                  </button>
+                  <button
+                    type="button"
+                    data-sticky-scope="selection"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setApplyScope('selection')}
+                    className={`px-1.5 py-0.5 cursor-pointer ${
+                      applyScope === 'selection'
+                        ? 'bg-[#D93025] text-white font-semibold'
+                        : 'hover:bg-black/5'
+                    }`}
+                  >
+                    Selection
+                    {selectionRange.end > selectionRange.start
+                      ? ` (${selectionRange.end - selectionRange.start})`
+                      : ''}
+                  </button>
+                </div>
+              </div>
+
+              {/* Sticky Font Family + Align */}
+              <div className="flex items-center gap-1 flex-wrap">
+                <span className="opacity-70">Font:</span>
+                <select
+                  data-sticky-font-select="true"
+                  aria-label="Sticky font family"
+                  value={stickyFontFamily}
+                  onChange={(e) => {
+                    const nextFont = e.target.value as NotebookFontFamily;
+                    applyRichOrWholeStyle(
+                      {stickyFontFamily: nextFont},
+                      {fontFamily: nextFont}
+                    );
+                  }}
+                  style={{fontFamily: stickyFontSpec.cssFamily}}
+                  className="flex-1 min-w-[105px] h-6 px-1.5 rounded border border-black/20 bg-white/80 text-slate-900 text-[10.5px] cursor-pointer"
+                >
+                  {FONT_CATALOG.filter((f) =>
+                    ['handwriting', 'core'].includes(f.category) &&
+                    !['devanagari', 'gurmukhi'].includes(f.id)
+                  ).map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.shortLabel}
+                    </option>
+                  ))}
+                </select>
+                <div className="inline-flex rounded border border-black/15 overflow-hidden">
+                  {(
+                    [
+                      {id: 'left', icon: AlignLeft, label: 'Align left'},
+                      {id: 'center', icon: AlignCenter, label: 'Align center'},
+                      {id: 'right', icon: AlignRight, label: 'Align right'},
+                    ] as const
+                  ).map(({id, icon: Icon, label}) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() =>
+                        onUpdate({stickyTextAlign: id, updatedAt: Date.now()})
+                      }
+                      aria-label={label}
+                      title={label}
+                      className={`p-1 cursor-pointer ${
+                        stickyTextAlign === id
+                          ? 'bg-[#D93025] text-white'
+                          : 'hover:bg-black/5'
+                      }`}
+                    >
+                      <Icon className="w-2.5 h-2.5" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Font Size Slider (8..72 px) + S / M / L / XL presets */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-1">
+                  <label
+                    htmlFor={`sticky-fs-${note.id}`}
+                    className="opacity-70"
+                  >
+                    Font size
+                  </label>
+                  <div className="flex items-center gap-0.5">
+                    {STICKY_SIZE_PRESETS.map((sz) => (
+                      <button
+                        key={sz.id}
+                        type="button"
+                        data-sticky-size-preset={sz.id}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() =>
+                          applyRichOrWholeStyle(
+                            {
+                              stickyFontSizePx: sz.px,
+                              stickyFontSize:
+                                sz.id === 'xl' ? 'lg' : sz.id,
+                            },
+                            {fontSizePx: sz.px}
+                          )
+                        }
+                        className={`px-1.5 py-0.5 rounded border cursor-pointer ${
+                          chosenFontSizePx === sz.px
+                            ? 'border-[#D93025] bg-[#D93025]/15 font-bold'
+                            : 'border-black/15 hover:bg-black/5'
+                        }`}
+                        title={`${sz.label} (${sz.px} px)`}
+                      >
+                        {sz.label}
+                      </button>
+                    ))}
+                    <span className="font-mono tabular-nums ml-1">
+                      {chosenFontSizePx}px
+                    </span>
+                  </div>
+                </div>
+                <input
+                  id={`sticky-fs-${note.id}`}
+                  data-sticky-font-size-slider="true"
+                  type="range"
+                  min={8}
+                  max={72}
+                  step={1}
+                  value={chosenFontSizePx}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onChange={(e) => {
+                    const px = clampStickyFontSizePx(Number(e.target.value));
+                    applyRichOrWholeStyle(
+                      {stickyFontSizePx: px},
+                      {fontSizePx: px}
+                    );
+                  }}
+                  className="w-full accent-[#D93025] cursor-pointer"
+                />
+              </div>
+
+              {/* Line Height (1.1..2.0) + Fit Text to Sticker */}
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1 flex-1 min-w-0">
+                  <span className="opacity-70 shrink-0">Line:</span>
+                  <input
+                    data-sticky-line-height-slider="true"
+                    type="range"
+                    min={1.1}
+                    max={2.0}
+                    step={0.05}
+                    value={stickyLineHeight}
+                    onChange={(e) =>
+                      onUpdate({
+                        stickyLineHeight: Number(e.target.value),
+                        updatedAt: Date.now(),
+                      })
+                    }
+                    className="w-full accent-[#D93025] cursor-pointer"
+                  />
+                  <span className="font-mono tabular-nums text-[9.5px] shrink-0">
+                    {stickyLineHeight.toFixed(2)}
+                  </span>
+                </label>
+                <label className="inline-flex items-center gap-1 shrink-0 cursor-pointer">
+                  <input
+                    data-sticky-fit-text="true"
+                    type="checkbox"
+                    checked={fitTextToSticker}
+                    onChange={(e) =>
+                      onUpdate({
+                        fitTextToSticker: e.target.checked,
+                        updatedAt: Date.now(),
+                      })
+                    }
+                  />
+                  <span>Fit text</span>
+                </label>
+              </div>
+
+              {/* Text Ink Color */}
               <div className="flex items-center gap-1 flex-wrap">
                 <span className="opacity-70">Ink:</span>
                 {['#1E293B', '#DC2626', '#2563EB', '#15803D', '#7C3AED', '#F8FAFC'].map(
@@ -774,8 +1127,9 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                     <button
                       key={tc}
                       type="button"
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() =>
-                        onUpdate({textColor: tc, updatedAt: Date.now()})
+                        applyRichOrWholeStyle({textColor: tc}, {color: tc})
                       }
                       style={{backgroundColor: tc}}
                       className={`w-3.5 h-3.5 rounded-xs border border-black/25 cursor-pointer ${
@@ -789,37 +1143,18 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                 )}
                 <button
                   type="button"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() =>
-                    onUpdate({textColor: undefined, updatedAt: Date.now()})
+                    applyRichOrWholeStyle(
+                      {textColor: undefined},
+                      {color: undefined}
+                    )
                   }
                   className="px-1 py-0.5 rounded border border-black/15 hover:bg-black/5 cursor-pointer"
                   title="Auto readable text colour"
                 >
                   Auto
                 </button>
-                <span className="opacity-70 ml-1">Size:</span>
-                {(
-                  [
-                    {id: 'sm', label: 'A-'},
-                    {id: 'md', label: 'A'},
-                    {id: 'lg', label: 'A+'},
-                  ] as const
-                ).map((sz) => (
-                  <button
-                    key={sz.id}
-                    type="button"
-                    onClick={() =>
-                      onUpdate({stickyFontSize: sz.id, updatedAt: Date.now()})
-                    }
-                    className={`px-1.5 py-0.5 rounded border cursor-pointer ${
-                      (note.stickyFontSize ?? 'md') === sz.id
-                        ? 'border-[#D93025] bg-[#D93025]/15 font-bold'
-                        : 'border-black/15 hover:bg-black/5'
-                    }`}
-                  >
-                    {sz.label}
-                  </button>
-                ))}
               </div>
 
               {/* Paper styles */}
@@ -962,27 +1297,94 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
 
           {/* Part 2: Larger BODY area */}
           <div className="flex-1 flex flex-col p-2 gap-1.5 min-h-0">
-            <textarea
-              ref={bodyRef}
-              value={note.text}
-              onFocus={pushUndo}
-              onChange={(e) =>
-                onUpdate({text: e.target.value, updatedAt: Date.now()})
-              }
-              placeholder={
-                isCommentCard
-                  ? 'Write comment…'
-                  : 'Write note… (**bold**, *italic*, - [ ] checklist, [[p.2]] link)'
-              }
-              style={{color: note.textColor || palette.text}}
-              className={`w-full flex-1 min-h-[68px] resize-none bg-transparent leading-[1.45] focus:outline-none ${
-                note.stickyFontSize === 'sm'
-                  ? 'text-[10.5px]'
-                  : note.stickyFontSize === 'lg'
-                    ? 'text-[13.5px]'
-                    : 'text-[11.5px]'
-              }`}
-            />
+            <div className="relative flex-1 min-h-[68px]">
+              {hasValidRichSegments && (
+                <div
+                  ref={mirrorRef}
+                  aria-hidden="true"
+                  data-sticky-rich-mirror="true"
+                  style={{
+                    fontFamily: stickyFontSpec.cssFamily,
+                    fontSize: `${displayFontSizePx}px`,
+                    lineHeight: stickyLineHeight,
+                    textAlign: stickyTextAlign,
+                    color: note.textColor || palette.text,
+                  }}
+                  className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words"
+                >
+                  {note.stickyRichSegments!.map((seg, idx) => {
+                    const segSpec = seg.fontFamily
+                      ? resolveFontSpec(seg.fontFamily)
+                      : stickyFontSpec;
+                    const segSize =
+                      typeof seg.fontSizePx === 'number' && !fitTextToSticker
+                        ? seg.fontSizePx
+                        : displayFontSizePx;
+                    return (
+                      <span
+                        key={idx}
+                        style={{
+                          fontFamily: segSpec.cssFamily,
+                          fontSize: `${segSize}px`,
+                          fontWeight: seg.bold ?? note.stickyBold ? 700 : 400,
+                          fontStyle:
+                            seg.italic ?? note.stickyItalic ? 'italic' : 'normal',
+                          color: seg.color || note.textColor || palette.text,
+                        }}
+                      >
+                        {seg.text}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+              <textarea
+                ref={bodyRef}
+                data-sticky-body-input="true"
+                value={note.text}
+                onFocus={pushUndo}
+                onSelect={updateTextareaSelection}
+                onKeyUp={updateTextareaSelection}
+                onMouseUp={updateTextareaSelection}
+                onScroll={(e) => {
+                  if (mirrorRef.current) {
+                    mirrorRef.current.scrollTop = e.currentTarget.scrollTop;
+                  }
+                }}
+                onChange={(e) => {
+                  const nextText = e.target.value;
+                  const nextSegments = syncStickySegmentsOnTextChange(
+                    note.text ?? '',
+                    nextText,
+                    hasValidRichSegments ? note.stickyRichSegments : undefined,
+                    baseSegmentStyle
+                  );
+                  onUpdate({
+                    text: nextText,
+                    ...(nextSegments ? {stickyRichSegments: nextSegments} : {}),
+                    updatedAt: Date.now(),
+                  });
+                }}
+                placeholder={
+                  isCommentCard
+                    ? 'Write comment…'
+                    : 'Write note… (- [ ] checklist, [[p.2]] link)'
+                }
+                style={{
+                  fontFamily: stickyFontSpec.cssFamily,
+                  fontSize: `${displayFontSizePx}px`,
+                  fontWeight: note.stickyBold ? 700 : 400,
+                  fontStyle: note.stickyItalic ? 'italic' : 'normal',
+                  textAlign: stickyTextAlign,
+                  lineHeight: stickyLineHeight,
+                  color: hasValidRichSegments
+                    ? 'transparent'
+                    : note.textColor || palette.text,
+                  caretColor: note.textColor || palette.text,
+                }}
+                className="relative z-10 w-full h-full min-h-[68px] resize-none bg-transparent focus:outline-none"
+              />
+            </div>
 
             {/* Clickable page links */}
             {pageLinks.length > 0 && onJumpToPage && (

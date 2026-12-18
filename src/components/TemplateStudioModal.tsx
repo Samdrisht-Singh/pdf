@@ -1,6 +1,7 @@
 import {
   BookmarkPlus,
   Copy,
+  Feather,
   FileDown,
   FilePlus2,
   Grid,
@@ -26,6 +27,7 @@ import {
 } from '../engines/templatesEngine';
 import type {
   NotebookCustomTheme,
+  NotebookFontFamily,
   StylusSettings,
 } from '../types/document';
 import {
@@ -33,10 +35,12 @@ import {
 } from '../utils/download';
 import {
   getThemeLineAlignment,
+  getWritingStyleForTemplate,
   isHexDark,
   withThemeLineAlignment,
 } from '../utils/notebookTheme';
 import {TemplatePage} from './TemplatePage';
+import {WritingStyleControls} from './WritingStyleControls';
 
 interface TemplateStudioModalProps {
   open: boolean;
@@ -50,6 +54,7 @@ interface TemplateStudioModalProps {
   instances: TemplatePageInstance[];
   readOnlyOriginal?: boolean;
   spellCheck?: boolean;
+  defaultWritingFont?: NotebookFontFamily;
   onPatchTheme?: (patch: Partial<NotebookCustomTheme>) => void;
   onSaveInstance: (inst: TemplatePageInstance) => Promise<void>;
   onDeleteInstance: (id: string) => Promise<void>;
@@ -168,6 +173,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
   instances,
   readOnlyOriginal = false,
   spellCheck = false,
+  defaultWritingFont,
   onPatchTheme,
   onSaveInstance,
   onDeleteInstance,
@@ -185,6 +191,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
   );
   const [pageFilterOnlyCurrent, setPageFilterOnlyCurrent] = useState(false);
   const [sheetDrawMode, setSheetDrawMode] = useState(false);
+  const [writingStyleOpen, setWritingStyleOpen] = useState(false);
   const [savingCustomName, setSavingCustomName] = useState(false);
   const [customNameInput, setCustomNameInput] = useState('');
   const [busyExport, setBusyExport] = useState(false);
@@ -678,42 +685,98 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                       )}
 
                       {onPatchTheme && (
-                        <div
-                          className="h-7 px-2 rounded-lg border border-[#DDE2EA] dark:border-[#283347] inline-flex items-center gap-1.5 text-[11px]"
-                          title={`Adjust text baseline on ruled lines for ${activeDef.name} (${theme.fontFamily})`}
-                        >
-                          <label
-                            htmlFor="tpl-studio-line-align"
-                            className="text-[#475569] dark:text-slate-300 font-medium whitespace-nowrap"
-                          >
-                            Line alignment
-                          </label>
-                          <input
-                            id="tpl-studio-line-align"
-                            data-line-alignment-slider="true"
-                            type="range"
-                            min={-10}
-                            max={10}
-                            step={0.5}
-                            value={getThemeLineAlignment(theme, activeDef.id)}
-                            onChange={(e) =>
-                              onPatchTheme({
-                                lineAlignmentOffsets: withThemeLineAlignment(
-                                  theme,
-                                  activeDef.id,
-                                  Number(e.target.value)
-                                ),
-                              })
-                            }
-                            className="w-16 sm:w-20 accent-[#D93025] cursor-pointer"
-                          />
-                          <span className="font-mono tabular-nums text-[10.5px] text-[#5A6578] dark:text-slate-400 w-9 text-right">
-                            {(() => {
-                              const v = getThemeLineAlignment(theme, activeDef.id);
-                              return v > 0 ? `+${v.toFixed(1)}` : v.toFixed(1);
-                            })()}
-                          </span>
-                        </div>
+                        <>
+                          <div className="relative">
+                            <button
+                              type="button"
+                              data-template-writing-style-btn="true"
+                              onClick={() => setWritingStyleOpen((v) => !v)}
+                              className={`h-7 px-2 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                                writingStyleOpen
+                                  ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025]'
+                                  : 'border-[#DDE2EA] dark:border-[#283347] text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                              title="Pick handwriting font, size & feels-like-paper options"
+                            >
+                              <Feather className="w-3 h-3" />
+                              <span>Writing style</span>
+                            </button>
+                            {writingStyleOpen && (
+                              <div className="absolute right-0 top-full mt-1.5 z-40 w-80 sm:w-96 max-h-[65vh] overflow-y-auto rounded-xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl p-3">
+                                <div className="flex items-center justify-between mb-2">
+                                  <span className="text-xs font-semibold">
+                                    Writing Style &amp; Paper Feel
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setWritingStyleOpen(false)}
+                                    className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                    aria-label="Close Writing Style"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                                <WritingStyleControls
+                                  theme={theme}
+                                  activeTemplateId={activeDef.id}
+                                  activeTemplateLabel={activeDef.name}
+                                  defaultWritingFont={defaultWritingFont}
+                                  onPatchTheme={onPatchTheme}
+                                  compact={true}
+                                />
+                              </div>
+                            )}
+                          </div>
+
+                          {(() => {
+                            const activeStyle = getWritingStyleForTemplate(
+                              theme,
+                              activeDef.id,
+                              defaultWritingFont
+                            );
+                            const v = getThemeLineAlignment(
+                              theme,
+                              activeDef.id,
+                              activeStyle.fontFamily
+                            );
+                            return (
+                              <div
+                                className="h-7 px-2 rounded-lg border border-[#DDE2EA] dark:border-[#283347] inline-flex items-center gap-1.5 text-[11px]"
+                                title={`Adjust text baseline on ruled lines for ${activeDef.name} (${activeStyle.fontFamily})`}
+                              >
+                                <label
+                                  htmlFor="tpl-studio-line-align"
+                                  className="text-[#475569] dark:text-slate-300 font-medium whitespace-nowrap"
+                                >
+                                  Line alignment
+                                </label>
+                                <input
+                                  id="tpl-studio-line-align"
+                                  data-line-alignment-slider="true"
+                                  type="range"
+                                  min={-10}
+                                  max={10}
+                                  step={0.5}
+                                  value={v}
+                                  onChange={(e) =>
+                                    onPatchTheme({
+                                      lineAlignmentOffsets: withThemeLineAlignment(
+                                        theme,
+                                        activeDef.id,
+                                        Number(e.target.value),
+                                        activeStyle.fontFamily
+                                      ),
+                                    })
+                                  }
+                                  className="w-16 sm:w-20 accent-[#D93025] cursor-pointer"
+                                />
+                                <span className="font-mono tabular-nums text-[10.5px] text-[#5A6578] dark:text-slate-400 w-9 text-right">
+                                  {v > 0 ? `+${v.toFixed(1)}` : v.toFixed(1)}
+                                </span>
+                              </div>
+                            );
+                          })()}
+                        </>
                       )}
 
                       <button
@@ -771,6 +834,8 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                       width={680}
                       height={920}
                       readOnly={readOnlyOriginal}
+                      spellCheck={spellCheck}
+                      defaultWritingFont={defaultWritingFont}
                       drawMode={sheetDrawMode}
                       onDrawModeChange={setSheetDrawMode}
                       showMiniToolbar={activeDef.id === 'mindmap'}

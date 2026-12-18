@@ -25,8 +25,11 @@ import {
   PAPER_COLOR_SWATCHES,
   assessReadabilityContrast,
   getThemeLineAlignment,
+  getWritingStyleForTemplate,
+  withTemplateWritingStyle,
   withThemeLineAlignment,
 } from '../utils/notebookTheme';
+import {WritingStyleControls} from './WritingStyleControls';
 
 interface NotebookCustomisePanelProps {
   theme: NotebookCustomTheme;
@@ -34,6 +37,7 @@ interface NotebookCustomisePanelProps {
   hasFileOverride: boolean;
   presets: NotebookPreset[];
   activeTemplateId?: string;
+  defaultWritingFont?: NotebookFontFamily;
   onChangeScope: (scope: 'file' | 'all') => void;
   onPatchTheme: (patch: Partial<NotebookCustomTheme>) => void;
   onSavePreset: (name: string) => void;
@@ -53,14 +57,6 @@ const PAPER_STYLES: {id: NotebookPaperStyle; label: string}[] = [
   {id: 'twocolumn', label: 'Two-column'},
 ];
 
-const FONT_OPTIONS: {id: NotebookFontFamily; label: string; sampleClass: string}[] = [
-  {id: 'sans', label: 'Clean Sans', sampleClass: 'font-sans'},
-  {id: 'display', label: 'Modern', sampleClass: 'font-semibold'},
-  {id: 'handwriting', label: 'Handwriting', sampleClass: 'font-handwriting'},
-  {id: 'serif', label: 'Book Serif', sampleClass: 'font-serif'},
-  {id: 'mono', label: 'Mono', sampleClass: 'font-mono'},
-];
-
 const SPINE_OPTIONS: {id: NotebookSpineStyle; label: string}[] = [
   {id: 'stitched', label: 'Stitched'},
   {id: 'spiral', label: 'Spiral'},
@@ -73,6 +69,7 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
   hasFileOverride,
   presets,
   activeTemplateId = 'notebook',
+  defaultWritingFont,
   onChangeScope,
   onPatchTheme,
   onSavePreset,
@@ -82,11 +79,20 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
   onOpenRegisterDesigner,
   onClose,
 }) => {
-  const [section, setSection] = useState<'paper' | 'layout' | 'presets'>('paper');
+  const [section, setSection] = useState<'paper' | 'writing' | 'layout' | 'presets'>('paper');
   const [presetName, setPresetName] = useState('');
 
+  const activeWritingStyle = getWritingStyleForTemplate(
+    theme,
+    activeTemplateId,
+    defaultWritingFont
+  );
   const contrast = assessReadabilityContrast(theme.inkColor, theme.paperColor);
-  const currentLineAlignPx = getThemeLineAlignment(theme, activeTemplateId);
+  const currentLineAlignPx = getThemeLineAlignment(
+    theme,
+    activeTemplateId,
+    activeWritingStyle.fontFamily
+  );
 
   return (
     <FloatingPanel
@@ -153,10 +159,11 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-[#F1F5F9] dark:bg-[#0F141E]">
+        <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-[#F1F5F9] dark:bg-[#0F141E]">
           {(
             [
-              {id: 'paper', label: 'Paper & Ink'},
+              {id: 'paper', label: 'Paper'},
+              {id: 'writing', label: 'Writing Style'},
               {id: 'layout', label: 'Layout'},
               {id: 'presets', label: `Presets${presets.length ? ` (${presets.length})` : ''}`},
             ] as const
@@ -164,8 +171,9 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
             <button
               key={tab.id}
               type="button"
+              data-customise-tab={tab.id}
               onClick={() => setSection(tab.id)}
-              className={`h-8 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              className={`h-8 px-1 rounded-md text-[10.5px] font-semibold transition-colors cursor-pointer whitespace-nowrap truncate ${
                 section === tab.id
                   ? 'bg-white dark:bg-[#1E293B] text-[#D93025] shadow-2xs'
                   : 'text-[#5A6578] dark:text-slate-400 hover:text-[#141B29] dark:hover:text-white'
@@ -316,7 +324,23 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
                     <input
                       type="color"
                       value={theme[key]}
-                      onChange={(e) => onPatchTheme({[key]: e.target.value})}
+                      onChange={(e) => {
+                        if (key === 'inkColor') {
+                          const updated = withTemplateWritingStyle(
+                            theme,
+                            activeTemplateId,
+                            {inkStyleId: 'custom', inkColor: e.target.value},
+                            true
+                          );
+                          onPatchTheme({
+                            inkStyleId: 'custom',
+                            inkColor: e.target.value,
+                            writingStylesByTemplate: updated.writingStylesByTemplate,
+                          });
+                        } else {
+                          onPatchTheme({[key]: e.target.value});
+                        }
+                      }}
                       className="w-5 h-5 rounded border border-black/15 cursor-pointer bg-transparent p-0 shrink-0"
                       aria-label={label}
                     />
@@ -325,6 +349,15 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
               </div>
             </div>
           </>
+        )}
+
+        {section === 'writing' && (
+          <WritingStyleControls
+            theme={theme}
+            activeTemplateId={activeTemplateId}
+            defaultWritingFont={defaultWritingFont}
+            onPatchTheme={onPatchTheme}
+          />
         )}
 
         {section === 'layout' && (
@@ -356,29 +389,23 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
               />
             </div>
 
-            {/* Font Family & Size */}
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
-                Font family
+            {/* Active Writing Style Quick Jump + Text Size */}
+            <div className="space-y-1.5 rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
+                  Writing style ({activeTemplateId})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSection('writing')}
+                  className="text-[11px] font-semibold text-[#D93025] hover:underline cursor-pointer"
+                >
+                  Choose font &amp; paper feel
+                </button>
               </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {FONT_OPTIONS.map((f) => {
-                  const active = theme.fontFamily === f.id;
-                  return (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => onPatchTheme({fontFamily: f.id})}
-                      className={`h-8 px-2 rounded-lg border text-[11px] transition-colors cursor-pointer whitespace-nowrap ${
-                        active
-                          ? 'border-[#D93025] bg-[#D93025]/8 text-[#D93025] font-semibold'
-                          : 'border-[#E2E8F0] dark:border-[#283347] text-[#334155] dark:text-slate-300 hover:border-[#94A3B8]'
-                      }`}
-                    >
-                      {f.label}
-                    </button>
-                  );
-                })}
+              <div className="text-[11px] text-[#5A6578] dark:text-slate-400 flex items-center justify-between">
+                <span>Font: {activeWritingStyle.fontFamily}</span>
+                <span>Ink: {activeWritingStyle.inkStyleId}</span>
               </div>
             </div>
 
@@ -391,19 +418,29 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
                   Text size
                 </label>
                 <span className="text-[11px] font-mono tabular-nums text-[#64748B] dark:text-slate-400">
-                  {Math.round(theme.lineHeight * theme.fontSizeRatio)} px
+                  {Math.round(theme.lineHeight * activeWritingStyle.fontSizeRatio)} px
                 </span>
               </div>
               <input
                 id="nb-font-size"
                 type="range"
-                min={0.54}
-                max={0.72}
+                min={0.5}
+                max={0.78}
                 step={0.02}
-                value={theme.fontSizeRatio}
-                onChange={(e) =>
-                  onPatchTheme({fontSizeRatio: Number(e.target.value)})
-                }
+                value={activeWritingStyle.fontSizeRatio}
+                onChange={(e) => {
+                  const ratio = Number(e.target.value);
+                  const next = withTemplateWritingStyle(
+                    theme,
+                    activeTemplateId,
+                    {fontSizeRatio: ratio},
+                    activeTemplateId === 'notebook'
+                  );
+                  onPatchTheme({
+                    fontSizeRatio: ratio,
+                    writingStylesByTemplate: next.writingStylesByTemplate,
+                  });
+                }}
                 className="w-full accent-[#D93025] cursor-pointer"
               />
             </div>
@@ -426,7 +463,8 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
                           lineAlignmentOffsets: withThemeLineAlignment(
                             theme,
                             activeTemplateId,
-                            0
+                            0,
+                            activeWritingStyle.fontFamily
                           ),
                         })
                       }
@@ -456,7 +494,8 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
                     lineAlignmentOffsets: withThemeLineAlignment(
                       theme,
                       activeTemplateId,
-                      Number(e.target.value)
+                      Number(e.target.value),
+                      activeWritingStyle.fontFamily
                     ),
                   })
                 }
@@ -465,7 +504,7 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
               <div className="text-[10px] text-[#64748B] dark:text-slate-400 flex items-center justify-between">
                 <span>Nudge text up/down</span>
                 <span className="font-mono truncate max-w-[160px]">
-                  {activeTemplateId} · {theme.fontFamily}
+                  {activeTemplateId} · {activeWritingStyle.fontFamily}
                 </span>
               </div>
             </div>

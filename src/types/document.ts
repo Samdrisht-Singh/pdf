@@ -27,12 +27,46 @@ export type NotebookSpineStyle = 'stitched' | 'spiral' | 'none';
 
 export type NotebookTextAlign = 'justify' | 'left';
 
+export type HandwritingFontId =
+  | 'handwriting'
+  | 'kalam'
+  | 'caveat'
+  | 'patrick-hand'
+  | 'indie-flower'
+  | 'shadows-into-light'
+  | 'reenie-beanie'
+  | 'nanum-pen-script'
+  | 'handlee'
+  | 'gloria-hallelujah'
+  | 'architects-daughter'
+  | 'covered-by-your-grace'
+  | 'homemade-apple'
+  | 'baloo-paaji-2';
+
 export type NotebookFontFamily =
   | 'sans'
   | 'display'
-  | 'handwriting'
   | 'serif'
-  | 'mono';
+  | 'mono'
+  | HandwritingFontId;
+
+export type InkStyleId =
+  | 'custom'
+  | 'blue-ballpoint'
+  | 'black-gel'
+  | 'fountain-blue-black'
+  | 'pencil-grey'
+  | 'correction-red';
+
+export interface TemplateWritingStyle {
+  fontFamily: NotebookFontFamily;
+  fontSizeRatio: number; // 0.50..0.78
+  inkStyleId: InkStyleId;
+  inkColor: string;
+  inkTexture: boolean;
+  pencilGrain: boolean;
+  baselineWobble: boolean;
+}
 
 export type NotebookImageSize = 'small' | 'medium' | 'full';
 
@@ -52,13 +86,20 @@ export interface NotebookCustomTheme {
   inkColor: string;
   lineHeight: number; // 20..32px
   fontFamily: NotebookFontFamily;
-  fontSizeRatio: number; // 0.54..0.72
+  fontSizeRatio: number; // 0.50..0.78
   pageWidth: number; // 600..1100px
   sideMarginUnits: number; // 0.8..3.5
   textAlign: NotebookTextAlign;
   showMarginLine: boolean;
   marginLineUnits: number; // 1.2..5.0
   spineStyle: NotebookSpineStyle;
+  /** "Feels like paper" ink preset & subtle natural variations */
+  inkStyleId?: InkStyleId;
+  inkTexture?: boolean;
+  pencilGrain?: boolean;
+  baselineWobble?: boolean;
+  /** Per-template remembered writing styles keyed by templateId (e.g. 'cornell', 'school-copy', 'notebook') */
+  writingStylesByTemplate?: Record<string, TemplateWritingStyle>;
   /** Run 6D: Line spacing in mm (6..12) */
   lineSpacingMm?: number;
   /** Run 6D: Indian double-margin register layout */
@@ -135,6 +176,15 @@ export interface StickyInkStroke {
   points: Array<{x: number; y: number}>;
 }
 
+export interface StickyRichSegment {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  color?: string;
+  fontSizePx?: number;
+  fontFamily?: NotebookFontFamily;
+}
+
 export interface NotebookStickyNote {
   id: string;
   pageNumber: number;
@@ -165,6 +215,14 @@ export interface NotebookStickyNote {
   attachmentImage?: string;
   attachmentAudio?: string;
   stickyFontSize?: 'sm' | 'md' | 'lg';
+  stickyFontFamily?: NotebookFontFamily;
+  stickyFontSizePx?: number; // 8..72 px
+  stickyBold?: boolean;
+  stickyItalic?: boolean;
+  stickyTextAlign?: 'left' | 'center' | 'right';
+  stickyLineHeight?: number; // 1.1..2.0
+  fitTextToSticker?: boolean;
+  stickyRichSegments?: StickyRichSegment[];
   important?: boolean;
   createdAt: number;
   updatedAt?: number;
@@ -937,6 +995,14 @@ export interface PdfAnnotation {
   attachmentImage?: string;
   attachmentAudio?: string;
   stickyFontSize?: 'sm' | 'md' | 'lg';
+  stickyFontFamily?: NotebookFontFamily;
+  stickyFontSizePx?: number; // 8..72 px
+  stickyBold?: boolean;
+  stickyItalic?: boolean;
+  stickyTextAlign?: 'left' | 'center' | 'right';
+  stickyLineHeight?: number; // 1.1..2.0
+  fitTextToSticker?: boolean;
+  stickyRichSegments?: StickyRichSegment[];
   important?: boolean;
   /** Floating/movable/resizable comment card box for markup comments */
   commentBox?: {x: number; y: number; w: number; h: number; collapsed?: boolean; pinnedOpen?: boolean};
@@ -1077,6 +1143,8 @@ export interface AppPreferences {
   openDictionaryOnDoubleClick?: boolean;
   /** Show the Meaning (Dictionary) button in the text selection pop-up (ON by default) */
   showMeaningInSelectionPopup?: boolean;
+  /** Default handwriting or document font for newly created pages/templates */
+  defaultWritingFont?: NotebookFontFamily;
 }
 
 export interface ToastMessage {
@@ -1157,10 +1225,12 @@ export interface FormFieldDescriptor {
 
 export type TextEditFontFamily =
   | 'sans'
+  | 'display'
   | 'serif'
   | 'mono'
   | 'devanagari'
-  | 'handwriting';
+  | 'gurmukhi'
+  | HandwritingFontId;
 
 export interface TextEditFormatStyle {
   fontFamily: TextEditFontFamily;

@@ -7,11 +7,16 @@ import {
   type PdfQuad,
   type ViewportRect,
 } from './textSelectionGeometry';
-import type {NormalizedRect, PdfAnnotation} from '../types/document';
+import type {
+  NotebookFontFamily,
+  NormalizedRect,
+  PdfAnnotation,
+} from '../types/document';
 import {
   computeBaselineOffsetInLineBox,
   measureFontMetrics,
 } from './templatesEngine';
+import {isHandwritingFont} from './handwritingFontsEngine';
 
 // PDF.js OPS numeric constants (stable across PDF.js v3–v5)
 const PDF_OPS = {
@@ -356,12 +361,7 @@ export interface NotebookTypographySpec {
   caption: BaselineAlignedTextSpec;
 }
 
-export type NotebookFontKind =
-  | 'sans'
-  | 'display'
-  | 'handwriting'
-  | 'serif'
-  | 'mono';
+export type NotebookFontKind = NotebookFontFamily | 'handwriting';
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -423,7 +423,7 @@ export function computeNotebookTypography(
     sampleText: opts?.sampleText,
   });
   const headingKind: NotebookFontKind =
-    fontKind === 'handwriting' ? 'handwriting' : 'display';
+    fontKind === 'handwriting' || isHandwritingFont(fontKind) ? fontKind : 'display';
 
   return {
     unitPx: safeU,
