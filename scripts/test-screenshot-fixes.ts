@@ -126,10 +126,10 @@ async function main() {
             !layout.overflowIds.includes('highlight'),
             `Highlight must never overflow into More at ${width}px`
           );
-          // Every reader candidate is accounted for (34 items total: 3 pinned + 31 priority)
+          // Every reader candidate is accounted for (33 items total: 3 pinned + 30 priority)
           assert.equal(
             layout.visibleIds.size + layout.overflowIds.length,
-            34,
+            33,
             `Lost/duplicated toolbar items at ${width}px`
           );
         }
@@ -148,16 +148,28 @@ async function main() {
     assert.ok(at1240.overflowIds.length > 0, 'At 1240px, overflowIds must be non-empty');
     assert.ok(at1240.visibleIds.has('highlight'), 'At 1240px, Highlight must remain visible');
 
-    // Explicitly check 1920px wide viewport
+    // Explicitly check 1920px wide viewport (default state fits all 33 items without More menu;
+    // when both highlight dots AND temporary Bake button expand simultaneously, overflow cleanly prevents clipping)
     const at1920 = computeDesktopToolbarLayout(1920, {
+      mode: 'reader',
+      activeStudio: 'home',
+      highlightActive: false,
+      hasPendingAnnotations: false,
+      hasActiveTab: true,
+    });
+    assert.equal(at1920.showMoreButton, false, 'At 1920px default state, all buttons fit without More menu');
+    assert.equal(at1920.overflowIds.length, 0);
+
+    const at1920Expanded = computeDesktopToolbarLayout(1920, {
       mode: 'reader',
       activeStudio: 'home',
       highlightActive: true,
       hasPendingAnnotations: true,
       hasActiveTab: true,
     });
-    assert.equal(at1920.showMoreButton, false, 'At 1920px, all buttons fit without More menu');
-    assert.equal(at1920.overflowIds.length, 0);
+    assert.ok(at1920Expanded.totalUsedWidthPx <= at1920Expanded.availableWidthPx);
+    assert.ok(at1920Expanded.visibleIds.has('signForms'));
+    assert.ok(at1920Expanded.visibleIds.has('highlight'));
   });
 
   await test('Fix 2: Non-reader studio modes (page, convert, images, ocr, scan, protect, tools, start) never clip across 768–1920px', () => {
@@ -363,8 +375,8 @@ async function main() {
       'utf8'
     );
     assert.ok(
-      nbSrc.includes("idx === 0 || prevBlock?.kind === 'heading' ? 0 : unit"),
-      'Heading marginTopPx must be at most 1 unit (and 0 at top or after another heading)'
+      nbSrc.includes('idx === 0 ? 0 : unit'),
+      'Heading marginTopPx must be at most 1 unit (and 0 only at top so consecutive headings never stack flush)'
     );
     assert.ok(
       nbSrc.includes("block.level === 1 && nextBlock?.kind !== 'heading' ? unit : 0"),

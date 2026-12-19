@@ -290,6 +290,9 @@ export function sanitizeNotebookTheme(
     ...(typeof src.footerTemplate === 'string' && src.footerTemplate.trim()
       ? {footerTemplate: src.footerTemplate.trim().slice(0, 120)}
       : {}),
+    ...(typeof src.hidePageHeader === 'boolean'
+      ? {hidePageHeader: src.hidePageHeader}
+      : {}),
     ...(src.lineAlignmentOffsets && typeof src.lineAlignmentOffsets === 'object'
       ? {
           lineAlignmentOffsets: Object.fromEntries(
@@ -628,6 +631,33 @@ export function loadNotebookDocState(docKey: string): NotebookDocState {
           ? parsed.cornellSummaries
           : {},
       showHiddenChrome: Boolean(parsed.showHiddenChrome),
+      ...(parsed.notebookTextEdits && typeof parsed.notebookTextEdits === 'object'
+        ? {notebookTextEdits: parsed.notebookTextEdits}
+        : {}),
+      ...(parsed.notebookTables && typeof parsed.notebookTables === 'object'
+        ? {notebookTables: parsed.notebookTables}
+        : {}),
+      ...(parsed.notebookPageTables && typeof parsed.notebookPageTables === 'object'
+        ? {notebookPageTables: parsed.notebookPageTables}
+        : {}),
+      ...(parsed.notebookPageCharts && typeof parsed.notebookPageCharts === 'object'
+        ? {notebookPageCharts: parsed.notebookPageCharts}
+        : {}),
+      ...(parsed.notebookPageImages && typeof parsed.notebookPageImages === 'object'
+        ? {notebookPageImages: parsed.notebookPageImages}
+        : {}),
+      ...(parsed.notebookPageBlocks && typeof parsed.notebookPageBlocks === 'object'
+        ? {notebookPageBlocks: parsed.notebookPageBlocks}
+        : {}),
+      ...(parsed.notebookPageDiagrams && typeof parsed.notebookPageDiagrams === 'object'
+        ? {notebookPageDiagrams: parsed.notebookPageDiagrams}
+        : {}),
+      ...(parsed.notebookTableOverrides && typeof parsed.notebookTableOverrides === 'object'
+        ? {notebookTableOverrides: parsed.notebookTableOverrides}
+        : {}),
+      ...(parsed.notebookRebuiltTableEdits && typeof parsed.notebookRebuiltTableEdits === 'object'
+        ? {notebookRebuiltTableEdits: parsed.notebookRebuiltTableEdits}
+        : {}),
     };
   } catch {
     return {...EMPTY_NOTEBOOK_DOC_STATE};

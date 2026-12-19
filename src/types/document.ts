@@ -110,6 +110,8 @@ export interface NotebookCustomTheme {
   footerTemplate?: string;
   /** Per-template & per-font vertical baseline alignment nudge (-10..+10 px, keyed `${templateId}::${fontFamily}`) */
   lineAlignmentOffsets?: Record<string, number>;
+  /** Optional toggle to hide the Notebook sheet top header label */
+  hidePageHeader?: boolean;
 }
 
 export interface CustomStampPreset {
@@ -426,6 +428,10 @@ export interface NotebookDocState {
   notebookPageBlocks?: Record<number, NoteBlock[]>;
   /** Run 5: Vector diagrams inserted on a Notebook page */
   notebookPageDiagrams?: Record<number, DiagramData[]>;
+  /** Per-table view mode override ('table' | 'image') keyed by `${pageNumber}::${blockId}` */
+  notebookTableOverrides?: Record<string, 'table' | 'image'>;
+  /** Direct edits to PDF-detected tables inside Notebook view keyed by `${pageNumber}::${blockId}` */
+  notebookRebuiltTableEdits?: Record<string, StructuredTableData>;
 }
 
 export type NoteBlockType =

@@ -18,11 +18,14 @@ import {
   Eye,
   EyeOff,
   GripHorizontal,
+  Image as ImageIcon,
   MessageSquare,
   MessageSquarePlus,
   Pencil,
+  Plus,
   RotateCcw,
   ScanText,
+  Table2,
   Trash2,
   X,
 } from 'lucide-react';
@@ -123,6 +126,8 @@ import {
 import {detectAndParsePastedTable} from '../engines/tablePasteEngine';
 import type {ChartData, DiagramData, StructuredTableData} from '../types/document';
 import {NoteBlockEditor} from './NoteBlockEditor';
+import {MathInlineText} from './MathRichText';
+import {containsMathExpression} from '../engines/mathRenderEngine';
 import {
   extractSelectionViewportAnchor,
   extractWordAtPoint,
@@ -500,6 +505,13 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
       ? document.documentElement.classList.contains('dark')
       : false
   );
+  const [slashTriggerCount, setSlashTriggerCount] = useState(0);
+  const [onDemandBlocksActive, setOnDemandBlocksActive] = useState(false);
+
+  useEffect(() => {
+    setOnDemandBlocksActive(false);
+    setSlashTriggerCount(0);
+  }, [pageNumber]);
 
   // Track last extracted (pdfDoc, pageNumber) so chrome-signature updates never flash loading skeleton
   const extractedKeyRef = useRef<string | null>(
@@ -2019,12 +2031,22 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
 
     return chunks.map((chunk, idx) => {
       const renderSearchSplit = (raw: string) => {
-        if (!qLower) return renderBionicWords(raw, `${idx}`);
+        if (!qLower) {
+          if (containsMathExpression(raw)) {
+            return <MathInlineText key={`${idx}-math`} text={raw} />;
+          }
+          return renderBionicWords(raw, `${idx}`);
+        }
         const lower = raw.toLowerCase();
         const parts: React.ReactNode[] = [];
         let cursor = 0;
         let hit = lower.indexOf(qLower, cursor);
-        if (hit === -1) return renderBionicWords(raw, `${idx}`);
+        if (hit === -1) {
+          if (containsMathExpression(raw)) {
+            return <MathInlineText key={`${idx}-math`} text={raw} />;
+          }
+          return renderBionicWords(raw, `${idx}`);
+        }
         while (hit !== -1) {
           if (hit > cursor) parts.push(raw.slice(cursor, hit));
           parts.push(
@@ -2193,6 +2215,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     return (
       <div
         data-page-number={pageNumber}
+        data-notebook-page={pageNumber}
         style={{
           width: metrics.pageWidthPx,
           minHeight: expectedHeight && expectedHeight > 0 ? expectedHeight : Math.max(metrics.unitPx * 32, 768),
@@ -2217,6 +2240,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
       <div
         ref={sheetRef}
         data-page-number={pageNumber}
+        data-notebook-page={pageNumber}
         data-notebook-fallback={reflowData.reasonCode ?? 'original'}
         className="flex flex-col items-center gap-2.5 shrink-0 max-w-full"
       >
@@ -2352,8 +2376,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
         block.colorHex,
         isDarkPaper
       );
-      const marginTopPx =
-        idx === 0 || prevBlock?.kind === 'heading' ? 0 : unit;
+      const marginTopPx = idx === 0 ? 0 : unit;
       const marginBottomPx =
         block.level === 1 && nextBlock?.kind !== 'heading' ? unit : 0;
       const HeadingTag =
@@ -2511,13 +2534,14 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                 lineHeight: `${spec.lineHeightPx}px`,
                 marginTop: 0,
                 marginBottom: 0,
+                letterSpacing: 'normal',
                 fontFamily: isHandwritingFont(effectiveTheme.fontFamily)
                   ? bodyFontCss
                   : 'var(--font-display)',
                 fontWeight: block.isBold ? 700 : 500,
                 color: displayColor ?? resolvedInkColor,
               }}
-              className={block.level === 1 ? 'tracking-tight' : ''}
+              className=""
             >
               {renderRichText(headingDisplay, undefined, true)}
               {isCollapsed && collapsedCount > 0 && (
@@ -2743,6 +2767,138 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
       );
     }
 
+    if (block.kind === 'table') {
+      const editKey = notebookEditKey(block.id);
+      const activeTable = docState.notebookRebuiltTableEdits?.[editKey] ?? block.table;
+      const defaultMode: 'table' | 'image' =
+        block.confidence < 0.72 && block.fallbackImageDataUrl ? 'image' : 'table';
+      const activeMode = docState.notebookTableOverrides?.[editKey] ?? defaultMode;
+
+      const availableW = isTwoCol
+        ? Math.max(180, Math.floor((metrics.contentWidthPx - unit * 1.5) / 2))
+        : isCornell
+          ? Math.max(200, Math.floor(metrics.contentWidthPx * 0.68))
+          : metrics.contentWidthPx;
+
+      const imgNaturalW =
+        block.fallbackNaturalWidth || Math.max(320, activeTable.rows[0]?.length * 90 || 480);
+      const imgNaturalH =
+        block.fallbackNaturalHeight || Math.max(96, activeTable.rows.length * unit);
+      const snappedImg = computeScaledFigureBox(
+        imgNaturalW,
+        imgNaturalH,
+        availableW,
+        Math.round(unit * 16),
+        unit
+      );
+
+      return (
+        <div
+          key={block.id}
+          data-reflow-block-id={block.id}
+          data-reflow-table-id={block.id}
+          style={{
+            marginTop: 0,
+            marginBottom: `${unit}px`,
+            breakInside: 'avoid',
+          }}
+          className="relative group/reftbl w-full"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {onPatchDocState && !readOnlyOriginal && (block.fallbackImageDataUrl || activeMode === 'image') && (
+            <div className="mb-1 flex items-center justify-end gap-1.5 select-none">
+              <button
+                type="button"
+                data-table-mode-toggle="true"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const nextMode = activeMode === 'table' ? 'image' : 'table';
+                  onPatchDocState((prev) => ({
+                    ...prev,
+                    notebookTableOverrides: {
+                      ...(prev.notebookTableOverrides ?? {}),
+                      [editKey]: nextMode,
+                    },
+                  }));
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-black/15 dark:border-white/20 bg-white/85 dark:bg-[#161E2E]/90 px-2 py-0.5 text-[10.5px] font-medium text-[#141B29] dark:text-slate-100 hover:border-[#D93025] hover:text-[#D93025] shadow-xs cursor-pointer"
+                title={
+                  activeMode === 'table'
+                    ? 'Switch this table to a crisp cropped PDF image snapped to the ruled grid'
+                    : 'Rebuild this PDF table into an editable notebook table'
+                }
+              >
+                {activeMode === 'table' ? (
+                  <>
+                    <ImageIcon className="w-3 h-3" />
+                    <span>Keep as image</span>
+                  </>
+                ) : (
+                  <>
+                    <Table2 className="w-3 h-3" />
+                    <span>Rebuild as table</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
+          {activeMode === 'image' && block.fallbackImageDataUrl ? (
+            <figure
+              className="w-full flex flex-col items-center select-none"
+              data-snapped-lines={snappedImg.lineSpan}
+            >
+              <div
+                style={{height: `${snappedImg.slotHeightPx}px`}}
+                className="w-full flex items-center justify-center"
+              >
+                <div className="rounded-md bg-white dark:bg-[#141923] p-1 border border-amber-900/15 dark:border-slate-700 shadow-xs flex items-center justify-center">
+                  <img
+                    src={block.fallbackImageDataUrl}
+                    alt={block.caption || `Page ${pageNumber} table`}
+                    style={{
+                      width: `${snappedImg.drawW}px`,
+                      height: `${snappedImg.drawH}px`,
+                    }}
+                    className="block object-contain rounded-[3px]"
+                  />
+                </div>
+              </div>
+            </figure>
+          ) : (
+            <EditableTableBlock
+              table={activeTable}
+              readOnly={readOnlyOriginal || !onPatchDocState}
+              isDark={isDarkPaper}
+              inkColor={resolvedInkColor}
+              paperColor={resolvedPaperColor}
+              borderColor={resolvedLineRgba}
+              headerBgColor={
+                isDarkPaper ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.045)'
+              }
+              fontSizePx={Math.max(11, Math.round(typo.body.fontSizePx * 0.92))}
+              notebookGridLineHeightPx={unit}
+              onChange={(nextTbl) => {
+                if (!onPatchDocState || readOnlyOriginal) return;
+                onPatchDocState((prev) => ({
+                  ...prev,
+                  notebookRebuiltTableEdits: {
+                    ...(prev.notebookRebuiltTableEdits ?? {}),
+                    [editKey]: nextTbl,
+                  },
+                }));
+              }}
+              onCreateChartFromTable={
+                onCreateChartFromTable
+                  ? (chart) => onCreateChartFromTable(chart, pageNumber)
+                  : undefined
+              }
+            />
+          )}
+        </div>
+      );
+    }
+
     // Standard body paragraph locked strictly to --nb-unit, with optional margin note & direct inline edit
     const existingNote = docState.marginNotes[block.id] ?? '';
     const isEditingThisNote = editingMarginBlockId === block.id;
@@ -2936,7 +3092,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                 readOnly={readOnlyOriginal || !onPatchDocState}
                 isDark={isDarkPaper}
                 inkColor={resolvedInkColor}
-                paperColor={effectiveTheme.paperColor}
+                paperColor={resolvedPaperColor}
                 borderColor={effectiveTheme.lineColor}
                 fontSizePx={Math.max(11, Math.round(typo.body.fontSizePx * 0.9))}
                 onChange={(nextTbl) =>
@@ -3040,9 +3196,28 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     <div
       ref={sheetRef}
       data-page-number={pageNumber}
+      data-notebook-page={pageNumber}
       data-notebook-reflow="true"
       data-notebook-unit={unit}
       data-notebook-paper={paperStyle}
+      onKeyDown={(e) => {
+        if (
+          e.key === '/' &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !readOnlyOriginal &&
+          onPatchDocState &&
+          !(
+            e.target instanceof Element &&
+            e.target.closest('textarea, input, select, [contenteditable="true"]')
+          )
+        ) {
+          e.preventDefault();
+          setOnDemandBlocksActive(true);
+          setSlashTriggerCount((c) => c + 1);
+        }
+      }}
       onPointerDownCapture={(e) => {
         lastPointerTypeRef.current = e.pointerType;
       }}
@@ -3204,7 +3379,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
         ['--nb-line-color-v' as string]: resolvedGridVRgba,
         contain: 'layout style',
       }}
-      className={`relative rounded-[2px] shrink-0 overflow-visible ${
+      className={`group/sheet relative rounded-[2px] shrink-0 overflow-visible ${
         performanceMode ? 'shadow-none' : 'shadow-sm'
       } ${effectiveTheme.pencilGrain ? 'ff-pencil-stroke-text' : ''} ring-1 ring-black/10 dark:ring-white/10`}
     >
@@ -3260,23 +3435,28 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           }}
           className="relative shrink-0 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums select-none"
         >
-          <span className="truncate">
-            {effectiveTheme.autoHeaderFooter
-              ? formatRegisterHeaderFooter(
-                  effectiveTheme.headerTemplate || '{subject} · {date} · Page {page} of {total}',
-                  {
-                    subject: 'Study Register',
-                    date: new Date().toLocaleDateString('en-IN', {
-                      day: '2-digit',
-                      month: 'short',
-                      year: 'numeric',
-                    }),
-                    page: pageNumber,
-                    totalPages: Math.max(pageNumber, numPages ?? pageNumber),
-                  }
-                )
-              : `Page ${pageNumber} · Notebook Reflow`}
-          </span>
+          {!effectiveTheme.hidePageHeader ? (
+            <span data-nb-page-label="true" className="truncate">
+              {effectiveTheme.autoHeaderFooter
+                ? formatRegisterHeaderFooter(
+                    effectiveTheme.headerTemplate ||
+                      '{subject} · {date} · Notebook page {page} of {total} · PDF page {page}',
+                    {
+                      subject: 'Study Register',
+                      date: new Date().toLocaleDateString('en-IN', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                      }),
+                      page: pageNumber,
+                      totalPages: Math.max(pageNumber, numPages ?? pageNumber),
+                    }
+                  )
+                : `Notebook page ${pageNumber} of ${Math.max(pageNumber, numPages ?? pageNumber)} · PDF page ${pageNumber}`}
+            </span>
+          ) : (
+            <span />
+          )}
           <div className="flex items-center gap-2 shrink-0">
             {/* Hidden headers / footers / watermarks toggle */}
             {hiddenChrome.length > 0 && onPatchDocState && (
@@ -3746,7 +3926,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                           readOnly={readOnlyOriginal || !onPatchDocState}
                           isDark={isDarkPaper}
                           inkColor={resolvedInkColor}
-                          paperColor={effectiveTheme.paperColor}
+                          paperColor={resolvedPaperColor}
                           borderColor={effectiveTheme.lineColor}
                           fontSizePx={Math.max(
                             11,
@@ -3784,7 +3964,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                             readOnly={readOnlyOriginal}
                             isDark={isDarkPaper}
                             inkColor={resolvedInkColor}
-                            paperColor={effectiveTheme.paperColor}
+                            paperColor={resolvedPaperColor}
                             borderColor={effectiveTheme.lineColor}
                             fontSizePx={Math.max(
                               11,
@@ -3914,7 +4094,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                     readOnly={readOnlyOriginal || !onPatchDocState}
                     isDark={isDarkPaper}
                     inkColor={resolvedInkColor}
-                    paperColor={effectiveTheme.paperColor}
+                    paperColor={resolvedPaperColor}
                     borderColor={effectiveTheme.lineColor}
                     fontSizePx={Math.max(
                       11,
@@ -3951,7 +4131,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                         readOnly={readOnlyOriginal}
                         isDark={isDarkPaper}
                         inkColor={resolvedInkColor}
-                        paperColor={effectiveTheme.paperColor}
+                        paperColor={resolvedPaperColor}
                         borderColor={effectiveTheme.lineColor}
                         fontSizePx={Math.max(
                           11,
@@ -4286,15 +4466,35 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                 );
               })}
 
-              {/* Slash-command structured blocks in normal document flow (never overlaps text) */}
+              {/* Subtle hover-reveal "Add block" margin button — NEVER a permanent white box on ruled lines */}
+              {!readOnlyOriginal && Boolean(onPatchDocState) && (
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    data-hover-add-block="true"
+                    onClick={() => {
+                      setOnDemandBlocksActive(true);
+                      setSlashTriggerCount((c) => c + 1);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-dashed border-slate-400/50 bg-white/80 dark:bg-[#161E2E]/80 text-[11px] font-medium text-[#5A6578] dark:text-slate-300 opacity-0 group-hover/sheet:opacity-95 focus:opacity-100 focus-visible:opacity-100 hover:border-[#D93025] hover:text-[#D93025] transition-opacity cursor-pointer select-none"
+                    title="Add block on demand (or press / on this page)"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add block</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Slash-command structured blocks rendered ONLY when blocks exist or user triggers Add block / '/' */}
               {((docState.notebookPageBlocks?.[pageNumber]?.length ?? 0) > 0 ||
-                (!readOnlyOriginal && Boolean(onPatchDocState))) && (
+                onDemandBlocksActive) && (
                 <div
-                  className="mt-4 pt-3 border-t border-black/10 dark:border-white/10"
+                  className="mt-2 pt-2 border-t border-black/10 dark:border-white/10"
                   onPointerDown={(e) => e.stopPropagation()}
                 >
                   <NoteBlockEditor
                     compact
+                    openSlashTrigger={slashTriggerCount}
                     blocks={docState.notebookPageBlocks?.[pageNumber] ?? []}
                     onChange={(nextBlocks) => {
                       if (!onPatchDocState) return;
@@ -4315,7 +4515,6 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                     notebookMode={true}
                     readOnly={Boolean(readOnlyOriginal || !onPatchDocState)}
                     onNotify={onNotify}
-                    placeholder="Type / on this page to add heading, callout, toggle quiz, code, math, columns…"
                   />
                 </div>
               )}

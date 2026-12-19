@@ -21,6 +21,7 @@ import {
 import {drawVectorChartOnPdfPage} from './chartEngine';
 import {drawVectorDiagramOnPdfPage} from './diagramEngine';
 import {formatEquationExpression} from './insertExtrasEngine';
+import {formatTextWithReadableMath, latexToCleanReadableText} from './mathRenderEngine';
 import {CALLOUT_PRESETS, extractBlocksToc} from './noteBlocksEngine';
 import {drawVectorTableOnPdfPage} from './tablePasteEngine';
 import type {NoteBlock} from '../types/document';
@@ -173,7 +174,7 @@ export async function drawNoteBlocksOnPdf(
       case 'callout': {
         const preset = CALLOUT_PRESETS[b.calloutKind ?? 'definition'];
         const title = sanitizePdfText(b.calloutTitle?.trim() || preset.label);
-        const bodyLines = wrapLines(b.text || ' ', fontRegular, 10, contentW - 26);
+        const bodyLines = wrapLines(formatTextWithReadableMath(b.text || ' '), fontRegular, 10, contentW - 26);
         const headerH = 22;
         const bodyH = bodyLines.length * 14 + 10;
         const boxH = headerH + bodyH;
@@ -420,7 +421,8 @@ export async function drawNoteBlocksOnPdf(
       }
 
       case 'math': {
-        const formatted = formatEquationExpression(b.text || '');
+        const readable = latexToCleanReadableText(b.text || '');
+        const formatted = readable || formatEquationExpression(b.text || '');
         const lines = wrapLines(formatted || b.text || 'Equation', fontMono, 11, contentW - 20);
         const boxH = lines.length * 16 + 14;
         ensureSpace(boxH + 8);
@@ -666,7 +668,7 @@ export async function drawNoteBlocksOnPdf(
           y -= 6;
           break;
         }
-        const lines = wrapLines(b.text, fontRegular, 10.5, contentW);
+        const lines = wrapLines(formatTextWithReadableMath(b.text), fontRegular, 10.5, contentW);
         ensureSpace(lines.length * 14.5 + 4);
         for (const line of lines) {
           page.drawText(line, {

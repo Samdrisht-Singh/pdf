@@ -64,6 +64,7 @@ interface TemplateStudioModalProps {
     inst: TemplatePageInstance,
     def: TemplateDefinition
   ) => Promise<void>;
+  onOpenSampleForm?: () => void;
   onNotify: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -180,6 +181,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
   onSaveCustomTemplate,
   onDeleteCustomTemplate,
   onInsertIntoPdf,
+  onOpenSampleForm,
   onNotify,
 }) => {
   const [view, setView] = useState<'picker' | 'editor'>(() =>
@@ -434,10 +436,26 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                   </button>
                 ))}
               </div>
-              <span className="text-[11px] text-[#5A6578] dark:text-slate-400">
-                Inherits your current paper style &amp; colours · Typing + Stylus
-                ready
-              </span>
+              <div className="flex items-center gap-2">
+                {onOpenSampleForm && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenSampleForm();
+                    }}
+                    className="h-7 px-2.5 rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] hover:border-[#D93025] text-[11px] font-medium text-[#141B29] dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+                    title="Open interactive Sample Form PDF for practicing Fill Forms & Signatures"
+                  >
+                    <FilePlus2 className="w-3 h-3 text-[#D93025]" />
+                    <span>Sample Form</span>
+                  </button>
+                )}
+                <span className="text-[11px] text-[#5A6578] dark:text-slate-400">
+                  Inherits your current paper style &amp; colours · Typing + Stylus
+                  ready
+                </span>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-4">

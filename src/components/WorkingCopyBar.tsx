@@ -10,6 +10,7 @@ import {
   FileJson,
   FileText,
   History,
+  Layers,
   Package,
   ShieldCheck,
 } from 'lucide-react';
@@ -34,6 +35,7 @@ interface WorkingCopyBarProps {
   onExportEditedPdf: () => void;
   onExportOriginalPdf: () => void;
   onExportNotebookPdf: () => void;
+  onFlattenPdf?: () => void;
   onExportJsonBackup: () => void;
   onOpenStudyPack?: (tab?: 'export' | 'import' | 'offline') => void;
   autosaveStatus?: 'idle' | 'saving' | 'saved' | 'error';
@@ -56,6 +58,7 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
   onExportEditedPdf,
   onExportOriginalPdf,
   onExportNotebookPdf,
+  onFlattenPdf,
   onExportJsonBackup,
   onOpenStudyPack,
   autosaveStatus = 'idle',
@@ -397,6 +400,19 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
                 <BookOpen className="w-3.5 h-3.5 text-[#5A6578] dark:text-slate-400 shrink-0" />
                 <span>Notebook-styled PDF</span>
               </button>
+              {onFlattenPdf && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCopyMenuOpen(false);
+                    onFlattenPdf();
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 flex items-center gap-2 cursor-pointer"
+                >
+                  <Layers className="w-3.5 h-3.5 shrink-0" />
+                  <span>Flatten PDF…</span>
+                </button>
+              )}
               {onOpenStudyPack && (
                 <button
                   type="button"

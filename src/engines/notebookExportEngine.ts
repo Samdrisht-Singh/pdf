@@ -34,6 +34,7 @@ import {
   measureMixedScriptWidth,
   resolveEffectiveInkColor,
 } from './handwritingFontsEngine';
+import {formatTextWithReadableMath} from './mathRenderEngine';
 
 function toPdfRgb(hex: string) {
   const [r, g, b] = hexToRgbTuple(hex);
@@ -149,14 +150,16 @@ function paintNotebookSheetChrome(
 
   // 3. Unruled Header Band + Double Margin Rule
   const headerRuleY = topStartY + 12;
-  page.drawText(sanitizeWinAnsi(headerLabel), {
-    x: Math.max(marginX, 36),
-    y: headerRuleY + 11,
-    size: 8.5,
-    font: fontRegular,
-    color: inkRgb,
-    opacity: 0.62,
-  });
+  if (!theme.hidePageHeader && headerLabel.trim()) {
+    page.drawText(sanitizeWinAnsi(headerLabel), {
+      x: Math.max(marginX, 36),
+      y: headerRuleY + 11,
+      size: 8.5,
+      font: fontRegular,
+      color: inkRgb,
+      opacity: 0.62,
+    });
+  }
   page.drawLine({
     start: {x: 16, y: headerRuleY},
     end: {x: width - 16, y: headerRuleY},
@@ -401,7 +404,7 @@ export async function exportNotebookViewToPdf(opts: {
     let sheetIndex = 1;
     let pdfPage = pdfDoc.addPage([pageW, pageH]);
     const headerTitle = (sheetNum: number) =>
-      `Page ${reflowPage.pageNumber}${sheetNum > 1 ? ` (cont. ${sheetNum})` : ''} · ${docName}`;
+      `Notebook page ${reflowPage.pageNumber} of ${sourcePages.length} · PDF page ${reflowPage.pageNumber}${sheetNum > 1 ? ` (cont. ${sheetNum})` : ''} · ${docName}`;
 
     paintNotebookSheetChrome(
       pdfPage,
@@ -508,9 +511,10 @@ export async function exportNotebookViewToPdf(opts: {
             })()
           : inkTuple;
 
-        const editedHeading =
+        const editedHeading = formatTextWithReadableMath(
           docState.notebookTextEdits?.[`${reflowPage.pageNumber}::${block.id}`] ??
-          block.text;
+            block.text
+        );
         const wrapped = wrapMixedLines(editedHeading, hFontSet, size, contentWidth);
         ensureLines(Math.max(1, wrapped.length));
         for (let li = 0; li < wrapped.length; li++) {
@@ -550,9 +554,10 @@ export async function exportNotebookViewToPdf(opts: {
           block.runs.filter((r) => r.bold).reduce((s, r) => s + r.text.length, 0) >
             block.text.length * 0.6;
         const pFontSet = isMostlyBold ? bodyBoldFontSet : bodyFontSet;
-        const editedPara =
+        const editedPara = formatTextWithReadableMath(
           docState.notebookTextEdits?.[`${reflowPage.pageNumber}::${block.id}`] ??
-          block.text;
+            block.text
+        );
         const wrapped = wrapMixedLines(editedPara, pFontSet, bodySize, contentWidth);
         ensureLines(Math.max(1, wrapped.length));
 
@@ -607,7 +612,7 @@ export async function exportNotebookViewToPdf(opts: {
       } else if (block.kind === 'list') {
         for (const item of block.items) {
           const wrapped = wrapMixedLines(
-            item.text,
+            formatTextWithReadableMath(item.text),
             bodyFontSet,
             bodySize,
             Math.max(120, contentWidth - 18)
@@ -717,6 +722,64 @@ export async function exportNotebookViewToPdf(opts: {
           }
         }
         cursorLine += 1;
+      } else if (block.kind === 'table') {
+        const editKey = `${reflowPage.pageNumber}::${block.id}`;
+        const tbl = docState.notebookRebuiltTableEdits?.[editKey] ?? block.table;
+        const defaultMode: 'table' | 'image' =
+          block.confidence < 0.72 && block.fallbackImageDataUrl ? 'image' : 'table';
+        const activeMode = docState.notebookTableOverrides?.[editKey] ?? defaultMode;
+
+        if (activeMode === 'image' && block.fallbackImageDataUrl) {
+          const pngBytes = decodePngDataUrl(block.fallbackImageDataUrl);
+          const natW = block.fallbackNaturalWidth || 480;
+          const natH = block.fallbackNaturalHeight || 180;
+          const drawW = Math.min(contentWidth, Math.max(120, natW * 0.55));
+          const drawH = Math.min(260, Math.max(unitPt * 2, drawW * (natH / Math.max(1, natW))));
+          const lineSpan = Math.max(2, Math.ceil((drawH + 8) / unitPt));
+          ensureLines(lineSpan);
+          const slotTopY = topStartY - cursorLine * unitPt;
+          const imgY = slotTopY - lineSpan * unitPt + (lineSpan * unitPt - drawH) / 2;
+          const xOffset = marginLeftPt + Math.max(0, (contentWidth - drawW) / 2);
+          if (pngBytes) {
+            try {
+              const embedded = await pdfDoc.embedPng(pngBytes);
+              pdfPage.drawImage(embedded, {
+                x: xOffset,
+                y: imgY,
+                width: drawW,
+                height: drawH,
+              });
+            } catch {
+              // skip invalid PNG
+            }
+          }
+          cursorLine += lineSpan + 1;
+        } else if (tbl.rows && tbl.rows.length > 0) {
+          const estLines = Math.max(
+            3,
+            Math.min(maxLinesPerSheet - 1, tbl.rows.length * 2 + 1)
+          );
+          ensureLines(estLines);
+          const topY = topStartY - cursorLine * unitPt;
+          const res = drawVectorTableOnPdfPage({
+            page: pdfPage,
+            table: tbl,
+            x: marginLeftPt,
+            topY,
+            width: contentWidth,
+            fontRegular,
+            fontBold,
+            fontSize: Math.max(8, Math.min(11, bodySize * 0.92)),
+            textColorHex: theme.inkColor,
+            borderColorHex: tbl.borderColor || theme.lineColor,
+            headerBgHex:
+              tbl.headerBgColor || (darkPaper ? '#243044' : '#EEF2F8'),
+            bodyBgHex: theme.paperColor,
+            minBottomY: bottomStopY,
+          });
+          const usedLines = Math.max(2, Math.ceil((res.renderedHeightPt + 6) / unitPt));
+          cursorLine += usedLines + 1;
+        }
       }
     }
 

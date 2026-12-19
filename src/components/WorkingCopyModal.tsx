@@ -11,6 +11,7 @@ import {
   FileText,
   HardDrive,
   History,
+  Layers,
   Plus,
   RotateCcw,
   Shield,
@@ -19,7 +20,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import React, {useRef, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   formatSafetyReasonLabel,
   type SafetyVaultCheckpoint,
@@ -61,6 +62,7 @@ interface WorkingCopyModalProps {
   onExportEditedPdf: () => void;
   onExportOriginalPdf: () => void;
   onExportNotebookPdf: () => void;
+  onFlattenPdf?: () => void;
   onExportJsonBackup: (allDocs: boolean) => void;
   onImportJsonBackup: (file: File) => void;
   onRequestPersist: () => void;
@@ -102,6 +104,7 @@ export const WorkingCopyModal: React.FC<WorkingCopyModalProps> = ({
   onExportEditedPdf,
   onExportOriginalPdf,
   onExportNotebookPdf,
+  onFlattenPdf,
   onExportJsonBackup,
   onImportJsonBackup,
   onRequestPersist,
@@ -120,6 +123,17 @@ export const WorkingCopyModal: React.FC<WorkingCopyModalProps> = ({
   const pendingSnapCounts = pendingRestoreSnap
     ? computePayloadItemCounts(pendingRestoreSnap.payload)
     : null;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   return (
     <div
@@ -647,6 +661,28 @@ export const WorkingCopyModal: React.FC<WorkingCopyModalProps> = ({
                       Ruled register layout with notes &amp; ink
                     </div>
                   </button>
+                  {onFlattenPdf && (
+                    <button
+                      type="button"
+                      onClick={onFlattenPdf}
+                      className="p-3 rounded-xl border border-amber-300/80 dark:border-amber-700/60 bg-amber-50/40 dark:bg-amber-950/20 hover:border-amber-500 text-left space-y-1 transition-colors cursor-pointer sm:col-span-3 flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-start gap-2.5">
+                        <Layers className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                        <div>
+                          <div className="text-xs font-semibold text-[#141B29] dark:text-slate-100">
+                            Flatten PDF (Permanent)
+                          </div>
+                          <div className="text-[11px] text-[#5A6578] dark:text-slate-400">
+                            Burns annotations, signatures &amp; form fields permanently into PDF pages (asks for confirmation first)
+                          </div>
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 shrink-0">
+                        Flatten PDF…
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
 

@@ -18,6 +18,7 @@ import {
   Circle,
   CircleDot,
   Columns2,
+  Command,
   Contrast,
   Diamond,
   Download,
@@ -35,6 +36,7 @@ import {
   FolderOpen,
   FolderPlus,
   GitBranch,
+  GraduationCap,
   Grid3x3,
   Hash,
   Highlighter,
@@ -76,7 +78,8 @@ import {
   Search,
   ShieldCheck,
   Sigma,
-  Sparkles,
+  SlidersHorizontal,
+  Smile,
   Square,
   Stamp,
   Strikethrough,
@@ -595,10 +598,17 @@ export default function App() {
   const [focusMode, setFocusMode] = useState(false);
   const [showStartScreen, setShowStartScreen] = useState(false);
   const [insertMenuOpen, setInsertMenuOpen] = useState(false);
+  const [insertSearch, setInsertSearch] = useState('');
   const [insertMenuPos, setInsertMenuPos] = useState<{
     top: number;
     left: number;
   }>({top: 84, left: 240});
+  const [signFormsMenuOpen, setSignFormsMenuOpen] = useState(false);
+  const [signFormsMenuPos, setSignFormsMenuPos] = useState<{
+    top: number;
+    left: number;
+  }>({top: 84, left: 320});
+  const [flattenConfirmOpen, setFlattenConfirmOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [moreMenuPos, setMoreMenuPos] = useState<{
     top: number;
@@ -986,6 +996,7 @@ export default function App() {
   const insertPdfInputRef = useRef<HTMLInputElement | null>(null);
   const insertImgInputRef = useRef<HTMLInputElement | null>(null);
   const insertMenuRef = useRef<HTMLDivElement | null>(null);
+  const signFormsMenuRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const desktopToolbarRef = useRef<HTMLDivElement | null>(null);
   const tabStripRef = useRef<HTMLDivElement | null>(null);
@@ -2898,9 +2909,12 @@ export default function App() {
     };
   }, [newTabMenuOpen]);
 
-  // Close Insert & Edit dropdown on outside pointerdown
+  // Close Insert & Sign/Forms dropdowns on outside pointerdown or Escape
   useEffect(() => {
-    if (!insertMenuOpen) return;
+    if (!insertMenuOpen) {
+      setInsertSearch('');
+      return;
+    }
     const onPointerDown = (e: PointerEvent) => {
       if (
         insertMenuRef.current &&
@@ -2909,9 +2923,46 @@ export default function App() {
         setInsertMenuOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setInsertMenuOpen(false);
+    };
     document.addEventListener('pointerdown', onPointerDown, true);
-    return () => document.removeEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [insertMenuOpen]);
+
+  useEffect(() => {
+    if (!signFormsMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        signFormsMenuRef.current &&
+        !signFormsMenuRef.current.contains(e.target as Node)
+      ) {
+        setSignFormsMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSignFormsMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [signFormsMenuOpen]);
+
+  useEffect(() => {
+    if (!flattenConfirmOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFlattenConfirmOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [flattenConfirmOpen]);
 
   // Close toolbar "More" overflow menu on outside click or Escape
   useEffect(() => {
@@ -7728,6 +7779,7 @@ export default function App() {
                 onExportEditedPdf={() => void handleExportEditedPdf()}
                 onExportOriginalPdf={handleExportOriginalPdf}
                 onExportNotebookPdf={handleExportNotebookStyledPdf}
+                onFlattenPdf={() => setFlattenConfirmOpen(true)}
                 onExportJsonBackup={() => void handleExportJsonBackup(false)}
                 onOpenStudyPack={(t = 'export') => setStudyPackModalTab(t)}
                 autosaveStatus={autosaveStatus}
@@ -7763,8 +7815,8 @@ export default function App() {
               title="Find a tool (Ctrl+K)"
               aria-label="Find a tool (Ctrl+K)"
             >
-              <Search className="w-3.5 h-3.5" />
-              <span className="hidden 2xl:inline">Find</span>
+              <Command className="w-3.5 h-3.5" />
+              <span className="hidden 2xl:inline">Tools</span>
             </button>
             <button
               type="button"
@@ -7913,15 +7965,16 @@ export default function App() {
                         : 'text-[#5A6578] dark:text-slate-300'
                     }`}
                     aria-label="Exam Power Tools"
-                    title="Cheat Sheet, Global Search, Split-Screen & Snips"
+                    title="Exam Power Tools — Cheat Sheet, Global Search, Split-Screen & Snips"
                   >
-                    <Sparkles className="w-4 h-4" />
+                    <GraduationCap className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setFocusMode(true)}
                     className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#5A6578] dark:text-slate-300 cursor-pointer"
                     aria-label="Focus Mode"
+                    title="Focus Mode (Shift+F)"
                   >
                     <Maximize2 className="w-4 h-4" />
                   </button>
@@ -7932,10 +7985,10 @@ export default function App() {
                 onClick={() => setToolFinderOpen(true)}
                 data-tool-finder-trigger="true"
                 className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#5A6578] dark:text-slate-300 cursor-pointer"
-                aria-label="Find a tool"
+                aria-label="Find a tool (Ctrl+K)"
                 title="Find a tool (Ctrl+K)"
               >
-                <Search className="w-4 h-4" />
+                <Command className="w-4 h-4" />
               </button>
               <button
                 type="button"
@@ -8008,7 +8061,7 @@ export default function App() {
               {isToolbarItemVisible('print') && (
                 <ToolbarIconBtn
                   icon={Printer}
-                  title="Print PDF"
+                  title="Print PDF (Ctrl+P)"
                   disabled={!activeTab}
                   onClick={() => void handlePrintActivePdf()}
                 />
@@ -8039,7 +8092,7 @@ export default function App() {
               )}
             </div>
 
-            {/* Group 2: Contextual Tools for Active Workspace (NO horizontal clipping; Highlight ALWAYS visible) */}
+            {/* Group 2: Contextual Tools for Active Workspace (Select · Mark up · Add · View · Study) */}
             <div className="flex items-center gap-1 min-w-0 flex-1 justify-center">
               {showStartScreen || !activeTab ? (
                 isReaderRibbon && (
@@ -8069,19 +8122,19 @@ export default function App() {
                     </>
                   )}
 
-                  {/* Group 1: Select */}
+                  {/* Group: Select */}
                   <ToolbarIconBtn
                     icon={MousePointer2}
-                    title="Select Text"
+                    title="Select Text (Esc)"
                     active={activeTool === 'select'}
                     onClick={() => setActiveTool('select')}
                   />
                   <ToolbarDivider />
 
-                  {/* Group 2: Mark up */}
+                  {/* Group: Mark up */}
                   <ToolbarIconBtn
                     icon={Highlighter}
-                    title="Highlight Words (line-by-line marker)"
+                    title="Highlight Words (H)"
                     active={activeTool === 'highlight'}
                     onClick={() =>
                       activeTool === 'highlight'
@@ -8090,7 +8143,7 @@ export default function App() {
                     }
                   />
 
-                  {/* Dynamic Highlighter Color Dots (4 / 5 / 6 LRU + pin + drag-reorder + expandable palette) */}
+                  {/* Dynamic Highlighter Color Dots */}
                   {activeTool === 'highlight' && (
                     <div className="relative flex items-center gap-1 px-1.5 py-1 mx-0.5 rounded-lg bg-[#F1F5F9] dark:bg-[#0F141E] border border-[#E2E8F0] dark:border-[#243044] shrink-0">
                       <HighlighterDotBar
@@ -8153,7 +8206,7 @@ export default function App() {
                   {isToolbarItemVisible('underline') && (
                     <ToolbarIconBtn
                       icon={Underline}
-                      title="Underline"
+                      title="Underline (U)"
                       active={activeTool === 'underline'}
                       onClick={() => pickTool('underline', '#16A34A')}
                     />
@@ -8177,13 +8230,14 @@ export default function App() {
 
                   {(isToolbarItemVisible('note') ||
                     isToolbarItemVisible('text') ||
-                    isToolbarItemVisible('insert')) && <ToolbarDivider />}
+                    isToolbarItemVisible('insert') ||
+                    isToolbarItemVisible('signForms')) && <ToolbarDivider />}
 
-                  {/* Group 3: Insert */}
+                  {/* Group: Add */}
                   {isToolbarItemVisible('note') && (
                     <ToolbarIconBtn
                       icon={MessageSquarePlus}
-                      title="Sticky Note"
+                      title="Sticky Note (Alt+N)"
                       active={activeTool === 'note'}
                       onClick={() => pickTool('note', '#F59E0B')}
                     />
@@ -8191,13 +8245,13 @@ export default function App() {
                   {isToolbarItemVisible('text') && (
                     <ToolbarIconBtn
                       icon={Type}
-                      title="Add Text"
+                      title="Add Text (T)"
                       active={activeTool === 'text'}
                       onClick={() => pickTool('text', '#141B29')}
                     />
                   )}
 
-                  {/* Consolidated Insert, Shapes, Stamps, Forms & Signatures Menu */}
+                  {/* Searchable Compact Insert Menu (5 categories, zero counts/signatures/flatten) */}
                   {isToolbarItemVisible('insert') && (
                     <div ref={insertMenuRef} className="relative shrink-0">
                       <button
@@ -8205,7 +8259,7 @@ export default function App() {
                         onClick={(e) => {
                           if (!insertMenuOpen) {
                             const rect = e.currentTarget.getBoundingClientRect();
-                            const menuWidth = 256;
+                            const menuWidth = 288;
                             const clampedLeft = Math.max(
                               8,
                               Math.min(
@@ -8219,6 +8273,7 @@ export default function App() {
                             });
                           }
                           setMoreMenuOpen(false);
+                          setSignFormsMenuOpen(false);
                           setInsertMenuOpen((v) => !v);
                         }}
                         className={`h-8 px-2 rounded-lg inline-flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
@@ -8234,18 +8289,14 @@ export default function App() {
                             'callout',
                             'stamp',
                             'image',
-                            'signature',
                             'chart',
                             'hyperlink',
                             'equation',
-                            'check',
-                            'cross',
-                            'dot',
                           ].includes(activeTool)
                             ? 'bg-[#D93025]/10 text-[#D93025]'
                             : 'text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
                         }`}
-                        title="Insert Pictures, Tables, Charts, Shapes, Icons, Equations, Links & Sign"
+                        title="Insert Media, Tables & charts, Shapes & stickers, Text & maths, and Page chrome"
                         aria-expanded={insertMenuOpen}
                       >
                         <span>Insert</span>
@@ -8254,262 +8305,367 @@ export default function App() {
 
                       {insertMenuOpen && (
                         <div
+                          data-insert-menu="true"
                           style={{
                             top: `${insertMenuPos.top}px`,
                             left: `${insertMenuPos.left}px`,
-                            maxHeight: `calc(100vh - ${insertMenuPos.top + 48}px)`,
+                            maxHeight: `min(70vh, calc(100vh - ${insertMenuPos.top + 48}px))`,
                           }}
-                          className="fixed z-50 w-72 overflow-y-auto rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 text-xs ff-popup-enter"
+                          className="fixed z-50 w-72 overflow-y-auto rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-2 text-xs ff-popup-enter space-y-1.5"
                         >
-                          <div className="px-2 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                            Pictures, Tables &amp; Charts
-                          </div>
-                          <div className="grid grid-cols-2 gap-0.5 mb-1.5">
-                            <DropdownItem
-                              icon={ImagePlus}
-                              label="Picture (File)"
-                              active={activeTool === 'image'}
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                insertImgInputRef.current?.click();
-                              }}
-                            />
-                            <DropdownItem
-                              icon={Scissors}
-                              label="Region Snip"
-                              active={snipModeActive}
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                setSnipModeActive((v) => !v);
-                              }}
-                            />
-                            <DropdownItem
-                              icon={Table2}
-                              label="Table (10×10)"
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                setTableGridOpen(true);
-                              }}
-                            />
-                            <DropdownItem
-                              icon={BarChart3}
-                              label="Chart Studio"
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                setChartModalState({open: true, initialChart: null});
-                              }}
-                            />
-                            <DropdownItem
-                              icon={GitBranch}
-                              label="Diagram Studio"
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                setDiagramModalState({open: true, initialDiagram: null});
-                              }}
+                          <div className="sticky top-0 z-10 bg-white dark:bg-[#161E2E] pb-1">
+                            <input
+                              type="search"
+                              autoFocus
+                              value={insertSearch}
+                              onChange={(e) => setInsertSearch(e.target.value)}
+                              placeholder="Search insert items…"
+                              aria-label="Search insert items"
+                              className="w-full h-7 rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] px-2.5 text-xs text-[#141B29] dark:text-slate-100 focus:outline-none focus:border-[#D93025]"
                             />
                           </div>
 
-                          <div className="h-px bg-[#E2E8F0] dark:bg-[#243044] my-1" />
-                          <div className="px-2 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                            Shapes &amp; Local Icons
-                          </div>
-                          <div className="grid grid-cols-2 gap-0.5 mb-1.5">
-                            <DropdownItem
-                              icon={Square}
-                              label="Area Box"
-                              active={activeTool === 'area'}
-                              onClick={() => pickTool('area', '#F59E0B')}
-                            />
-                            <DropdownItem
-                              icon={Minus}
-                              label="Line"
-                              active={activeTool === 'line'}
-                              onClick={() => pickTool('line', '#D93025')}
-                            />
-                            <DropdownItem
-                              icon={ArrowRight}
-                              label="Arrow"
-                              active={activeTool === 'arrow'}
-                              onClick={() => pickTool('arrow', '#D93025')}
-                            />
-                            <DropdownItem
-                              icon={Square}
-                              label="Rectangle"
-                              active={activeTool === 'rect'}
-                              onClick={() => pickTool('rect', '#D93025')}
-                            />
-                            <DropdownItem
-                              icon={Circle}
-                              label="Oval"
-                              active={activeTool === 'oval'}
-                              onClick={() => pickTool('oval', '#2563EB')}
-                            />
-                            <DropdownItem
-                              icon={Triangle}
-                              label="Triangle"
-                              active={activeTool === 'triangle'}
-                              onClick={() => pickTool('triangle', '#2563EB')}
-                            />
-                            <DropdownItem
-                              icon={Diamond}
-                              label="Diamond"
-                              active={activeTool === 'diamond'}
-                              onClick={() => pickTool('diamond', '#7C3AED')}
-                            />
-                            <DropdownItem
-                              icon={MessageCircle}
-                              label="Callout"
-                              active={activeTool === 'callout'}
-                              onClick={() => pickTool('callout', '#0F766E')}
-                            />
-                            <DropdownItem
-                              icon={Sparkles}
-                              label="Icons (24)"
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                setInsertExtrasTab('icons');
-                              }}
-                            />
-                          </div>
+                          {(() => {
+                            const q = insertSearch.trim().toLowerCase();
+                            const match = (label: string) =>
+                              !q || label.toLowerCase().includes(q);
+                            const cats = [
+                              {
+                                title: 'Media',
+                                items: [
+                                  {
+                                    label: 'Picture',
+                                    icon: ImagePlus,
+                                    active: activeTool === 'image',
+                                    onClick: () => {
+                                      setInsertMenuOpen(false);
+                                      insertImgInputRef.current?.click();
+                                    },
+                                  },
+                                  {
+                                    label: 'Region Snip',
+                                    icon: Scissors,
+                                    active: snipModeActive,
+                                    onClick: () => {
+                                      setInsertMenuOpen(false);
+                                      setSnipModeActive((v) => !v);
+                                    },
+                                  },
+                                ],
+                              },
+                              {
+                                title: 'Tables & charts',
+                                items: [
+                                  {
+                                    label: 'Table',
+                                    icon: Table2,
+                                    onClick: () => {
+                                      setInsertMenuOpen(false);
+                                      setTableGridOpen(true);
+                                    },
+                                  },
+                                  {
+                                    label: 'Chart Studio',
+                                    icon: BarChart3,
+                                    onClick: () => {
+                                      setInsertMenuOpen(false);
+                                      setChartModalState({open: true, initialChart: null});
+                                    },
+                                  },
+                                  {
+                                    label: 'Diagram Studio',
+                                    icon: GitBranch,
+                                    onClick: () => {
+                                      setInsertMenuOpen(false);
+                                      setDiagramModalState({open: true, initialDiagram: null});
+                                    },
+                                  },
+                                ],
+                              },
+                              {
+                                title: 'Shapes & stickers',
+                                items: [
+                                  {
+                                    label: 'Area Box',
+                                    icon: Square,
+                                    active: activeTool === 'area',
+                                    onClick: () => pickTool('area', '#F59E0B'),
+                                  },
+                                  {
+                                    label: 'Line',
+                                    icon: Minus,
+                                    active: activeTool === 'line',
+                                    onClick: () => pickTool('line', '#D93025'),
+                                  },
+                                  {
+                                    label: 'Arrow',
+                                    icon: ArrowRight,
+                                    active: activeTool === 'arrow',
+                                    onClick: () => pickTool('arrow', '#D93025'),
+                                  },
+                                  {
+                                    label: 'Rectangle',
+                                    icon: Square,
+                                    active: activeTool === 'rect',
+                                    onClick: () => pickTool('rect', '#D93025'),
+                                  },
+                                  {
+                                    label: 'Oval',
+                                    icon: Circle,
+                                    active: activeTool === 'oval',
+                                    onClick: () => pickTool('oval', '#2563EB'),
+                                  },
+                                  {
+                                    label: 'Triangle',
+                                    icon: Triangle,
+                                    active: activeTool === 'triangle',
+                                    onClick: () => pickTool('triangle', '#2563EB'),
+                                  },
+                                  {
+                                    label: 'Diamond',
+                                    icon: Diamond,
+                                    active: activeTool === 'diamond',
+                                    onClick: () => pickTool('diamond', '#7C3AED'),
+                                  },
+                                  {
+                                    label: 'Callout',
+                                    icon: MessageCircle,
+                                    active: activeTool === 'callout',
+                                    onClick: () => pickTool('callout', '#0F766E'),
+                                  },
+                                  {
+                                    label: 'Stickers & Icons',
+                                    icon: Smile,
+                                    onClick: () => {
+                                      setInsertMenuOpen(false);
+                                      setInsertExtrasTab('icons');
+                                    },
+                                  },
+                                ],
+                              },
+                              {
+                                title: 'Text & maths',
+                                items: [
+                                  {
+                                    label: 'Equation',
+                                    icon: Sigma,
+                                    onClick: () => {
+                                      setInsertMenuOpen(false);
+                                      setInsertExtrasTab('equation');
+                                    },
+                                  },
+                                  {
+                                    label: 'Symbols',
+                                    icon: Hash,
+                                    onClick: () => {
+                                      setInsertMenuOpen(false);
+                                      setInsertExtrasTab('symbols');
+                                    },
+                                  },
+                                  {
+                                    label: 'Hyperlink',
+                                    icon: Link2,
+                                    onClick: () => {
+                                      setInsertMenuOpen(false);
+                                      setInsertExtrasTab('hyperlink');
+                                    },
+                                  },
+                                  {
+                                    label: 'Stamp',
+                                    icon: Stamp,
+                                    active: activeTool === 'stamp',
+                                    onClick: () => pickTool('stamp', '#D93025'),
+                                  },
+                                ],
+                              },
+                              {
+                                title: 'Page',
+                                items: [
+                                  {
+                                    label: 'Watermark',
+                                    icon: Layers,
+                                    onClick: () => {
+                                      setInsertMenuOpen(false);
+                                      setEditModal('watermark');
+                                    },
+                                  },
+                                  {
+                                    label: 'Page Numbers',
+                                    icon: Hash,
+                                    onClick: () => {
+                                      setInsertMenuOpen(false);
+                                      setEditModal('pagenumbers');
+                                    },
+                                  },
+                                  {
+                                    label: 'Header / Footer',
+                                    icon: PanelTop,
+                                    onClick: () => {
+                                      setInsertMenuOpen(false);
+                                      setEditModal('headerfooter');
+                                    },
+                                  },
+                                ],
+                              },
+                            ]
+                              .map((cat) => ({
+                                ...cat,
+                                items: cat.items.filter((it) => match(it.label)),
+                              }))
+                              .filter((cat) => cat.items.length > 0);
 
-                          <div className="h-px bg-[#E2E8F0] dark:bg-[#243044] my-1" />
-                          <div className="px-2 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                            Equations, Symbols &amp; Links
-                          </div>
-                          <div className="grid grid-cols-2 gap-0.5 mb-1.5">
-                            <DropdownItem
-                              icon={Sigma}
-                              label="Equation"
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                setInsertExtrasTab('equation');
-                              }}
-                            />
-                            <DropdownItem
-                              icon={Hash}
-                              label="Symbols"
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                setInsertExtrasTab('symbols');
-                              }}
-                            />
-                            <DropdownItem
-                              icon={Link2}
-                              label="Hyperlink"
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                setInsertExtrasTab('hyperlink');
-                              }}
-                            />
-                            <DropdownItem
-                              icon={Stamp}
-                              label="Stamp"
-                              active={activeTool === 'stamp'}
-                              onClick={() => pickTool('stamp', '#D93025')}
-                            />
-                          </div>
+                            if (cats.length === 0) {
+                              return (
+                                <div className="py-4 text-center text-[11px] text-[#64748B] dark:text-slate-400">
+                                  No matching insert items
+                                </div>
+                              );
+                            }
 
+                            return cats.map((cat, ci) => (
+                              <div key={cat.title}>
+                                {ci > 0 && (
+                                  <div className="h-px bg-[#E2E8F0] dark:bg-[#243044] my-1" />
+                                )}
+                                <div className="px-2 pt-0.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                                  {cat.title}
+                                </div>
+                                <div className="grid grid-cols-2 gap-0.5">
+                                  {cat.items.map((it) => (
+                                    <DropdownItem
+                                      key={it.label}
+                                      icon={it.icon}
+                                      label={it.label}
+                                      active={it.active}
+                                      onClick={it.onClick}
+                                    />
+                                  ))}
+                                </div>
+                              </div>
+                            ));
+                          })()}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Dedicated Sign & Forms Menu */}
+                  {isToolbarItemVisible('signForms') && (
+                    <div ref={signFormsMenuRef} className="relative shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          if (!signFormsMenuOpen) {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const menuWidth = 240;
+                            const clampedLeft = Math.max(
+                              8,
+                              Math.min(
+                                rect.left,
+                                window.innerWidth - menuWidth - 8
+                              )
+                            );
+                            setSignFormsMenuPos({
+                              top: rect.bottom + 6,
+                              left: clampedLeft,
+                            });
+                          }
+                          setInsertMenuOpen(false);
+                          setMoreMenuOpen(false);
+                          setSignFormsMenuOpen((v) => !v);
+                        }}
+                        className={`h-8 px-2 rounded-lg inline-flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                          signFormsMenuOpen ||
+                          ['signature', 'check', 'cross', 'dot'].includes(activeTool) ||
+                          leftPanel === 'signatures'
+                            ? 'bg-[#D93025]/10 text-[#D93025]'
+                            : 'text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
+                        }`}
+                        title="Signatures, Form Filling & Check/Cross Marks"
+                        aria-expanded={signFormsMenuOpen}
+                      >
+                        <PenTool className="w-3.5 h-3.5 shrink-0" />
+                        <span>Sign &amp; Forms</span>
+                        <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                      </button>
+
+                      {signFormsMenuOpen && (
+                        <div
+                          data-sign-forms-menu="true"
+                          style={{
+                            top: `${signFormsMenuPos.top}px`,
+                            left: `${signFormsMenuPos.left}px`,
+                            maxHeight: `calc(100vh - ${signFormsMenuPos.top + 48}px)`,
+                          }}
+                          className="fixed z-50 w-60 overflow-y-auto rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 text-xs ff-popup-enter space-y-0.5"
+                        >
+                          <div className="px-2 pt-0.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                            Signatures &amp; Forms
+                          </div>
+                          <DropdownItem
+                            icon={PenTool}
+                            label="New Signature"
+                            onClick={() => {
+                              setSignFormsMenuOpen(false);
+                              setEditModal('signature');
+                            }}
+                          />
+                          <DropdownItem
+                            icon={Bookmark}
+                            label="My Signatures"
+                            active={leftPanel === 'signatures'}
+                            onClick={() => {
+                              setSignFormsMenuOpen(false);
+                              setLeftPanel(
+                                leftPanel === 'signatures' ? 'none' : 'signatures'
+                              );
+                            }}
+                          />
+                          <DropdownItem
+                            icon={FileCheck2}
+                            label="Fill Forms"
+                            onClick={() => {
+                              setSignFormsMenuOpen(false);
+                              setEditModal('forms');
+                            }}
+                          />
                           <div className="h-px bg-[#E2E8F0] dark:bg-[#243044] my-1" />
-                          <div className="px-2 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                            Page Chrome &amp; Fill/Sign
+                          <div className="px-2 pt-0.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                            Quick Form Marks
                           </div>
-                          <div className="grid grid-cols-2 gap-0.5">
-                            <DropdownItem
-                              icon={Layers}
-                              label="Watermark"
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                setEditModal('watermark');
-                              }}
-                            />
-                            <DropdownItem
-                              icon={Hash}
-                              label="Page Numbers"
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                setEditModal('pagenumbers');
-                              }}
-                            />
-                            <DropdownItem
-                              icon={PanelTop}
-                              label="Header / Footer"
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                setEditModal('headerfooter');
-                              }}
-                            />
-                            <DropdownItem
-                              icon={PenTool}
-                              label="New Signature"
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                setEditModal('signature');
-                              }}
-                            />
-                            <DropdownItem
-                              icon={Bookmark}
-                              label="My Signatures"
-                              active={leftPanel === 'signatures'}
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                setLeftPanel(
-                                  leftPanel === 'signatures'
-                                    ? 'none'
-                                    : 'signatures'
-                                );
-                              }}
-                            />
-                            <DropdownItem
-                              icon={FileCheck2}
-                              label="Fill Forms"
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                setEditModal('forms');
-                              }}
-                            />
-                            <DropdownItem
-                              icon={FilePlus}
-                              label="Sample Form"
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                void handleOpenSampleFormPdf();
-                              }}
-                            />
-                            <DropdownItem
-                              icon={Check}
-                              label="Checkmark"
-                              active={activeTool === 'check'}
-                              onClick={() => pickTool('check', '#141B29')}
-                            />
-                            <DropdownItem
-                              icon={X}
-                              label="Cross Mark"
-                              active={activeTool === 'cross'}
-                              onClick={() => pickTool('cross', '#141B29')}
-                            />
-                            <DropdownItem
-                              icon={CircleDot}
-                              label="Dot Mark"
-                              active={activeTool === 'dot'}
-                              onClick={() => pickTool('dot', '#141B29')}
-                            />
-                            <DropdownItem
-                              icon={Layers}
-                              label="Flatten PDF"
-                              onClick={() => {
-                                setInsertMenuOpen(false);
-                                void handleFlattenPdf();
-                              }}
-                            />
-                          </div>
+                          <DropdownItem
+                            icon={Check}
+                            label="Checkmark"
+                            active={activeTool === 'check'}
+                            onClick={() => {
+                              setSignFormsMenuOpen(false);
+                              pickTool('check', '#141B29');
+                            }}
+                          />
+                          <DropdownItem
+                            icon={X}
+                            label="Cross Mark"
+                            active={activeTool === 'cross'}
+                            onClick={() => {
+                              setSignFormsMenuOpen(false);
+                              pickTool('cross', '#141B29');
+                            }}
+                          />
+                          <DropdownItem
+                            icon={CircleDot}
+                            label="Dot Mark"
+                            active={activeTool === 'dot'}
+                            onClick={() => {
+                              setSignFormsMenuOpen(false);
+                              pickTool('dot', '#141B29');
+                            }}
+                          />
                         </div>
                       )}
                     </div>
                   )}
 
                   {(isToolbarItemVisible('laser') ||
-                    isToolbarItemVisible('rotateLeft') ||
-                    isToolbarItemVisible('rotateRight') ||
                     isToolbarItemVisible('bookmark') ||
                     isToolbarItemVisible('search') ||
                     isToolbarItemVisible('comments') ||
@@ -8517,28 +8673,13 @@ export default function App() {
                     <ToolbarDivider />
                   )}
 
-                  {/* Group 4: Navigate */}
+                  {/* Group: View */}
                   {isToolbarItemVisible('laser') && (
                     <ToolbarIconBtn
                       icon={CircleDot}
-                      title="Laser Pointer (L) — Dot, Fading Trail & Reading-Line Bar"
+                      title="Laser Pointer (L)"
                       active={laserActive}
                       onClick={handleToggleLaser}
-                    />
-                  )}
-
-                  {isToolbarItemVisible('rotateLeft') && (
-                    <ToolbarIconBtn
-                      icon={RotateCcw}
-                      title="Rotate Page Left"
-                      onClick={() => void handleRotate(-90, 'current')}
-                    />
-                  )}
-                  {isToolbarItemVisible('rotateRight') && (
-                    <ToolbarIconBtn
-                      icon={RotateCw}
-                      title="Rotate Page Right"
-                      onClick={() => void handleRotate(90, 'current')}
                     />
                   )}
                   {isToolbarItemVisible('bookmark') && (
@@ -8546,8 +8687,8 @@ export default function App() {
                       icon={Bookmark}
                       title={
                         activeTab.bookmarks.includes(activeTab.currentPage)
-                          ? 'Remove Bookmark'
-                          : 'Bookmark Page'
+                          ? 'Remove Bookmark (Ctrl+B)'
+                          : 'Bookmark Page (Ctrl+B)'
                       }
                       active={activeTab.bookmarks.includes(activeTab.currentPage)}
                       onClick={() => toggleBookmark(activeTab.currentPage)}
@@ -8595,12 +8736,12 @@ export default function App() {
                     isToolbarItemVisible('dictionary') ||
                     isToolbarItemVisible('templates') ||
                     isToolbarItemVisible('examTools')) && <ToolbarDivider />}
-                  {/* Group 5: Notes / Study */}
+                  {/* Group: Study */}
                   {isToolbarItemVisible('notes') && (
                     <ToolbarPillBtn
                       icon={BookOpen}
                       label="Notes"
-                      title="Study Notes Panel"
+                      title="Study Notes Panel (Alt+N)"
                       active={notesOpen}
                       onClick={handleToggleNotes}
                     />
@@ -8627,15 +8768,15 @@ export default function App() {
                   {isToolbarItemVisible('templates') && (
                     <ToolbarIconBtn
                       icon={LayoutTemplate}
-                      title="Study Templates Studio (17 original templates + custom)"
+                      title="Study Templates Studio (Ctrl+Shift+T)"
                       active={templateModalOpen}
                       onClick={() => setTemplateModalOpen(true)}
                     />
                   )}
                   {isToolbarItemVisible('examTools') && (
                     <ToolbarIconBtn
-                      icon={Sparkles}
-                      title="Exam Power Tools — 1-Click Cheat Sheet, Global Search, Split-Screen & Diagram Snips"
+                      icon={GraduationCap}
+                      title="Exam Power Tools — Cheat Sheet, Global Search, Split-Screen & Diagram Snips"
                       active={examModalTab !== 'none' || splitScreenOpen || snipModeActive}
                       onClick={() => setExamModalTab('cheatsheet')}
                     />
@@ -8989,7 +9130,7 @@ export default function App() {
                         top: `${moreMenuPos.top}px`,
                         right: `${moreMenuPos.right}px`,
                         maxWidth: 'calc(100vw - 16px)',
-                        maxHeight: `calc(100vh - ${moreMenuPos.top + 48}px)`,
+                        maxHeight: `min(520px, calc(100vh - ${moreMenuPos.top + 48}px))`,
                       }}
                       className="fixed z-50 w-72 overflow-y-auto rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-2 text-xs ff-popup-enter space-y-2"
                     >
@@ -9116,7 +9257,7 @@ export default function App() {
                             {toolbarLayout.overflowIds.includes('dictionary') && (
                               <DropdownItem
                                 icon={BookA}
-                                label="Meaning (Dictionary · Alt+D)"
+                                label="Meaning (Alt+D)"
                                 active={dictOpen}
                                 onClick={() => {
                                   handleToolbarOpenDictionary();
@@ -9127,7 +9268,7 @@ export default function App() {
                             {toolbarLayout.overflowIds.includes('templates') && (
                               <DropdownItem
                                 icon={LayoutTemplate}
-                                label="Templates (17)"
+                                label="Templates"
                                 active={templateModalOpen}
                                 onClick={() => {
                                   setTemplateModalOpen(true);
@@ -9137,7 +9278,7 @@ export default function App() {
                             )}
                             {toolbarLayout.overflowIds.includes('examTools') && (
                               <DropdownItem
-                                icon={Sparkles}
+                                icon={GraduationCap}
                                 label="Exam Power Tools"
                                 active={examModalTab !== 'none' || splitScreenOpen || snipModeActive}
                                 onClick={() => {
@@ -9146,10 +9287,30 @@ export default function App() {
                                 }}
                               />
                             )}
+                            {toolbarLayout.overflowIds.includes('signForms') && (
+                              <>
+                                <DropdownItem
+                                  icon={PenTool}
+                                  label="New Signature"
+                                  onClick={() => {
+                                    setMoreMenuOpen(false);
+                                    setEditModal('signature');
+                                  }}
+                                />
+                                <DropdownItem
+                                  icon={FileCheck2}
+                                  label="Fill Forms"
+                                  onClick={() => {
+                                    setMoreMenuOpen(false);
+                                    setEditModal('forms');
+                                  }}
+                                />
+                              </>
+                            )}
                             {toolbarLayout.overflowIds.includes('search') && (
                               <DropdownItem
                                 icon={Search}
-                                label="Find Text"
+                                label="Find Text (Ctrl+F)"
                                 active={searchOpen}
                                 onClick={() => {
                                   setSearchOpen((v) => !v);
@@ -9190,26 +9351,6 @@ export default function App() {
                                   }}
                                 />
                               )}
-                            {toolbarLayout.overflowIds.includes('rotateLeft') && (
-                              <DropdownItem
-                                icon={RotateCcw}
-                                label="Rotate Left"
-                                onClick={() => {
-                                  void handleRotate(-90, 'current');
-                                  setMoreMenuOpen(false);
-                                }}
-                              />
-                            )}
-                            {toolbarLayout.overflowIds.includes('rotateRight') && (
-                              <DropdownItem
-                                icon={RotateCw}
-                                label="Rotate Right"
-                                onClick={() => {
-                                  void handleRotate(90, 'current');
-                                  setMoreMenuOpen(false);
-                                }}
-                              />
-                            )}
                             {toolbarLayout.overflowIds.includes(
                               'hideAnnotations'
                             ) &&
@@ -9232,26 +9373,8 @@ export default function App() {
                               )}
                             {activeTab && (
                               <DropdownItem
-                                icon={FilePlus2}
-                                label="+ Add Page (Template)"
-                                onClick={() => {
-                                  setNotebookModalMode('append');
-                                  setMoreMenuOpen(false);
-                                }}
-                              />
-                            )}
-                            <DropdownItem
-                              icon={BookPlus}
-                              label="New Notebook PDF"
-                              onClick={() => {
-                                setNotebookModalMode('create');
-                                setMoreMenuOpen(false);
-                              }}
-                            />
-                            {activeTab && (
-                              <DropdownItem
                                 icon={Volume2}
-                                label={readAloudOpen ? 'Close Read Aloud' : 'Read Aloud (Offline)'}
+                                label={readAloudOpen ? 'Close Read Aloud' : 'Read Aloud'}
                                 active={readAloudOpen}
                                 onClick={() => {
                                   setReadAloudOpen((v) => !v);
@@ -9261,10 +9384,9 @@ export default function App() {
                             )}
                             {activeTab && (
                               <>
-                                <div className="my-1 border-t border-[#E2E8F0] dark:border-[#243044]" />
                                 <DropdownItem
                                   icon={Focus}
-                                  label="Focus Tools & Ambient"
+                                  label="Focus Tools"
                                   active={focusToolsOpen}
                                   onClick={() => {
                                     setFocusToolsOpen((v) => !v);
@@ -9273,7 +9395,7 @@ export default function App() {
                                 />
                                 <DropdownItem
                                   icon={BrainCircuit}
-                                  label="Revision & Memory"
+                                  label="Revision"
                                   active={revisionMemoryOpen}
                                   onClick={() => {
                                     setRevisionMemoryOpen((v) => !v);
@@ -9281,8 +9403,8 @@ export default function App() {
                                   }}
                                 />
                                 <DropdownItem
-                                  icon={Sparkles}
-                                  label="Note Power & Feel"
+                                  icon={SlidersHorizontal}
+                                  label="Note Feel"
                                   active={notePowerOpen}
                                   onClick={() => {
                                     setNotePowerOpen((v) => !v);
@@ -9291,17 +9413,16 @@ export default function App() {
                                 />
                                 <DropdownItem
                                   icon={BookA}
-                                  label="Reading Aids & Summary"
+                                  label="Reading Aids"
                                   active={readingAidsOpen}
                                   onClick={() => {
                                     setReadingAidsOpen((v) => !v);
                                     setMoreMenuOpen(false);
                                   }}
                                 />
-                                <div className="col-span-2 my-1 border-t border-[#E2E8F0] dark:border-[#243044]" />
                                 <DropdownItem
                                   icon={CalendarClock}
-                                  label="Due Today Queue"
+                                  label="Due Today"
                                   active={dueTodayOpen}
                                   onClick={() => {
                                     setDueTodayOpen((v) => !v);
@@ -9314,16 +9435,6 @@ export default function App() {
                                   active={quickCaptureOpen}
                                   onClick={() => {
                                     setQuickCaptureOpen(true);
-                                    setMoreMenuOpen(false);
-                                  }}
-                                />
-                                <DropdownItem
-                                  icon={Columns2}
-                                  label="Split PDF + Note"
-                                  active={notesOpen}
-                                  onClick={() => {
-                                    setNotesOpen(true);
-                                    setStudyModeOpen(false);
                                     setMoreMenuOpen(false);
                                   }}
                                 />
@@ -9357,399 +9468,69 @@ export default function App() {
                                 />
                               </>
                             )}
-
-                            {/* Page Organizer overflow actions */}
-                            {toolbarLayout.overflowIds.includes('page:merge') && (
-                              <DropdownItem
-                                icon={Layers}
-                                label="Merge PDFs"
-                                onClick={() => {
-                                  setOrganizerModal('merge');
-                                  setMoreMenuOpen(false);
-                                }}
-                              />
-                            )}
-                            {toolbarLayout.overflowIds.includes('page:split') && (
-                              <DropdownItem
-                                icon={Scissors}
-                                label="Split PDF"
-                                disabled={!activeTab}
-                                onClick={() => {
-                                  setOrganizerModal('split');
-                                  setMoreMenuOpen(false);
-                                }}
-                              />
-                            )}
-                            {toolbarLayout.overflowIds.includes('page:extract') && (
-                              <DropdownItem
-                                icon={FileOutput}
-                                label="Extract Pages"
-                                onClick={() => {
-                                  void handleExtractSelected();
-                                  setMoreMenuOpen(false);
-                                }}
-                              />
-                            )}
-                            {toolbarLayout.overflowIds.includes('page:delete') &&
-                              activeTab && (
-                                <DropdownItem
-                                  icon={Trash2}
-                                  label="Delete Pages"
-                                  disabled={activeTab.numPages <= 1}
-                                  onClick={() => {
-                                    void handleDeleteSelected();
-                                    setMoreMenuOpen(false);
-                                  }}
-                                />
-                              )}
-                            {toolbarLayout.overflowIds.includes('page:blank') && (
-                              <DropdownItem
-                                icon={FilePlus}
-                                label="Insert Blank"
-                                onClick={() => {
-                                  void handleInsertBlank();
-                                  setMoreMenuOpen(false);
-                                }}
-                              />
-                            )}
-                            {toolbarLayout.overflowIds.includes(
-                              'page:insertPdf'
-                            ) && (
-                              <DropdownItem
-                                icon={FilePlus2}
-                                label="Insert PDF"
-                                onClick={() => {
-                                  setMoreMenuOpen(false);
-                                  insertPdfInputRef.current?.click();
-                                }}
-                              />
-                            )}
-                            {toolbarLayout.overflowIds.includes('page:resize') && (
-                              <DropdownItem
-                                icon={Scaling}
-                                label="Resize Pages"
-                                onClick={() => {
-                                  setOrganizerModal('resize');
-                                  setMoreMenuOpen(false);
-                                }}
-                              />
-                            )}
-                            {toolbarLayout.overflowIds.includes('page:rotL') && (
-                              <DropdownItem
-                                icon={RotateCcw}
-                                label="Rotate Selected L"
-                                onClick={() => {
-                                  void handleRotate(-90, 'selected');
-                                  setMoreMenuOpen(false);
-                                }}
-                              />
-                            )}
-                            {toolbarLayout.overflowIds.includes('page:rotR') && (
-                              <DropdownItem
-                                icon={RotateCw}
-                                label="Rotate Selected R"
-                                onClick={() => {
-                                  void handleRotate(90, 'selected');
-                                  setMoreMenuOpen(false);
-                                }}
-                              />
-                            )}
-                          </div>
-
-                          {/* Overflowed Page Range picker */}
-                          {toolbarLayout.overflowIds.includes('page:range') &&
-                            activeTab && (
-                              <div className="mt-1.5 pt-1.5 border-t border-[#E2E8F0] dark:border-[#243044] px-1 flex items-center gap-1">
-                                <form
-                                  onSubmit={(e) => {
-                                    e.preventDefault();
-                                    applyRangeSelection();
-                                    setMoreMenuOpen(false);
-                                  }}
-                                  className="flex items-center gap-1 flex-1"
-                                >
-                                  <input
-                                    type="text"
-                                    value={rangeInput}
-                                    onChange={(e) =>
-                                      setRangeInput(e.target.value)
-                                    }
-                                    placeholder={`1-${activeTab.numPages}`}
-                                    className="flex-1 min-w-0 h-7 rounded-md border border-[#E2E8F0] dark:border-[#243044] bg-[#F7F8FA] dark:bg-[#0F141E] px-2 text-xs font-mono text-[#141B29] dark:text-slate-100 focus:outline-none focus:border-[#D93025]"
-                                    aria-label="Select page range"
-                                  />
-                                  <button
-                                    type="submit"
-                                    className="h-7 px-2 rounded-md border border-[#E2E8F0] dark:border-[#243044] text-[11px] font-medium hover:border-[#D93025] cursor-pointer"
-                                  >
-                                    Select
-                                  </button>
-                                </form>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (
-                                      selectedPages.length === activeTab.numPages
-                                    ) {
-                                      setSelectedPages([]);
-                                      setRangeInput('');
-                                    } else {
-                                      setSelectedPages(
-                                        Array.from(
-                                          {length: activeTab.numPages},
-                                          (_, i) => i + 1
-                                        )
-                                      );
-                                      setRangeInput(`1-${activeTab.numPages}`);
-                                    }
-                                  }}
-                                  className="h-7 px-2 rounded-md border border-[#E2E8F0] dark:border-[#243044] text-[11px] font-medium hover:border-[#D93025] cursor-pointer"
-                                >
-                                  {selectedPages.length === activeTab.numPages
-                                    ? 'Clear'
-                                    : 'All'}
-                                </button>
-                              </div>
-                            )}
-                        </div>
-                      )}
-
-                      {/* Expanded Insert actions when the Insert button itself is in overflow */}
-                      {toolbarLayout.overflowIds.includes('insert') && (
-                        <div className="pt-1.5 border-t border-[#E2E8F0] dark:border-[#243044]">
-                          <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                            Insert, Shapes &amp; Sign
-                          </div>
-                          <div className="grid grid-cols-2 gap-0.5">
-                            <DropdownItem
-                              icon={Square}
-                              label="Area Box"
-                              active={activeTool === 'area'}
-                              onClick={() => {
-                                pickTool('area', '#F59E0B');
-                                setMoreMenuOpen(false);
-                              }}
-                            />
-                            <DropdownItem
-                              icon={Minus}
-                              label="Line"
-                              active={activeTool === 'line'}
-                              onClick={() => {
-                                pickTool('line', '#D93025');
-                                setMoreMenuOpen(false);
-                              }}
-                            />
-                            <DropdownItem
-                              icon={Square}
-                              label="Rectangle"
-                              active={activeTool === 'rect'}
-                              onClick={() => {
-                                pickTool('rect', '#D93025');
-                                setMoreMenuOpen(false);
-                              }}
-                            />
-                            <DropdownItem
-                              icon={Circle}
-                              label="Oval"
-                              active={activeTool === 'oval'}
-                              onClick={() => {
-                                pickTool('oval', '#2563EB');
-                                setMoreMenuOpen(false);
-                              }}
-                            />
-                            <DropdownItem
-                              icon={Stamp}
-                              label="Stamp"
-                              active={activeTool === 'stamp'}
-                              onClick={() => {
-                                pickTool('stamp', '#D93025');
-                                setMoreMenuOpen(false);
-                              }}
-                            />
-                            <DropdownItem
-                              icon={ImagePlus}
-                              label="Add Image"
-                              active={activeTool === 'image'}
-                              onClick={() => {
-                                setMoreMenuOpen(false);
-                                insertImgInputRef.current?.click();
-                              }}
-                            />
-                            <DropdownItem
-                              icon={Layers}
-                              label="Watermark"
-                              onClick={() => {
-                                setMoreMenuOpen(false);
-                                setEditModal('watermark');
-                              }}
-                            />
-                            <DropdownItem
-                              icon={Hash}
-                              label="Page Numbers"
-                              onClick={() => {
-                                setMoreMenuOpen(false);
-                                setEditModal('pagenumbers');
-                              }}
-                            />
-                            <DropdownItem
-                              icon={PanelTop}
-                              label="Header / Footer"
-                              onClick={() => {
-                                setMoreMenuOpen(false);
-                                setEditModal('headerfooter');
-                              }}
-                            />
-                            <DropdownItem
-                              icon={PenTool}
-                              label="New Signature"
-                              onClick={() => {
-                                setMoreMenuOpen(false);
-                                setEditModal('signature');
-                              }}
-                            />
-                            <DropdownItem
-                              icon={FileCheck2}
-                              label="Fill Forms"
-                              onClick={() => {
-                                setMoreMenuOpen(false);
-                                setEditModal('forms');
-                              }}
-                            />
-                            <DropdownItem
-                              icon={Layers}
-                              label="Flatten PDF"
-                              onClick={() => {
-                                setMoreMenuOpen(false);
-                                void handleFlattenPdf();
-                              }}
-                            />
                           </div>
                         </div>
                       )}
 
-                      {/* Overflowed File & History Actions */}
-                      {toolbarLayout.overflowIds.some((id) =>
-                        ['download', 'saveVault', 'print', 'undo', 'redo'].includes(
-                          id
-                        )
-                      ) && (
-                        <div className="pt-1.5 border-t border-[#E2E8F0] dark:border-[#243044]">
-                          <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                            File &amp; History
-                          </div>
-                          <div className="grid grid-cols-2 gap-0.5">
-                            {toolbarLayout.overflowIds.includes('download') && (
-                              <DropdownItem
-                                icon={Download}
-                                label="Download PDF"
-                                disabled={!activeTab}
-                                onClick={() => {
-                                  setMoreMenuOpen(false);
-                                  void handleDownloadActivePdf();
-                                }}
-                              />
-                            )}
-                            {toolbarLayout.overflowIds.includes('saveVault') && (
-                              <DropdownItem
-                                icon={Save}
-                                label="Save to Library"
-                                disabled={!activeTab}
-                                onClick={() => {
-                                  setMoreMenuOpen(false);
-                                  void handleSaveActiveToVault();
-                                }}
-                              />
-                            )}
-                            {toolbarLayout.overflowIds.includes('print') && (
-                              <DropdownItem
-                                icon={Printer}
-                                label="Print PDF"
-                                disabled={!activeTab}
-                                onClick={() => {
-                                  setMoreMenuOpen(false);
-                                  void handlePrintActivePdf();
-                                }}
-                              />
-                            )}
-                            {toolbarLayout.overflowIds.includes('undo') && (
-                              <DropdownItem
-                                icon={Undo2}
-                                label="Undo"
-                                disabled={
-                                  !activeTab || activeTab.undoStack.length === 0
-                                }
-                                onClick={() => {
-                                  handleUndo();
-                                  setMoreMenuOpen(false);
-                                }}
-                              />
-                            )}
-                            {toolbarLayout.overflowIds.includes('redo') && (
-                              <DropdownItem
-                                icon={Redo2}
-                                label="Redo"
-                                disabled={
-                                  !activeTab || activeTab.redoStack.length === 0
-                                }
-                                onClick={() => {
-                                  handleRedo();
-                                  setMoreMenuOpen(false);
-                                }}
-                              />
-                            )}
-                          </div>
+                      {/* Grouped Section: Workspaces */}
+                      <div className="pt-1.5 border-t border-[#E2E8F0] dark:border-[#243044]">
+                        <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                          Workspaces
                         </div>
-                      )}
-
-                      {/* Overflowed Workspaces */}
-                      {STUDIO_ITEMS.some((s) =>
-                        toolbarLayout.overflowIds.includes(s.id)
-                      ) && (
-                        <div className="pt-1.5 border-t border-[#E2E8F0] dark:border-[#243044]">
-                          <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                            Workspaces
-                          </div>
-                          <div className="grid grid-cols-2 gap-0.5">
-                            {STUDIO_ITEMS.filter((s) =>
-                              toolbarLayout.overflowIds.includes(s.id)
-                            ).map((studio) => {
-                              const active =
-                                !showStartScreen &&
-                                (studio.tab === 'home'
-                                  ? isReaderRibbon
-                                  : ribbonTab === studio.tab);
-                              return (
-                                <button
-                                  key={studio.id}
-                                  type="button"
-                                  onClick={() => selectStudio(studio.tab)}
-                                  className={`w-full px-2 py-1.5 rounded-lg text-left text-xs font-semibold transition-colors cursor-pointer ${
-                                    active
-                                      ? 'bg-[#D93025]/10 text-[#D93025]'
-                                      : 'text-[#141B29] dark:text-slate-200 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
-                                  }`}
-                                  style={{fontFamily: 'var(--font-display)'}}
-                                >
-                                  {studio.label}
-                                </button>
-                              );
-                            })}
-                          </div>
+                        <div className="grid grid-cols-2 gap-0.5">
+                          {(STUDIO_ITEMS.some((s) => toolbarLayout.overflowIds.includes(s.id))
+                            ? STUDIO_ITEMS.filter((s) =>
+                                toolbarLayout.overflowIds.includes(s.id)
+                              )
+                            : STUDIO_ITEMS
+                          ).map((studio) => {
+                            const active =
+                              !showStartScreen &&
+                              (studio.tab === 'home'
+                                ? isReaderRibbon
+                                : ribbonTab === studio.tab);
+                            return (
+                              <button
+                                key={studio.id}
+                                type="button"
+                                onClick={() => {
+                                  selectStudio(studio.tab);
+                                  setMoreMenuOpen(false);
+                                }}
+                                className={`w-full px-2 py-1.5 rounded-lg text-left text-xs font-semibold transition-colors cursor-pointer ${
+                                  active
+                                    ? 'bg-[#D93025]/10 text-[#D93025]'
+                                    : 'text-[#141B29] dark:text-slate-200 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
+                                }`}
+                                style={{fontFamily: 'var(--font-display)'}}
+                              >
+                                {studio.label}
+                              </button>
+                            );
+                          })}
                         </div>
-                      )}
+                      </div>
 
-                      {/* Run 3D: View & Document Studio Controls (zero top-bar overflow) */}
+                      {/* Grouped Section: View (includes Rotate Left & Rotate Right out of Undo/Redo cluster) */}
                       {activeTab && (
                         <div className="pt-1.5 border-t border-[#E2E8F0] dark:border-[#243044]">
                           <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                            View &amp; Document
+                            View
                           </div>
                           <div className="grid grid-cols-2 gap-0.5">
                             <DropdownItem
-                              icon={FileText}
-                              label="Word Count"
+                              icon={RotateCcw}
+                              label="Rotate Left"
                               onClick={() => {
-                                setDocStatsOpen(true);
+                                void handleRotate(-90, 'current');
+                                setMoreMenuOpen(false);
+                              }}
+                            />
+                            <DropdownItem
+                              icon={RotateCw}
+                              label="Rotate Right"
+                              onClick={() => {
+                                void handleRotate(90, 'current');
                                 setMoreMenuOpen(false);
                               }}
                             />
@@ -9759,19 +9540,6 @@ export default function App() {
                               active={Boolean(activeTab.hideInk)}
                               onClick={() => {
                                 updateActiveTab({hideInk: !activeTab.hideInk});
-                                setMoreMenuOpen(false);
-                              }}
-                            />
-                            <DropdownItem
-                              icon={activeTab.lockedCopy ? Unlock : Lock}
-                              label={
-                                activeTab.lockedCopy ? 'Unlock Copy' : 'Lock Copy'
-                              }
-                              active={Boolean(activeTab.lockedCopy)}
-                              onClick={() => {
-                                updateActiveTab({
-                                  lockedCopy: !activeTab.lockedCopy,
-                                });
                                 setMoreMenuOpen(false);
                               }}
                             />
@@ -9808,27 +9576,110 @@ export default function App() {
                                 setMoreMenuOpen(false);
                               }}
                             />
-                            <DropdownItem
-                              icon={Layers}
-                              label="Organise Pages"
-                              active={organiseModalOpen}
-                              onClick={() => {
-                                setOrganiseModalOpen(true);
-                                setMoreMenuOpen(false);
-                              }}
-                            />
-                            <DropdownItem
-                              icon={Keyboard}
-                              label="Shortcuts (?)"
-                              active={shortcutsOpen}
-                              onClick={() => {
-                                setShortcutsOpen(true);
-                                setMoreMenuOpen(false);
-                              }}
-                            />
                           </div>
                         </div>
                       )}
+
+                      {/* Grouped Section: Document */}
+                      <div className="pt-1.5 border-t border-[#E2E8F0] dark:border-[#243044]">
+                        <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                          Document
+                        </div>
+                        <div className="grid grid-cols-2 gap-0.5">
+                          {activeTab && (
+                            <>
+                              <DropdownItem
+                                icon={FileText}
+                                label="Word Count"
+                                onClick={() => {
+                                  setDocStatsOpen(true);
+                                  setMoreMenuOpen(false);
+                                }}
+                              />
+                              <DropdownItem
+                                icon={activeTab.lockedCopy ? Unlock : Lock}
+                                label={
+                                  activeTab.lockedCopy ? 'Unlock Copy' : 'Lock Copy'
+                                }
+                                active={Boolean(activeTab.lockedCopy)}
+                                onClick={() => {
+                                  updateActiveTab({
+                                    lockedCopy: !activeTab.lockedCopy,
+                                  });
+                                  setMoreMenuOpen(false);
+                                }}
+                              />
+                              <DropdownItem
+                                icon={Layers}
+                                label="Organise Pages"
+                                active={organiseModalOpen}
+                                onClick={() => {
+                                  setOrganiseModalOpen(true);
+                                  setMoreMenuOpen(false);
+                                }}
+                              />
+                              <DropdownItem
+                                icon={FilePlus2}
+                                label="+ Add Page"
+                                onClick={() => {
+                                  setNotebookModalMode('append');
+                                  setMoreMenuOpen(false);
+                                }}
+                              />
+                            </>
+                          )}
+                          <DropdownItem
+                            icon={BookPlus}
+                            label="New Notebook PDF"
+                            onClick={() => {
+                              setNotebookModalMode('create');
+                              setMoreMenuOpen(false);
+                            }}
+                          />
+                          <DropdownItem
+                            icon={Keyboard}
+                            label="Shortcuts (?)"
+                            active={shortcutsOpen}
+                            onClick={() => {
+                              setShortcutsOpen(true);
+                              setMoreMenuOpen(false);
+                            }}
+                          />
+                          {toolbarLayout.overflowIds.includes('download') && (
+                            <DropdownItem
+                              icon={Download}
+                              label="Download PDF (Ctrl+S)"
+                              disabled={!activeTab}
+                              onClick={() => {
+                                setMoreMenuOpen(false);
+                                void handleDownloadActivePdf();
+                              }}
+                            />
+                          )}
+                          {toolbarLayout.overflowIds.includes('saveVault') && (
+                            <DropdownItem
+                              icon={Save}
+                              label="Save to Library"
+                              disabled={!activeTab}
+                              onClick={() => {
+                                setMoreMenuOpen(false);
+                                void handleSaveActiveToVault();
+                              }}
+                            />
+                          )}
+                          {toolbarLayout.overflowIds.includes('print') && (
+                            <DropdownItem
+                              icon={Printer}
+                              label="Print PDF (Ctrl+P)"
+                              disabled={!activeTab}
+                              onClick={() => {
+                                setMoreMenuOpen(false);
+                                void handlePrintActivePdf();
+                              }}
+                            />
+                          )}
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -10565,6 +10416,8 @@ export default function App() {
             }
             readingWidth={preferences.readingWidth}
             pinchZoomTarget={preferences.pinchZoomTarget}
+            autosaveStatus={autosaveStatus}
+            onRetryAutosave={() => flushAutosaveRef.current?.()}
             rightPanel={
               !focusMode && notesOpen ? (
                 <StudyNotesPanel
@@ -10932,6 +10785,7 @@ export default function App() {
           onSaveCustomTemplate={handleSaveCustomTemplate}
           onDeleteCustomTemplate={handleDeleteCustomTemplate}
           onInsertIntoPdf={handleInsertTemplateIntoPdf}
+          onOpenSampleForm={() => void handleOpenSampleFormPdf()}
           onNotify={notify}
         />
       )}
@@ -11202,10 +11056,64 @@ export default function App() {
           onExportEditedPdf={() => void handleExportEditedPdf()}
           onExportOriginalPdf={handleExportOriginalPdf}
           onExportNotebookPdf={handleExportNotebookStyledPdf}
+          onFlattenPdf={() => {
+            setWorkingCopyModal('none');
+            setFlattenConfirmOpen(true);
+          }}
           onExportJsonBackup={(all) => void handleExportJsonBackup(all)}
           onImportJsonBackup={(file) => void handleImportJsonBackup(file)}
           onRequestPersist={() => void handleRequestPersistentStorage()}
         />
+      )}
+
+      {/* Flatten PDF Warning & Confirmation Dialog */}
+      {activeTab && flattenConfirmOpen && (
+        <div
+          data-flatten-confirm-dialog="true"
+          className="fixed inset-0 z-[80] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setFlattenConfirmOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Flatten PDF"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl p-4 space-y-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                <Layers className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-[#141B29] dark:text-slate-100">
+                  Flatten PDF permanently?
+                </h3>
+                <p className="text-xs text-[#5A6578] dark:text-slate-400 mt-0.5 leading-relaxed">
+                  Flattening permanently merges annotations, ink strokes, signatures, and filled form fields into the PDF pages so they can no longer be edited or moved separately.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setFlattenConfirmOpen(false)}
+                className="h-8 px-3 rounded-lg text-xs font-medium border border-[#DDE2EA] dark:border-[#283347] text-[#475569] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFlattenConfirmOpen(false);
+                  void handleFlattenPdf();
+                }}
+                className="h-8 px-3.5 rounded-lg text-xs font-semibold bg-[#D93025] text-white hover:bg-[#B9261C] cursor-pointer"
+              >
+                Flatten PDF
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Step 8: Offline .folio Study Packs & PWA Modal */}

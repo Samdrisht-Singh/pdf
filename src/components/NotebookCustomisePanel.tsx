@@ -647,6 +647,29 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
               )}
             </div>
 
+            {/* Hide / Show Notebook Page Header Label */}
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#E2E8F0] dark:border-[#243044]">
+              <span className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
+                Hide page header label
+              </span>
+              <button
+                type="button"
+                role="switch"
+                data-hide-page-header="true"
+                aria-checked={Boolean(theme.hidePageHeader)}
+                onClick={() =>
+                  onPatchTheme({hidePageHeader: !theme.hidePageHeader})
+                }
+                className={`h-7 px-3 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                  theme.hidePageHeader
+                    ? 'bg-[#D93025] text-white'
+                    : 'bg-[#F1F5F9] dark:bg-[#0F141E] text-[#5A6578] dark:text-slate-400 border border-[#E2E8F0] dark:border-[#283347]'
+                }`}
+              >
+                {theme.hidePageHeader ? 'On' : 'Off'}
+              </button>
+            </div>
+
             {/* Spine Style */}
             <div className="space-y-1.5 pt-1 border-t border-[#E2E8F0] dark:border-[#243044]">
               <div className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">

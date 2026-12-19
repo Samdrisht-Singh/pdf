@@ -1,14 +1,17 @@
 import {
   Bookmark,
   BookOpen,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  ChevronUp,
   Columns2,
   Eraser,
   FileDown,
   FileText,
+  GripVertical,
   History,
   ListTree,
   Maximize2,
@@ -408,6 +411,8 @@ interface PdfReaderProps {
   reloadDocumentRef?: React.MutableRefObject<(() => Promise<void>) | null>;
   readingWidth?: ReadingWidthMode;
   pinchZoomTarget?: PinchZoomTarget;
+  autosaveStatus?: 'idle' | 'saving' | 'saved' | 'error';
+  onRetryAutosave?: () => void;
   onNotify: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -585,6 +590,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onRepairPageLayout,
   rerenderAllPagesRef,
   reloadDocumentRef,
+  autosaveStatus = 'idle',
+  onRetryAutosave,
   onNotify,
 }) => {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
@@ -793,6 +800,92 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const [tocEntries, setTocEntries] = useState<NotebookTocEntry[]>([]);
   const [scanningToc, setScanningToc] = useState(false);
   const [exportingNotebookPdf, setExportingNotebookPdf] = useState(false);
+
+  // Movable, collapsible floating Notebook toolbar state (persisted locally)
+  const nbDeskRef = useRef<HTMLDivElement | null>(null);
+  const nbToolbarRef = useRef<HTMLDivElement | null>(null);
+  const [nbToolbarPos, setNbToolbarPos] = useState<{top: number; right: number}>(() => {
+    try {
+      const raw = localStorage.getItem('ff_nb_toolbar_pos_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as {top?: number; right?: number};
+        if (
+          typeof parsed.top === 'number' &&
+          Number.isFinite(parsed.top) &&
+          typeof parsed.right === 'number' &&
+          Number.isFinite(parsed.right)
+        ) {
+          return {
+            top: Math.max(8, parsed.top),
+            right: Math.max(8, parsed.right),
+          };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {top: 12, right: 16};
+  });
+  const [nbToolbarCollapsed, setNbToolbarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('ff_nb_toolbar_collapsed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('ff_nb_toolbar_pos_v1', JSON.stringify(nbToolbarPos));
+    } catch {
+      // ignore
+    }
+  }, [nbToolbarPos]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'ff_nb_toolbar_collapsed_v1',
+        nbToolbarCollapsed ? '1' : '0'
+      );
+    } catch {
+      // ignore
+    }
+  }, [nbToolbarCollapsed]);
+
+  const handleNbToolbarDragStart = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startTop = nbToolbarPos.top;
+      const startRight = nbToolbarPos.right;
+      const deskRect = nbDeskRef.current?.getBoundingClientRect();
+      const barRect = nbToolbarRef.current?.getBoundingClientRect();
+      const maxTop = deskRect && barRect
+        ? Math.max(12, deskRect.height - barRect.height - 12)
+        : 600;
+      const maxRight = deskRect && barRect
+        ? Math.max(12, deskRect.width - barRect.width - 12)
+        : 800;
+
+      const onMove = (ev: PointerEvent) => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        const nextTop = Math.round(Math.max(8, Math.min(maxTop, startTop + dy)));
+        const nextRight = Math.round(
+          Math.max(8, Math.min(maxRight, startRight - dx))
+        );
+        setNbToolbarPos({top: nextTop, right: nextRight});
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [nbToolbarPos]
+  );
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const pagesStageRef = useRef<HTMLDivElement | null>(null);
@@ -3058,6 +3151,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
         {/* Central PDF Desk Viewport */}
         <div
+          ref={nbDeskRef}
           style={
             notebookMode &&
             activeNbTheme.deskColor.toLowerCase() !==
@@ -3084,145 +3178,180 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             </button>
           )}
 
-          {/* Top-Right Notebook Corner Controls (Customise, Contents, Sticky, Pen, Eraser, Export PDF) */}
+          {/* Movable, Collapsible Floating Notebook Toolbar */}
           {notebookMode && !focusMode && (
             <div
-              className={`absolute right-3 sm:right-4 z-30 flex items-center gap-1 rounded-xl bg-white/95 dark:bg-[#161E2E]/95 border border-[#E2E8F0] dark:border-[#2A364B] shadow-sm px-1.5 py-1 ${
-                searchOpen ? 'top-14' : 'top-3'
-              }`}
+              ref={nbToolbarRef}
+              style={{
+                top: `${searchOpen ? Math.max(56, nbToolbarPos.top) : nbToolbarPos.top}px`,
+                right: `${nbToolbarPos.right}px`,
+                maxWidth: 'calc(100% - 16px)',
+              }}
+              className="absolute z-30 flex items-center gap-1 rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-sm border border-[#E2E8F0] dark:border-[#2A364B] shadow-md px-1.5 py-1"
               role="toolbar"
               aria-label="Notebook tools"
             >
               <button
                 type="button"
-                onClick={() => {
-                  setTocOpen((v) => !v);
-                  setCustomiseOpen(false);
-                }}
-                className={`h-7 px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                  tocOpen
-                    ? 'bg-[#D93025] text-white'
-                    : 'text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-                title="Auto Table of Contents"
-                aria-expanded={tocOpen}
+                data-drag-notebook-toolbar="true"
+                onPointerDown={handleNbToolbarDragStart}
+                className="h-7 w-5 rounded-md inline-flex items-center justify-center text-[#94A3B8] hover:text-[#141B29] dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-grab active:cursor-grabbing shrink-0"
+                title="Drag to reposition Notebook toolbar"
+                aria-label="Drag Notebook toolbar"
               >
-                <ListTree className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Contents</span>
+                <GripVertical className="w-3.5 h-3.5" />
               </button>
 
-              <button
-                type="button"
-                onClick={handleAddStickyNote}
-                className="h-7 px-1.5 sm:px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                title="Add movable sticky note to this page"
-              >
-                <StickyNote className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                <span className="hidden md:inline">Sticky</span>
-              </button>
+              {!nbToolbarCollapsed && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTocOpen((v) => !v);
+                      setCustomiseOpen(false);
+                    }}
+                    className={`h-7 px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      tocOpen
+                        ? 'bg-[#D93025] text-white'
+                        : 'text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                    title="Auto Table of Contents"
+                    aria-expanded={tocOpen}
+                  >
+                    <ListTree className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Contents</span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  if (onSetStylusActive && onPatchStylusSettings) {
-                    if (stylusActive && stylusSettings?.tool !== 'eraser-stroke' && stylusSettings?.tool !== 'eraser-area') {
-                      onSetStylusActive(false);
-                    } else {
-                      onPatchStylusSettings({tool: 'pen'});
-                      onSetStylusActive(true);
+                  <button
+                    type="button"
+                    onClick={handleAddStickyNote}
+                    className="h-7 px-1.5 sm:px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    title="Add movable sticky note to this page"
+                  >
+                    <StickyNote className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                    <span className="hidden md:inline">Sticky</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onSetStylusActive && onPatchStylusSettings) {
+                        if (stylusActive && stylusSettings?.tool !== 'eraser-stroke' && stylusSettings?.tool !== 'eraser-area') {
+                          onSetStylusActive(false);
+                        } else {
+                          onPatchStylusSettings({tool: 'pen'});
+                          onSetStylusActive(true);
+                        }
+                      } else {
+                        setNotebookDrawMode((m) => (m === 'pen' ? 'none' : 'pen'));
+                      }
+                    }}
+                    className={`h-7 px-1.5 sm:px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      (stylusActive &&
+                        stylusSettings?.tool !== 'eraser-stroke' &&
+                        stylusSettings?.tool !== 'eraser-area') ||
+                      notebookDrawMode === 'pen'
+                        ? 'bg-[#D93025] text-white'
+                        : 'text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                    title="Stylus Doodle — pressure pen, pencil, highlighter, shape snap & lasso"
+                    aria-pressed={
+                      stylusActive || notebookDrawMode === 'pen'
                     }
-                  } else {
-                    setNotebookDrawMode((m) => (m === 'pen' ? 'none' : 'pen'));
-                  }
-                }}
-                className={`h-7 px-1.5 sm:px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                  (stylusActive &&
-                    stylusSettings?.tool !== 'eraser-stroke' &&
-                    stylusSettings?.tool !== 'eraser-area') ||
-                  notebookDrawMode === 'pen'
-                    ? 'bg-[#D93025] text-white'
-                    : 'text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-                title="Stylus Doodle — pressure pen, pencil, highlighter, shape snap & lasso"
-                aria-pressed={
-                  stylusActive || notebookDrawMode === 'pen'
-                }
-              >
-                <PenLine className="w-3.5 h-3.5" />
-                <span className="hidden lg:inline">Pen</span>
-              </button>
+                  >
+                    <PenLine className="w-3.5 h-3.5" />
+                    <span className="hidden lg:inline">Pen</span>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  if (onSetStylusActive && onPatchStylusSettings) {
-                    if (
-                      stylusActive &&
-                      (stylusSettings?.tool === 'eraser-stroke' ||
-                        stylusSettings?.tool === 'eraser-area')
-                    ) {
-                      onSetStylusActive(false);
-                    } else {
-                      onPatchStylusSettings({tool: 'eraser-stroke'});
-                      onSetStylusActive(true);
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onSetStylusActive && onPatchStylusSettings) {
+                        if (
+                          stylusActive &&
+                          (stylusSettings?.tool === 'eraser-stroke' ||
+                            stylusSettings?.tool === 'eraser-area')
+                        ) {
+                          onSetStylusActive(false);
+                        } else {
+                          onPatchStylusSettings({tool: 'eraser-stroke'});
+                          onSetStylusActive(true);
+                        }
+                      } else {
+                        setNotebookDrawMode((m) =>
+                          m === 'eraser' ? 'none' : 'eraser'
+                        );
+                      }
+                    }}
+                    className={`h-7 px-1.5 rounded-lg inline-flex items-center justify-center text-[11px] font-medium transition-colors cursor-pointer ${
+                      (stylusActive &&
+                        (stylusSettings?.tool === 'eraser-stroke' ||
+                          stylusSettings?.tool === 'eraser-area')) ||
+                      notebookDrawMode === 'eraser'
+                        ? 'bg-[#D93025] text-white'
+                        : 'text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                    title="Eraser (stroke or area mode)"
+                    aria-pressed={
+                      (stylusActive &&
+                        (stylusSettings?.tool === 'eraser-stroke' ||
+                          stylusSettings?.tool === 'eraser-area')) ||
+                      notebookDrawMode === 'eraser'
                     }
-                  } else {
-                    setNotebookDrawMode((m) =>
-                      m === 'eraser' ? 'none' : 'eraser'
-                    );
-                  }
-                }}
-                className={`h-7 px-1.5 rounded-lg inline-flex items-center justify-center text-[11px] font-medium transition-colors cursor-pointer ${
-                  (stylusActive &&
-                    (stylusSettings?.tool === 'eraser-stroke' ||
-                      stylusSettings?.tool === 'eraser-area')) ||
-                  notebookDrawMode === 'eraser'
-                    ? 'bg-[#D93025] text-white'
-                    : 'text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-                title="Eraser (stroke or area mode)"
-                aria-pressed={
-                  (stylusActive &&
-                    (stylusSettings?.tool === 'eraser-stroke' ||
-                      stylusSettings?.tool === 'eraser-area')) ||
-                  notebookDrawMode === 'eraser'
-                }
-                aria-label="Notebook Eraser"
-              >
-                <Eraser className="w-3.5 h-3.5" />
-              </button>
+                    aria-label="Notebook Eraser"
+                  >
+                    <Eraser className="w-3.5 h-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-notebook-export-pdf="true"
+                    disabled={exportingNotebookPdf}
+                    onClick={() => void handleExportNotebookPdf()}
+                    className="h-7 px-1.5 sm:px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-45 cursor-pointer"
+                    title="Export Notebook view as offline PDF"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    <span className="hidden lg:inline">
+                      {exportingNotebookPdf ? 'Exporting…' : 'Export PDF'}
+                    </span>
+                  </button>
+
+                  <span className="w-px h-4 bg-[#E2E8F0] dark:bg-[#2A364B] mx-0.5" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomiseOpen((v) => !v);
+                      setTocOpen(false);
+                    }}
+                    className={`h-7 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                      customiseOpen
+                        ? 'bg-[#D93025] text-white'
+                        : 'bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29] hover:opacity-90'
+                    }`}
+                    title="Customise notebook paper, colours, font, layout & presets"
+                    aria-expanded={customiseOpen}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>Customise</span>
+                  </button>
+                </>
+              )}
 
               <button
                 type="button"
-                disabled={exportingNotebookPdf}
-                onClick={() => void handleExportNotebookPdf()}
-                className="h-7 px-1.5 sm:px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-45 cursor-pointer"
-                title="Export Notebook view as offline PDF"
+                data-collapse-notebook-toolbar="true"
+                onClick={() => setNbToolbarCollapsed((v) => !v)}
+                className="h-7 w-6 rounded-md inline-flex items-center justify-center text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                title={nbToolbarCollapsed ? 'Expand Notebook tools' : 'Collapse Notebook tools'}
+                aria-label={nbToolbarCollapsed ? 'Expand Notebook tools' : 'Collapse Notebook tools'}
               >
-                <FileDown className="w-3.5 h-3.5" />
-                <span className="hidden lg:inline">
-                  {exportingNotebookPdf ? 'Exporting…' : 'Export PDF'}
-                </span>
-              </button>
-
-              <span className="w-px h-4 bg-[#E2E8F0] dark:bg-[#2A364B] mx-0.5" />
-
-              <button
-                type="button"
-                onClick={() => {
-                  setCustomiseOpen((v) => !v);
-                  setTocOpen(false);
-                }}
-                className={`h-7 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
-                  customiseOpen
-                    ? 'bg-[#D93025] text-white'
-                    : 'bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29] hover:opacity-90'
-                }`}
-                title="Customise notebook paper, colours, font, layout & presets"
-                aria-expanded={customiseOpen}
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>Customise</span>
+                {nbToolbarCollapsed ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                )}
               </button>
             </div>
           )}
@@ -3941,7 +4070,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       {/* Desktop Bottom Status, View & Zoom Bar (Hidden on mobile where bottom toolbar sits, and hidden in Focus mode) */}
       {!focusMode && (
         <footer data-locked-bottom-bar="true" className="hidden md:flex h-9 bg-white dark:bg-[#151C28] border-t border-[#E2E8F0] dark:border-[#243044] px-2.5 lg:px-3.5 items-center justify-between gap-2 lg:gap-4 text-xs text-[#5A6578] dark:text-slate-400 shrink-0 select-none min-w-0 overflow-x-auto no-scrollbar">
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
           <button
             type="button"
             onClick={() => goToPage(1)}
@@ -3976,8 +4105,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               if (!Number.isNaN(parsed)) goToPage(parsed);
               else setPageInput(String(tab.currentPage));
             }}
-            className="flex items-center gap-1 mx-1"
+            className="flex items-center gap-1 mx-0.5 whitespace-nowrap shrink-0"
           >
+            {notebookMode && (
+              <span className="hidden lg:inline text-[11px] font-medium text-[#475569] dark:text-slate-300 mr-0.5 whitespace-nowrap">
+                Notebook page
+              </span>
+            )}
             <input
               type="text"
               inputMode="numeric"
@@ -3989,9 +4123,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 else setPageInput(String(tab.currentPage));
               }}
               className="w-10 h-6 text-center rounded border border-[#DDE2EA] dark:border-[#283347] bg-[#F7F8FA] dark:bg-[#0F141E] text-[#141B29] dark:text-slate-100 font-mono tabular-nums text-xs focus:outline-none focus:border-[#D93025]"
-              aria-label="Current Page"
+              aria-label={notebookMode ? 'Current Notebook Page' : 'Current Page'}
             />
-            <span className="font-mono tabular-nums">/ {tab.numPages}</span>
+            <span className="font-mono tabular-nums whitespace-nowrap">/ {tab.numPages}</span>
           </form>
 
           <button
@@ -4021,24 +4155,40 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             <ChevronsRight className="w-3.5 h-3.5" />
           </button>
 
-          <span className="hidden md:inline-block mx-2 text-[#DDE2EA] dark:text-[#283347]">
+          <span className="hidden lg:inline-block mx-1.5 text-[#DDE2EA] dark:text-[#283347]">
             |
           </span>
-          <span className="hidden md:inline-block font-mono tabular-nums text-[11px]">
-            {formatBytes(tab.bytes.byteLength)}
-            {tab.annotations.length > 0
-              ? ` · ${tab.annotations.length} annotation${tab.annotations.length === 1 ? '' : 's'}`
-              : tab.isDirty
-                ? ' · Unsaved edits'
-                : ''}
+          <span className="hidden md:inline-flex items-center gap-1 font-mono tabular-nums text-[11px] whitespace-nowrap shrink-0">
+            <span className="hidden lg:inline">{formatBytes(tab.bytes.byteLength)}</span>
+            {tab.annotations.length > 0 && (
+              <span className="hidden xl:inline">
+                · {tab.annotations.length} annotation{tab.annotations.length === 1 ? '' : 's'}
+              </span>
+            )}
+            <span className="hidden lg:inline">·</span>
+            {readOnlyOriginal ? (
+              <span className="text-[#64748B] dark:text-slate-400">Read-only</span>
+            ) : autosaveStatus === 'saving' ? (
+              <span className="text-amber-600 dark:text-amber-400 font-medium">Saving…</span>
+            ) : autosaveStatus === 'error' ? (
+              <button
+                type="button"
+                onClick={onRetryAutosave}
+                className="text-[#DC2626] font-semibold hover:underline cursor-pointer"
+              >
+                Not saved
+              </button>
+            ) : (
+              <span className="text-emerald-600 dark:text-emerald-400 font-medium">Saved</span>
+            )}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
           {/* Original PDF <-> Notebook Reflow View Toggle + Paper & Line-Height (20–32px) */}
-          <div className="hidden sm:flex items-center gap-1.5">
+          <div className="hidden sm:flex items-center gap-1.5 shrink-0 whitespace-nowrap">
             <div
-              className="flex items-center border border-[#DDE2EA] dark:border-[#283347] rounded overflow-hidden"
+              className="flex items-center border border-[#DDE2EA] dark:border-[#283347] rounded overflow-hidden shrink-0 whitespace-nowrap"
               role="group"
               aria-label="Reading mode"
             >
@@ -4047,7 +4197,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 onClick={() => {
                   if (notebookMode) onToggleNotebookMode();
                 }}
-                className={`px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                className={`px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   !notebookMode
                     ? 'bg-[#162032] dark:bg-slate-700 text-white'
                     : 'hover:bg-slate-100 dark:hover:bg-slate-800'

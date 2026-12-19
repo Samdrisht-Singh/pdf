@@ -567,19 +567,25 @@ export function drawVectorTableOnPdfPage(
   const bodyRgb = hexToPdfRgb(bodyBgHex, [1, 1, 1]);
   const defaultTextRgb = hexToPdfRgb(textColorHex, [0.08, 0.11, 0.16]);
 
-  let cursorTopY = topY;
-  let rowsRendered = 0;
+  const rowCount = table.rows.length;
+  const computedRows: Array<{
+    isHeader: boolean;
+    rowHeight: number;
+    wrappedCells: Array<{
+      lines: string[];
+      font: PDFFont;
+      cell: StructuredTableCell;
+    }>;
+  }> = [];
 
-  for (let rIdx = 0; rIdx < table.rows.length; rIdx++) {
-    const row = table.rows[rIdx];
-    const isHeader = rIdx === 0 && table.hasHeaderRow;
+  for (let rIdx = 0; rIdx < rowCount; rIdx++) {
+    const row = table.rows[rIdx] ?? [];
+    const isHeader = rIdx === 0 && Boolean(table.hasHeaderRow);
 
-    // Pre-wrap every cell in this row to compute exact row height
     const wrappedCells: Array<{
       lines: string[];
       font: PDFFont;
       cell: StructuredTableCell;
-      allowUnicode: boolean;
     }> = [];
     let maxLineCount = 1;
 
@@ -608,18 +614,28 @@ export function drawVectorTableOnPdfPage(
             cellMaxW,
             useUnicode
           );
-      if (lines.length > maxLineCount) maxLineCount = lines.length;
-      wrappedCells.push({lines, font: chosenFont, cell, allowUnicode: useUnicode});
+      if ((cell.rowSpan ?? 1) === 1 && lines.length > maxLineCount) {
+        maxLineCount = lines.length;
+      }
+      wrappedCells.push({lines, font: chosenFont, cell});
     }
 
     const rowHeight = Math.max(fontSize + padY * 2, maxLineCount * lineH + padY * 2);
+    computedRows.push({isHeader, rowHeight, wrappedCells});
+  }
+
+  let cursorTopY = topY;
+  let rowsRendered = 0;
+  const borderStyle = table.borderStyle ?? 'all';
+
+  for (let rIdx = 0; rIdx < rowCount; rIdx++) {
+    const {isHeader, rowHeight, wrappedCells} = computedRows[rIdx];
     if (cursorTopY - rowHeight < minBottomY && rowsRendered > 0) {
       break;
     }
 
     const rowBottomY = cursorTopY - rowHeight;
     let cellX = x;
-    const borderStyle = table.borderStyle ?? 'all';
 
     for (let cIdx = 0; cIdx < colCount; cIdx++) {
       const colW = colWidths[cIdx];
@@ -629,8 +645,15 @@ export function drawVectorTableOnPdfPage(
         continue;
       }
       const spanCols = Math.max(1, Math.min(colCount - cIdx, cell.colSpan ?? 1));
+      const spanRows = Math.max(1, Math.min(rowCount - rIdx, cell.rowSpan ?? 1));
       let drawColW = 0;
       for (let s = 0; s < spanCols; s++) drawColW += colWidths[cIdx + s] ?? 0;
+      let drawRowH = 0;
+      for (let sr = 0; sr < spanRows; sr++) {
+        drawRowH += computedRows[rIdx + sr]?.rowHeight ?? rowHeight;
+      }
+      const cellBottomY = cursorTopY - drawRowH;
+
       const fillRgb = cell.bgColor
         ? hexToPdfRgb(cell.bgColor)
         : isHeader
@@ -645,9 +668,9 @@ export function drawVectorTableOnPdfPage(
       // Cell fill + crisp vector border
       page.drawRectangle({
         x: cellX,
-        y: rowBottomY,
+        y: cellBottomY,
         width: drawColW,
-        height: rowHeight,
+        height: drawRowH,
         color: fillRgb,
         borderColor: borderStyle === 'all' ? borderRgb : undefined,
         borderWidth: borderStyle === 'all' ? 0.75 : 0,
@@ -655,8 +678,8 @@ export function drawVectorTableOnPdfPage(
 
       if (borderStyle === 'horizontal') {
         page.drawLine({
-          start: {x: cellX, y: rowBottomY},
-          end: {x: cellX + drawColW, y: rowBottomY},
+          start: {x: cellX, y: cellBottomY},
+          end: {x: cellX + drawColW, y: cellBottomY},
           thickness: 0.65,
           color: borderRgb,
         });

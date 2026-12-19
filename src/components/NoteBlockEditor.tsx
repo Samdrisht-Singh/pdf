@@ -36,6 +36,7 @@ import {
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {EditableTableBlock} from './EditableTableBlock';
 import {DiagramStudioModal} from './DiagramStudioModal';
+import {MathExpression, MathInlineText} from './MathRichText';
 import {
   CHART_PALETTES,
   renderChartToSvg,
@@ -85,6 +86,8 @@ interface NoteBlockEditorProps {
   readOnly?: boolean;
   compact?: boolean;
   placeholder?: string;
+  /** Increment to open the slash block picker on demand from a hover margin button or '/' shortcut */
+  openSlashTrigger?: number;
   onNotify?: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -310,7 +313,7 @@ const RecallRichText: React.FC<{
               }
               return (
                 <span key={tIdx} className={blurAll ? 'blur-[5px] select-none' : ''}>
-                  {tok.text}
+                  <MathInlineText text={tok.text} />
                 </span>
               );
             })}
@@ -333,16 +336,21 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
   notebookMode = false,
   readOnly = false,
   compact = false,
-  placeholder = 'Type / for headings, callouts, toggle quiz, code, math, tables…',
-}) => {
+  openSlashTrigger = 0,
+}: NoteBlockEditorProps) => {
   const [slashState, setSlashState] = useState<{
     open: boolean;
-    blockId: string | null; // null = append at end via quick slash input
+    blockId: string | null; // null = append at end via on-demand slash trigger
     query: string;
     selectedIndex: number;
   }>({open: false, blockId: null, query: '', selectedIndex: 0});
 
-  const [quickInput, setQuickInput] = useState('');
+  useEffect(() => {
+    if (openSlashTrigger > 0 && !readOnly) {
+      setSlashState({open: true, blockId: null, query: '', selectedIndex: 0});
+    }
+  }, [openSlashTrigger, readOnly]);
+
   const [blurRecall, setBlurRecall] = useState(false);
   const [revealedBlocks, setRevealedBlocks] = useState<Record<string, boolean>>({});
   const [revealedClozes, setRevealedClozes] = useState<Record<string, boolean>>({});
@@ -434,7 +442,6 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
       }
     } else {
       onChange([...blocks, created]);
-      setQuickInput('');
     }
 
     if (created.type === 'code') {
@@ -560,9 +567,27 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
         data-slash-menu="true"
         className="mt-1.5 z-40 w-full max-w-sm rounded-xl border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#151C28] shadow-xl overflow-hidden text-xs"
       >
-        <div className="px-2.5 py-1.5 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between text-[11px] text-[#64748B] dark:text-slate-400">
-          <span>Insert block</span>
-          <span>↑↓ Enter · Esc</span>
+        <div className="px-2.5 py-1.5 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between gap-2 text-[11px] text-[#64748B] dark:text-slate-400">
+          {targetBlockId === null ? (
+            <input
+              type="text"
+              autoFocus
+              value={slashState.query}
+              onChange={(e) =>
+                setSlashState((s) => ({
+                  ...s,
+                  query: e.target.value,
+                  selectedIndex: 0,
+                }))
+              }
+              onKeyDown={(e) => handleSlashKeyDown(e, null)}
+              placeholder="Filter block type…"
+              className="min-w-0 flex-1 bg-transparent text-xs text-[#141B29] dark:text-slate-100 placeholder:text-[#94A3B8] focus:outline-none"
+            />
+          ) : (
+            <span>Insert block</span>
+          )}
+          <span className="shrink-0">↑↓ Enter · Esc</span>
         </div>
         <div className="max-h-64 overflow-y-auto py-1">
           {filteredSlash.length === 0 ? (
@@ -622,8 +647,8 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
         onChange={handleImageFilePicked}
       />
 
-      {/* Active Recall, Quiz Mode & Auto-TOC Control Bar */}
-      {(blocks.length > 0 || !readOnly) && (
+      {/* Active Recall, Quiz Mode & Auto-TOC Control Bar (only when blocks exist in notebook mode, never a permanent white bar on empty pages) */}
+      {(blocks.length > 0 || (!compact && !notebookMode && !readOnly)) && (
         <div className="flex flex-wrap items-center justify-between gap-1.5 py-1.5 px-2 rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC]/90 dark:bg-[#111723]/90 text-[11px]">
           <div className="flex flex-wrap items-center gap-1.5">
             {tocEntries.length > 0 && (
@@ -715,7 +740,7 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
             )}
           </div>
 
-          {!readOnly && (
+          {!readOnly && (!notebookMode || blocks.length > 0) && (
             <button
               type="button"
               onClick={() =>
@@ -728,7 +753,7 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
               className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#D93025] hover:bg-[#B9261C] text-white font-semibold cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3 h-3" />
-              <span>/ Block</span>
+              <span>Add block</span>
             </button>
           )}
         </div>
@@ -1366,22 +1391,25 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
                   );
                 })()}
 
-                {/* MATH EQUATION BLOCK */}
+                {/* MATH EQUATION BLOCK (Offline KaTeX + graceful fallback) */}
                 {block.type === 'math' && (
                   <div className="rounded-xl border border-[#DDD6FE] dark:border-[#5B21B6]/70 bg-[#F5F3FF]/85 dark:bg-[#2E1065]/35 p-3 space-y-1.5">
                     <div
-                      className={`text-center font-serif italic text-base text-[#4C1D95] dark:text-[#DDD6FE] py-1 ${
+                      className={`text-center text-base text-[#4C1D95] dark:text-[#DDD6FE] py-1 ${
                         isBlockBlurred ? 'blur-[5px] select-none' : ''
                       }`}
                     >
-                      {formatEquationExpression(block.text || 'a^2 + b^2 = c^2')}
+                      <MathExpression
+                        tex={block.text || 'a^2 + b^2 = c^2'}
+                        displayMode={true}
+                      />
                     </div>
                     {!readOnly && (
                       <input
                         type="text"
                         value={block.text}
                         onChange={(e) => updateBlock(block.id, {text: e.target.value})}
-                        placeholder="LaTeX-lite math (e.g. \frac{1}{2}mv^2, \sqrt{b^2 - 4ac})"
+                        placeholder="LaTeX equation (e.g. \frac{1}{2}mv^2, \sqrt{b^2 - 4ac})"
                         className="w-full h-7 px-2 rounded-md border border-[#DDD6FE] dark:border-[#5B21B6]/60 bg-white/80 dark:bg-[#0F141E]/80 font-mono text-[11px] text-[#141B29] dark:text-slate-100 focus:outline-none"
                       />
                     )}
@@ -1841,67 +1869,8 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
         })}
       </div>
 
-      {/* Quick Slash `/` Input Bar at bottom of editor */}
-      {!readOnly && (
-        <div className="pt-1">
-          <div
-            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 transition-colors ${
-              notebookMode
-                ? 'border-[#CBD5E1]/70 dark:border-[#243044] bg-white/55 dark:bg-[#111723]/55'
-                : 'border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC]/80 dark:bg-[#111723]/80'
-            }`}
-          >
-            <input
-              type="text"
-              data-slash-quick-input="true"
-              value={quickInput}
-              onChange={(e) => {
-                const val = e.target.value;
-                setQuickInput(val);
-                if (val.startsWith('/')) {
-                  setSlashState({
-                    open: true,
-                    blockId: null,
-                    query: val.slice(1),
-                    selectedIndex: 0,
-                  });
-                } else if (slashState.open && slashState.blockId === null) {
-                  setSlashState((s) => ({...s, open: false}));
-                }
-              }}
-              onKeyDown={(e) => {
-                if (handleSlashKeyDown(e, null)) return;
-                if (e.key === 'Enter' && quickInput.trim()) {
-                  e.preventDefault();
-                  onChange([
-                    ...blocks,
-                    createNoteBlock('paragraph', {text: quickInput.trim()}),
-                  ]);
-                  setQuickInput('');
-                }
-              }}
-              placeholder={placeholder}
-              className="min-w-0 flex-1 bg-transparent text-xs text-[#141B29] dark:text-slate-100 placeholder:text-[#94A3B8] focus:outline-none"
-            />
-            {quickInput.trim() && !quickInput.startsWith('/') && (
-              <button
-                type="button"
-                onClick={() => {
-                  onChange([
-                    ...blocks,
-                    createNoteBlock('paragraph', {text: quickInput.trim()}),
-                  ]);
-                  setQuickInput('');
-                }}
-                className="px-2 py-0.5 rounded bg-[#D93025] text-white text-[11px] font-semibold cursor-pointer"
-              >
-                Add
-              </button>
-            )}
-          </div>
-          {renderSlashMenuPopover(null)}
-        </div>
-      )}
+      {/* On-demand slash popover when triggered via Add block or '/' shortcut */}
+      {!readOnly && renderSlashMenuPopover(null)}
 
       <DiagramStudioModal
         open={editingDiagramBlockId !== null}

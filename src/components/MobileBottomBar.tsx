@@ -729,7 +729,11 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
         >
           <FileText className="w-5 h-5" />
           <span>
-            {activeTab ? `${activeTab.currentPage}/${activeTab.numPages}` : 'Pages'}
+            {activeTab
+              ? notebookMode
+                ? `Nb ${activeTab.currentPage}/${activeTab.numPages}`
+                : `${activeTab.currentPage}/${activeTab.numPages}`
+              : 'Pages'}
           </span>
         </button>
 

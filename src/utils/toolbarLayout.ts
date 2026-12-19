@@ -18,6 +18,7 @@ export type ReaderToolbarItemId =
   | 'ink'
   | 'laser'
   | 'insert'
+  | 'signForms'
   | 'rotateLeft'
   | 'rotateRight'
   | 'bookmark'
@@ -127,6 +128,7 @@ export const TOOLBAR_ITEM_WIDTH_PX: Record<ToolbarItemId, number> = {
   ink: 34,
   laser: 34,
   insert: 74,
+  signForms: 106,
   rotateLeft: 34,
   rotateRight: 34,
   bookmark: 34,
@@ -225,6 +227,7 @@ const READER_PRIORITY_ORDER: ToolbarItemId[] = [
   'templates',
   'examTools',
   'insert',
+  'signForms',
   'search',
   'leftPanel',
   // Primary studios
@@ -238,9 +241,7 @@ const READER_PRIORITY_ORDER: ToolbarItemId[] = [
   'studio:convert',
   'studio:images',
   'studio:ocr',
-  // Page orientation & print
-  'rotateLeft',
-  'rotateRight',
+  // Print & hidden annotations (rotateLeft/rotateRight now live cleanly in View / More)
   'print',
   'hideAnnotations',
   // Remaining studios
@@ -305,12 +306,13 @@ function computeDividerBudget(visible: Set<ToolbarItemId>, mode: ToolbarLayoutMo
   if (mode === 'reader') {
     dividers += 1; // Between Select and Mark up (select + highlight always visible)
     const hasInsertGroup =
-      visible.has('note') || visible.has('text') || visible.has('insert');
+      visible.has('note') ||
+      visible.has('text') ||
+      visible.has('insert') ||
+      visible.has('signForms');
     if (hasInsertGroup) dividers += 1;
     const hasNavigateGroup =
       visible.has('laser') ||
-      visible.has('rotateLeft') ||
-      visible.has('rotateRight') ||
       visible.has('bookmark') ||
       visible.has('search') ||
       visible.has('comments') ||
@@ -469,6 +471,7 @@ export function computeDesktopToolbarLayout(
     'ink',
     'laser',
     'insert',
+    'signForms',
     'notes',
     'study',
     'dictionary',

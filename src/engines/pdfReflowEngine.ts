@@ -11,6 +11,8 @@ import type {
   NotebookFontFamily,
   NormalizedRect,
   PdfAnnotation,
+  StructuredTableCell,
+  StructuredTableData,
 } from '../types/document';
 import {
   computeBaselineOffsetInLineBox,
@@ -23,6 +25,21 @@ const PDF_OPS = {
   save: 10,
   restore: 11,
   transform: 12,
+  moveTo: 13,
+  lineTo: 14,
+  curveTo: 15,
+  curveTo2: 16,
+  curveTo3: 17,
+  closePath: 18,
+  rectangle: 19,
+  stroke: 20,
+  closeStroke: 21,
+  fill: 22,
+  eoFill: 23,
+  fillStroke: 24,
+  eoFillStroke: 25,
+  closeFillStroke: 26,
+  closeEOFillStroke: 27,
   beginText: 31,
   endText: 32,
   setFont: 37,
@@ -42,6 +59,7 @@ const PDF_OPS = {
   paintImageXObject: 85,
   paintInlineImageXObject: 86,
   paintImageXObjectRepeat: 88,
+  constructPath: 91,
 } as const;
 
 export type ReflowFallbackReasonCode =
@@ -138,6 +156,22 @@ export interface ReflowFigureBlock {
   /** Original bounding box in scale=1 top-down page coordinates */
   sourceRect: {x: number; y: number; w: number; h: number};
   caption?: string;
+  isDiagram?: boolean;
+  yTop: number;
+}
+
+export interface ReflowTableBlock {
+  id: string;
+  kind: 'table';
+  table: StructuredTableData;
+  sourceRect: {x: number; y: number; w: number; h: number};
+  /** 0..1 confidence score for structured grid detection */
+  confidence: number;
+  /** Sharp cropped fallback PNG of the table region */
+  fallbackImageDataUrl?: string;
+  fallbackNaturalWidth?: number;
+  fallbackNaturalHeight?: number;
+  caption?: string;
   yTop: number;
 }
 
@@ -145,7 +179,8 @@ export type ReflowBlock =
   | ReflowHeadingBlock
   | ReflowParagraphBlock
   | ReflowListBlock
-  | ReflowFigureBlock;
+  | ReflowFigureBlock
+  | ReflowTableBlock;
 
 export interface ReflowPageData {
   pageNumber: number;
@@ -648,6 +683,633 @@ export function extractImageBoxesFromOpList(
   return mergeOverlappingBoxes(rawBoxes);
 }
 
+interface VectorHSegment {
+  x1: number;
+  x2: number;
+  y: number;
+}
+
+interface VectorVSegment {
+  x: number;
+  y1: number;
+  y2: number;
+}
+
+interface VectorShapeBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  hasCurve: boolean;
+  isDiagonal: boolean;
+  hasStroke: boolean;
+  hasFill: boolean;
+}
+
+interface ExtractedVectorGeometry {
+  hSegments: VectorHSegment[];
+  vSegments: VectorVSegment[];
+  shapes: VectorShapeBox[];
+}
+
+function isRectInsideAny(
+  rect: {x: number; y: number; w: number; h: number},
+  boxes: Array<{x: number; y: number; w: number; h: number}>,
+  pad = 4
+): boolean {
+  const cx = rect.x + rect.w / 2;
+  const cy = rect.y + rect.h / 2;
+  return boxes.some(
+    (b) =>
+      cx >= b.x - pad &&
+      cx <= b.x + b.w + pad &&
+      cy >= b.y - pad &&
+      cy <= b.y + b.h + pad
+  );
+}
+
+function extractVectorGeometryFromOpList(
+  fnArray: number[],
+  argsArray: unknown[],
+  viewportTransform: number[],
+  pageWidth: number,
+  pageHeight: number
+): ExtractedVectorGeometry {
+  const vpMatrix: Matrix6 = [
+    viewportTransform[0] ?? 1,
+    viewportTransform[1] ?? 0,
+    viewportTransform[2] ?? 0,
+    viewportTransform[3] ?? -1,
+    viewportTransform[4] ?? 0,
+    viewportTransform[5] ?? pageHeight,
+  ];
+  let ctm: Matrix6 = [1, 0, 0, 1, 0, 0];
+  const stack: Matrix6[] = [];
+  const hSegments: VectorHSegment[] = [];
+  const vSegments: VectorVSegment[] = [];
+  const shapes: VectorShapeBox[] = [];
+
+  const pushLinePts = (ax: number, ay: number, bx: number, by: number) => {
+    const combined = multiplyMatrix(vpMatrix, ctm);
+    const [tx1, ty1] = applyPoint(combined, ax, ay);
+    const [tx2, ty2] = applyPoint(combined, bx, by);
+    const dx = Math.abs(tx2 - tx1);
+    const dy = Math.abs(ty2 - ty1);
+    if (dy <= 1.8 && dx >= 8) {
+      hSegments.push({
+        x1: Math.max(0, Math.min(tx1, tx2)),
+        x2: Math.min(pageWidth, Math.max(tx1, tx2)),
+        y: (ty1 + ty2) / 2,
+      });
+    } else if (dx <= 1.8 && dy >= 8) {
+      vSegments.push({
+        x: (tx1 + tx2) / 2,
+        y1: Math.max(0, Math.min(ty1, ty2)),
+        y2: Math.min(pageHeight, Math.max(ty1, ty2)),
+      });
+    } else if (dx > 2.5 && dy > 2.5) {
+      shapes.push({
+        x: Math.max(0, Math.min(tx1, tx2)),
+        y: Math.max(0, Math.min(ty1, ty2)),
+        w: dx,
+        h: dy,
+        hasCurve: false,
+        isDiagonal: true,
+        hasStroke: true,
+        hasFill: false,
+      });
+    }
+  };
+
+  for (let i = 0; i < fnArray.length; i++) {
+    const fn = fnArray[i];
+    const args = argsArray[i] as unknown[] | undefined;
+
+    if (fn === PDF_OPS.save) {
+      stack.push([...ctm]);
+    } else if (fn === PDF_OPS.restore) {
+      const prev = stack.pop();
+      if (prev) ctm = prev;
+    } else if (fn === PDF_OPS.transform && Array.isArray(args) && args.length >= 6) {
+      ctm = multiplyMatrix(ctm, [
+        Number(args[0]),
+        Number(args[1]),
+        Number(args[2]),
+        Number(args[3]),
+        Number(args[4]),
+        Number(args[5]),
+      ]);
+    } else if (fn === PDF_OPS.constructPath && Array.isArray(args)) {
+      const paintOp = Number(args[0] ?? 0);
+      if (paintOp === 29 || paintOp === 30) continue; // ignore clip paths
+      const hasStroke =
+        paintOp === PDF_OPS.stroke ||
+        paintOp === PDF_OPS.closeStroke ||
+        paintOp === PDF_OPS.fillStroke ||
+        paintOp === PDF_OPS.eoFillStroke ||
+        paintOp === PDF_OPS.closeFillStroke ||
+        paintOp === PDF_OPS.closeEOFillStroke;
+      const hasFill =
+        paintOp === PDF_OPS.fill ||
+        paintOp === PDF_OPS.eoFill ||
+        paintOp === PDF_OPS.fillStroke ||
+        paintOp === PDF_OPS.eoFillStroke ||
+        paintOp === PDF_OPS.closeFillStroke ||
+        paintOp === PDF_OPS.closeEOFillStroke;
+
+      const opsBufWrap = args[1] as Array<ArrayLike<number>> | undefined;
+      const opsArr = Array.isArray(opsBufWrap) ? opsBufWrap[0] : undefined;
+      let subCurX = 0;
+      let subCurY = 0;
+      let subStartX = 0;
+      let subStartY = 0;
+      let hasCurve = false;
+
+      if (opsArr && typeof opsArr.length === 'number') {
+        let p = 0;
+        let lineCount = 0;
+        while (p < opsArr.length) {
+          const code = opsArr[p++];
+          if (code === 0) {
+            // moveTo
+            subCurX = Number(opsArr[p++] ?? 0);
+            subCurY = Number(opsArr[p++] ?? 0);
+            subStartX = subCurX;
+            subStartY = subCurY;
+          } else if (code === 1) {
+            // lineTo
+            const nx = Number(opsArr[p++] ?? 0);
+            const ny = Number(opsArr[p++] ?? 0);
+            pushLinePts(subCurX, subCurY, nx, ny);
+            subCurX = nx;
+            subCurY = ny;
+            lineCount++;
+          } else if (code === 2) {
+            // curveTo
+            p += 4;
+            subCurX = Number(opsArr[p++] ?? 0);
+            subCurY = Number(opsArr[p++] ?? 0);
+            hasCurve = true;
+          } else if (code === 3) {
+            // curveTo2
+            p += 2;
+            subCurX = Number(opsArr[p++] ?? 0);
+            subCurY = Number(opsArr[p++] ?? 0);
+            hasCurve = true;
+          } else if (code === 4) {
+            // closePath
+            if (lineCount > 0 && (Math.abs(subCurX - subStartX) > 1 || Math.abs(subCurY - subStartY) > 1)) {
+              pushLinePts(subCurX, subCurY, subStartX, subStartY);
+            }
+            subCurX = subStartX;
+            subCurY = subStartY;
+          } else {
+            break;
+          }
+        }
+      }
+
+      const bboxRaw = args[2] as ArrayLike<number> | undefined;
+      if (bboxRaw && typeof bboxRaw.length === 'number' && bboxRaw.length >= 4) {
+        const minX = Number(bboxRaw[0]);
+        const minY = Number(bboxRaw[1]);
+        const maxX = Number(bboxRaw[2]);
+        const maxY = Number(bboxRaw[3]);
+        const combined = multiplyMatrix(vpMatrix, ctm);
+        const corners = [
+          applyPoint(combined, minX, minY),
+          applyPoint(combined, maxX, minY),
+          applyPoint(combined, minX, maxY),
+          applyPoint(combined, maxX, maxY),
+        ];
+        const rx = Math.max(0, Math.min(...corners.map((c) => c[0])));
+        const ry = Math.max(0, Math.min(...corners.map((c) => c[1])));
+        const rx2 = Math.min(pageWidth, Math.max(...corners.map((c) => c[0])));
+        const ry2 = Math.min(pageHeight, Math.max(...corners.map((c) => c[1])));
+        const rw = rx2 - rx;
+        const rh = ry2 - ry;
+        if (rw >= 8 && rh >= 8) {
+          shapes.push({
+            x: rx,
+            y: ry,
+            w: rw,
+            h: rh,
+            hasCurve,
+            isDiagonal: false,
+            hasStroke,
+            hasFill,
+          });
+        }
+      }
+    }
+  }
+
+  return {hSegments, vSegments, shapes};
+}
+
+function dedupeSortedTracks(vals: number[], tol = 4): number[] {
+  if (vals.length === 0) return [];
+  const sorted = vals.slice().sort((a, b) => a - b);
+  const clusters: number[][] = [[sorted[0]]];
+  for (let i = 1; i < sorted.length; i++) {
+    const last = clusters[clusters.length - 1];
+    if (sorted[i] - last[last.length - 1] <= tol) {
+      last.push(sorted[i]);
+    } else {
+      clusters.push([sorted[i]]);
+    }
+  }
+  return clusters.map((c) => c.reduce((s, v) => s + v, 0) / c.length);
+}
+
+function detectRuledTablesAndDiagrams(opts: {
+  pageNumber: number;
+  geometry: ExtractedVectorGeometry;
+  spans: ReflowRawTextSpan[];
+  rasterBoxes: DetectedImageBox[];
+  pageWidth: number;
+  pageHeight: number;
+}): {
+  tables: ReflowTableBlock[];
+  diagramBoxes: DetectedImageBox[];
+} {
+  const {pageNumber, geometry, spans, rasterBoxes, pageWidth, pageHeight} = opts;
+  const {hSegments, vSegments, shapes} = geometry;
+
+  // 1. Cluster intersecting horizontal & vertical ruling segments into ruled table grids
+  const allSegs: Array<
+    | {kind: 'h'; x1: number; x2: number; y: number}
+    | {kind: 'v'; x: number; y1: number; y2: number}
+  > = [
+    ...hSegments.filter((h) => h.x2 - h.x1 >= 24).map((h) => ({kind: 'h' as const, ...h})),
+    ...vSegments.filter((v) => v.y2 - v.y1 >= 14).map((v) => ({kind: 'v' as const, ...v})),
+  ];
+
+  const segsTouch = (a: (typeof allSegs)[number], b: (typeof allSegs)[number]): boolean => {
+    const pad = 6;
+    const ax1 = a.kind === 'h' ? a.x1 : a.x;
+    const ax2 = a.kind === 'h' ? a.x2 : a.x;
+    const ay1 = a.kind === 'h' ? a.y : a.y1;
+    const ay2 = a.kind === 'h' ? a.y : a.y2;
+
+    const bx1 = b.kind === 'h' ? b.x1 : b.x;
+    const bx2 = b.kind === 'h' ? b.x2 : b.x;
+    const by1 = b.kind === 'h' ? b.y : b.y1;
+    const by2 = b.kind === 'h' ? b.y : b.y2;
+
+    return ax1 <= bx2 + pad && ax2 + pad >= bx1 && ay1 <= by2 + pad && ay2 + pad >= by1;
+  };
+
+  const visited = new Uint8Array(allSegs.length);
+  const tables: ReflowTableBlock[] = [];
+  const usedTableBoxes: Array<{x: number; y: number; w: number; h: number}> = [];
+  const rejectedDiagramBoxes: DetectedImageBox[] = [];
+
+  const computeUnionCoverage = (
+    intervals: Array<[number, number]>,
+    spanStart: number,
+    spanEnd: number
+  ): number => {
+    const total = Math.max(1, spanEnd - spanStart);
+    const clipped = intervals
+      .map(([a, b]): [number, number] => [Math.max(spanStart, a), Math.min(spanEnd, b)])
+      .filter(([a, b]) => b > a)
+      .sort((a, b) => a[0] - b[0]);
+    if (clipped.length === 0) return 0;
+    let coveredLen = 0;
+    let curA = clipped[0][0];
+    let curB = clipped[0][1];
+    for (let k = 1; k < clipped.length; k++) {
+      if (clipped[k][0] <= curB + 2) {
+        curB = Math.max(curB, clipped[k][1]);
+      } else {
+        coveredLen += curB - curA;
+        curA = clipped[k][0];
+        curB = clipped[k][1];
+      }
+    }
+    coveredLen += curB - curA;
+    return coveredLen / total;
+  };
+
+  for (let i = 0; i < allSegs.length; i++) {
+    if (visited[i]) continue;
+    const queue = [i];
+    visited[i] = 1;
+    const compH: VectorHSegment[] = [];
+    const compV: VectorVSegment[] = [];
+
+    while (queue.length > 0) {
+      const idx = queue.pop()!;
+      const cur = allSegs[idx];
+      if (cur.kind === 'h') compH.push(cur);
+      else compV.push(cur);
+      for (let j = 0; j < allSegs.length; j++) {
+        if (!visited[j] && segsTouch(cur, allSegs[j])) {
+          visited[j] = 1;
+          queue.push(j);
+        }
+      }
+    }
+
+    if (compH.length < 3 || compV.length < 2) continue;
+
+    const xTracks = dedupeSortedTracks(compV.map((v) => v.x), 4);
+    const yTracks = dedupeSortedTracks(compH.map((h) => h.y), 4);
+    if (xTracks.length < 3 || yTracks.length < 3) continue; // at least 2 cols x 2 rows
+
+    const minX = xTracks[0];
+    const maxX = xTracks[xTracks.length - 1];
+    const minY = yTracks[0];
+    const maxY = yTracks[yTracks.length - 1];
+    const tw = maxX - minX;
+    const th = maxY - minY;
+    if (tw < 80 || th < 32) continue;
+    // Ignore giant outer page frames with empty interiors
+    if (tw > pageWidth * 0.9 && th > pageHeight * 0.88 && compH.length <= 3) continue;
+
+    // Distinguish true ruled grid tables from vector flowcharts / diagrams:
+    // A real table has continuous outer top/bottom (or full-width internal) rules and
+    // shared grid walls, NOT detached filled node boxes separated by whitespace gaps
+    // and mid-edge connector lines / curves.
+    const topCov = computeUnionCoverage(
+      compH.filter((h) => Math.abs(h.y - minY) <= 4.5).map((h) => [h.x1, h.x2]),
+      minX,
+      maxX
+    );
+    const bottomCov = computeUnionCoverage(
+      compH.filter((h) => Math.abs(h.y - maxY) <= 4.5).map((h) => [h.x1, h.x2]),
+      minX,
+      maxX
+    );
+    const leftCov = computeUnionCoverage(
+      compV.filter((v) => Math.abs(v.x - minX) <= 4.5).map((v) => [v.y1, v.y2]),
+      minY,
+      maxY
+    );
+    const rightCov = computeUnionCoverage(
+      compV.filter((v) => Math.abs(v.x - maxX) <= 4.5).map((v) => [v.y1, v.y2]),
+      minY,
+      maxY
+    );
+    const fullHRows = yTracks.filter(
+      (yt) =>
+        computeUnionCoverage(
+          compH.filter((h) => Math.abs(h.y - yt) <= 4.5).map((h) => [h.x1, h.x2]),
+          minX,
+          maxX
+        ) >= 0.85
+    ).length;
+
+    const compShapes = shapes.filter((sh) => {
+      const cx = sh.x + sh.w / 2;
+      const cy = sh.y + sh.h / 2;
+      return cx >= minX - 6 && cx <= maxX + 6 && cy >= minY - 6 && cy <= maxY + 6;
+    });
+    const hasCurveInComp = compShapes.some((s) => s.hasCurve || s.isDiagonal);
+    const filledNodeCount = compShapes.filter((s) => s.hasFill && s.hasStroke && s.w >= 30 && s.h >= 20).length;
+
+    const outerLooksComplete =
+      topCov >= 0.82 && bottomCov >= 0.82 && leftCov >= 0.78 && rightCov >= 0.78;
+    const looksLikeFlowDiagram =
+      !outerLooksComplete ||
+      fullHRows < 2 ||
+      (hasCurveInComp && filledNodeCount >= 2) ||
+      (filledNodeCount >= 3 && !outerLooksComplete);
+
+    if (looksLikeFlowDiagram) {
+      if (tw >= 64 && th >= 42) {
+        const pad = 6;
+        const rx = Math.max(0, minX - pad);
+        const ry = Math.max(0, minY - pad);
+        rejectedDiagramBoxes.push({
+          x: rx,
+          y: ry,
+          w: Math.min(pageWidth - rx, tw + pad * 2),
+          h: Math.min(pageHeight - ry, th + pad * 2),
+        });
+      }
+      continue;
+    }
+
+    const insideSpans = spans.filter((sp) => {
+      const cx = sp.x + sp.width / 2;
+      const cy = sp.yTop + sp.height / 2;
+      return cx >= minX - 4 && cx <= maxX + 4 && cy >= minY - 4 && cy <= maxY + 4;
+    });
+    if (insideSpans.length < 2) continue;
+
+    const rowCount = yTracks.length - 1;
+    const colCount = xTracks.length - 1;
+
+    // Wall existence helpers (to accurately preserve colSpan / rowSpan merged cells)
+    const hasRightWall = (r: number, c: number): boolean => {
+      if (c >= colCount - 1) return true;
+      const vx = xTracks[c + 1];
+      const ry1 = yTracks[r];
+      const ry2 = yTracks[r + 1];
+      const needLen = Math.max(4, (ry2 - ry1) * 0.55);
+      return compV.some(
+        (v) =>
+          Math.abs(v.x - vx) <= 4.5 &&
+          Math.max(0, Math.min(v.y2, ry2) - Math.max(v.y1, ry1)) >= needLen
+      );
+    };
+
+    const hasBottomWall = (r: number, c: number): boolean => {
+      if (r >= rowCount - 1) return true;
+      const hy = yTracks[r + 1];
+      const cx1 = xTracks[c];
+      const cx2 = xTracks[c + 1];
+      const needLen = Math.max(4, (cx2 - cx1) * 0.55);
+      return compH.some(
+        (h) =>
+          Math.abs(h.y - hy) <= 4.5 &&
+          Math.max(0, Math.min(h.x2, cx2) - Math.max(h.x1, cx1)) >= needLen
+      );
+    };
+
+    const cells: StructuredTableCell[][] = Array.from({length: rowCount}, () =>
+      Array.from({length: colCount}, () => ({text: ''}))
+    );
+    const covered = Array.from({length: rowCount}, () => new Uint8Array(colCount));
+
+    for (let r = 0; r < rowCount; r++) {
+      for (let c = 0; c < colCount; c++) {
+        if (covered[r][c]) continue;
+        let colSpan = 1;
+        while (c + colSpan < colCount && !covered[r][c + colSpan] && !hasRightWall(r, c + colSpan - 1)) {
+          colSpan++;
+        }
+        let rowSpan = 1;
+        while (r + rowSpan < rowCount) {
+          let allOpen = true;
+          for (let cc = c; cc < c + colSpan; cc++) {
+            if (covered[r + rowSpan][cc] || hasBottomWall(r + rowSpan - 1, cc)) {
+              allOpen = false;
+              break;
+            }
+          }
+          if (!allOpen) break;
+          rowSpan++;
+        }
+
+        const anchorId = `${r},${c}`;
+        for (let rr = r; rr < r + rowSpan; rr++) {
+          for (let cc = c; cc < c + colSpan; cc++) {
+            covered[rr][cc] = 1;
+            if (rr !== r || cc !== c) {
+              cells[rr][cc] = {text: '', mergedInto: anchorId};
+            }
+          }
+        }
+
+        const cellX1 = xTracks[c];
+        const cellX2 = xTracks[c + colSpan];
+        const cellY1 = yTracks[r];
+        const cellY2 = yTracks[r + rowSpan];
+        const cellSpans = insideSpans
+          .filter((sp) => {
+            const cx = sp.x + Math.min(sp.width, 16) * 0.4;
+            const cy = sp.yTop + sp.height * 0.5;
+            return cx >= cellX1 - 3 && cx <= cellX2 + 3 && cy >= cellY1 - 3 && cy <= cellY2 + 3;
+          })
+          .sort((a, b) => (Math.abs(a.yTop - b.yTop) <= 4 ? a.x - b.x : a.yTop - b.yTop));
+
+        const text = cellSpans
+          .map((sp) => sp.str)
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const isCellBold =
+          cellSpans.length > 0 &&
+          cellSpans.filter((s) => s.isBold).length >= Math.ceil(cellSpans.length * 0.6);
+
+        cells[r][c] = {
+          text,
+          ...(isCellBold ? {bold: true} : {}),
+          ...(colSpan > 1 ? {colSpan} : {}),
+          ...(rowSpan > 1 ? {rowSpan} : {}),
+        };
+      }
+    }
+
+    const totalColW = Math.max(1, maxX - minX);
+    const colWidths = Array.from(
+      {length: colCount},
+      (_, c) => Number(((xTracks[c + 1] - xTracks[c]) / totalColW).toFixed(4))
+    );
+    const firstRowHasBold = cells[0].some((cell) => !cell.mergedInto && cell.bold);
+    const hasHeaderRow = firstRowHasBold || rowCount >= 3;
+
+    const nonEmptyCells = cells.flat().filter((c) => !c.mergedInto && c.text.length > 0).length;
+    const totalUnmerged = cells.flat().filter((c) => !c.mergedInto).length || 1;
+    const fillRatio = nonEmptyCells / totalUnmerged;
+    const confidence = Number(Math.min(0.98, Math.max(0.55, 0.72 + fillRatio * 0.25)).toFixed(2));
+
+    const sourceRect = {
+      x: Math.max(0, minX - 2),
+      y: Math.max(0, minY - 2),
+      w: Math.min(pageWidth - Math.max(0, minX - 2), tw + 4),
+      h: Math.min(pageHeight - Math.max(0, minY - 2), th + 4),
+    };
+    usedTableBoxes.push(sourceRect);
+
+    tables.push({
+      id: `p${pageNumber}-tbl-${tables.length}`,
+      kind: 'table',
+      table: {
+        id: `reflow-tbl-p${pageNumber}-${tables.length}`,
+        rows: cells,
+        hasHeaderRow,
+        colWidths,
+        borderStyle: 'all',
+      },
+      sourceRect,
+      confidence,
+      yTop: minY,
+    });
+  }
+
+  // 2. Detect vector diagram / flow chart regions OUTSIDE detected tables
+  const diagramShapes = shapes.filter((sh) => {
+    if (isRectInsideAny(sh, usedTableBoxes, 6)) return false;
+    // Ignore tiny lines/ticks or giant page borders
+    if (sh.w < 10 && sh.h < 10) return false;
+    if (sh.h <= 4 && !sh.isDiagonal && !sh.hasCurve) return false;
+    if (sh.w > pageWidth * 0.88 && sh.h > pageHeight * 0.88) return false;
+    return true;
+  });
+
+  // Also include non-table diagonal/vector connector segments as diagram primitives
+  const shapeBuckets: Array<{x: number; y: number; w: number; h: number; count: number; rich: boolean}> =
+    diagramShapes.map((s) => ({
+      x: s.x,
+      y: s.y,
+      w: s.w,
+      h: s.h,
+      count: 1,
+      rich: s.hasCurve || s.isDiagonal || (s.hasFill && s.hasStroke),
+    }));
+
+  const diagMerged: typeof shapeBuckets = [];
+  const sortedBuckets = shapeBuckets.slice().sort((a, b) => a.y - b.y || a.x - b.x);
+  for (const item of sortedBuckets) {
+    let absorbed = false;
+    const pad = 26;
+    for (let i = 0; i < diagMerged.length; i++) {
+      const cur = diagMerged[i];
+      const overlaps =
+        item.x <= cur.x + cur.w + pad &&
+        item.x + item.w + pad >= cur.x &&
+        item.y <= cur.y + cur.h + pad &&
+        item.y + item.h + pad >= cur.y;
+      if (overlaps) {
+        const minX = Math.min(cur.x, item.x);
+        const minY = Math.min(cur.y, item.y);
+        const maxX = Math.max(cur.x + cur.w, item.x + item.w);
+        const maxY = Math.max(cur.y + cur.h, item.y + item.h);
+        diagMerged[i] = {
+          x: minX,
+          y: minY,
+          w: maxX - minX,
+          h: maxY - minY,
+          count: cur.count + item.count,
+          rich: cur.rich || item.rich,
+        };
+        absorbed = true;
+        break;
+      }
+    }
+    if (!absorbed) diagMerged.push({...item});
+  }
+
+  // Merge pass twice for multi-branch flowcharts
+  const vectorDiagramBoxes: DetectedImageBox[] = [];
+  for (const cl of diagMerged) {
+    const isComplexVectorDiagram =
+      (cl.count >= 3 || (cl.count >= 2 && cl.rich)) && cl.w >= 64 && cl.h >= 42;
+    if (!isComplexVectorDiagram) continue;
+    const pad = 6;
+    const rx = Math.max(0, cl.x - pad);
+    const ry = Math.max(0, cl.y - pad);
+    const rw = Math.min(pageWidth - rx, cl.w + pad * 2);
+    const rh = Math.min(pageHeight - ry, cl.h + pad * 2);
+    vectorDiagramBoxes.push({x: rx, y: ry, w: rw, h: rh});
+  }
+
+  const combinedBoxes = mergeOverlappingBoxes([
+    ...rasterBoxes.filter((rb) => !isRectInsideAny(rb, usedTableBoxes, 4)),
+    ...vectorDiagramBoxes,
+    ...rejectedDiagramBoxes,
+  ]);
+
+  return {
+    tables: tables.sort((a, b) => a.yTop - b.yTop),
+    diagramBoxes: combinedBoxes,
+  };
+}
+
 function mergeOverlappingBoxes(boxes: DetectedImageBox[]): DetectedImageBox[] {
   if (boxes.length <= 1) return boxes;
   const sorted = boxes.slice().sort((a, b) => a.y - b.y || a.x - b.x);
@@ -657,7 +1319,7 @@ function mergeOverlappingBoxes(boxes: DetectedImageBox[]): DetectedImageBox[] {
     let absorbed = false;
     for (let i = 0; i < merged.length; i++) {
       const cur = merged[i];
-      const pad = 6;
+      const pad = 10;
       const overlaps =
         box.x <= cur.x + cur.w + pad &&
         box.x + box.w + pad >= cur.x &&
@@ -1331,6 +1993,7 @@ export function analyzePageReflowability(opts: {
   lines: GroupedLine[];
   spans: ReflowRawTextSpan[];
   imageBoxes: DetectedImageBox[];
+  tables?: ReflowTableBlock[];
   pageWidth: number;
   pageHeight: number;
 }): {
@@ -1338,81 +2001,28 @@ export function analyzePageReflowability(opts: {
   reasonCode?: ReflowFallbackReasonCode;
   reason?: string;
 } {
-  const {lines, spans, imageBoxes, pageWidth, pageHeight} = opts;
+  const {lines, spans, imageBoxes, tables = [], pageWidth, pageHeight} = opts;
   const pageArea = Math.max(1, pageWidth * pageHeight);
   const fullText = lines.map((l) => l.text).join(' ').trim();
   const nonWsChars = fullText.replace(/\s+/g, '').length;
+  const rawSpanChars = spans.map((s) => s.str).join('').replace(/\s+/g, '').length;
 
-  // 1. Scanned / image-only page
+  // Scanned / image-only page fallback ONLY (with OCR banner).
+  // Pages containing tables, diagrams, or mathematical equations stay reflowable!
   const hasFullPageScan = imageBoxes.some(
-    (b) => (b.w * b.h) / pageArea >= 0.8
+    (b) => (b.w * b.h) / pageArea >= 0.78
   );
-  if (nonWsChars < 15 || (hasFullPageScan && nonWsChars < 60)) {
+  if (
+    tables.length === 0 &&
+    ((rawSpanChars < 15 && nonWsChars < 15) ||
+      (hasFullPageScan && rawSpanChars < 60 && nonWsChars < 60))
+  ) {
     return {
       reflowable: false,
       reasonCode: 'scanned',
       reason:
         'Scanned or image-only page with no selectable text — showing original page. Run Offline OCR to convert it to searchable text.',
     };
-  }
-
-  // 2. Complex mathematical equations / formula-heavy pages
-  const mathSymbols = (fullText.match(MATH_SYMBOL_RE) ?? []).length;
-  const words = fullText.split(/\s+/).filter(Boolean).length;
-  const mathFontSpans = spans.filter((s) => MATH_FONT_RE.test(s.fontName)).length;
-  const hasEquationDensity =
-    (mathSymbols >= 6 && mathSymbols / Math.max(1, words) >= 0.06) ||
-    (spans.length >= 12 && mathFontSpans / spans.length >= 0.16);
-  if (hasEquationDensity) {
-    return {
-      reflowable: false,
-      reasonCode: 'equations',
-      reason:
-        'Complex mathematical equations or scientific notation detected — showing original page so formulas stay exact.',
-    };
-  }
-
-  // 3. Complex multi-column layouts & dense tables
-  if (lines.length >= 5) {
-    let multiColLines = 0;
-    let table3ColLines = 0;
-
-    for (const line of lines) {
-      // Only count substantial clusters (ignore a single bullet or page number)
-      const substantial = line.clusters.filter(
-        (c) => c.text.replace(/\s+/g, '').length >= 3
-      );
-      if (substantial.length >= 2) {
-        const first = substantial[0];
-        const second = substantial[1];
-        const gutter = second.x - first.xEnd;
-        // Require a real column split (not just an indented list marker)
-        if (gutter >= Math.max(36, pageWidth * 0.075)) {
-          multiColLines++;
-          if (substantial.length >= 3) {
-            table3ColLines++;
-          }
-        }
-      }
-    }
-
-    if (table3ColLines >= 4 && table3ColLines / lines.length >= 0.28) {
-      return {
-        reflowable: false,
-        reasonCode: 'table',
-        reason:
-          'Complex multi-column table or structured form — showing original page so columns stay aligned.',
-      };
-    }
-
-    if (multiColLines >= 5 && multiColLines / lines.length >= 0.32) {
-      return {
-        reflowable: false,
-        reasonCode: 'multicolumn',
-        reason:
-          'Multi-column layout detected — showing original page to preserve exact reading order.',
-      };
-    }
   }
 
   return {reflowable: true};
@@ -1425,14 +2035,14 @@ export interface BuildReflowBlocksResult {
 
 /**
  * Reconstructs semantic notebook blocks (headings, paragraphs with preserved
- * inline bold runs, lists, figure slots with captions) in true reading order,
- * while separating repeated headers, footers, page numbers, and watermarks
- * into `hiddenChrome` so they can be hidden by default with a Show toggle.
+ * inline bold runs, lists, editable tables, cropped diagram figures with captions)
+ * in true reading order, separating repeated chrome into `hiddenChrome`.
  */
 export function buildReflowBlocksWithChrome(opts: {
   pageNumber: number;
   lines: GroupedLine[];
   figures: ReflowFigureBlock[];
+  tables?: ReflowTableBlock[];
   pageWidth: number;
   pageHeight?: number;
   repeatedChromeSignatures?: Set<string>;
@@ -1441,6 +2051,7 @@ export function buildReflowBlocksWithChrome(opts: {
     pageNumber,
     lines,
     figures,
+    tables = [],
     pageWidth,
     pageHeight = 842,
     repeatedChromeSignatures,
@@ -1448,17 +2059,36 @@ export function buildReflowBlocksWithChrome(opts: {
   const blocks: ReflowBlock[] = [];
   const hiddenChrome: ReflowChromeItem[] = [];
 
-  if (lines.length === 0 && figures.length === 0) {
+  if (lines.length === 0 && figures.length === 0 && tables.length === 0) {
     return {blocks, hiddenChrome};
   }
 
+  // Character-weighted mode for body font size so heading-heavy pages never skew
+  // body baseline upward (e.g. [11(long), 14, 15, 22] -> 11pt, not 14pt).
+  const sizeCharWeights = new Map<number, number>();
+  for (const l of lines) {
+    if (l.text.length >= 16) {
+      const bucket = Math.round(l.fontSize * 2) / 2;
+      sizeCharWeights.set(bucket, (sizeCharWeights.get(bucket) ?? 0) + l.text.length);
+    }
+  }
+  let weightedBodySize: number | null = null;
+  let bestWeight = 0;
+  for (const [sz, wt] of sizeCharWeights.entries()) {
+    if (wt > bestWeight) {
+      bestWeight = wt;
+      weightedBodySize = sz;
+    }
+  }
   const bodySizes = lines
     .filter((l) => l.text.length >= 20)
     .map((l) => l.fontSize);
-  const medianFontSize = computeMedian(
-    bodySizes.length > 0 ? bodySizes : lines.map((l) => l.fontSize),
-    11
-  );
+  const medianFontSize =
+    weightedBodySize ??
+    computeMedian(
+      bodySizes.length > 0 ? bodySizes : lines.map((l) => l.fontSize),
+      11
+    );
 
   // Dominant body ink hex (used to detect distinct-color headings & colored inline runs)
   const bodyColorCounts = new Map<string, number>();
@@ -1635,7 +2265,7 @@ export function buildReflowBlocksWithChrome(opts: {
 
     // 1. Heading & Subheading classification (keeps "Introduction", bold subheadings,
     //    and numbered section headings strictly separate from following paragraphs)
-    const isH1 = line.fontSize >= medianFontSize * 1.35 && text.length <= 140;
+    const isH1 = line.fontSize >= medianFontSize * 1.42 && text.length <= 140;
     const isH2 =
       !isH1 &&
       line.fontSize >= medianFontSize * 1.15 &&
@@ -1788,8 +2418,8 @@ export function buildReflowBlocksWithChrome(opts: {
   flushParagraph();
   flushList();
 
-  // Interleave extracted figures in exact reading order (near their related paragraph, never overlapping text)
-  const allBlocks: ReflowBlock[] = [...blocks, ...attachedFigures];
+  // Interleave extracted figures and tables in exact vertical reading order
+  const allBlocks: ReflowBlock[] = [...blocks, ...attachedFigures, ...tables];
   allBlocks.sort((a, b) => a.yTop - b.yTop);
   return {blocks: allBlocks, hiddenChrome};
 }
@@ -1801,6 +2431,7 @@ export function buildReflowBlocks(opts: {
   pageNumber: number;
   lines: GroupedLine[];
   figures: ReflowFigureBlock[];
+  tables?: ReflowTableBlock[];
   pageWidth: number;
   pageHeight?: number;
   repeatedChromeSignatures?: Set<string>;
@@ -1809,7 +2440,7 @@ export function buildReflowBlocks(opts: {
 }
 
 // ============================================================================
-// High-Level Page Reflow Extractor (Text + Images)
+// High-Level Page Reflow Extractor (Text + Images + Tables + Diagrams)
 // ============================================================================
 
 interface PdfTextItemLike {
@@ -1825,6 +2456,8 @@ export interface ReflowStructureInput {
   spans: ReflowRawTextSpan[];
   imageBoxes: DetectedImageBox[];
   figures: ReflowFigureBlock[];
+  tables?: ReflowTableBlock[];
+  excludedBoxes?: DetectedImageBox[];
   pageWidth: number;
   pageHeight: number;
   repeatedChromeSignatures?: Set<string>;
@@ -1838,6 +2471,84 @@ export interface ReflowStructureResult {
   hiddenChrome: ReflowChromeItem[];
 }
 
+function detectBorderlessTablesFromLines(
+  pageNumber: number,
+  lines: GroupedLine[],
+  pageWidth: number,
+  pageHeight: number,
+  startIdx: number
+): {tables: ReflowTableBlock[]; consumedLineIndices: Set<number>} {
+  const tables: ReflowTableBlock[] = [];
+  const consumedLineIndices = new Set<number>();
+  if (lines.length < 3) return {tables, consumedLineIndices};
+
+  // Look for consecutive runs of >= 3 lines that each have >= 3 horizontally separated clusters
+  let runStart = -1;
+  const flushRun = (endIdx: number) => {
+    if (runStart < 0 || endIdx - runStart < 3) {
+      runStart = -1;
+      return;
+    }
+    const runLines = lines.slice(runStart, endIdx);
+    const colCenters = runLines[0].clusters.map((c) => c.x);
+    if (colCenters.length < 3) {
+      runStart = -1;
+      return;
+    }
+    // Check alignment consistency
+    const colCount = colCenters.length;
+    const minX = Math.min(...runLines.map((l) => l.xLeft));
+    const maxX = Math.max(...runLines.map((l) => l.xRight));
+    const minY = runLines[0].yTop;
+    const maxY = runLines[runLines.length - 1].yBottom;
+    const rows: StructuredTableCell[][] = runLines.map((ln, rIdx) =>
+      Array.from({length: colCount}, (_, cIdx) => {
+        const cl = ln.clusters[cIdx];
+        return {
+          text: cl?.text ?? '',
+          bold: Boolean(cl?.isBold || rIdx === 0),
+        };
+      })
+    );
+    const avgGapConsistency =
+      runLines.filter((l) => l.clusters.length === colCount).length / runLines.length;
+    const confidence = Number((0.55 + avgGapConsistency * 0.25).toFixed(2));
+    for (let k = runStart; k < endIdx; k++) consumedLineIndices.add(k);
+    tables.push({
+      id: `p${pageNumber}-tbl-${startIdx + tables.length}`,
+      kind: 'table',
+      table: {
+        id: `reflow-tbl-p${pageNumber}-${startIdx + tables.length}`,
+        rows,
+        hasHeaderRow: true,
+        borderStyle: 'horizontal',
+      },
+      sourceRect: {
+        x: Math.max(0, minX - 4),
+        y: Math.max(0, minY - 4),
+        w: Math.min(pageWidth, maxX - minX + 8),
+        h: Math.min(pageHeight, maxY - minY + 8),
+      },
+      confidence,
+      yTop: minY,
+    });
+    runStart = -1;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    const substantial = ln.clusters.filter((c) => c.text.trim().length >= 1);
+    const isRowLike = substantial.length >= 3 && substantial.every((c) => c.text.length <= 42);
+    if (isRowLike) {
+      if (runStart < 0) runStart = i;
+    } else {
+      flushRun(i);
+    }
+  }
+  flushRun(lines.length);
+  return {tables, consumedLineIndices};
+}
+
 /**
  * Pure CPU reflow grouping, reflowability analysis, and chrome filtering.
  * Runs inside the offline Compute Web Worker in browsers (and synchronously in Node).
@@ -1845,22 +2556,61 @@ export interface ReflowStructureResult {
 export function computeReflowStructureFromSpans(
   input: ReflowStructureInput
 ): ReflowStructureResult {
-  const lines = groupSpansIntoLines(input.spans, input.pageWidth);
+  const excludedBoxes = [
+    ...(input.excludedBoxes ?? []),
+    ...(input.tables ?? []).map((t) => t.sourceRect),
+    ...(input.figures ?? []).map((f) => f.sourceRect),
+  ];
+
+  // Exclude spans that belong inside extracted tables or vector diagrams so embedded
+  // node labels and cell contents never duplicate into prose paragraphs or headings.
+  const proseSpans =
+    excludedBoxes.length > 0
+      ? input.spans.filter((sp) => {
+          const cx = sp.x + Math.min(sp.width, 16) * 0.4;
+          const cy = sp.yTop + sp.height * 0.5;
+          return !excludedBoxes.some(
+            (box) =>
+              cx >= box.x - 2 &&
+              cx <= box.x + box.w + 2 &&
+              cy >= box.y - 2 &&
+              cy <= box.y + box.h + 2
+          );
+        })
+      : input.spans;
+
+  let lines = groupSpansIntoLines(proseSpans, input.pageWidth);
+  const borderless = detectBorderlessTablesFromLines(
+    input.pageNumber,
+    lines,
+    input.pageWidth,
+    input.pageHeight,
+    (input.tables ?? []).length
+  );
+  if (borderless.consumedLineIndices.size > 0) {
+    lines = lines.filter((_, idx) => !borderless.consumedLineIndices.has(idx));
+  }
+  const allTables = [...(input.tables ?? []), ...borderless.tables];
+
   const analysis = analyzePageReflowability({
     lines,
     spans: input.spans,
     imageBoxes: input.imageBoxes,
+    tables: allTables,
     pageWidth: input.pageWidth,
     pageHeight: input.pageHeight,
   });
+
   const {blocks, hiddenChrome} = buildReflowBlocksWithChrome({
     pageNumber: input.pageNumber,
     lines,
     figures: input.figures,
+    tables: allTables,
     pageWidth: input.pageWidth,
     pageHeight: input.pageHeight,
     repeatedChromeSignatures: input.repeatedChromeSignatures,
   });
+
   return {
     reflowable: analysis.reflowable,
     reasonCode: analysis.reasonCode,
@@ -1883,11 +2633,12 @@ export async function extractPdfPageReflow(
   const pageHeight = viewport.height;
 
   // Fetch operator list first so PDF.js populates commonObjs font cache once
-  let imageBoxes: DetectedImageBox[] = [];
+  let rasterBoxes: DetectedImageBox[] = [];
   let textColorRuns: DetectedTextColorRun[] = [];
+  let vectorGeo: ExtractedVectorGeometry = {hSegments: [], vSegments: [], shapes: []};
   try {
     const opListResult = await page.getOperatorList();
-    imageBoxes = extractImageBoxesFromOpList(
+    rasterBoxes = extractImageBoxesFromOpList(
       opListResult.fnArray,
       opListResult.argsArray,
       viewport.transform,
@@ -1900,8 +2651,15 @@ export async function extractPdfPageReflow(
       viewport.transform,
       pageHeight
     );
+    vectorGeo = extractVectorGeometryFromOpList(
+      opListResult.fnArray,
+      opListResult.argsArray,
+      viewport.transform,
+      pageWidth,
+      pageHeight
+    );
   } catch {
-    imageBoxes = [];
+    rasterBoxes = [];
     textColorRuns = [];
   }
 
@@ -2051,7 +2809,17 @@ export async function extractPdfPageReflow(
     });
   }
 
-  // Render cropped PNGs for detected images in browser environments (skip full-page scans)
+  // Detect ruled tables and vector diagram / flow-chart boxes from vector primitives
+  const {tables: detectedTables, diagramBoxes: imageBoxes} = detectRuledTablesAndDiagrams({
+    pageNumber,
+    geometry: vectorGeo,
+    spans,
+    rasterBoxes,
+    pageWidth,
+    pageHeight,
+  });
+
+  // Render cropped high-res PNGs for detected figures/diagrams AND fallback crops for tables
   const figures: ReflowFigureBlock[] = [];
   const pageArea = Math.max(1, pageWidth * pageHeight);
   const contentBoxes = imageBoxes.filter(
@@ -2059,9 +2827,9 @@ export async function extractPdfPageReflow(
   );
 
   let renderedCanvas: HTMLCanvasElement | null = null;
-  const renderScale = 1.75;
+  const renderScale = 2.0;
   if (
-    contentBoxes.length > 0 &&
+    (contentBoxes.length > 0 || detectedTables.length > 0) &&
     options?.renderImages !== false &&
     typeof document !== 'undefined'
   ) {
@@ -2087,11 +2855,10 @@ export async function extractPdfPageReflow(
     }
   }
 
-  contentBoxes.forEach((box, idx) => {
+  const cropRegionPng = (box: {x: number; y: number; w: number; h: number}) => {
     let dataUrl = '';
     let natW = Math.max(1, Math.round(box.w * renderScale));
     let natH = Math.max(1, Math.round(box.h * renderScale));
-
     if (renderedCanvas) {
       const sx = Math.max(0, Math.floor(box.x * renderScale));
       const sy = Math.max(0, Math.floor(box.y * renderScale));
@@ -2118,16 +2885,28 @@ export async function extractPdfPageReflow(
         crop.height = 0;
       }
     }
+    return {dataUrl, natW, natH};
+  };
 
+  contentBoxes.forEach((box, idx) => {
+    const cropped = cropRegionPng(box);
     figures.push({
       id: `p${pageNumber}-fig-${idx}`,
       kind: 'figure',
-      dataUrl,
-      naturalWidth: natW,
-      naturalHeight: natH,
+      dataUrl: cropped.dataUrl,
+      naturalWidth: cropped.natW,
+      naturalHeight: cropped.natH,
       sourceRect: {...box},
+      isDiagram: true,
       yTop: box.y,
     });
+  });
+
+  detectedTables.forEach((tbl) => {
+    const cropped = cropRegionPng(tbl.sourceRect);
+    tbl.fallbackImageDataUrl = cropped.dataUrl;
+    tbl.fallbackNaturalWidth = cropped.natW;
+    tbl.fallbackNaturalHeight = cropped.natH;
   });
 
   if (renderedCanvas) {
@@ -2142,12 +2921,13 @@ export async function extractPdfPageReflow(
     spans,
     imageBoxes,
     figures,
+    tables: detectedTables,
     pageWidth,
     pageHeight,
     repeatedChromeSignatures: options?.repeatedChromeSignatures,
   };
   const structure =
-    spans.length >= 24
+    spans.length >= 24 && detectedTables.length === 0
       ? (await computeReflowStructureInWorker(structureInput)) ??
         computeReflowStructureFromSpans(structureInput)
       : computeReflowStructureFromSpans(structureInput);

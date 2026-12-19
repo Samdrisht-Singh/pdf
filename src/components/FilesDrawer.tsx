@@ -229,6 +229,18 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   }, [open, section]);
 
   useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  useEffect(() => {
     const sync = () => setHlSettings(loadHighlighterSettings());
     window.addEventListener('ff-highlighter-settings-changed', sync);
     window.addEventListener('storage', sync);
@@ -2200,6 +2212,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                     <span>diff · BSD-3-Clause</span>
                     <span>idb · ISC</span>
                     <span>jszip · MIT</span>
+                    <span>katex · MIT</span>
                     <span>vite-plugin-pwa · MIT</span>
                     <span>react / tailwindcss · MIT</span>
                     <span>lucide-react · ISC</span>

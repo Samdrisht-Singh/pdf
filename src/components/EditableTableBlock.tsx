@@ -94,6 +94,8 @@ interface EditableTableBlockProps {
   headerBgColor?: string;
   fontSizePx?: number;
   compact?: boolean;
+  /** When set in Notebook view, snaps row heights & borders to whole ruled-line units */
+  notebookGridLineHeightPx?: number;
 }
 
 const CELL_FILL_SWATCHES = [
@@ -134,6 +136,7 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
   headerBgColor,
   fontSizePx = 12,
   compact = false,
+  notebookGridLineHeightPx,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const tableElRef = useRef<HTMLTableElement | null>(null);
@@ -251,7 +254,13 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
   const resolvedInk = inkColor ?? (isDark ? '#E2E8F0' : '#141B29');
   const resolvedPaper = paperColor ?? (isDark ? '#151C28' : '#FFFFFF');
   const borderStyleMode = table.borderStyle ?? 'all';
-  const cellPadPx = table.cellPaddingPx ?? (compact ? 4 : 6);
+  const cellPadPx =
+    table.cellPaddingPx ??
+    (notebookGridLineHeightPx
+      ? Math.max(2, Math.round((notebookGridLineHeightPx - fontSizePx * 1.25) / 2))
+      : compact
+        ? 4
+        : 6);
   const bandBgColor = isDark
     ? 'rgba(255,255,255,0.035)'
     : getTableStyleBandColor(table.tableStyleId);
@@ -638,11 +647,11 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
       onPaste={handleContainerPaste}
       className="relative w-full select-none outline-none"
     >
-      {/* Excel-Style Studio Toolbar */}
+      {/* Excel-Style Studio Toolbar — overlaid above the table so focusing never shifts rows mid-double-click */}
       {showToolbar && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className={`mb-1.5 rounded-lg border p-1.5 shadow-sm flex flex-col gap-1.5 text-[11px] ${
+          className={`absolute left-0 right-0 bottom-full mb-1.5 z-30 rounded-lg border p-1.5 shadow-md flex flex-col gap-1.5 text-[11px] ${
             isDark
               ? 'bg-[#161E2E] border-[#283347] text-slate-200'
               : 'bg-white border-[#DDE2EA] text-[#141B29]'
@@ -1515,7 +1524,16 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
                           startEditingCell({row: r, col: c});
                         }}
                         style={{
-                          padding: `${cellPadPx}px`,
+                          paddingTop: `${notebookGridLineHeightPx ? Math.max(2, cellPadPx) : cellPadPx}px`,
+                          paddingBottom: `${notebookGridLineHeightPx ? Math.max(2, cellPadPx) : cellPadPx}px`,
+                          paddingLeft: `${Math.max(6, cellPadPx)}px`,
+                          paddingRight: `${Math.max(6, cellPadPx)}px`,
+                          height: notebookGridLineHeightPx
+                            ? `${notebookGridLineHeightPx * (cell.rowSpan ?? 1)}px`
+                            : undefined,
+                          lineHeight: notebookGridLineHeightPx
+                            ? `${Math.max(14, notebookGridLineHeightPx - Math.max(4, cellPadPx * 2))}px`
+                            : undefined,
                           backgroundColor: cellBg,
                           color: cellColor,
                           fontWeight: cell.bold || isHeader ? 600 : 400,
@@ -1536,7 +1554,7 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
                               ? `1px solid ${resolvedBorderColor}`
                               : undefined,
                         }}
-                        className={`relative align-top transition-colors ${
+                        className={`relative ${notebookGridLineHeightPx ? 'align-middle' : 'align-top'} transition-colors ${
                           selected
                             ? 'ring-2 ring-inset ring-[#2563EB] bg-[#2563EB]/[0.08]'
                             : ''

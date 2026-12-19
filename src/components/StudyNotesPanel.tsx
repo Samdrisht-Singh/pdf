@@ -1,6 +1,7 @@
 import {VisualCornellSheet} from './VisualCornellSheet';
 import {VisualSketchCanvas} from './VisualSketchCanvas';
 import {NoteBlockEditor} from './NoteBlockEditor';
+import {MathInlineText} from './MathRichText';
 import {InfiniteCanvasView} from './InfiniteCanvasView';
 import {buildStructuredNoteFromHighlights} from '../engines/highlightsToNoteEngine';
 import {createEmptyInfiniteCanvas} from '../engines/infiniteCanvasEngine';
@@ -2375,7 +2376,7 @@ const FormattedText: React.FC<{text: string; unitPx: number}> = ({
                   </mark>
                 );
               }
-              return <React.Fragment key={tokIdx}>{tok.text}</React.Fragment>;
+              return <MathInlineText key={tokIdx} text={tok.text} />;
             })}
           </span>
         </div>
