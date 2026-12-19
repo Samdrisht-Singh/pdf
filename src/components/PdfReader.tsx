@@ -2859,7 +2859,23 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       }
     };
 
+    const onTouchMove = (e: TouchEvent) => {
+      if (pinchZoomTarget !== 'page') return;
+      if (e.touches.length >= 2) {
+        e.preventDefault();
+      }
+    };
+
+    const onVisibilityOrBlur = () => {
+      singleTouchPanId = null;
+      tracker.reset();
+      if (gpuPinchStateRef.current.active) {
+        commitGpuPinch();
+      }
+    };
+
     el.addEventListener('wheel', onWheel, {passive: false});
+    el.addEventListener('touchmove', onTouchMove, {passive: false});
     el.addEventListener('gesturestart', onGestureStart, {passive: false});
     el.addEventListener('gesturechange', onGestureChange, {passive: false});
     el.addEventListener('gestureend', onGestureEnd, {passive: false});
@@ -2867,6 +2883,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     el.addEventListener('pointermove', onPointerMove);
     el.addEventListener('pointerup', onPointerUpOrCancel);
     el.addEventListener('pointercancel', onPointerUpOrCancel);
+    window.addEventListener('blur', onVisibilityOrBlur);
+    document.addEventListener('visibilitychange', onVisibilityOrBlur);
 
     return () => {
       if (pinchRafRef.current !== null) {
@@ -2880,6 +2898,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       gpuPinchStateRef.current.active = false;
       tracker.reset();
       el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('gesturestart', onGestureStart);
       el.removeEventListener('gesturechange', onGestureChange);
       el.removeEventListener('gestureend', onGestureEnd);
@@ -2887,6 +2906,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       el.removeEventListener('pointermove', onPointerMove);
       el.removeEventListener('pointerup', onPointerUpOrCancel);
       el.removeEventListener('pointercancel', onPointerUpOrCancel);
+      window.removeEventListener('blur', onVisibilityOrBlur);
+      document.removeEventListener('visibilitychange', onVisibilityOrBlur);
     };
   }, [
     pinchZoomTarget,
@@ -3842,6 +3863,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           <div
             ref={viewportRef}
             data-pdf-viewport="true"
+            data-page-pinch-only={pinchZoomTarget === 'page' ? 'true' : 'false'}
             style={{touchAction: pinchZoomTarget === 'page' ? 'none' : 'auto'}}
             onDragOver={(e) => {
               if (readOnlyOriginal || !onDropOrPasteImage) return;

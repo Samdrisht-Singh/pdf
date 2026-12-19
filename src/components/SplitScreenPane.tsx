@@ -206,7 +206,15 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
       tracker.onPointerUpOrCancel(e.pointerId);
     };
 
+    const onTouchMove = (e: TouchEvent) => {
+      if (pinchZoomTarget !== 'page') return;
+      if (e.touches.length >= 2) {
+        e.preventDefault();
+      }
+    };
+
     el.addEventListener('wheel', onWheel, {passive: false});
+    el.addEventListener('touchmove', onTouchMove, {passive: false});
     el.addEventListener('gesturestart', onGestureStart, {passive: false});
     el.addEventListener('gesturechange', onGestureChange, {passive: false});
     el.addEventListener('pointerdown', onPointerDown);
@@ -215,6 +223,7 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
     el.addEventListener('pointercancel', onPointerUp);
     return () => {
       el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('gesturestart', onGestureStart);
       el.removeEventListener('gesturechange', onGestureChange);
       el.removeEventListener('pointerdown', onPointerDown);

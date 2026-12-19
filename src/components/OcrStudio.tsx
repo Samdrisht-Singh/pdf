@@ -403,7 +403,7 @@ export const OcrStudio: React.FC<OcrStudioProps> = ({
     return {pages: results.length, totalBlocks, totalWords, lowConfWords, avgConf};
   }, [results]);
 
-  const handleUploadFiles = async (fileList: FileList | null) => {
+  const handleUploadFiles = async (fileList: FileList | File[] | null) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
     if (
@@ -963,8 +963,9 @@ export const OcrStudio: React.FC<OcrStudioProps> = ({
               accept=".pdf,image/png,image/jpeg,image/webp,image/bmp"
               className="hidden"
               onChange={(e) => {
-                void handleUploadFiles(e.target.files);
+                const picked = e.target.files ? Array.from(e.target.files) : [];
                 e.target.value = '';
+                if (picked.length > 0) void handleUploadFiles(picked);
               }}
             />
             <button

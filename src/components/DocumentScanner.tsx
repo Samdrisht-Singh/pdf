@@ -214,7 +214,7 @@ export const DocumentScanner: React.FC<DocumentScannerProps> = ({
     }
   };
 
-  const handleImportPhotos = async (fileList: FileList | null) => {
+  const handleImportPhotos = async (fileList: FileList | File[] | null) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList).filter(
       (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp)$/i.test(f.name)
@@ -458,8 +458,9 @@ export const DocumentScanner: React.FC<DocumentScannerProps> = ({
               accept="image/png,image/jpeg,image/webp,image/bmp"
               className="hidden"
               onChange={(e) => {
-                void handleImportPhotos(e.target.files);
+                const picked = e.target.files ? Array.from(e.target.files) : [];
                 e.target.value = '';
+                if (picked.length > 0) void handleImportPhotos(picked);
               }}
             />
             <button

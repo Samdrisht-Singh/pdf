@@ -120,7 +120,7 @@ interface FilesDrawerProps {
   preferences: AppPreferences;
   onUpdatePreferences: (patch: Partial<AppPreferences>) => void;
   onResetPreferences: () => void;
-  onOpenPdfFiles: (files: FileList | null) => Promise<void>;
+  onOpenPdfFiles: (files: FileList | File[] | null) => Promise<void>;
   onOpenVaultPdf: (name: string, bytes: Uint8Array, vaultFileId: string) => Promise<void>;
   onSaveActiveToVault: () => Promise<void>;
   onCreateBlankPdf: (size: Exclude<PageSizeKey, 'Fit'>, pages: number) => Promise<void>;
@@ -321,40 +321,46 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
 
   if (!open) return null;
 
-  const handleImportToVault = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
+  const handleImportToVault = async (fileList: FileList | File[] | null) => {
+    const picked = fileList ? Array.from(fileList) : [];
+    if (picked.length === 0) return;
     let added = 0;
-    for (const file of Array.from(fileList)) {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const extMatch = file.name.match(/\.([a-zA-Z0-9]+)$/);
-      const ext = extMatch ? extMatch[1].toLowerCase() : 'bin';
-      if (ext === 'pdf' && !validatePdfBytes(bytes).valid) {
-        onNotify('error', `Skipped "${file.name}"`, 'File does not have a valid %PDF- header.');
-        continue;
+    for (const file of picked) {
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const extMatch = file.name.match(/\.([a-zA-Z0-9]+)$/);
+        const ext = extMatch ? extMatch[1].toLowerCase() : 'bin';
+        if (ext === 'pdf' && !validatePdfBytes(bytes).valid) {
+          onNotify('error', `Skipped "${file.name}"`, 'File does not have a valid %PDF- header.');
+          continue;
+        }
+        const targetFolderId = activeFolderId;
+        if (ext === 'pdf') {
+          const contentHash = await computePdfSha256(bytes);
+          await registerPdfInVault({
+            name: file.name,
+            bytes,
+            contentHash,
+            source: 'imported',
+            folderId: targetFolderId,
+          });
+        } else {
+          await saveVaultFile({
+            name: file.name,
+            mimeType: file.type || 'application/octet-stream',
+            extension: ext,
+            size: bytes.byteLength,
+            folderId: targetFolderId,
+            isFavorite: false,
+            source: 'imported',
+            bytes,
+          });
+        }
+        added++;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        onNotify('error', `Could not import "${file.name}"`, msg);
       }
-      const targetFolderId = activeFolderId;
-      if (ext === 'pdf') {
-        const contentHash = await computePdfSha256(bytes);
-        await registerPdfInVault({
-          name: file.name,
-          bytes,
-          contentHash,
-          source: 'imported',
-          folderId: targetFolderId,
-        });
-      } else {
-        await saveVaultFile({
-          name: file.name,
-          mimeType: file.type || 'application/octet-stream',
-          extension: ext,
-          size: bytes.byteLength,
-          folderId: targetFolderId,
-          isFavorite: false,
-          source: 'imported',
-          bytes,
-        });
-      }
-      added++;
     }
     if (added > 0) {
       await refreshVault();
@@ -542,8 +548,11 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                       multiple
                       className="hidden"
                       onChange={(e) => {
-                        void onOpenPdfFiles(e.target.files).then(() => onClose());
+                        const picked = e.target.files ? Array.from(e.target.files) : [];
                         e.target.value = '';
+                        if (picked.length > 0) {
+                          void onOpenPdfFiles(picked).then(() => onClose());
+                        }
                       }}
                     />
                   </label>
@@ -686,8 +695,9 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                       multiple
                       className="hidden"
                       onChange={(e) => {
-                        void handleImportToVault(e.target.files);
+                        const picked = e.target.files ? Array.from(e.target.files) : [];
                         e.target.value = '';
+                        if (picked.length > 0) void handleImportToVault(picked);
                       }}
                     />
                   </label>
@@ -913,8 +923,11 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                     multiple
                     className="hidden"
                     onChange={(e) => {
-                      void onOpenPdfFiles(e.target.files).then(() => onClose());
+                      const picked = e.target.files ? Array.from(e.target.files) : [];
                       e.target.value = '';
+                      if (picked.length > 0) {
+                        void onOpenPdfFiles(picked).then(() => onClose());
+                      }
                     }}
                   />
                 </label>

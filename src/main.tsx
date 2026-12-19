@@ -2,7 +2,17 @@ import {createRoot} from 'react-dom/client';
 import {registerSW} from 'virtual:pwa-register';
 import 'katex/dist/katex.min.css';
 import App from './App.tsx';
+import {AppErrorBoundary} from './components/AppErrorBoundary';
+import {installTabletViewportLock} from './utils/tabletViewportLock';
 import './index.css';
+
+// Prevent native browser whole-UI pinch-zoom & double-tap zoom on Android/iPadOS tablets
+installTabletViewportLock();
+
+// Guard against unhandled async errors (e.g. cancelled file reads or quota errors) tearing down the UI
+window.addEventListener('unhandledrejection', (event) => {
+  console.error('[UnhandledRejection]', event.reason);
+});
 
 // Register offline Service Worker only in production builds (never in dev, where a dev SW
 // can cause continuous reload loops on laptops, phones, and tablets).
@@ -23,4 +33,8 @@ if ('serviceWorker' in navigator) {
   }
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <AppErrorBoundary>
+    <App />
+  </AppErrorBoundary>
+);

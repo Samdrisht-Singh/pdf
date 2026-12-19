@@ -128,13 +128,12 @@ export function usePinchOnlyZoom(
 
       const beganPinch = tracker.onPointerDown(e, scaleRef.current);
       if (beganPinch) {
-        pinching = true;
+        // Wait for first onPointerMove snapshot to capture true midpoint of both fingers
+        pinching = false;
         panPointerId = null;
         tx = panRef.current.x;
         ty = panRef.current.y;
         ratio = scaleRef.current;
-        prevMidX = e.clientX;
-        prevMidY = e.clientY;
         const stage = stageRef.current;
         if (stage) stage.style.willChange = 'transform';
         return;
@@ -228,6 +227,13 @@ export function usePinchOnlyZoom(
       }
     };
 
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length >= 2) {
+        e.preventDefault();
+      }
+    };
+
+    el.addEventListener('touchmove', onTouchMove, {passive: false});
     el.addEventListener('pointerdown', onPointerDown);
     el.addEventListener('pointermove', onPointerMove);
     el.addEventListener('pointerup', onPointerUpOrCancel);
@@ -235,6 +241,7 @@ export function usePinchOnlyZoom(
 
     return () => {
       tracker.reset();
+      el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('pointerdown', onPointerDown);
       el.removeEventListener('pointermove', onPointerMove);
       el.removeEventListener('pointerup', onPointerUpOrCancel);

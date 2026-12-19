@@ -2711,17 +2711,23 @@ export default function App() {
   ]);
 
   const handleOpenPdfFiles = useCallback(
-    async (fileList: FileList | null) => {
-      if (!fileList || fileList.length === 0) return;
-      for (const file of Array.from(fileList)) {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        await openPdfBytesInTab(file.name, bytes, false);
+    async (fileList: FileList | File[] | null) => {
+      const files = fileList ? Array.from(fileList) : [];
+      if (files.length === 0) return;
+      for (const file of files) {
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          await openPdfBytesInTab(file.name, bytes, false);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          notify('error', `Could not import "${file.name}"`, msg);
+        }
       }
       if (ribbonTab === 'images') {
         setRibbonTab('home');
       }
     },
-    [openPdfBytesInTab, ribbonTab]
+    [openPdfBytesInTab, ribbonTab, notify]
   );
 
   const handleCreateBlankPdf = useCallback(
@@ -7493,7 +7499,7 @@ export default function App() {
 
   return (
     <div
-      className="ff-app-shell h-screen w-full max-w-full min-w-0 flex flex-col overflow-hidden bg-[#ECEEF2] dark:bg-[#0D1119] text-[#141B29] dark:text-[#F1F5F9]"
+      className="ff-app-shell fixed inset-0 h-dvh w-full max-w-full min-w-0 flex flex-col overflow-hidden bg-[#ECEEF2] dark:bg-[#0D1119] text-[#141B29] dark:text-[#F1F5F9]"
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -7538,8 +7544,9 @@ export default function App() {
         multiple
         className="hidden"
         onChange={(e) => {
-          void handleOpenPdfFiles(e.target.files);
+          const picked = e.target.files ? Array.from(e.target.files) : [];
           e.target.value = '';
+          if (picked.length > 0) void handleOpenPdfFiles(picked);
         }}
       />
       <input
@@ -7548,8 +7555,9 @@ export default function App() {
         accept=".pdf,application/pdf"
         className="hidden"
         onChange={(e) => {
-          void handleInsertExternalPdf(e.target.files?.[0]);
+          const picked = e.target.files ? Array.from(e.target.files) : [];
           e.target.value = '';
+          if (picked[0]) void handleInsertExternalPdf(picked[0]);
         }}
       />
       <input
@@ -7558,8 +7566,9 @@ export default function App() {
         accept="image/png,image/jpeg,image/webp,image/bmp"
         className="hidden"
         onChange={(e) => {
-          void handleInsertImageFile(e.target.files?.[0]);
+          const picked = e.target.files ? Array.from(e.target.files) : [];
           e.target.value = '';
+          if (picked[0]) void handleInsertImageFile(picked[0]);
         }}
       />
 

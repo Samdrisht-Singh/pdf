@@ -739,6 +739,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
     };
 
     const runRender = async (signal: {cancelled: boolean}) => {
+      let offscreen: HTMLCanvasElement | null = null;
       try {
         if (cancelled) return;
         if (signal.cancelled) {
@@ -770,7 +771,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         );
         setViewport(nextViewport);
 
-        const targetDpr = Math.max(2, window.devicePixelRatio || 1);
+        const targetDpr = window.devicePixelRatio || 1;
         const {pixelW, pixelH, effectiveDpr: dpr} = computeSafeCanvasDimensions(
           nextViewport.width,
           nextViewport.height,
@@ -779,7 +780,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         );
 
         // Render into offscreen backbuffer so visible canvas never blinks white mid-render
-        const offscreen = document.createElement('canvas');
+        offscreen = document.createElement('canvas');
         offscreen.width = pixelW;
         offscreen.height = pixelH;
         const offCtx = offscreen.getContext('2d');
@@ -874,6 +875,12 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           attempt: retryCount + 1,
         });
         setError(`Unable to render page ${pageNumber}: ${msg}`);
+      } finally {
+        if (offscreen) {
+          offscreen.width = 0;
+          offscreen.height = 0;
+          offscreen = null;
+        }
       }
     };
 

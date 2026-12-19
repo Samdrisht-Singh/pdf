@@ -54,11 +54,12 @@ export interface ScrollAnchor {
 export const DEFAULT_A4_SIZE: PageBaseSize = {width: 595, height: 842};
 
 export const MAX_CANVAS_PIXELS_NORMAL = 12_000_000; // crisp HiDPI rendering up to high zoom
+export const MAX_CANVAS_PIXELS_TABLET = 6_000_000; // lean crisp buffer on Android/iPadOS tablets (prevents OOM kills)
 export const MAX_CANVAS_PIXELS_PERF = 2_400_000; // lean buffer in Performance mode
 
 /**
  * Computes crisp HiDPI canvas backing-store dimensions using at least 2x outputScale
- * in normal mode (or devicePixelRatio when higher, capped safely by GPU pixel budget).
+ * on desktop (1.5x–2x capped at 6M px on touch tablets to prevent LMK/OOM kills).
  */
 export function computeSafeCanvasDimensions(
   cssWidth: number,
@@ -68,11 +69,17 @@ export function computeSafeCanvasDimensions(
 ): {pixelW: number; pixelH: number; effectiveDpr: number} {
   const safeW = Math.max(1, cssWidth);
   const safeH = Math.max(1, cssHeight);
-  const minDpr = performanceMode ? 1.0 : 2.0;
-  const maxDpr = performanceMode ? 1.25 : 3.0;
+  const isCoarseTouch =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches;
+  const minDpr = performanceMode ? 1.0 : isCoarseTouch ? 1.5 : 2.0;
+  const maxDpr = performanceMode ? 1.25 : isCoarseTouch ? 2.0 : 3.0;
   const maxPixels = performanceMode
     ? MAX_CANVAS_PIXELS_PERF
-    : MAX_CANVAS_PIXELS_NORMAL;
+    : isCoarseTouch
+      ? MAX_CANVAS_PIXELS_TABLET
+      : MAX_CANVAS_PIXELS_NORMAL;
 
   let effectiveDpr = Math.min(Math.max(minDpr, devicePixelRatio || 1), maxDpr);
   const rawArea = safeW * safeH * effectiveDpr * effectiveDpr;

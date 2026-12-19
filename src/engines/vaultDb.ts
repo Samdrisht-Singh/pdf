@@ -14,6 +14,7 @@ interface FolioForgeDB extends DBSchema {
     indexes: {
       'by-folder': string;
       'by-updated': number;
+      'by-hash': string;
     };
   };
   folders: {
@@ -42,7 +43,7 @@ interface FolioForgeDB extends DBSchema {
 }
 
 const DB_NAME = 'folioforge_vault_v1';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 export const FOLDER_COLOR_PRESETS = [
   {id: 'red', label: 'Crimson', hex: '#D93025'},
@@ -76,11 +77,17 @@ let dbPromise: Promise<IDBPDatabase<FolioForgeDB>> | null = null;
 function getDb(): Promise<IDBPDatabase<FolioForgeDB>> {
   if (!dbPromise) {
     dbPromise = openDB<FolioForgeDB>(DB_NAME, DB_VERSION, {
-      upgrade(db) {
+      upgrade(db, _oldVersion, _newVersion, transaction) {
         if (!db.objectStoreNames.contains('files')) {
           const store = db.createObjectStore('files', {keyPath: 'id'});
           store.createIndex('by-folder', 'folderId');
           store.createIndex('by-updated', 'updatedAt');
+          store.createIndex('by-hash', 'contentHash');
+        } else {
+          const store = transaction.objectStore('files');
+          if (!store.indexNames.contains('by-hash')) {
+            store.createIndex('by-hash', 'contentHash');
+          }
         }
         if (!db.objectStoreNames.contains('folders')) {
           db.createObjectStore('folders', {keyPath: 'id'});
@@ -112,6 +119,54 @@ export async function listVaultFiles(): Promise<VaultFile[]> {
   const db = await getDb();
   const all = await db.getAll('files');
   return all.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+async function findExistingVaultFileMeta(
+  db: IDBPDatabase<FolioForgeDB>,
+  opts: {
+    id?: string;
+    contentHash?: string;
+    name?: string;
+    size?: number;
+    extension?: string;
+  }
+): Promise<Omit<VaultFile, 'bytes'> | undefined> {
+  if (opts.id) {
+    const byId = await db.get('files', opts.id);
+    if (byId) {
+      const {bytes: _b, ...meta} = byId;
+      void _b;
+      return meta;
+    }
+  }
+  if (opts.contentHash) {
+    const byHash = await db.getFromIndex('files', 'by-hash', opts.contentHash);
+    if (byHash) {
+      const {bytes: _b, ...meta} = byHash;
+      void _b;
+      return meta;
+    }
+  }
+  if (opts.name && typeof opts.size === 'number') {
+    const tx = db.transaction('files', 'readonly');
+    let cursor = await tx.store.openCursor();
+    while (cursor) {
+      const val = cursor.value;
+      if (
+        val.name === opts.name &&
+        val.size === opts.size &&
+        (!opts.extension || val.extension === opts.extension)
+      ) {
+        const {bytes: _b, ...meta} = val;
+        void _b;
+        await tx.done;
+        return meta;
+      }
+      cursor = await cursor.continue();
+    }
+    await tx.done;
+  }
+  return undefined;
 }
 
 export async function saveVaultFile(
@@ -155,11 +210,10 @@ export async function saveVaultFile(
   }
 
   const db = await getDb();
-  let existing = input.id ? await db.get('files', input.id) : undefined;
-  if (!existing && input.contentHash) {
-    const all = await db.getAll('files');
-    existing = findExistingByHash(all);
-  }
+  const existing = await findExistingVaultFileMeta(db, {
+    id: input.id,
+    contentHash: input.contentHash,
+  });
   const resolvedFolderId = existing
     ? input.explicitFolderUpdate
       ? input.folderId
@@ -186,8 +240,8 @@ export async function saveVaultFile(
 /**
  * Registers any uploaded, dragged-in, opened, or newly created PDF in vaultDb
  * immediately so it appears on both the Start screen and Files → Library.
- * Deduplicates by vaultFileId, contentHash, or exact name+size while ALWAYS
- * preserving an existing folderId & favorite state (never jumping back to All Files).
+ * Deduplicates by vaultFileId, indexed contentHash, or streaming cursor name+size
+ * WITHOUT loading every PDF blob in the vault into RAM (prevents tablet OOM crashes).
  */
 export async function registerPdfInVault(opts: {
   name: string;
@@ -197,22 +251,34 @@ export async function registerPdfInVault(opts: {
   folderId?: string | null;
   vaultFileId?: string;
 }): Promise<VaultFile> {
-  const existingList = await listVaultFiles();
-  const matched =
-    (opts.vaultFileId
-      ? existingList.find((f) => f.id === opts.vaultFileId)
-      : undefined) ??
-    (opts.contentHash
-      ? existingList.find(
-          (f) => f.contentHash && f.contentHash === opts.contentHash
-        )
-      : undefined) ??
-    existingList.find(
-      (f) =>
-        f.extension === 'pdf' &&
-        f.name === opts.name &&
-        f.size === opts.bytes.byteLength
-    );
+  let matched: Omit<VaultFile, 'bytes'> | undefined;
+  if (!hasIndexedDb()) {
+    const existingList = Array.from(memFiles.values());
+    matched =
+      (opts.vaultFileId
+        ? existingList.find((f) => f.id === opts.vaultFileId)
+        : undefined) ??
+      (opts.contentHash
+        ? existingList.find(
+            (f) => f.contentHash && f.contentHash === opts.contentHash
+          )
+        : undefined) ??
+      existingList.find(
+        (f) =>
+          f.extension === 'pdf' &&
+          f.name === opts.name &&
+          f.size === opts.bytes.byteLength
+      );
+  } else {
+    const db = await getDb();
+    matched = await findExistingVaultFileMeta(db, {
+      id: opts.vaultFileId,
+      contentHash: opts.contentHash,
+      name: opts.name,
+      size: opts.bytes.byteLength,
+      extension: 'pdf',
+    });
+  }
 
   if (matched) {
     // Never overwrite a file's existing folder assignment when re-registering/re-opening/autosaving!

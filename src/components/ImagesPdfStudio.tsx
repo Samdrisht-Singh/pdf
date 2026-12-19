@@ -134,7 +134,7 @@ const ImageConverterPanel: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleImportImages = async (fileList: FileList | null) => {
+  const handleImportImages = async (fileList: FileList | File[] | null) => {
     if (!fileList) return;
     const loaded: LoadedImageItem[] = [];
     for (const file of Array.from(fileList)) {
@@ -380,8 +380,9 @@ const ImageConverterPanel: React.FC<{
             multiple
             className="hidden"
             onChange={(e) => {
-              void handleImportImages(e.target.files);
+              const picked = e.target.files ? Array.from(e.target.files) : [];
               e.target.value = '';
+              if (picked.length > 0) void handleImportImages(picked);
             }}
           />
         </label>
