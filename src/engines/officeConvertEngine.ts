@@ -822,9 +822,41 @@ export function paginatePageForPptx(
   });
 }
 
+export interface PdfToPptxOptions {
+  runOcr?: boolean;
+  ocrLanguage?: 'eng' | 'hin' | 'eng+hin';
+  ocrTextMode?: 'notes' | 'overlay';
+  onProgress?: (status: string, current: number, total: number) => void;
+  /** Optional override for automated Node tests */
+  renderPageImage?: (pageNumber: number) => Promise<{
+    bytes: Uint8Array;
+    mime: 'image/png' | 'image/jpeg';
+    width: number;
+    height: number;
+  }>;
+  /** Optional override for automated Node tests */
+  ocrPageRunner?: (
+    pageNumber: number,
+    img: {bytes: Uint8Array; mime: 'image/png' | 'image/jpeg'; width: number; height: number}
+  ) => Promise<{text: string; blocks?: unknown[]}>;
+}
+
+function uint8ToBase64DataUrl(bytes: Uint8Array, mime: string): string {
+  if (typeof Buffer !== 'undefined') {
+    return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
+  }
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return `data:${mime};base64,${btoa(binary)}`;
+}
+
 export async function pdfToPptx(
   bytes: Uint8Array,
-  title = 'Converted Presentation'
+  title = 'Converted Presentation',
+  options?: PdfToPptxOptions
 ): Promise<Uint8Array> {
   const pages = await extractStructuredPdfPages(bytes);
   const pptx = new PptxGenJS();
@@ -832,12 +864,123 @@ export async function pdfToPptx(
   pptx.author = 'FolioForge';
   pptx.title = title;
 
-  for (const page of pages) {
+  const SLIDE_W = 10;
+  const SLIDE_H = 5.625;
+  const shouldRunOcr = options?.runOcr ?? true;
+  const ocrTextMode = options?.ocrTextMode ?? 'notes';
+  const ocrLang = options?.ocrLanguage ?? 'eng+hin';
+
+  for (let pi = 0; pi < pages.length; pi++) {
+    const page = pages[pi];
     const slidePlans = paginatePageForPptx(page);
 
     for (const plan of slidePlans) {
       const slide = pptx.addSlide();
       slide.background = {color: 'FFFFFF'};
+
+      const isScannedOrImageOnly = plan.blocks.length === 0 && !plan.heading;
+
+      if (isScannedOrImageOnly) {
+        options?.onProgress?.(
+          `Rendering scanned page ${page.pageNumber} for slide…`,
+          pi + 1,
+          pages.length
+        );
+
+        let imgInfo: {
+          bytes: Uint8Array;
+          mime: 'image/png' | 'image/jpeg';
+          width: number;
+          height: number;
+        } | null = null;
+
+        if (options?.renderPageImage) {
+          imgInfo = await options.renderPageImage(page.pageNumber);
+        } else if (typeof document !== 'undefined') {
+          const {renderPdfPagesForOcr} = await import('./ocrEngine');
+          const rendered = await renderPdfPagesForOcr(bytes, [page.pageNumber], {scale: 1.75});
+          if (rendered[0]) {
+            imgInfo = {
+              bytes: rendered[0].imageBytes,
+              mime: rendered[0].imageMime,
+              width: rendered[0].width,
+              height: rendered[0].height,
+            };
+          }
+        }
+
+        if (imgInfo) {
+          const aspect = imgInfo.width / Math.max(1, imgInfo.height);
+          const slideAspect = SLIDE_W / SLIDE_H;
+          let drawW = SLIDE_W;
+          let drawH = SLIDE_H;
+          if (aspect > slideAspect) {
+            drawH = SLIDE_W / Math.max(0.05, aspect);
+          } else {
+            drawW = SLIDE_H * aspect;
+          }
+          const drawX = (SLIDE_W - drawW) / 2;
+          const drawY = (SLIDE_H - drawH) / 2;
+          slide.addImage({
+            data: uint8ToBase64DataUrl(imgInfo.bytes, imgInfo.mime),
+            x: drawX,
+            y: drawY,
+            w: drawW,
+            h: drawH,
+          });
+
+          if (shouldRunOcr) {
+            options?.onProgress?.(
+              `Running offline OCR on scanned page ${page.pageNumber}…`,
+              pi + 1,
+              pages.length
+            );
+            let extractedText = '';
+            if (options?.ocrPageRunner) {
+              const res = await options.ocrPageRunner(page.pageNumber, imgInfo);
+              extractedText = (res.text ?? '').trim();
+            } else if (typeof window !== 'undefined') {
+              try {
+                const {runOcrOnPages} = await import('./ocrEngine');
+                const [res] = await runOcrOnPages(
+                  [
+                    {
+                      pageNumber: page.pageNumber,
+                      width: imgInfo.width,
+                      height: imgInfo.height,
+                      imageBytes: imgInfo.bytes,
+                      imageMime: imgInfo.mime,
+                    },
+                  ],
+                  ocrLang
+                );
+                extractedText = (res?.text ?? '').trim();
+              } catch {
+                extractedText = '';
+              }
+            }
+
+            if (extractedText) {
+              if (ocrTextMode === 'overlay') {
+                slide.addText(extractedText, {
+                  x: drawX + 0.15,
+                  y: drawY + 0.15,
+                  w: Math.max(1, drawW - 0.3),
+                  h: Math.max(1, drawH - 0.3),
+                  fontSize: 10,
+                  color: '1E293B',
+                  fill: {color: 'FFFFFF', transparency: 88},
+                  fontFace: 'Arial',
+                  valign: 'top',
+                });
+              } else {
+                slide.addNotes(extractedText);
+              }
+            }
+          }
+        }
+        continue;
+      }
 
       if (plan.heading) {
         slide.addText(plan.heading, {
@@ -904,19 +1047,6 @@ export async function pdfToPptx(
           fontFace: 'Arial',
           lineSpacingMultiple: 1.2,
         });
-      } else if (!plan.heading) {
-        slide.addText(
-          '(No selectable text found on this PDF page — run Offline OCR for scanned PDFs)',
-          {
-            x: 0.6,
-            y: 2.0,
-            w: PPTX_CONTENT_WIDTH_IN,
-            h: 0.9,
-            fontSize: 13.5,
-            color: '64748B',
-            fontFace: 'Arial',
-          }
-        );
       }
 
       slide.addText(plan.footer, {

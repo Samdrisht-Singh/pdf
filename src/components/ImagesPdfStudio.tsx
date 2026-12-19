@@ -32,6 +32,7 @@ import type {
   ImageOutputFormat,
   PageSizeKey,
 } from '../types/document';
+import {usePinchOnlyZoom} from '../hooks/usePinchOnlyZoom';
 import {downloadBlob, downloadPdfBytes, formatBytes} from '../utils/download';
 
 export type ImagesStudioSubMode = 'convert' | 'img2pdf' | 'pdf2img';
@@ -124,6 +125,7 @@ const ImageConverterPanel: React.FC<{
   const [processing, setProcessing] = useState(false);
 
   const selectedImage = images.find((i) => i.id === selectedId) ?? null;
+  const previewPinch = usePinchOnlyZoom({minScale: 0.5, maxScale: 4.0});
 
   useEffect(() => {
     return () => {
@@ -448,8 +450,12 @@ const ImageConverterPanel: React.FC<{
         )}
       </div>
 
-      {/* Center Live Canvas Preview */}
-      <div className="flex-1 min-w-0 p-6 flex flex-col items-center justify-center overflow-auto">
+      {/* Center Live Canvas Preview (touch pinch zooms only the image) */}
+      <div
+        ref={previewPinch.containerRef}
+        data-images-pinch-stage="true"
+        className="flex-1 min-w-0 p-6 flex flex-col items-center justify-center overflow-auto ff-pinch-surface"
+      >
         {!selectedImage ? (
           <div className="max-w-md text-center space-y-2">
             <FileImage className="w-10 h-10 mx-auto text-[#5A6578]/60" />
@@ -466,12 +472,16 @@ const ImageConverterPanel: React.FC<{
           </div>
         ) : (
           <div className="flex flex-col items-center gap-3 max-w-full">
-            <div className="bg-[repeating-conic-gradient(#d1d5db_0%_25%,#ffffff_0%_50%)] dark:bg-[repeating-conic-gradient(#283347_0%_25%,#18202F_0%_50%)] [background-size:16px_16px] p-3 rounded-md border border-[#DDE2EA] dark:border-[#283347] shadow-xs max-w-full">
+            <div
+              ref={previewPinch.stageRef}
+              className="bg-[repeating-conic-gradient(#d1d5db_0%_25%,#ffffff_0%_50%)] dark:bg-[repeating-conic-gradient(#283347_0%_25%,#18202F_0%_50%)] [background-size:16px_16px] p-3 rounded-md border border-[#DDE2EA] dark:border-[#283347] shadow-xs max-w-full"
+            >
               {previewUrl && (
                 <img
                   src={previewUrl}
                   alt="Converted Preview"
-                  className="max-h-[52vh] max-w-full object-contain block"
+                  draggable={false}
+                  className="max-h-[52vh] max-w-full object-contain block pointer-events-none select-none"
                 />
               )}
             </div>

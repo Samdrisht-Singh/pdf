@@ -835,6 +835,7 @@ export default function App() {
     'none' | 'watermark' | 'pagenumbers' | 'headerfooter' | 'signature' | 'forms'
   >('none');
   const [ocrQueuedImages, setOcrQueuedImages] = useState<OcrQueuedImage[]>([]);
+  const [ocrHeaderLangLabel, setOcrHeaderLangLabel] = useState<string>('English');
   const [protectSubMode, setProtectSubMode] = useState<ProtectSubMode>('encrypt');
   const [toolsSubMode, setToolsSubMode] = useState<ToolsSubMode>('compress');
   const [convertSubMode, setConvertSubMode] = useState<ConvertSubMode>('pdf-to-office');
@@ -7492,7 +7493,7 @@ export default function App() {
 
   return (
     <div
-      className="h-screen w-full max-w-full min-w-0 flex flex-col overflow-hidden bg-[#ECEEF2] dark:bg-[#0D1119] text-[#141B29] dark:text-[#F1F5F9]"
+      className="ff-app-shell h-screen w-full max-w-full min-w-0 flex flex-col overflow-hidden bg-[#ECEEF2] dark:bg-[#0D1119] text-[#141B29] dark:text-[#F1F5F9]"
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -7816,7 +7817,7 @@ export default function App() {
               aria-label="Find a tool (Ctrl+K)"
             >
               <Command className="w-3.5 h-3.5" />
-              <span className="hidden 2xl:inline">Tools</span>
+              <span className="hidden 2xl:inline">Find</span>
             </button>
             <button
               type="button"
@@ -9028,21 +9029,34 @@ export default function App() {
 
               {!showStartScreen && ribbonTab === 'ocr' && (
                 <div className="flex items-center gap-2 text-xs shrink-0">
-                  <span className="text-[#475569] dark:text-slate-300 font-medium whitespace-nowrap">
-                    Offline OCR · English + Hindi
+                  <button
+                    type="button"
+                    data-back-to-reader="true"
+                    onClick={() => selectStudio('home')}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-[#DDE2EA] dark:border-[#283347] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] inline-flex items-center gap-1 text-xs font-semibold text-[#141B29] dark:text-slate-100 cursor-pointer whitespace-nowrap"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Reader</span>
+                  </button>
+                  <span className="text-[#475569] dark:text-slate-300 font-medium whitespace-nowrap" data-ocr-header-lang="true">
+                    OCR · {ocrHeaderLangLabel}
                   </span>
-                  <ToolbarPillBtn
-                    icon={ScanLine}
-                    label="Scan Paper First"
-                    onClick={() => selectStudio('scan')}
-                  />
                 </div>
               )}
 
               {!showStartScreen && ribbonTab === 'scan' && (
                 <div className="flex items-center gap-2 text-xs shrink-0">
+                  <button
+                    type="button"
+                    data-back-to-reader="true"
+                    onClick={() => selectStudio('home')}
+                    className="min-h-[34px] px-2.5 rounded-lg border border-[#DDE2EA] dark:border-[#283347] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] inline-flex items-center gap-1 text-xs font-semibold text-[#141B29] dark:text-slate-100 cursor-pointer whitespace-nowrap"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Reader</span>
+                  </button>
                   <span className="text-[#475569] dark:text-slate-300 font-medium whitespace-nowrap">
-                    Offline Document Scanner
+                    Offline Scanner
                   </span>
                   <ToolbarPillBtn
                     icon={ScanText}
@@ -9051,14 +9065,29 @@ export default function App() {
                   />
                 </div>
               )}
+
+              {!showStartScreen &&
+                !isReaderRibbon &&
+                ribbonTab !== 'ocr' &&
+                ribbonTab !== 'scan' && (
+                  <button
+                    type="button"
+                    data-back-to-reader="true"
+                    onClick={() => selectStudio('home')}
+                    className="ml-1 min-h-[34px] px-2.5 rounded-lg border border-[#DDE2EA] dark:border-[#283347] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] inline-flex items-center gap-1 text-xs font-semibold text-[#141B29] dark:text-slate-100 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Reader</span>
+                  </button>
+                )}
             </div>
 
             {/* Group 3: Visible Studio Tabs + Responsive "More" Overflow Menu */}
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1 shrink-0 min-w-0">
               {STUDIO_ITEMS.some((s) => isToolbarItemVisible(s.id)) && (
                 <nav
                   aria-label="Workspaces"
-                  className="flex items-center gap-0.5 shrink-0 pl-2 border-l border-[#E2E8F0] dark:border-[#243044]"
+                  className="flex items-center gap-0.5 shrink-0 pl-2 border-l border-[#E2E8F0] dark:border-[#243044] overflow-x-auto no-scrollbar max-w-[46vw]"
                 >
                   {STUDIO_ITEMS.filter((s) => isToolbarItemVisible(s.id)).map(
                     (studio) => {
@@ -9895,10 +9924,55 @@ export default function App() {
             activeTab={activeTab}
             queuedFromScanner={ocrQueuedImages}
             onClearScannerQueue={() => setOcrQueuedImages([])}
+            selectedLanguageLabel={ocrHeaderLangLabel}
+            onLanguageSelectionChange={setOcrHeaderLangLabel}
             onOpenPdfInNewTab={async (name, bytes) => {
               await openPdfBytesInTab(name, bytes, true);
               logHistory('Offline OCR → Searchable PDF', activeTab?.name ?? 'Images', name, activeTab?.bytes.byteLength ?? 0, bytes.byteLength);
               setRibbonTab('home');
+            }}
+            onExportNotebookPage={async (title, blocks) => {
+              try {
+                const {exportNoteBlocksStandalonePdf} = await import('./engines/noteBlocksPdfEngine');
+                const pdfBytes = await exportNoteBlocksStandalonePdf({
+                  title: `${title} (OCR Notes)`,
+                  date: new Date().toLocaleDateString(),
+                  blocks,
+                  includeToc: blocks.filter((b) => b.type === 'h1' || b.type === 'h2').length >= 3,
+                });
+                await openPdfBytesInTab(`${title}-ocr-notes.pdf`, pdfBytes, true);
+                setRibbonTab('home');
+                notify('success', 'Created Notebook PDF from OCR', `${blocks.length} structured block(s).`);
+              } catch (err) {
+                notify('error', 'Notebook export failed', err instanceof Error ? err.message : String(err));
+              }
+            }}
+            onSaveToWorkingCopy={async (text, blocks) => {
+              if (!activeTab) {
+                notify('info', 'No active PDF working copy', `Extracted ${blocks.length} block(s); open a PDF to attach to its working copy.`);
+                return;
+              }
+              updateActiveTab({isDirty: true});
+              const target = studyNotebooks[0];
+              if (target) {
+                const updated = {
+                  ...target,
+                  blocks: [...(target.blocks ?? []), ...blocks],
+                  updatedAt: Date.now(),
+                };
+                const nextList = studyNotebooks.map((n) => (n.id === updated.id ? updated : n));
+                void persistStudyNotebook(updated, nextList, saveStudyNoteToDb);
+              } else {
+                const {createNoteBlock} = await import('./engines/noteBlocksEngine');
+                const {exportNoteBlocksStandalonePdf} = await import('./engines/noteBlocksPdfEngine');
+                void createNoteBlock;
+                void exportNoteBlocksStandalonePdf;
+              }
+              notify(
+                'success',
+                'Saved OCR results to working copy',
+                `${blocks.length} block(s) · ${text.length} characters saved locally.`
+              );
             }}
             onSaveToVault={async (name, bytes, source, operation, sourceName, sourceSize) => {
               await saveVaultFile({

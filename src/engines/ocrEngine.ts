@@ -3,8 +3,34 @@ import * as fontkit from 'fontkit';
 import {createWorker, OEM, type Block} from 'tesseract.js';
 import {resolveAppAssetUrl} from '../utils/assetUrl';
 import {destroyPdfDocument, loadPdfDocument} from './pdfjsLoader';
+import {
+  extractLinesFromTesseractBlocks,
+  segmentLinesIntoStructuredBlocks,
+  type OcrStructuredBlock,
+} from './ocrLayoutEngine';
 
 export type OcrLanguage = 'eng' | 'hin' | 'eng+hin';
+
+export interface OcrLanguageMeta {
+  code: string;
+  label: string;
+  shortLabel: string;
+  bundledOffline: boolean;
+}
+
+/** Honest inventory of offline Tesseract traineddata bundled in public/tesseract/lang */
+export const BUNDLED_OCR_LANGUAGES: OcrLanguageMeta[] = [
+  {code: 'eng', label: 'English', shortLabel: 'English', bundledOffline: true},
+  {code: 'hin', label: 'Hindi (देवनागरी)', shortLabel: 'Hindi', bundledOffline: true},
+  {code: 'pan', label: 'Punjabi (ਪੰਜਾਬੀ — not bundled offline)', shortLabel: 'Punjabi', bundledOffline: false},
+];
+
+export function formatOcrLanguageLabel(lang: OcrLanguage | 'auto'): string {
+  if (lang === 'auto') return 'Auto-detect';
+  if (lang === 'eng+hin') return 'English + Hindi';
+  if (lang === 'hin') return 'Hindi';
+  return 'English';
+}
 
 export interface OcrWordBox {
   text: string;
@@ -32,6 +58,7 @@ export interface OcrPageResult extends OcrInputPage {
   text: string;
   confidence: number;
   words: OcrWordBox[];
+  blocks: OcrStructuredBlock[];
 }
 
 export interface OcrProgressEvent {
@@ -258,7 +285,17 @@ export async function runOcrOnPages(
 
       const recognized = await worker.recognize(input, {}, {text: true, blocks: true});
       const words = extractWordsFromBlocks(recognized.data.blocks);
-      const rawText = (recognized.data.text ?? '').trim();
+      const lines = extractLinesFromTesseractBlocks(recognized.data.blocks);
+      const structuredBlocks = segmentLinesIntoStructuredBlocks(
+        lines,
+        page.width,
+        page.height,
+        `p${page.pageNumber}`
+      );
+      const rawText =
+        structuredBlocks.length > 0
+          ? structuredBlocks.map((b) => b.text).join('\n\n').trim()
+          : (recognized.data.text ?? '').trim();
 
       results.push({
         ...page,
@@ -267,6 +304,7 @@ export async function runOcrOnPages(
           ? Math.round(recognized.data.confidence)
           : 0,
         words,
+        blocks: structuredBlocks,
       });
     }
     return results;

@@ -30,6 +30,7 @@ import {
   type ScanFilterMode,
 } from '../engines/scannerEngine';
 import type {PageSizeKey} from '../types/document';
+import {usePinchOnlyZoom} from '../hooks/usePinchOnlyZoom';
 import {downloadBytes, formatBytes} from '../utils/download';
 import type {OcrQueuedImage} from './OcrStudio';
 
@@ -114,6 +115,13 @@ export const DocumentScanner: React.FC<DocumentScannerProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cropStageRef = useRef<HTMLDivElement | null>(null);
   const [draggingCorner, setDraggingCorner] = useState<CornerKey | null>(null);
+  const scanPinch = usePinchOnlyZoom({
+    minScale: 0.75,
+    maxScale: 4.0,
+    disablePan: Boolean(draggingCorner),
+    shouldIgnorePan: (target) =>
+      target instanceof HTMLElement && Boolean(target.closest('button, input, select')),
+  });
 
   const selectedPage = pages.find((p) => p.id === selectedId) ?? pages[0] ?? null;
 
@@ -591,8 +599,12 @@ export const DocumentScanner: React.FC<DocumentScannerProps> = ({
           </div>
         )}
 
-        {/* Stage Canvas */}
-        <div className="flex-1 min-h-0 flex items-center justify-center p-5 overflow-auto">
+        {/* Stage Canvas (two-finger pinch zooms only the scanned page) */}
+        <div
+          ref={scanPinch.containerRef}
+          data-scan-pinch-stage="true"
+          className="flex-1 min-h-0 flex items-center justify-center p-5 overflow-auto ff-pinch-surface"
+        >
           {cameraActive ? (
             <div className="flex flex-col items-center gap-3 max-w-2xl w-full">
               <div className="relative w-full rounded-lg overflow-hidden bg-black border border-[#283347] shadow-lg">
@@ -632,7 +644,10 @@ export const DocumentScanner: React.FC<DocumentScannerProps> = ({
             editorMode === 'crop' ? (
               <div className="flex flex-col items-center gap-2 max-w-full max-h-full">
                 <div
-                  ref={cropStageRef}
+                  ref={(el) => {
+                    cropStageRef.current = el;
+                    (scanPinch.stageRef as React.MutableRefObject<HTMLDivElement | null>).current = el;
+                  }}
                   className="relative inline-block select-none touch-none shadow-md bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347]"
                   onPointerMove={(e) => {
                     if (draggingCorner) {
@@ -700,11 +715,15 @@ export const DocumentScanner: React.FC<DocumentScannerProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="flex flex-col items-center gap-2 max-w-full max-h-full">
+              <div
+                ref={scanPinch.stageRef}
+                className="flex flex-col items-center gap-2 max-w-full max-h-full"
+              >
                 <img
                   src={selectedPage.processedPreviewUrl}
                   alt={`${selectedPage.name} enhanced`}
-                  className="max-h-[64vh] max-w-full object-contain rounded shadow-md bg-white border border-[#DDE2EA] dark:border-[#283347]"
+                  draggable={false}
+                  className="max-h-[64vh] max-w-full object-contain rounded shadow-md bg-white border border-[#DDE2EA] dark:border-[#283347] pointer-events-none select-none"
                 />
                 <div className="flex items-center gap-2 text-xs text-[#5A6578] dark:text-[#94A3B8]">
                   <Check className="w-3.5 h-3.5 text-emerald-600" />

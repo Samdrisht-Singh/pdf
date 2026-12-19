@@ -962,9 +962,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   const touchActionClass =
     !active
       ? 'pointer-events-none'
-      : settings.palmRejection && !settings.fingerDraws
-        ? 'pointer-events-auto touch-pan-x touch-pan-y touch-pinch-zoom'
-        : 'pointer-events-auto touch-none';
+      : 'pointer-events-auto touch-none';
 
   const cursorClass = !active
     ? ''

@@ -52,6 +52,8 @@ export const ConvertStudio: React.FC<ConvertStudioProps> = ({
 }) => {
   const [busyFormat, setBusyFormat] = useState<string | null>(null);
   const [officeBusy, setOfficeBusy] = useState(false);
+  const [pptxRunOcr, setPptxRunOcr] = useState(true);
+  const [pptxTextMode, setPptxTextMode] = useState<'notes' | 'overlay'>('notes');
   const [lastConvertedPdf, setLastConvertedPdf] = useState<{
     name: string;
     bytes: Uint8Array;
@@ -84,7 +86,11 @@ export const ConvertStudio: React.FC<ConvertStudioProps> = ({
         );
         onNotify('success', 'Exported Excel (.xlsx)', `${base}.xlsx · ${formatBytes(out.byteLength)}`);
       } else if (fmt === 'pptx') {
-        const out = await pdfToPptx(activeTab.bytes, base);
+        const out = await pdfToPptx(activeTab.bytes, base, {
+          runOcr: pptxRunOcr,
+          ocrTextMode: pptxTextMode,
+          ocrLanguage: 'eng+hin',
+        });
         downloadBytes(
           out,
           `${base}.pptx`,
@@ -197,6 +203,7 @@ export const ConvertStudio: React.FC<ConvertStudioProps> = ({
                 HTML.
               </div>
             ) : (
+              <>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {[
                   {
@@ -268,6 +275,30 @@ export const ConvertStudio: React.FC<ConvertStudioProps> = ({
                   );
                 })}
               </div>
+              <div className="rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#111827] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pptxRunOcr}
+                    onChange={(e) => setPptxRunOcr(e.target.checked)}
+                    className="accent-[#D93025]"
+                  />
+                  <span>
+                    <strong>Scanned PDF → PPTX:</strong> full-slide page image + offline OCR text
+                  </span>
+                </label>
+                {pptxRunOcr && (
+                  <select
+                    value={pptxTextMode}
+                    onChange={(e) => setPptxTextMode(e.target.value as 'notes' | 'overlay')}
+                    className="rounded border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#0F172A] px-2 py-1 text-xs"
+                  >
+                    <option value="notes">Place OCR text in Speaker Notes</option>
+                    <option value="overlay">Place OCR text as editable layer</option>
+                  </select>
+                )}
+              </div>
+              </>
             )}
           </div>
         ) : (

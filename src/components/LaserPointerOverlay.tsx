@@ -76,7 +76,7 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
     ).webkitTouchCallout;
 
     container.dataset.laserActive = 'true';
-    container.style.touchAction = 'pinch-zoom';
+    container.style.touchAction = 'none';
     container.style.userSelect = 'none';
     (
       container.style as CSSStyleDeclaration & {webkitUserSelect?: string}

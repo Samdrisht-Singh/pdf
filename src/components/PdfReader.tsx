@@ -2760,24 +2760,99 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       commitGpuPinch();
     };
 
+    let singleTouchPanId: number | null = null;
+    let panLastX = 0;
+    let panLastY = 0;
+    let lastTouchTapMs = 0;
+
+    const shouldSkipSingleTouchPan = (target: EventTarget | null): boolean => {
+      if (laserActive) return true;
+      if (stylusActive && stylusSettings?.fingerDraws) return true;
+      if (
+        activeTool === 'ink' ||
+        activeTool === 'area' ||
+        activeTool === 'highlight' ||
+        activeTool === 'underline' ||
+        activeTool === 'strikethrough'
+      ) {
+        return true;
+      }
+      if (!(target instanceof HTMLElement)) return false;
+      if (
+        target.closest(
+          'input, textarea, select, button, a, [contenteditable="true"], [role="slider"], [data-drag-handle="true"]'
+        )
+      ) {
+        return true;
+      }
+      return false;
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       if (pinchZoomTarget !== 'page') return;
+      if (e.pointerType === 'pen') return;
+
+      // Suppress browser double-tap zoom on touch
+      if (e.pointerType === 'touch') {
+        const now = Date.now();
+        if (tracker.getTouchCount() === 0 && now - lastTouchTapMs < 280) {
+          e.preventDefault();
+        }
+        lastTouchTapMs = now;
+      }
+
       const state = gpuPinchStateRef.current;
       const base = state.active ? state.targetScale : effectiveScaleRef.current;
-      tracker.onPointerDown(e, base);
+      const beganPinch = tracker.onPointerDown(e, base);
+      if (beganPinch) {
+        singleTouchPanId = null;
+        return;
+      }
+
+      if (
+        e.pointerType === 'touch' &&
+        tracker.getTouchCount() === 1 &&
+        !shouldSkipSingleTouchPan(e.target)
+      ) {
+        singleTouchPanId = e.pointerId;
+        panLastX = e.clientX;
+        panLastY = e.clientY;
+      }
     };
 
     const onPointerMove = (e: PointerEvent) => {
       if (pinchZoomTarget !== 'page') return;
+      if (e.pointerType === 'pen') return;
+
       const snap = tracker.onPointerMove(e);
       if (snap) {
+        singleTouchPanId = null;
         scheduleGpuPinchZoom(snap.targetScale, snap.midX, snap.midY, {
           allowPan: true,
         });
+        return;
+      }
+
+      if (
+        e.pointerType === 'touch' &&
+        singleTouchPanId === e.pointerId &&
+        tracker.getTouchCount() === 1
+      ) {
+        const dx = e.clientX - panLastX;
+        const dy = e.clientY - panLastY;
+        panLastX = e.clientX;
+        panLastY = e.clientY;
+        if (Math.abs(dx) > 0.1 || Math.abs(dy) > 0.1) {
+          el.scrollLeft -= dx;
+          el.scrollTop -= dy;
+        }
       }
     };
 
     const onPointerUpOrCancel = (e: PointerEvent) => {
+      if (singleTouchPanId === e.pointerId) {
+        singleTouchPanId = null;
+      }
       const wasTracked = tracker.onPointerUpOrCancel(e.pointerId);
       if (wasTracked && tracker.getTouchCount() < 2 && gpuPinchStateRef.current.active) {
         commitGpuPinch();
@@ -2813,7 +2888,15 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       el.removeEventListener('pointerup', onPointerUpOrCancel);
       el.removeEventListener('pointercancel', onPointerUpOrCancel);
     };
-  }, [pinchZoomTarget, scheduleGpuPinchZoom, commitGpuPinch]);
+  }, [
+    pinchZoomTarget,
+    scheduleGpuPinchZoom,
+    commitGpuPinch,
+    activeTool,
+    laserActive,
+    stylusActive,
+    stylusSettings?.fingerDraws,
+  ]);
 
   const resolvedBookmarkItems = useMemo(
     () => reconcileBookmarkItems(tab.bookmarks, tab.bookmarkItems),
@@ -3759,7 +3842,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           <div
             ref={viewportRef}
             data-pdf-viewport="true"
-            style={{touchAction: pinchZoomTarget === 'page' ? 'pan-x pan-y' : 'auto'}}
+            style={{touchAction: pinchZoomTarget === 'page' ? 'none' : 'auto'}}
             onDragOver={(e) => {
               if (readOnlyOriginal || !onDropOrPasteImage) return;
               if (

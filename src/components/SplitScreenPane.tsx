@@ -441,7 +441,7 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
       {/* Canvas Viewport */}
       <div
         ref={viewportRef}
-        style={{touchAction: pinchZoomTarget === 'page' ? 'pan-x pan-y' : 'auto'}}
+        style={{touchAction: pinchZoomTarget === 'page' ? 'none' : 'auto'}}
         onScroll={(e) => {
           if (!syncScroll || suppressSyncRef.current || !onSecondaryScrollRatio) {
             return;

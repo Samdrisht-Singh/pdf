@@ -290,6 +290,7 @@ async function main() {
         {text: 'नमस्ते', confidence: 95, bbox: {x0: 40, y0: 120, x1: 160, y1: 156}},
         {text: 'भारत', confidence: 96, bbox: {x0: 172, y0: 120, x1: 260, y1: 156}},
       ],
+      blocks: [],
     };
 
     const searchablePdf = await buildSearchablePdf([mockOcrPage], {
