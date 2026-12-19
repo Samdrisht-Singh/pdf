@@ -58,6 +58,146 @@ export function normalizeWheelPinchScale(
 }
 
 /**
+ * Computes the target zoom factor directly from the gesture's starting scale and the
+ * total accumulated wheel deltaY (no stacked per-tick rounding drift).
+ */
+export function computeAccumulatedWheelPinchScale(
+  gestureStartScale: number,
+  accumulatedDeltaY: number
+): number {
+  const safeStart =
+    Number.isFinite(gestureStartScale) && gestureStartScale > 0
+      ? gestureStartScale
+      : 1.0;
+  const factor = Math.exp(-accumulatedDeltaY * 0.0065);
+  return clampDocZoom(safeStart * factor);
+}
+
+export interface ContentPointAnchor {
+  pageNumber: number | null;
+  /** Fractional horizontal position inside the page container (may be <0 or >1 if cursor is in margin) */
+  relX: number;
+  /** Fractional vertical position inside the page container */
+  relY: number;
+  /** Viewport client X coordinate where the anchored content point should remain */
+  targetClientX: number;
+  /** Viewport client Y coordinate where the anchored content point should remain */
+  targetClientY: number;
+  fallbackOldScale: number;
+  fallbackCursorVpX: number;
+  fallbackCursorVpY: number;
+  fallbackScrollLeft: number;
+  fallbackScrollTop: number;
+}
+
+/**
+ * Picks the direct child page container (`[data-page-number]`) closest to `(clientX, clientY)`
+ * and captures the fractional `(relX, relY)` offset under that point.
+ */
+export function captureContentPointAnchorFromDom(params: {
+  viewportEl: HTMLElement;
+  stageEl: HTMLElement;
+  oldScale: number;
+  clientX?: number;
+  clientY?: number;
+}): ContentPointAnchor {
+  const {viewportEl, stageEl, oldScale} = params;
+  const vpRect = viewportEl.getBoundingClientRect();
+  const targetClientX =
+    typeof params.clientX === 'number' && Number.isFinite(params.clientX)
+      ? params.clientX
+      : vpRect.left + vpRect.width / 2;
+  const targetClientY =
+    typeof params.clientY === 'number' && Number.isFinite(params.clientY)
+      ? params.clientY
+      : vpRect.top + vpRect.height / 2;
+
+  // Query ONLY direct children of stage so inner widgets with data-page-number are never matched
+  let pageEls = Array.from(stageEl.children).filter(
+    (el): el is HTMLElement => el instanceof HTMLElement && el.hasAttribute('data-page-number')
+  );
+  if (pageEls.length === 0) {
+    pageEls = Array.from(stageEl.querySelectorAll<HTMLElement>('[data-page-number]'));
+  }
+
+  let bestPageEl: HTMLElement | null = null;
+  let bestDist = Infinity;
+  for (const pEl of pageEls) {
+    const r = pEl.getBoundingClientRect();
+    if (r.width <= 10 || r.height <= 10) continue;
+    const dy =
+      targetClientY < r.top
+        ? r.top - targetClientY
+        : targetClientY > r.bottom
+          ? targetClientY - r.bottom
+          : 0;
+    const dx =
+      targetClientX < r.left
+        ? r.left - targetClientX
+        : targetClientX > r.right
+          ? targetClientX - r.right
+          : 0;
+    const d = dx + dy;
+    if (d < bestDist) {
+      bestDist = d;
+      bestPageEl = pEl;
+    }
+  }
+
+  let pageNumber: number | null = null;
+  let relX = 0.5;
+  let relY = 0.5;
+  if (bestPageEl) {
+    const r = bestPageEl.getBoundingClientRect();
+    const pNum = Number(bestPageEl.dataset.pageNumber);
+    if (Number.isFinite(pNum) && pNum >= 1 && r.width > 10 && r.height > 10) {
+      pageNumber = pNum;
+      relX = (targetClientX - r.left) / r.width;
+      relY = (targetClientY - r.top) / r.height;
+    }
+  }
+
+  return {
+    pageNumber,
+    relX,
+    relY,
+    targetClientX,
+    targetClientY,
+    fallbackOldScale: oldScale,
+    fallbackCursorVpX: targetClientX - vpRect.left,
+    fallbackCursorVpY: targetClientY - vpRect.top,
+    fallbackScrollLeft: viewportEl.scrollLeft,
+    fallbackScrollTop: viewportEl.scrollTop,
+  };
+}
+
+/**
+ * Computes exact `{scrollLeft, scrollTop}` after layout update so the captured
+ * `(relX, relY)` inside the target page's new bounding rect returns to `(targetClientX, targetClientY)`.
+ */
+export function computeAnchoredScrollFromPageRect(params: {
+  pageRect: {left: number; top: number; width: number; height: number};
+  anchor: Pick<ContentPointAnchor, 'relX' | 'relY' | 'targetClientX' | 'targetClientY'>;
+  currentScrollLeft: number;
+  currentScrollTop: number;
+  maxScrollLeft?: number;
+  maxScrollTop?: number;
+}): {scrollLeft: number; scrollTop: number} {
+  const {pageRect, anchor, currentScrollLeft, currentScrollTop} = params;
+  const curClientX = pageRect.left + anchor.relX * pageRect.width;
+  const curClientY = pageRect.top + anchor.relY * pageRect.height;
+  let nextLeft = Math.max(0, currentScrollLeft + (curClientX - anchor.targetClientX));
+  let nextTop = Math.max(0, currentScrollTop + (curClientY - anchor.targetClientY));
+  if (typeof params.maxScrollLeft === 'number' && Number.isFinite(params.maxScrollLeft)) {
+    nextLeft = Math.min(Math.max(0, params.maxScrollLeft), nextLeft);
+  }
+  if (typeof params.maxScrollTop === 'number' && Number.isFinite(params.maxScrollTop)) {
+    nextTop = Math.min(Math.max(0, params.maxScrollTop), nextTop);
+  }
+  return {scrollLeft: nextLeft, scrollTop: nextTop};
+}
+
+/**
  * Computes scroll offsets so the point directly beneath `(cursorViewportX, cursorViewportY)`
  * stays anchored at the same screen coordinates while scaling from `oldScale` to `newScale`.
  */

@@ -540,14 +540,28 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   } | null>(null);
   const groupedLinesLoadedForRef = useRef<string | null>(null);
 
-  const [size, setSize] = useState<{w: number; h: number}>(() => ({
+  const [fallbackSize, setFallbackSize] = useState<{w: number; h: number}>(() => ({
     w: expectedWidth && expectedWidth > 0 ? Math.floor(expectedWidth) : 595,
     h: expectedHeight && expectedHeight > 0 ? Math.floor(expectedHeight) : 842,
   }));
+  const size = useMemo(
+    () => ({
+      w:
+        expectedWidth && expectedWidth > 0
+          ? Math.floor(expectedWidth)
+          : fallbackSize.w,
+      h:
+        expectedHeight && expectedHeight > 0
+          ? Math.floor(expectedHeight)
+          : fallbackSize.h,
+    }),
+    [expectedWidth, expectedHeight, fallbackSize.w, fallbackSize.h]
+  );
   const [canvasReady, setCanvasReady] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   const [localRetryNonce, setLocalRetryNonce] = useState(0);
   const [viewport, setViewport] = useState<PageViewport | null>(null);
+  const [renderedTextScale, setRenderedTextScale] = useState<number | null>(null);
   const [hasTextLayer, setHasTextLayer] = useState<boolean | null>(null);
   const [groupedLines, setGroupedLines] = useState<GroupedPdfTextLine[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -564,18 +578,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
     setLocalRetryNonce((n) => n + 1);
   }, []);
 
-  // Sync reserved dimensions synchronously before paint when precomputed layout changes (e.g. zoom)
-  useLayoutEffect(() => {
-    if (expectedWidth && expectedWidth > 0 && expectedHeight && expectedHeight > 0) {
-      const nextW = Math.floor(expectedWidth);
-      const nextH = Math.floor(expectedHeight);
-      setSize((prev) =>
-        Math.abs(prev.w - nextW) <= 1 && Math.abs(prev.h - nextH) <= 1
-          ? prev
-          : {w: nextW, h: nextH}
-      );
-    }
-  }, [expectedWidth, expectedHeight]);
+  // Derived `size` already reflects expectedWidth/expectedHeight synchronously on render 1,
+  // eliminating the stale-rect extra render pass that caused zoom scroll jumps.
 
   // Free GPU canvas backing memory when unmounted (crucial for virtualised 100–300p PDFs)
   useEffect(() => {
@@ -759,7 +763,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         const nextViewport = page.getViewport({scale});
         const cssW = Math.floor(nextViewport.width);
         const cssH = Math.floor(nextViewport.height);
-        setSize((prev) =>
+        setFallbackSize((prev) =>
           Math.abs(prev.w - cssW) <= 1 && Math.abs(prev.h - cssH) <= 1
             ? prev
             : {w: cssW, h: cssH}
@@ -974,7 +978,6 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
 
         const textContainer = textLayerRef.current;
         if (!textContainer || cancelled) return;
-        textContainer.innerHTML = '';
 
         const queryLower = searchQuery.trim().toLowerCase();
         const measureCtx = getMeasureContext();
@@ -1084,7 +1087,12 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         }
 
         if (cancelled) return;
+        textContainer.style.transform = '';
+        textContainer.innerHTML = '';
         textContainer.appendChild(frag);
+        if (viewport) {
+          setRenderedTextScale(viewport.scale);
+        }
         setHasTextLayer(selectableCharCount > 0);
       } catch {
         // ignore transient text-layer cancellation
@@ -1095,7 +1103,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [pdfDoc, pageNumber, viewport, scale, searchQuery, activeMatchOnPage]);
+  }, [pdfDoc, pageNumber, viewport, searchQuery, activeMatchOnPage]);
 
   // Keep selectable textLayer spans aligned with shifted PDF canvas bands
   // (e.g. when an image uses "In line with text" or "Top & bottom" wrap mode)
@@ -2358,6 +2366,13 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           data-markup-tool={isTextMarkupTool ? activeTool : undefined}
           style={{
             touchAction: holdHighlightPreview ? 'none' : undefined,
+            transformOrigin: '0 0',
+            transform:
+              renderedTextScale &&
+              renderedTextScale > 0 &&
+              Math.abs(scale / renderedTextScale - 1) > 0.002
+                ? `scale(${(scale / renderedTextScale).toFixed(5)})`
+                : undefined,
             ['--ff-highlight-selection-bg' as string]: hexToSelectionRgba(
               activeColor || DEFAULT_MARKER_HEX,
               0.45

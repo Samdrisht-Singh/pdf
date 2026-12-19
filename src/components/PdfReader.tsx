@@ -63,13 +63,16 @@ import {
 } from '../engines/pdfViewportLayout';
 import {getTotalPageExpansionNorm} from '../engines/pageReflowShiftEngine';
 import {
+  captureContentPointAnchorFromDom,
   clampDocZoom,
+  computeAccumulatedWheelPinchScale,
+  computeAnchoredScrollFromPageRect,
   computeCursorAnchoredScroll,
   computeGpuPinchTransformStep,
   createTwoFingerPinchTracker,
   getReadingWidthCapPx,
-  normalizeWheelPinchScale,
   shouldHandleWheelAsPagePinch,
+  type ContentPointAnchor,
 } from '../engines/pinchZoomEngine';
 import {MARKER_PRESETS} from '../engines/textSelectionGeometry';
 import {NotesCommentsPanel} from './NotesCommentsPanel';
@@ -1387,6 +1390,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           const widthDiff = Math.abs(prev.w - w);
           const heightDiff = Math.abs(prev.h - h);
           if (widthDiff < 6 && heightDiff < 24) return prev;
+          const vpEl = viewportRef.current;
+          const stEl = pagesStageRef.current;
+          if (vpEl && stEl && !pendingGpuCommitAnchorRef.current) {
+            pendingGpuCommitAnchorRef.current = {
+              expectedScale: effectiveScaleRef.current,
+              ...captureContentPointAnchorFromDom({
+                viewportEl: vpEl,
+                stageEl: stEl,
+                oldScale: effectiveScaleRef.current,
+              }),
+            };
+          }
           return {w, h};
         });
       }, 100);
@@ -1417,7 +1432,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
   }, [renderQueue]);
 
-  // Reset measured Notebook page heights whenever layout-affecting notebook settings change
+  // Reset measured Notebook page heights when switching notebook mode or theme structure;
+  // do NOT wipe them on tab.zoom/fitMode changes so pages never collapse while ResizeObserver re-measures!
   useEffect(() => {
     setNbMeasuredHeights((prev) => (prev.size === 0 ? prev : new Map()));
   }, [
@@ -1432,8 +1448,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     activeNbTheme.showMarginLine,
     activeNbTheme.marginLineUnits,
     containerSize.w,
-    tab.fitMode,
-    tab.zoom,
   ]);
 
   // Stable callback (NO tab.currentPage dependency!) — prevents re-rendering pages on scroll
@@ -1630,21 +1644,57 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     []
   );
 
+  // Derive virtualisation spacers synchronously from `continuousLayout` + mounted page range
+  // so scrollHeight and page bounding rects are EXACT on render 1 of every zoom/resize change.
+  const {derivedTopSpacerPx, derivedBottomSpacerPx} = useMemo(() => {
+    if (tab.viewMode !== 'continuous' || continuousLayout.slots.length === 0) {
+      return {derivedTopSpacerPx: 0, derivedBottomSpacerPx: 0};
+    }
+    const maxIdx = continuousLayout.slots.length - 1;
+    const startIdx = Math.max(0, Math.min(maxIdx, windowRange.startPage - 1));
+    const endIdx = Math.max(startIdx, Math.min(maxIdx, windowRange.endPage - 1));
+    const topPx =
+      startIdx > 0
+        ? Math.max(
+            0,
+            continuousLayout.slots[startIdx].top -
+              continuousLayout.paddingTopPx -
+              continuousLayout.gapPx
+          )
+        : 0;
+    const bottomPx =
+      endIdx < maxIdx
+        ? Math.max(
+            0,
+            continuousLayout.totalHeight -
+              continuousLayout.paddingBottomPx -
+              continuousLayout.slots[endIdx].bottom -
+              continuousLayout.gapPx
+          )
+        : 0;
+    return {derivedTopSpacerPx: topPx, derivedBottomSpacerPx: bottomPx};
+  }, [tab.viewMode, continuousLayout, windowRange.startPage, windowRange.endPage]);
+
   // Preserve scroll anchor across zoom, resize, view-mode switch, Notebook toggle, and doc load
   const prevAnchorKeyRef = useRef<{
     scale: number;
+    zoom: number;
+    fitMode: DocumentTab['fitMode'];
     width: number;
     viewMode: ViewMode;
     notebookMode: boolean;
     pdfDoc: PDFDocumentProxy | null;
   }>({
     scale: effectiveScale,
+    zoom: tab.zoom,
+    fitMode: tab.fitMode,
     width: containerSize.w,
     viewMode: tab.viewMode,
     notebookMode,
     pdfDoc,
   });
   const prevLayoutRef = useRef(continuousLayout);
+  const pendingCommittedScaleRef = useRef<number | null>(null);
   const pendingPinchAnchorRef = useRef<{
     oldScale: number;
     cursorViewportX: number;
@@ -1652,25 +1702,25 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     scrollLeft: number;
     scrollTop: number;
   } | null>(null);
-  const pendingGpuCommitAnchorRef = useRef<{
-    expectedScale: number;
-    pageNumber: number | null;
-    relX: number;
-    relY: number;
-    targetClientX: number;
-    targetClientY: number;
-    fallbackOldScale: number;
-    fallbackCursorVpX: number;
-    fallbackCursorVpY: number;
-    fallbackScrollLeft: number;
-    fallbackScrollTop: number;
+  const pendingGpuCommitAnchorRef = useRef<
+    (ContentPointAnchor & {expectedScale: number | null}) | null
+  >(null);
+  const pendingNotebookReanchorRef = useRef<{
+    anchor: ContentPointAnchor;
+    expiresAt: number;
   } | null>(null);
 
   useLayoutEffect(() => {
     const prevKey = prevAnchorKeyRef.current;
+    const scaleChanged = Math.abs(prevKey.scale - effectiveScale) > 0.0005;
+    const zoomChanged =
+      scaleChanged ||
+      Math.abs(prevKey.zoom - tab.zoom) > 0.0005 ||
+      prevKey.fitMode !== tab.fitMode;
+    const widthChanged = Math.abs(prevKey.width - containerSize.w) >= 2;
     const anchorTriggerChanged =
-      Math.abs(prevKey.scale - effectiveScale) > 0.0005 ||
-      Math.abs(prevKey.width - containerSize.w) >= 2 ||
+      zoomChanged ||
+      widthChanged ||
       prevKey.viewMode !== tab.viewMode ||
       prevKey.notebookMode !== notebookMode ||
       prevKey.pdfDoc !== pdfDoc;
@@ -1680,11 +1730,20 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
     prevAnchorKeyRef.current = {
       scale: effectiveScale,
+      zoom: tab.zoom,
+      fitMode: tab.fitMode,
       width: containerSize.w,
       viewMode: tab.viewMode,
       notebookMode,
       pdfDoc,
     };
+
+    if (
+      pendingCommittedScaleRef.current !== null &&
+      Math.abs(effectiveScale - pendingCommittedScaleRef.current) < 0.005
+    ) {
+      pendingCommittedScaleRef.current = null;
+    }
 
     // Always clear any temporary GPU pinch compositor transform synchronously before paint
     const stageEl = pagesStageRef.current;
@@ -1696,30 +1755,102 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       pinchZoomHudRef.current.style.opacity = '0';
     }
 
+    const reportAnchoredPage = (anchoredPage: number) => {
+      if (anchoredPage < 1) return;
+      lastScrollReportedPageRef.current = anchoredPage;
+      if (anchoredPage !== currentPageRef.current) {
+        onUpdateTabRef.current({currentPage: anchoredPage});
+      }
+    };
+
     const el = viewportRef.current;
     let resolvedScrollTop = el ? el.scrollTop : scrollTopRef.current;
 
-    if (
-      el &&
-      pendingGpuCommitAnchorRef.current &&
-      Math.abs(prevKey.scale - effectiveScale) > 0.0005
-    ) {
+    if (el && pendingGpuCommitAnchorRef.current && anchorTriggerChanged) {
       const gpuAnchor = pendingGpuCommitAnchorRef.current;
       pendingGpuCommitAnchorRef.current = null;
+      if (notebookMode && gpuAnchor.pageNumber !== null) {
+        pendingNotebookReanchorRef.current = {
+          anchor: gpuAnchor,
+          expiresAt: Date.now() + 900,
+        };
+      } else {
+        pendingNotebookReanchorRef.current = null;
+      }
 
       let anchoredDone = false;
+      const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+      const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+
       if (stageEl && gpuAnchor.pageNumber !== null) {
-        const targetPageEl = stageEl.querySelector<HTMLElement>(
-          `[data-page-number="${gpuAnchor.pageNumber}"]`
+        const directTarget = Array.from(stageEl.children).find(
+          (c): c is HTMLElement =>
+            c instanceof HTMLElement &&
+            Number(c.dataset.pageNumber) === gpuAnchor.pageNumber
         );
+        const targetPageEl =
+          directTarget ??
+          stageEl.querySelector<HTMLElement>(
+            `[data-page-number="${gpuAnchor.pageNumber}"]`
+          );
+
         if (targetPageEl) {
           const newRect = targetPageEl.getBoundingClientRect();
           if (newRect.width > 10 && newRect.height > 10) {
-            const curClientX = newRect.left + gpuAnchor.relX * newRect.width;
-            const curClientY = newRect.top + gpuAnchor.relY * newRect.height;
-            const nextLeft = Math.max(0, el.scrollLeft + (curClientX - gpuAnchor.targetClientX));
-            const nextTop = Math.max(0, el.scrollTop + (curClientY - gpuAnchor.targetClientY));
+            const nextPos = computeAnchoredScrollFromPageRect({
+              pageRect: newRect,
+              anchor: gpuAnchor,
+              currentScrollLeft: el.scrollLeft,
+              currentScrollTop: el.scrollTop,
+              maxScrollLeft,
+              maxScrollTop,
+            });
+            el.scrollLeft = nextPos.scrollLeft;
+            el.scrollTop = nextPos.scrollTop;
+            resolvedScrollTop = nextPos.scrollTop;
             if (tab.viewMode === 'continuous' && pdfDoc) {
+              const anchoredPage = findCurrentPageAtScroll(
+                continuousLayout,
+                nextPos.scrollTop,
+                Math.max(containerSize.h, 400)
+              );
+              scrollGuardRef.current.lockForProgrammaticScroll(anchoredPage, 160);
+              scrollAnchorRef.current = captureScrollAnchor(
+                continuousLayout,
+                nextPos.scrollTop,
+                Math.max(containerSize.h, 400)
+              );
+              reportAnchoredPage(anchoredPage);
+            }
+            anchoredDone = true;
+          }
+        }
+
+        // Virtualised/unmounted page fallback: compute exact slot position from continuousLayout
+        if (!anchoredDone && tab.viewMode === 'continuous') {
+          const slot = continuousLayout.slots[gpuAnchor.pageNumber - 1];
+          if (slot && slot.height > 0) {
+            const vpRect = el.getBoundingClientRect();
+            const desiredVpY = gpuAnchor.targetClientY - vpRect.top;
+            const slotMaxTop = Math.max(
+              0,
+              continuousLayout.totalHeight - Math.max(containerSize.h, 400)
+            );
+            const nextTop = Math.max(
+              0,
+              Math.min(slotMaxTop, slot.top + gpuAnchor.relY * slot.height - desiredVpY)
+            );
+            const contentW = Math.max(el.clientWidth, slot.width);
+            const slotLeft = Math.max(0, (contentW - slot.width) / 2);
+            const desiredVpX = gpuAnchor.targetClientX - vpRect.left;
+            const nextLeft = Math.max(
+              0,
+              slotLeft + gpuAnchor.relX * slot.width - desiredVpX
+            );
+            el.scrollLeft = nextLeft;
+            el.scrollTop = nextTop;
+            resolvedScrollTop = nextTop;
+            if (pdfDoc) {
               const anchoredPage = findCurrentPageAtScroll(
                 continuousLayout,
                 nextTop,
@@ -1731,10 +1862,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 nextTop,
                 Math.max(containerSize.h, 400)
               );
+              reportAnchoredPage(anchoredPage);
             }
-            el.scrollLeft = nextLeft;
-            el.scrollTop = nextTop;
-            resolvedScrollTop = nextTop;
             anchoredDone = true;
           }
         }
@@ -1752,6 +1881,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           contentOriginX: isPhone ? 12 : 40,
           contentOriginY: isPhone ? 20 : 32,
         });
+        el.scrollLeft = nextPos.scrollLeft;
+        el.scrollTop = nextPos.scrollTop;
+        resolvedScrollTop = nextPos.scrollTop;
         if (tab.viewMode === 'continuous' && pdfDoc) {
           const anchoredPage = findCurrentPageAtScroll(
             continuousLayout,
@@ -1764,16 +1896,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             nextPos.scrollTop,
             Math.max(containerSize.h, 400)
           );
+          reportAnchoredPage(anchoredPage);
         }
-        el.scrollLeft = nextPos.scrollLeft;
-        el.scrollTop = nextPos.scrollTop;
-        resolvedScrollTop = nextPos.scrollTop;
       }
-    } else if (
-      el &&
-      pendingPinchAnchorRef.current &&
-      Math.abs(prevKey.scale - effectiveScale) > 0.0005
-    ) {
+    } else if (el && pendingPinchAnchorRef.current && scaleChanged) {
       const pinchAnchor = pendingPinchAnchorRef.current;
       pendingPinchAnchorRef.current = null;
       const isPhone = containerSize.w < 640;
@@ -1787,6 +1913,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         contentOriginX: isPhone ? 12 : 40,
         contentOriginY: isPhone ? 20 : 32,
       });
+      el.scrollLeft = nextPos.scrollLeft;
+      el.scrollTop = nextPos.scrollTop;
+      resolvedScrollTop = nextPos.scrollTop;
       if (tab.viewMode === 'continuous' && pdfDoc) {
         const anchoredPage = findCurrentPageAtScroll(
           continuousLayout,
@@ -1799,10 +1928,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           nextPos.scrollTop,
           Math.max(containerSize.h, 400)
         );
+        reportAnchoredPage(anchoredPage);
       }
-      el.scrollLeft = nextPos.scrollLeft;
-      el.scrollTop = nextPos.scrollTop;
-      resolvedScrollTop = nextPos.scrollTop;
     } else if (tab.viewMode === 'continuous' && el && pdfDoc) {
       if (anchorTriggerChanged) {
         const anchor: ScrollAnchor = switchingIntoContinuous
@@ -1815,10 +1942,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                   scrollAnchorRef.current.pageNumber
                 )
               ),
-              offsetRatio:
-                prevKey.notebookMode !== notebookMode
-                  ? 0
-                  : scrollAnchorRef.current.offsetRatio,
+              offsetRatio: scrollAnchorRef.current.offsetRatio,
             };
         scrollAnchorRef.current = anchor;
         let targetTop = restoreScrollTopFromAnchor(
@@ -1845,22 +1969,79 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           el.scrollTop = targetTop;
         }
         resolvedScrollTop = targetTop;
-      } else if (prevLayoutRef.current !== continuousLayout) {
-        // Dynamic height refinement (e.g. mixed-orientation page probed or Notebook reflow measured)
-        // Compensate scrollTop so the current reading page does not shift by a single pixel!
-        const delta = computeScrollCompensationDelta(
-          prevLayoutRef.current,
+        const anchoredPage = findCurrentPageAtScroll(
           continuousLayout,
-          scrollAnchorRef.current.pageNumber
+          targetTop,
+          Math.max(containerSize.h, 400)
         );
-        if (Math.abs(delta) >= 0.5) {
-          scrollGuardRef.current.lockForProgrammaticScroll(
-            scrollAnchorRef.current.pageNumber,
-            140
+        reportAnchoredPage(anchoredPage);
+      } else if (prevLayoutRef.current !== continuousLayout) {
+        // If we are inside the settling window after a Notebook zoom, re-anchor directly to the
+        // live page DOM rect so both above-page expansions and current-page height reflow stay locked!
+        const nbReanchor = pendingNotebookReanchorRef.current;
+        if (notebookMode && nbReanchor && Date.now() < nbReanchor.expiresAt && stageEl && nbReanchor.anchor.pageNumber !== null) {
+          const directTarget = Array.from(stageEl.children).find(
+            (c): c is HTMLElement =>
+              c instanceof HTMLElement &&
+              Number(c.dataset.pageNumber) === nbReanchor.anchor.pageNumber
           );
-          const nextTop = Math.max(0, el.scrollTop + delta);
-          el.scrollTop = nextTop;
-          resolvedScrollTop = nextTop;
+          if (directTarget) {
+            const newRect = directTarget.getBoundingClientRect();
+            if (newRect.width > 10 && newRect.height > 10) {
+              const nextPos = computeAnchoredScrollFromPageRect({
+                pageRect: newRect,
+                anchor: nbReanchor.anchor,
+                currentScrollLeft: el.scrollLeft,
+                currentScrollTop: el.scrollTop,
+                maxScrollLeft: Math.max(0, el.scrollWidth - el.clientWidth),
+                maxScrollTop: Math.max(0, el.scrollHeight - el.clientHeight),
+              });
+              scrollGuardRef.current.lockForProgrammaticScroll(
+                nbReanchor.anchor.pageNumber,
+                160
+              );
+              el.scrollLeft = nextPos.scrollLeft;
+              el.scrollTop = nextPos.scrollTop;
+              resolvedScrollTop = nextPos.scrollTop;
+              scrollAnchorRef.current = captureScrollAnchor(
+                continuousLayout,
+                nextPos.scrollTop,
+                Math.max(containerSize.h, 400)
+              );
+              const anchoredPage = findCurrentPageAtScroll(
+                continuousLayout,
+                nextPos.scrollTop,
+                Math.max(containerSize.h, 400)
+              );
+              reportAnchoredPage(anchoredPage);
+            }
+          }
+        } else {
+          if (nbReanchor && Date.now() >= nbReanchor.expiresAt) {
+            pendingNotebookReanchorRef.current = null;
+          }
+          // Dynamic height refinement (e.g. mixed-orientation page probed or Notebook reflow measured)
+          // Compensate scrollTop so the current reading page does not shift by a single pixel!
+          const delta = computeScrollCompensationDelta(
+            prevLayoutRef.current,
+            continuousLayout,
+            scrollAnchorRef.current.pageNumber
+          );
+          if (Math.abs(delta) >= 0.5) {
+            scrollGuardRef.current.lockForProgrammaticScroll(
+              scrollAnchorRef.current.pageNumber,
+              140
+            );
+            const nextTop = Math.max(0, el.scrollTop + delta);
+            el.scrollTop = nextTop;
+            resolvedScrollTop = nextTop;
+            const anchoredPage = findCurrentPageAtScroll(
+              continuousLayout,
+              nextTop,
+              Math.max(containerSize.h, 400)
+            );
+            reportAnchoredPage(anchoredPage);
+          }
         }
       }
     }
@@ -1875,6 +2056,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   }, [
     continuousLayout,
     effectiveScale,
+    tab.zoom,
+    tab.fitMode,
     containerSize.w,
     containerSize.h,
     tab.viewMode,
@@ -2255,14 +2438,58 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     onUpdateTab({readingFilter: next});
   };
 
+  const effectiveScaleRef = useRef(effectiveScale);
+  effectiveScaleRef.current = effectiveScale;
+
+  const captureZoomAnchor = useCallback(
+    (clientX?: number, clientY?: number, expectedScale: number | null = null) => {
+      const vpEl = viewportRef.current;
+      const stEl = pagesStageRef.current;
+      if (!vpEl || !stEl) return;
+      pendingGpuCommitAnchorRef.current = {
+        expectedScale,
+        ...captureContentPointAnchorFromDom({
+          viewportEl: vpEl,
+          stageEl: stEl,
+          oldScale: effectiveScaleRef.current,
+          clientX,
+          clientY,
+        }),
+      };
+    },
+    []
+  );
+
   const setZoomCustom = useCallback(
-    (nextZoom: number) => {
+    (nextZoom: number, opts?: {skipAnchorCapture?: boolean; clientX?: number; clientY?: number}) => {
+      const clamped = clampDocZoom(nextZoom);
+      if (!opts?.skipAnchorCapture) {
+        captureZoomAnchor(opts?.clientX, opts?.clientY, clamped);
+      }
+      pendingCommittedScaleRef.current = clamped;
       onUpdateTab({
         fitMode: 'custom',
-        zoom: clampDocZoom(nextZoom),
+        zoom: clamped,
       });
     },
-    [onUpdateTab]
+    [captureZoomAnchor, onUpdateTab]
+  );
+
+  const setFitModeAnchored = useCallback(
+    (nextFitMode: DocumentTab['fitMode']) => {
+      captureZoomAnchor(undefined, undefined, null);
+      pendingCommittedScaleRef.current = null;
+      onUpdateTab({fitMode: nextFitMode});
+    },
+    [captureZoomAnchor, onUpdateTab]
+  );
+
+  const setViewModeAnchored = useCallback(
+    (nextViewMode: ViewMode) => {
+      captureZoomAnchor(undefined, undefined, null);
+      onUpdateTab({viewMode: nextViewMode});
+    },
+    [captureZoomAnchor, onUpdateTab]
   );
 
   // Page-only pinch-zoom on the document viewport (zero-lag GPU compositor phase + single crisp commit):
@@ -2270,12 +2497,12 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   // 2) Safari Mac trackpad gesturestart / gesturechange / gestureend
   // 3) Touchscreen two-finger Pointer Events pinch (stylus pen ignored; cursor/midpoint anchored)
   // Physical Ctrl+wheel, Ctrl++, Ctrl+-, Ctrl+0 are never intercepted so whole-app browser zoom still works.
-  const effectiveScaleRef = useRef(effectiveScale);
-  effectiveScaleRef.current = effectiveScale;
   const physicalCtrlHeldRef = useRef(false);
   const gpuPinchStateRef = useRef<{
     active: boolean;
     baseScale: number;
+    gestureStartScale: number;
+    accumulatedDeltaY: number;
     targetScale: number;
     tx: number;
     ty: number;
@@ -2288,6 +2515,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   }>({
     active: false,
     baseScale: 1,
+    gestureStartScale: 1,
+    accumulatedDeltaY: 0,
     targetScale: 1,
     tx: 0,
     ty: 0,
@@ -2399,50 +2628,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     }
 
     // Snapshot exact visual anchor on the transformed stage BEFORE React commits finalScale
-    let bestPageEl: HTMLElement | null = null;
-    let bestDist = Infinity;
-    const pageEls = stage.querySelectorAll<HTMLElement>('[data-page-number]');
-    pageEls.forEach((pEl) => {
-      const r = pEl.getBoundingClientRect();
-      const dy = focalY < r.top ? r.top - focalY : focalY > r.bottom ? focalY - r.bottom : 0;
-      const dx = focalX < r.left ? r.left - focalX : focalX > r.right ? focalX - r.right : 0;
-      const d = dx + dy;
-      if (d < bestDist) {
-        bestDist = d;
-        bestPageEl = pEl;
-      }
-    });
-
-    let pageNumber: number | null = null;
-    let relX = 0.5;
-    let relY = 0.5;
-    if (bestPageEl) {
-      const pEl: HTMLElement = bestPageEl;
-      const r = pEl.getBoundingClientRect();
-      const pNum = Number(pEl.dataset.pageNumber);
-      if (Number.isFinite(pNum) && r.width > 10 && r.height > 10) {
-        pageNumber = pNum;
-        relX = (focalX - r.left) / r.width;
-        relY = (focalY - r.top) / r.height;
-      }
-    }
-
-    const vpRect = el.getBoundingClientRect();
     pendingGpuCommitAnchorRef.current = {
       expectedScale: finalScale,
-      pageNumber,
-      relX,
-      relY,
-      targetClientX: focalX,
-      targetClientY: focalY,
-      fallbackOldScale: oldScale,
-      fallbackCursorVpX: focalX - vpRect.left,
-      fallbackCursorVpY: focalY - vpRect.top,
-      fallbackScrollLeft: el.scrollLeft,
-      fallbackScrollTop: el.scrollTop,
+      ...captureContentPointAnchorFromDom({
+        viewportEl: el,
+        stageEl: stage,
+        oldScale,
+        clientX: focalX,
+        clientY: focalY,
+      }),
     };
 
-    setZoomCustom(finalScale);
+    setZoomCustom(finalScale, {skipAnchorCapture: true});
   }, [applyGpuPinchFrame, setZoomCustom]);
 
   const scheduleGpuPinchZoom = useCallback(
@@ -2511,11 +2708,21 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       }
       e.preventDefault();
       const state = gpuPinchStateRef.current;
-      const base = state.active ? state.targetScale : effectiveScaleRef.current;
-      const next = normalizeWheelPinchScale(base, e.deltaY, e.deltaMode);
+      const modeMultiplier = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 120 : 1;
+      const clampedDy = Math.max(-120, Math.min(120, e.deltaY * modeMultiplier));
+      if (!state.active) {
+        state.gestureStartScale =
+          pendingCommittedScaleRef.current ?? effectiveScaleRef.current;
+        state.accumulatedDeltaY = 0;
+      }
+      state.accumulatedDeltaY += clampedDy;
+      const next = computeAccumulatedWheelPinchScale(
+        state.gestureStartScale,
+        state.accumulatedDeltaY
+      );
       scheduleGpuPinchZoom(next, e.clientX, e.clientY, {
         allowPan: false,
-        debounceCommitMs: 135,
+        debounceCommitMs: 110,
       });
     };
 
@@ -3624,11 +3831,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                     : ''
                 } ${pageTurnPulse ? 'opacity-80' : 'opacity-100'}`}
               >
-                {tab.viewMode === 'continuous' && windowRange.topSpacerPx > 0 && (
+                {tab.viewMode === 'continuous' && derivedTopSpacerPx > 0 && (
                   <div
                     aria-hidden="true"
                     style={{
-                      height: `${windowRange.topSpacerPx}px`,
+                      height: `${derivedTopSpacerPx}px`,
                       width: 1,
                       flexShrink: 0,
                     }}
@@ -3850,11 +4057,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                     />
                   );
                 })}
-                {tab.viewMode === 'continuous' && windowRange.bottomSpacerPx > 0 && (
+                {tab.viewMode === 'continuous' && derivedBottomSpacerPx > 0 && (
                   <div
                     aria-hidden="true"
                     style={{
-                      height: `${windowRange.bottomSpacerPx}px`,
+                      height: `${derivedBottomSpacerPx}px`,
                       width: 1,
                       flexShrink: 0,
                     }}
@@ -4119,8 +4326,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               onChange={(e) => setPageInput(e.target.value)}
               onBlur={() => {
                 const parsed = parseInt(pageInput, 10);
-                if (!Number.isNaN(parsed)) goToPage(parsed);
-                else setPageInput(String(tab.currentPage));
+                if (!Number.isNaN(parsed) && parsed !== tab.currentPage) {
+                  goToPage(parsed);
+                } else {
+                  setPageInput(String(tab.currentPage));
+                }
               }}
               className="w-10 h-6 text-center rounded border border-[#DDE2EA] dark:border-[#283347] bg-[#F7F8FA] dark:bg-[#0F141E] text-[#141B29] dark:text-slate-100 font-mono tabular-nums text-xs focus:outline-none focus:border-[#D93025]"
               aria-label={notebookMode ? 'Current Notebook Page' : 'Current Page'}
@@ -4286,7 +4496,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               <button
                 key={mode}
                 type="button"
-                onClick={() => onUpdateTab({viewMode: mode})}
+                onClick={() => setViewModeAnchored(mode)}
                 className={`p-1 transition-colors cursor-pointer ${
                   tab.viewMode === mode
                     ? 'bg-[#D93025]/10 text-[#D93025]'
@@ -4310,8 +4520,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             }
             onChange={(e) => {
               const val = e.target.value;
-              if (val === 'fit-width') onUpdateTab({fitMode: 'width'});
-              else if (val === 'fit-page') onUpdateTab({fitMode: 'page'});
+              if (val === 'fit-width') setFitModeAnchored('width');
+              else if (val === 'fit-page') setFitModeAnchored('page');
               else setZoomCustom(Number(val) / 100);
             }}
             className="h-6 rounded border border-[#DDE2EA] dark:border-[#283347] bg-[#F7F8FA] dark:bg-[#0F141E] text-[#141B29] dark:text-slate-100 font-mono tabular-nums text-[11px] px-1.5 focus:outline-none focus:border-[#D93025]"

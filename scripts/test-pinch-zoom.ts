@@ -5,6 +5,8 @@ import {
   MAX_DOC_ZOOM,
   MIN_DOC_ZOOM,
   clampDocZoom,
+  computeAccumulatedWheelPinchScale,
+  computeAnchoredScrollFromPageRect,
   computeCursorAnchoredScroll,
   computeGpuPinchTransformStep,
   createTwoFingerPinchTracker,
@@ -204,6 +206,25 @@ test('GPU compositor pinch transform keeps focal document point invariant across
   assert.ok(Math.abs(mappedX - 265) < 1e-6, `expected mappedX=265, got ${mappedX}`);
   assert.ok(Math.abs(mappedY - 295) < 1e-6, `expected mappedY=295, got ${mappedY}`);
   assert.equal(step1.ratio, 1.5);
+});
+
+test('Accumulated wheel pinch scaling matches single-step exponential scale with zero stacking drift', () => {
+  // 7 small ticks summing to 69 vs 1 tick of 69 produce identical zoom
+  const accum = computeAccumulatedWheelPinchScale(1.78, 69);
+  const expected = Math.round(1.78 * Math.exp(-69 * 0.0065) * 1000) / 1000;
+  assert.equal(accum, expected);
+
+  // Page-rect anchoring keeps (relX, relY) pinned at (targetClientX, targetClientY)
+  const anchored = computeAnchoredScrollFromPageRect({
+    pageRect: {left: 200, top: -300, width: 1000, height: 1400},
+    anchor: {relX: 0.3, relY: 0.8, targetClientX: 500, targetClientY: 420},
+    currentScrollLeft: 120,
+    currentScrollTop: 5000,
+  });
+  // curClientX = 200 + 300 = 500 -> scrollLeft stays 120
+  // curClientY = -300 + 1120 = 820 -> scrollTop shifts by +(820 - 420) = 5400
+  assert.equal(anchored.scrollLeft, 120);
+  assert.equal(anchored.scrollTop, 5400);
 });
 
 console.log(`\n${passed} passed, ${process.exitCode ? 'some failed' : '0 failed'}.\n`);
