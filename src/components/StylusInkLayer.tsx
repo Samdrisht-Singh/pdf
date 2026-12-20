@@ -1002,7 +1002,8 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         autoConvertEnabled &&
         onConvertStrokesToText &&
         !isHl &&
-        !shapeKind
+        !shapeKind &&
+        newStroke.points.length >= 2
       ) {
         pendingAutoIdsRef.current.add(newStroke.id);
         if (autoConvertTimerRef.current !== null) {
@@ -1012,7 +1013,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
           const ids = new Set(pendingAutoIdsRef.current);
           pendingAutoIdsRef.current.clear();
           const batch = strokesRef.current.filter(
-            (s) => ids.has(s.id) && !s.hiddenByConversionId
+            (s) => ids.has(s.id) && !s.hiddenByConversionId && s.points.length >= 2
           );
           if (batch.length > 0) {
             onConvertStrokesToText({
@@ -1022,7 +1023,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
               source: 'auto',
             });
           }
-        }, Math.max(550, autoConvertPauseMs));
+        }, Math.max(1250, autoConvertPauseMs));
       }
     }
 

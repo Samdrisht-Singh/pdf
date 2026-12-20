@@ -481,7 +481,13 @@ export function renderStrokesToImageCanvas(
   strokes: StylusStroke[],
   surfaceWidth: number,
   surfaceHeight: number,
-  options?: {paddingPx?: number; scale?: number}
+  options?: {
+    paddingPx?: number;
+    scale?: number;
+    targetGlyphHeightPx?: number;
+    maxWidthPx?: number;
+    maxHeightPx?: number;
+  }
 ): {
   canvas: HTMLCanvasElement;
   cropBoxPx: {x: number; y: number; w: number; h: number};
@@ -490,8 +496,6 @@ export function renderStrokesToImageCanvas(
   if (typeof document === 'undefined' || strokes.length === 0) return null;
   const w = Math.max(1, surfaceWidth);
   const h = Math.max(1, surfaceHeight);
-  const pad = options?.paddingPx ?? 24;
-  const scale = options?.scale ?? 2;
 
   let minX = Infinity;
   let minY = Infinity;
@@ -506,19 +510,46 @@ export function renderStrokesToImageCanvas(
   }
   if (!Number.isFinite(minX)) return null;
 
-  const cropX = Math.max(0, minX - pad);
-  const cropY = Math.max(0, minY - pad);
-  const cropW = Math.max(64, maxX - minX + pad * 2);
-  const cropH = Math.max(48, maxY - minY + pad * 2);
+  const rawW = Math.max(10, maxX - minX);
+  const rawH = Math.max(10, maxY - minY);
+  const maxWidthPx = options?.maxWidthPx ?? 1600;
+  const maxHeightPx = options?.maxHeightPx ?? 480;
+  const padCanvasPx = options?.paddingPx ?? 36;
+
+  // Normalize glyph height right into Tesseract LSTM's sweet spot (~92px tall)
+  // while preserving aspect ratio and NEVER clipping tall/wide strokes.
+  let scale: number;
+  if (typeof options?.scale === 'number') {
+    const fitW = (maxWidthPx - padCanvasPx * 2) / rawW;
+    const fitH = (maxHeightPx - padCanvasPx * 2) / rawH;
+    scale = Math.max(0.2, Math.min(options.scale, fitW, fitH));
+  } else {
+    const targetH = options?.targetGlyphHeightPx ?? 92;
+    const desiredScale = targetH / rawH;
+    const fitW = (maxWidthPx - padCanvasPx * 2) / rawW;
+    const fitH = (maxHeightPx - padCanvasPx * 2) / rawH;
+    scale = Math.max(0.25, Math.min(4.5, desiredScale, fitW, fitH));
+  }
+
+  const padOrigPx = padCanvasPx / scale;
+  const cropX = minX - padOrigPx;
+  const cropY = minY - padOrigPx;
+  const cropW = rawW + padOrigPx * 2;
+  const cropH = rawH + padOrigPx * 2;
 
   const canvas = document.createElement('canvas');
-  canvas.width = Math.min(2400, Math.round(cropW * scale));
-  canvas.height = Math.min(1800, Math.round(cropH * scale));
+  canvas.width = Math.max(96, Math.round(cropW * scale));
+  canvas.height = Math.max(96, Math.round(cropH * scale));
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Target stroke thickness ~8% of normalized glyph height (matches printed stems)
+  const renderedGlyphH = rawH * scale;
+  const targetCanvasStrokeW = Math.max(4.2, Math.min(11, renderedGlyphH * 0.085));
+  const origStrokeW = targetCanvasStrokeW / scale;
 
   ctx.scale(scale, scale);
   ctx.translate(-cropX, -cropY);
@@ -530,7 +561,7 @@ export function renderStrokesToImageCanvas(
   for (const stroke of strokes) {
     const pts = stroke.points;
     if (!pts || pts.length === 0) continue;
-    const baseW = Math.max(2.6, Math.min(8, stroke.width || 4));
+    const baseW = Math.max(origStrokeW, Math.min(origStrokeW * 1.35, stroke.width || origStrokeW));
     ctx.lineWidth = baseW;
     if (pts.length === 1) {
       ctx.beginPath();
@@ -1001,22 +1032,153 @@ export async function recognizeStrokes(
       ' Punjabi offline pack is not bundled in this build; fell back to English.';
   }
 
-  const rendered = renderStrokesToImageCanvas(valid, w, h, {
-    paddingPx: 26,
-    scale: 2,
-  });
-  if (!rendered) {
-    throw new Error('Could not render ink strokes for offline recognition.');
+  const hasMeaningfulGlyph = (txt: string): boolean =>
+    /[A-Za-z0-9\u0900-\u097F]/.test(txt);
+
+  const scoreCandidate = (res: WorkerRawResult): number => {
+    const txt = (res.text || '').trim();
+    if (!txt) return -1;
+    const meaningful = hasMeaningfulGlyph(txt);
+    const conf = res.words?.length
+      ? res.words.reduce((acc, wd) => acc + wd.confidence, 0) / res.words.length
+      : (res.confidence ?? 0);
+    return (meaningful ? 1 : 0) + conf;
+  };
+
+  const recognizeLineGroup = async (
+    lineStrokes: StylusStroke[],
+    lineIdx: number,
+    wordGroups: GroupedWord[]
+  ): Promise<{text: string; words: HandwritingWordResult[]; confidence: number}> => {
+    const rendered = renderStrokesToImageCanvas(lineStrokes, w, h, {
+      paddingPx: 36,
+      targetGlyphHeightPx: 92,
+      maxWidthPx: 1600,
+      maxHeightPx: 460,
+    });
+    if (!rendered) return {text: '', words: [], confidence: 0};
+
+    const pngBytes = await canvasToPngBytes(rendered.canvas);
+
+    // Compute aspect ratio to decide whether single-character PSM 10 helps
+    let lMinX = Infinity;
+    let lMaxX = -Infinity;
+    let lMinY = Infinity;
+    let lMaxY = -Infinity;
+    for (const st of lineStrokes) {
+      const b = getStrokeBoundsPx(st, w, h);
+      if (b.minX < lMinX) lMinX = b.minX;
+      if (b.maxX > lMaxX) lMaxX = b.maxX;
+      if (b.minY < lMinY) lMinY = b.minY;
+      if (b.maxY > lMaxY) lMaxY = b.maxY;
+    }
+    const aspect = Math.max(1, lMaxX - lMinX) / Math.max(1, lMaxY - lMinY);
+    const isLikelySingleGlyph =
+      wordGroups.length <= 1 && aspect <= 1.25 && lineStrokes.length <= 5;
+
+    const psmSequence = isLikelySingleGlyph ? [10, 8, 7, 11] : [7, 8, 11];
+    let best: WorkerRawResult | null = null;
+    let bestScore = -1;
+
+    for (const psm of psmSequence) {
+      const candidate = await runTesseractInWorker(pngBytes, tessLang, psm);
+      if (!candidate.ok) {
+        if (!best) best = candidate;
+        continue;
+      }
+      const sc = scoreCandidate(candidate);
+      if (sc > bestScore) {
+        best = candidate;
+        bestScore = sc;
+      }
+      // Stop early once we have a strong meaningful match
+      if (sc >= 1.62) break;
+    }
+
+    if (!best || !best.ok) {
+      throw new Error(best?.error || 'Offline ink recognition failed.');
+    }
+
+    const lineText = (best.text || '').replace(/\s+/g, ' ').trim();
+    const {cropBoxPx, scale} = rendered;
+    const lineWords: HandwritingWordResult[] = (best.words ?? []).map((rw, idx) => {
+      const xPx = cropBoxPx.x + rw.bbox.x0 / scale;
+      const yPx = cropBoxPx.y + rw.bbox.y0 / scale;
+      const bwPx = Math.max(4, (rw.bbox.x1 - rw.bbox.x0) / scale);
+      const bhPx = Math.max(6, (rw.bbox.y1 - rw.bbox.y0) / scale);
+      const cx = xPx + bwPx / 2;
+      const cy = yPx + bhPx / 2;
+
+      let strokeIds = lineStrokes.map((s) => s.id);
+      if (wordGroups.length > 0) {
+        let bestDist = Infinity;
+        for (const gw of wordGroups) {
+          const gcx = (gw.bbox.x + gw.bbox.w / 2) * w;
+          const gcy = (gw.bbox.y + gw.bbox.h / 2) * h;
+          const d = Math.hypot(cx - gcx, cy - gcy);
+          if (d < bestDist) {
+            bestDist = d;
+            strokeIds = gw.strokeIds;
+          }
+        }
+      }
+
+      const alts: HandwritingWordAlternative[] = [
+        {text: rw.text, confidence: rw.confidence},
+      ];
+      for (const c of rw.choices ?? []) {
+        if (c.text !== rw.text && !alts.some((a) => a.text === c.text)) {
+          alts.push({text: c.text, confidence: c.confidence});
+        }
+      }
+
+      return {
+        id: `hw-t-l${lineIdx}-${idx}-${rw.text}`,
+        text: rw.text,
+        confidence: rw.confidence,
+        lowConfidence: rw.confidence < LOW_CONFIDENCE_THRESHOLD,
+        bbox: {
+          x: Math.max(0, Math.min(1, xPx / w)),
+          y: Math.max(0, Math.min(1, yPx / h)),
+          w: Math.max(0.01, Math.min(1, bwPx / w)),
+          h: Math.max(0.01, Math.min(1, bhPx / h)),
+        },
+        lineIndex: lineIdx,
+        alternatives: alts.slice(0, 5),
+        strokeIds,
+      };
+    });
+
+    const lineConf =
+      lineWords.length > 0
+        ? lineWords.reduce((acc, wd) => acc + wd.confidence, 0) / lineWords.length
+        : (best.confidence ?? 0);
+
+    return {text: lineText, words: lineWords, confidence: lineConf};
+  };
+
+  // Recognize each grouped line separately so widely spaced ink is always normalized cleanly
+  const lineGroups =
+    grouped.length > 0
+      ? grouped.map((gl) => ({
+          lineIndex: gl.lineIndex,
+          strokes: gl.words.flatMap((gw) => gw.strokes),
+          wordGroups: gl.words,
+        }))
+      : [{lineIndex: 0, strokes: valid, wordGroups: []}];
+
+  const allWords: HandwritingWordResult[] = [];
+  const lineTexts: string[] = [];
+  for (const lg of lineGroups) {
+    if (lg.strokes.length === 0) continue;
+    const res = await recognizeLineGroup(lg.strokes, lg.lineIndex, lg.wordGroups);
+    if (res.text) {
+      lineTexts.push(res.text);
+      allWords.push(...res.words);
+    }
   }
 
-  const pngBytes = await canvasToPngBytes(rendered.canvas);
-  const psm = grouped.length <= 1 ? 7 : 6;
-  const raw = await runTesseractInWorker(pngBytes, tessLang, psm);
-  if (!raw.ok) {
-    throw new Error(raw.error || 'Offline ink recognition failed.');
-  }
-
-  const cleanText = (raw.text || '').trim();
+  const cleanText = lineTexts.join('\n').trim();
   const detectedHindi = DEVANAGARI_RE.test(cleanText);
   const effectiveLang: Exclude<HandwritingLanguage, 'auto'> | 'eng+hin' =
     opts.language === 'auto'
@@ -1025,68 +1187,14 @@ export async function recognizeStrokes(
         : 'eng'
       : tessLang;
 
-  const {cropBoxPx, scale} = rendered;
-  const words: HandwritingWordResult[] = (raw.words ?? []).map((rw, idx) => {
-    const xPx = cropBoxPx.x + rw.bbox.x0 / scale;
-    const yPx = cropBoxPx.y + rw.bbox.y0 / scale;
-    const bwPx = Math.max(4, (rw.bbox.x1 - rw.bbox.x0) / scale);
-    const bhPx = Math.max(6, (rw.bbox.y1 - rw.bbox.y0) / scale);
-    const cx = xPx + bwPx / 2;
-    const cy = yPx + bhPx / 2;
-
-    // Associate word with nearest grouped line & stroke IDs
-    let lineIndex = 0;
-    let strokeIds = valid.map((s) => s.id);
-    if (grouped.length > 0) {
-      let bestDist = Infinity;
-      for (const gl of grouped) {
-        for (const gw of gl.words) {
-          const gcx = (gw.bbox.x + gw.bbox.w / 2) * w;
-          const gcy = (gw.bbox.y + gw.bbox.h / 2) * h;
-          const d = Math.hypot(cx - gcx, cy - gcy);
-          if (d < bestDist) {
-            bestDist = d;
-            lineIndex = gl.lineIndex;
-            strokeIds = gw.strokeIds;
-          }
-        }
-      }
-    }
-
-    const alts: HandwritingWordAlternative[] = [
-      {text: rw.text, confidence: rw.confidence},
-    ];
-    for (const c of rw.choices ?? []) {
-      if (c.text !== rw.text && !alts.some((a) => a.text === c.text)) {
-        alts.push({text: c.text, confidence: c.confidence});
-      }
-    }
-
-    return {
-      id: `hw-t-${idx}-${rw.text}`,
-      text: rw.text,
-      confidence: rw.confidence,
-      lowConfidence: rw.confidence < LOW_CONFIDENCE_THRESHOLD,
-      bbox: {
-        x: Math.max(0, Math.min(1, xPx / w)),
-        y: Math.max(0, Math.min(1, yPx / h)),
-        w: Math.max(0.01, Math.min(1, bwPx / w)),
-        h: Math.max(0.01, Math.min(1, bhPx / h)),
-      },
-      lineIndex,
-      alternatives: alts.slice(0, 5),
-      strokeIds,
-    };
-  });
-
   const overallConf =
-    words.length > 0
-      ? words.reduce((acc, wd) => acc + wd.confidence, 0) / words.length
-      : (raw.confidence ?? 0);
+    allWords.length > 0
+      ? allWords.reduce((acc, wd) => acc + wd.confidence, 0) / allWords.length
+      : 0;
 
   return {
     text: cleanText,
-    words,
+    words: allWords,
     engineUsed: 'tesseract-fallback',
     engineLabel: 'Local Tesseract Block-Print Fallback',
     engineNote: `Offline Tesseract fallback (best for neat block capitals & digits; low accuracy for joined cursive).${panFallbackNote}`,

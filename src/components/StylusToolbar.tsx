@@ -448,6 +448,38 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
             })}
           </div>
 
+          <div className="flex items-center gap-0.5 rounded-lg border border-[#E2E8F0] dark:border-[#2A364B] p-0.5 text-[10px]">
+            {(
+              [
+                {id: 'eng', label: 'EN', title: 'English block print'},
+                {id: 'hin', label: 'हि', title: 'Hindi (Devanagari)'},
+                {id: 'auto', label: 'Auto', title: 'English + Hindi'},
+              ] as const
+            ).map((lang) => {
+              const active = handwritingSettings.language === lang.id;
+              return (
+                <button
+                  key={lang.id}
+                  type="button"
+                  onClick={() =>
+                    onUpdateHandwritingSettings({
+                      enabled: true,
+                      language: lang.id,
+                    })
+                  }
+                  title={`Recognition language: ${lang.title}`}
+                  className={`px-1.5 py-0.5 rounded-md font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29]'
+                      : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {lang.label}
+                </button>
+              );
+            })}
+          </div>
+
           <div className="flex items-center gap-1 ml-auto">
             {onOpenWriteBox && (
               <button

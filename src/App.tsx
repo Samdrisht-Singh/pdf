@@ -1014,10 +1014,18 @@ export default function App() {
         });
         const clean = res.text.trim();
         if (!clean) {
+          const langLabel =
+            handwritingSettings.language === 'hin'
+              ? 'Hindi'
+              : handwritingSettings.language === 'auto'
+                ? 'English + Hindi'
+                : handwritingSettings.language === 'pan'
+                  ? 'Punjabi (fallback EN)'
+                  : 'English';
           pushToast(
             'info',
             'No text detected in selected ink.',
-            'Try writing neat block letters or switch language in Settings → Handwriting.'
+            `Active language: ${langLabel}. Write neat block letters or switch EN / हि / Auto in the Stylus bar.`
           );
           return;
         }

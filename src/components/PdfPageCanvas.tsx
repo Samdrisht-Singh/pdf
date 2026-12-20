@@ -401,6 +401,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   onRemoveTemplateInstance,
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const stylusStrokesRef = useRef(stylusStrokes);
+  stylusStrokesRef.current = stylusStrokes;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const cleanCanvasSnapshotRef = useRef<HTMLCanvasElement | null>(null);
   const textLayerRef = useRef<HTMLDivElement | null>(null);
@@ -2541,7 +2543,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
                     onMarkConverted: (conversionId, strokeIds) => {
                       const idSet = new Set(strokeIds);
                       handleCommitStylusPage(
-                        stylusStrokes.map((s) =>
+                        stylusStrokesRef.current.map((s) =>
                           idSet.has(s.id)
                             ? {...s, hiddenByConversionId: conversionId}
                             : s
