@@ -118,6 +118,10 @@ import {
   recognizeStrokes,
 } from './engines/handwritingRecognitionEngine';
 import {DEFAULT_HANDWRITING_SETTINGS} from './utils/storage';
+import {
+  loadAndRegisterAllCustomFonts,
+  subscribeCustomFonts,
+} from './engines/customFontsDb';
 import {resolveFontSpec} from './engines/handwritingFontsEngine';
 import {FormFillerModal, SignatureModal} from './components/FillSignModals';
 import type {OcclusionLayerMode} from './components/ImageOcclusionLayer';
@@ -610,6 +614,8 @@ export default function App() {
   const [showStartScreen, setShowStartScreen] = useState(false);
   const [insertMenuOpen, setInsertMenuOpen] = useState(false);
   const [fontPickerOpen, setFontPickerOpen] = useState(false);
+  const [customFontsVersion, setCustomFontsVersion] = useState(0);
+  void customFontsVersion;
   const [fontPickerPos, setFontPickerPos] = useState<{
     top: number;
     left: number;
@@ -1197,9 +1203,10 @@ export default function App() {
     useState<StorageQuotaStatus | null>(null);
   const [notebookStateRev, setNotebookStateRev] = useState(0);
   const [textEditHistory, setTextEditHistory] = useState<TextEditHistoryEntry[]>([]);
-  const [textEditFormat, setTextEditFormat] = useState<TextEditFormatStyle>(
-    DEFAULT_TEXT_EDIT_FORMAT
-  );
+  const [textEditFormat, setTextEditFormat] = useState<TextEditFormatStyle>(() => ({
+    ...DEFAULT_TEXT_EDIT_FORMAT,
+    fontFamily: preferences.defaultWritingFont ?? DEFAULT_TEXT_EDIT_FORMAT.fontFamily,
+  }));
   const [selectedTextAnnId, setSelectedTextAnnId] = useState<string | null>(null);
   const [formatPainterStyle, setFormatPainterStyle] =
     useState<TextEditFormatStyle | null>(null);
@@ -1346,7 +1353,14 @@ export default function App() {
       .catch(() => {
         // ignore
       });
+    void loadAndRegisterAllCustomFonts().catch(() => {
+      // ignore
+    });
+    const unsubCustomFonts = subscribeCustomFonts(() => {
+      setCustomFontsVersion((v) => v + 1);
+    });
     return () => {
+      unsubCustomFonts();
       if (notesSaveTimerRef.current) clearTimeout(notesSaveTimerRef.current);
     };
   }, []);
@@ -11155,7 +11169,7 @@ export default function App() {
             <FontPicker
               mode="popover"
               title="Font & Text Style"
-              contextLabel="Alt+Shift+F · Offline bundled fonts"
+              contextLabel="Alt+Shift+F · Bundled & imported fonts"
               value={{
                 fontFamily:
                   textEditFormat.fontFamily ??
@@ -11595,6 +11609,10 @@ export default function App() {
         onUpdatePreferences={(patch) => {
           setPreferences((prev) => ({...prev, ...patch}));
           if (patch.defaultWritingFont) {
+            setTextEditFormat((prev) => ({
+              ...prev,
+              fontFamily: patch.defaultWritingFont!,
+            }));
             setGlobalNotebookTheme((prev) => {
               const nextTheme = sanitizeNotebookTheme({
                 ...prev,

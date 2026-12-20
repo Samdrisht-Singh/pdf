@@ -102,6 +102,7 @@ import {downloadBlob, formatBytes} from '../utils/download';
 import {PWAInstallButton} from './PWAInstallButton';
 import {FontPicker} from './FontPicker';
 import {HandwritingSettingsPanel} from './HandwritingSettingsPanel';
+import {ImportedFontsManager} from './ImportedFontsManager';
 import {DEFAULT_HANDWRITING_SETTINGS} from '../utils/storage';
 import {
   renderDiagnostics,
@@ -146,6 +147,24 @@ interface FilesDrawerProps {
 }
 
 type DrawerSection = 'library' | 'recent' | 'documents' | 'history' | 'settings' | 'status';
+
+function formatAppBuildDate(): string {
+  try {
+    const raw =
+      typeof __APP_BUILD_DATE__ !== 'undefined' ? __APP_BUILD_DATE__ : '';
+    const d = raw ? new Date(raw) : new Date();
+    if (Number.isNaN(d.getTime())) return '20 Dec 2026';
+    return d.toLocaleString(undefined, {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '20 Dec 2026';
+  }
+}
 
 export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   open,
@@ -1322,6 +1341,12 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                         });
                       }}
                     />
+                    <ImportedFontsManager
+                      activeDefaultFont={preferences.defaultWritingFont ?? 'kalam'}
+                      onUseAsDefault={(fontFamily) => {
+                        onUpdatePreferences({defaultWritingFont: fontFamily});
+                      }}
+                    />
                     <p className="text-[10.5px] text-[#5A6578] dark:text-slate-400">
                       Used across new text boxes, notebook pages, and templates before per-template style overrides.
                     </p>
@@ -2182,12 +2207,21 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                     <div className="text-[11px] text-[#5A6578] dark:text-slate-400">
                       100% local, offline-first, open-source PDF &amp; study workspace.
                     </div>
+                    <div
+                      data-testid="folioforge-last-updated"
+                      className="text-[10.5px] text-[#5A6578] dark:text-slate-400 mt-0.5"
+                    >
+                      Last updated:{' '}
+                      <span className="font-mono text-[#141B29] dark:text-slate-200">
+                        {formatAppBuildDate()}
+                      </span>
+                    </div>
                   </div>
                   <span
                     data-testid="folioforge-version-badge"
                     className="px-2.5 py-1 rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-[#F7F8FA] dark:bg-[#0F141E] font-mono text-xs font-semibold text-[#141B29] dark:text-slate-100 shrink-0"
                   >
-                    FolioForge v1.0
+                    FolioForge v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0'}
                   </span>
                 </div>
               </div>
@@ -2217,6 +2251,40 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
               </div>
 
               <div className="space-y-3 text-xs">
+                <div
+                  data-testid="about-update-info"
+                  className="border border-[#DDE2EA] dark:border-[#283347] rounded-md divide-y divide-[#DDE2EA] dark:divide-[#283347]"
+                >
+                  <div className="px-3 py-2 font-semibold bg-[#F7F8FA] dark:bg-[#0F141E] flex items-center justify-between gap-2">
+                    <span>Version &amp; Last Update</span>
+                    <span className="font-mono text-[11px] text-[#5A6578] dark:text-slate-400 font-normal">
+                      {formatAppBuildDate()}
+                    </span>
+                  </div>
+                  <div className="px-3 py-2.5 space-y-1.5 text-[#5A6578] dark:text-slate-300">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px]">
+                      <span>
+                        Version:{' '}
+                        <strong className="font-mono text-[#141B29] dark:text-slate-100">
+                          v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0'}
+                        </strong>
+                      </span>
+                      <span>
+                        Build date:{' '}
+                        <strong className="font-mono text-[#141B29] dark:text-slate-100">
+                          {formatAppBuildDate()}
+                        </strong>
+                      </span>
+                    </div>
+                    <p className="text-[11px] pt-0.5">
+                      <span className="font-semibold text-[#141B29] dark:text-slate-100">
+                        Latest update:
+                      </span>{' '}
+                      Import any custom font (.ttf, .otf, .woff, .woff2) permanently offline for use everywhere in the app, mobile layout &amp; thumb-zone navigation, offline handwriting-to-text, and unified Font picker.
+                    </p>
+                  </div>
+                </div>
+
                 <div className="border border-[#DDE2EA] dark:border-[#283347] rounded-md divide-y divide-[#DDE2EA] dark:divide-[#283347]">
                   <div className="px-3 py-2 font-semibold bg-[#F7F8FA] dark:bg-[#0F141E]">
                     Active Capabilities (Phases 1–4 Complete)

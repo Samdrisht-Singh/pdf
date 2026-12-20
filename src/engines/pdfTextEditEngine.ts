@@ -81,7 +81,7 @@ export const TEXT_EDIT_FONTS: Array<{
   id: TextEditFontFamily;
   label: string;
   cssFamily: string;
-  category: 'handwriting' | 'core';
+  category: 'handwriting' | 'core' | 'custom';
   previewSample: string;
   scriptCoverage: string;
 }> = FONT_CATALOG.map((entry) => ({

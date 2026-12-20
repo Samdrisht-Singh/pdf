@@ -32,7 +32,11 @@ import {
 } from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
-import {FONT_CATALOG, resolveFontSpec} from '../engines/handwritingFontsEngine';
+import {
+  getAllAvailableFonts,
+  resolveFontSpec,
+} from '../engines/handwritingFontsEngine';
+import {subscribeCustomFonts} from '../engines/customFontsDb';
 import {FontPicker} from './FontPicker';
 import {
   applyPatchToStickySegments,
@@ -200,6 +204,11 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
   const audioChunksRef = useRef<Blob[]>([]);
 
   const chosenFontSizePx = resolveStickyFontSizePx(note);
+  const [customFontsTick, setCustomFontsTick] = useState(0);
+  useEffect(() => {
+    return subscribeCustomFonts(() => setCustomFontsTick((v) => v + 1));
+  }, []);
+  void customFontsTick;
   const stickyFontFamily: NotebookFontFamily = note.stickyFontFamily ?? 'sans';
   const stickyFontSpec = resolveFontSpec(stickyFontFamily);
   const stickyLineHeight =
@@ -997,11 +1006,9 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                   style={{fontFamily: stickyFontSpec.cssFamily}}
                   className="flex-1 min-w-[80px] h-6 px-1.5 rounded border border-black/20 bg-white/80 text-slate-900 text-[10.5px] cursor-pointer"
                 >
-                  {FONT_CATALOG.filter((f) =>
-                    ['handwriting', 'core'].includes(f.category)
-                  ).map((f) => (
+                  {getAllAvailableFonts().map((f) => (
                     <option key={f.id} value={f.id}>
-                      {f.shortLabel}
+                      {f.isCustom ? `${f.shortLabel} (Imported)` : f.shortLabel}
                     </option>
                   ))}
                 </select>

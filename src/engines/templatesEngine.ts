@@ -186,7 +186,12 @@ export function measureFontMetrics(
 ): MeasuredFontMetrics {
   const safeSize = Math.max(6, Math.min(72, Number(fontSizePx) || 14.4));
   const famKey = String(fontFamily || 'sans').toLowerCase();
-  const baseSpec = OPENTYPE_FONT_RATIOS[famKey] ?? OPENTYPE_FONT_RATIOS.sans;
+  const resolvedSpec = resolveFontSpec(famKey);
+  const baseSpec = OPENTYPE_FONT_RATIOS[famKey] ?? {
+    ascent: resolvedSpec.ascentRatio,
+    descent: resolvedSpec.descentRatio,
+    canvasFont: resolvedSpec.cssFamily,
+  };
   const scriptKind = detectScriptMetricKind(opts?.sampleText);
   const weight = opts?.bold ? 700 : 400;
   const cacheKey = `${famKey}|${weight}|${safeSize.toFixed(2)}|${scriptKind ?? 'latin'}`;
@@ -196,7 +201,7 @@ export function measureFontMetrics(
 
   if (typeof document !== 'undefined') {
     try {
-      const primaryCssFamily = resolveFontSpec(famKey).canvasFontName;
+      const primaryCssFamily = resolvedSpec.canvasFontName;
       const fontReady =
         typeof document.fonts?.check !== 'function' ||
         document.fonts.check(`${weight} 16px "${primaryCssFamily}"`);
@@ -207,7 +212,9 @@ export function measureFontMetrics(
       const ctx = cachedMeasureCanvasCtx;
       if (ctx && fontReady) {
         const resolvedCss =
-          famKey in OPENTYPE_FONT_RATIOS ? baseSpec.canvasFont : String(fontFamily);
+          famKey in OPENTYPE_FONT_RATIOS || resolvedSpec.isCustom
+            ? baseSpec.canvasFont
+            : String(fontFamily);
         ctx.font = `${weight} ${safeSize}px ${resolvedCss}`;
         const probeText =
           scriptKind === 'devanagari'

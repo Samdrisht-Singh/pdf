@@ -6,11 +6,19 @@ import {
   Italic,
   Search,
   Star,
+  Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
-  FONT_CATALOG,
+  deleteCustomFont,
+  importCustomFontFile,
+  loadAndRegisterAllCustomFonts,
+  subscribeCustomFonts,
+} from '../engines/customFontsDb';
+import {
+  getAllAvailableFonts,
   resolveFontSpec,
   type BundledFontCatalogEntry,
 } from '../engines/handwritingFontsEngine';
@@ -120,7 +128,21 @@ export const FontPicker: React.FC<FontPickerProps> = ({
     String(clampFontSizePx(value.fontSizePx, 14))
   );
   const [defaultSavedFlash, setDefaultSavedFlash] = useState(false);
+  const [customFontsTick, setCustomFontsTick] = useState(0);
+  const [importingFont, setImportingFont] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    void loadAndRegisterAllCustomFonts();
+    return subscribeCustomFonts(() => {
+      setCustomFontsTick((v) => v + 1);
+    });
+  }, []);
 
   useEffect(() => {
     setSizeInput(String(clampFontSizePx(value.fontSizePx, 14)));
@@ -151,11 +173,20 @@ export const FontPicker: React.FC<FontPickerProps> = ({
     };
   }, [mode, onClose]);
 
+  const availableFonts = useMemo(() => {
+    void customFontsTick;
+    return getAllAvailableFonts();
+  }, [customFontsTick]);
+
   const effectiveScope = activeScope ?? localScope;
-  const activeSpec = resolveFontSpec(value.fontFamily);
-  const previewSpec = hoveredFontId
-    ? resolveFontSpec(hoveredFontId)
-    : activeSpec;
+  const activeSpec = useMemo(() => {
+    void customFontsTick;
+    return resolveFontSpec(value.fontFamily);
+  }, [value.fontFamily, customFontsTick]);
+  const previewSpec = useMemo(() => {
+    void customFontsTick;
+    return hoveredFontId ? resolveFontSpec(hoveredFontId) : activeSpec;
+  }, [hoveredFontId, activeSpec, customFontsTick]);
 
   const previewWarnings = useMemo(
     () => getFontScriptWarnings(previewSpec.id, sampleText ?? FONT_SAMPLE_LINE),
@@ -165,7 +196,7 @@ export const FontPicker: React.FC<FontPickerProps> = ({
   const normalizedQuery = query.trim().toLowerCase();
 
   const filteredFonts = useMemo(() => {
-    return FONT_CATALOG.filter((entry) => {
+    return availableFonts.filter((entry) => {
       if (!matchesFontCategory(entry, category)) return false;
       if (!normalizedQuery) return true;
       return (
@@ -173,32 +204,106 @@ export const FontPicker: React.FC<FontPickerProps> = ({
         entry.shortLabel.toLowerCase().includes(normalizedQuery) ||
         entry.scriptCoverage.toLowerCase().includes(normalizedQuery) ||
         entry.id.toLowerCase().includes(normalizedQuery) ||
+        (entry.isCustom && 'imported custom user uploaded'.includes(normalizedQuery)) ||
         (entry.supportsDevanagari && 'hindi devanagari'.includes(normalizedQuery)) ||
         (entry.supportsGurmukhi && 'punjabi gurmukhi'.includes(normalizedQuery)) ||
         (entry.category === 'handwriting' && 'handwriting cursive pen'.includes(normalizedQuery))
       );
     });
-  }, [category, normalizedQuery]);
+  }, [availableFonts, category, normalizedQuery]);
 
   const favouriteEntries = useMemo(() => {
     if (normalizedQuery || category !== 'all') return [];
     return favourites
-      .map((id) => FONT_CATALOG.find((f) => f.id === id))
+      .map((id) => availableFonts.find((f) => f.id === id))
       .filter((f): f is BundledFontCatalogEntry => Boolean(f));
-  }, [favourites, normalizedQuery, category]);
+  }, [availableFonts, favourites, normalizedQuery, category]);
 
   const recentEntries = useMemo(() => {
     if (normalizedQuery || category !== 'all') return [];
     return recents
       .filter((id) => !favourites.includes(id))
-      .map((id) => FONT_CATALOG.find((f) => f.id === id))
+      .map((id) => availableFonts.find((f) => f.id === id))
       .filter((f): f is BundledFontCatalogEntry => Boolean(f));
-  }, [recents, favourites, normalizedQuery, category]);
+  }, [availableFonts, recents, favourites, normalizedQuery, category]);
 
   const handleSelectFont = (entry: BundledFontCatalogEntry) => {
     const id = entry.id as TextEditFontFamily;
     setRecents(recordRecentFont(id));
     onChange({fontFamily: id}, effectiveScope);
+  };
+
+  const handleImportFontFiles = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    e.target.value = '';
+
+    setImportingFont(true);
+    setImportFeedback(null);
+    let lastImportedId: TextEditFontFamily | null = null;
+    let lastImportedName = '';
+    let errorMsg: string | null = null;
+    let count = 0;
+
+    for (const file of files) {
+      try {
+        const saved = await importCustomFontFile(file);
+        lastImportedId = saved.fontFamilyId;
+        lastImportedName = saved.name;
+        count += 1;
+      } catch (err) {
+        errorMsg =
+          err instanceof Error
+            ? err.message
+            : `Could not import "${file.name}".`;
+      }
+    }
+
+    setImportingFont(false);
+
+    if (lastImportedId) {
+      setRecents(recordRecentFont(lastImportedId));
+      onChange({fontFamily: lastImportedId}, effectiveScope);
+      setImportFeedback({
+        kind: errorMsg ? 'error' : 'success',
+        text: errorMsg
+          ? `Imported ${count}, one failed: ${errorMsg}`
+          : count === 1
+            ? `Imported "${lastImportedName}" permanently & applied.`
+            : `Imported ${count} fonts permanently.`,
+      });
+    } else if (errorMsg) {
+      setImportFeedback({kind: 'error', text: errorMsg});
+    }
+  };
+
+  const handleDeleteCustomFont = async (
+    e: React.MouseEvent,
+    entry: BundledFontCatalogEntry
+  ) => {
+    e.stopPropagation();
+    if (!entry.customFontId) return;
+    try {
+      await deleteCustomFont(entry.customFontId);
+      setFavourites(loadFavouriteFonts());
+      setRecents(loadRecentFonts());
+      if (value.fontFamily === entry.id) {
+        onChange({fontFamily: 'kalam'}, effectiveScope);
+      }
+      setImportFeedback({
+        kind: 'success',
+        text: `Removed "${entry.label}".`,
+      });
+    } catch (err) {
+      setImportFeedback({
+        kind: 'error',
+        text:
+          err instanceof Error ? err.message : 'Failed to remove imported font.',
+      });
+    }
   };
 
   const handleToggleFav = (
@@ -268,6 +373,11 @@ export const FontPicker: React.FC<FontPickerProps> = ({
             >
               {entry.label}
             </span>
+            {entry.isCustom && (
+              <span className="text-[9px] font-semibold uppercase px-1 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 shrink-0">
+                Imported
+              </span>
+            )}
             {isSelected && (
               <Check className="w-3.5 h-3.5 text-[#D93025] shrink-0" />
             )}
@@ -286,24 +396,38 @@ export const FontPicker: React.FC<FontPickerProps> = ({
             )}
           </div>
         </div>
-        <button
-          type="button"
-          data-font-fav-toggle={entry.id}
-          onClick={(e) => handleToggleFav(e, entry)}
-          aria-label={
-            isFav
-              ? `Remove ${entry.shortLabel} from favourites`
-              : `Add ${entry.shortLabel} to favourites`
-          }
-          title={isFav ? 'Remove from favourites' : 'Star as favourite'}
-          className={`shrink-0 flex items-center justify-center rounded-md transition-colors cursor-pointer min-w-[44px] min-h-[44px] xl:min-w-7 xl:min-h-7 ${
-            isFav
-              ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/30'
-              : 'text-[#94A3B8] hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-        >
-          <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
-        </button>
+        <div className="flex items-center shrink-0">
+          {entry.isCustom && (
+            <button
+              type="button"
+              data-font-delete-custom={entry.id}
+              onClick={(e) => void handleDeleteCustomFont(e, entry)}
+              aria-label={`Remove imported font ${entry.label}`}
+              title="Delete imported font"
+              className="shrink-0 flex items-center justify-center rounded-md text-[#94A3B8] hover:text-[#D93025] hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors cursor-pointer min-w-[38px] min-h-[38px] xl:min-w-7 xl:min-h-7"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            data-font-fav-toggle={entry.id}
+            onClick={(e) => handleToggleFav(e, entry)}
+            aria-label={
+              isFav
+                ? `Remove ${entry.shortLabel} from favourites`
+                : `Add ${entry.shortLabel} to favourites`
+            }
+            title={isFav ? 'Remove from favourites' : 'Star as favourite'}
+            className={`shrink-0 flex items-center justify-center rounded-md transition-colors cursor-pointer min-w-[44px] min-h-[44px] xl:min-w-7 xl:min-h-7 ${
+              isFav
+                ? 'text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/30'
+                : 'text-[#94A3B8] hover:text-amber-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
+          </button>
+        </div>
       </div>
     );
   };
@@ -572,29 +696,64 @@ export const FontPicker: React.FC<FontPickerProps> = ({
           </div>
         )}
 
-        {/* Search Input */}
-        <div className="relative">
-          <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        {/* Search Input + Import Font */}
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              data-font-search-input="true"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search fonts (Kalam, Hindi, Punjabi, Serif)..."
+              className="w-full rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0F141E] pl-8 pr-8 text-xs min-h-[44px] xl:min-h-8 focus:outline-none focus:ring-2 focus:ring-[#D93025]/40"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="Clear font search"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded text-[#64748B] hover:text-[#141B29] dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
           <input
-            ref={searchInputRef}
-            type="text"
-            data-font-search-input="true"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search fonts (e.g. Kalam, Hindi, Punjabi, Serif)..."
-            className="w-full rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0F141E] pl-8 pr-8 text-xs min-h-[44px] xl:min-h-8 focus:outline-none focus:ring-2 focus:ring-[#D93025]/40"
+            ref={importInputRef}
+            type="file"
+            data-font-import-input="true"
+            accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2"
+            multiple
+            className="hidden"
+            onChange={(e) => void handleImportFontFiles(e)}
           />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              aria-label="Clear font search"
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded text-[#64748B] hover:text-[#141B29] dark:hover:text-white cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
+          <button
+            type="button"
+            data-font-import-btn="true"
+            disabled={importingFont}
+            onClick={() => importInputRef.current?.click()}
+            title="Import .ttf, .otf, .woff, or .woff2 font permanently"
+            className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-[#D93025]/40 bg-[#D93025]/10 hover:bg-[#D93025] text-[#D93025] hover:text-white px-2.5 text-[11px] font-semibold cursor-pointer transition-colors min-h-[44px] xl:min-h-8 disabled:opacity-60"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>{importingFont ? 'Adding…' : 'Import'}</span>
+          </button>
         </div>
+
+        {importFeedback && (
+          <div
+            data-font-import-feedback="true"
+            className={`rounded-lg border px-2 py-1 text-[10.5px] ${
+              importFeedback.kind === 'error'
+                ? 'border-red-200 dark:border-red-800/60 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300'
+                : 'border-emerald-200 dark:border-emerald-800/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300'
+            }`}
+          >
+            {importFeedback.text}
+          </div>
+        )}
 
         {/* Category Filter Tabs */}
         <div
@@ -603,6 +762,10 @@ export const FontPicker: React.FC<FontPickerProps> = ({
         >
           {FONT_PICKER_CATEGORIES.map((tab) => {
             const active = category === tab.id;
+            const customCount =
+              tab.id === 'custom'
+                ? availableFonts.filter((f) => f.isCustom).length
+                : 0;
             return (
               <button
                 key={tab.id}
@@ -616,6 +779,7 @@ export const FontPicker: React.FC<FontPickerProps> = ({
                 }`}
               >
                 {tab.label}
+                {customCount > 0 ? ` (${customCount})` : ''}
               </button>
             );
           })}
@@ -652,17 +816,19 @@ export const FontPicker: React.FC<FontPickerProps> = ({
           <div className="flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wide text-[#5A6578] dark:text-slate-400">
             <span>
               {category === 'all'
-                ? 'All bundled fonts'
+                ? 'All fonts'
                 : FONT_PICKER_CATEGORIES.find((c) => c.id === category)?.label}{' '}
               ({filteredFonts.length})
             </span>
             <span className="font-normal normal-case text-[10px]">
-              Offline · open licence
+              Offline · bundled + imported
             </span>
           </div>
           {filteredFonts.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-[#CBD5E1] dark:border-[#334155] py-5 text-center text-xs text-[#64748B]">
-              No fonts match “{query}”.
+            <div className="rounded-lg border border-dashed border-[#CBD5E1] dark:border-[#334155] py-5 px-3 text-center text-xs text-[#64748B]">
+              {category === 'custom' && !query
+                ? 'No imported fonts yet. Click Import to add .ttf, .otf, .woff, or .woff2 files.'
+                : `No fonts match “${query}”.`}
             </div>
           ) : (
             <div

@@ -2,6 +2,7 @@ import type {PDFFont, PDFDocument, PDFPage} from '@cantoo/pdf-lib';
 import {degrees, rgb, StandardFonts} from '@cantoo/pdf-lib';
 import * as fontkit from 'fontkit';
 import type {
+  CustomFontFamilyId,
   HandwritingFontId,
   InkStyleId,
   NotebookCustomTheme,
@@ -17,7 +18,7 @@ export interface BundledFontCatalogEntry {
   id: NotebookFontFamily | 'devanagari' | 'gurmukhi';
   label: string;
   shortLabel: string;
-  category: 'handwriting' | 'core';
+  category: 'handwriting' | 'core' | 'custom';
   cssFamily: string;
   canvasFontName: string;
   previewSample: string;
@@ -28,7 +29,7 @@ export interface BundledFontCatalogEntry {
   recommendedSizeRatio: number;
   packageName: string;
   version: string;
-  license: 'OFL-1.1' | 'Apache-2.0';
+  license: 'OFL-1.1' | 'Apache-2.0' | 'User-Imported';
   attribution: string;
   supportsRealBold: boolean;
   supportsDevanagari: boolean;
@@ -39,6 +40,12 @@ export interface BundledFontCatalogEntry {
   devanagariBoldWoff2?: string;
   gurmukhiWoff2?: string;
   gurmukhiBoldWoff2?: string;
+  isCustom?: boolean;
+  customFontId?: string;
+  format?: 'ttf' | 'otf' | 'woff' | 'woff2';
+  fileName?: string;
+  sizeBytes?: number;
+  createdAt?: number;
 }
 
 const DEVANAGARI_FALLBACK_CSS = '"Kalam", "Noto Sans Devanagari"';
@@ -499,9 +506,52 @@ export const FONT_CATALOG: BundledFontCatalogEntry[] = [
   },
 ];
 
+export const CUSTOM_FONTS_CHANGED_EVENT = 'ff-custom-fonts-changed';
+
+const CUSTOM_FONT_ID_RE = /^custom:[a-z0-9_-]{3,80}$/i;
+
+export function isCustomFontId(val: unknown): val is CustomFontFamilyId {
+  return typeof val === 'string' && CUSTOM_FONT_ID_RE.test(val.trim());
+}
+
 const FONT_CATALOG_MAP = new Map<string, BundledFontCatalogEntry>(
   FONT_CATALOG.map((entry) => [entry.id, entry])
 );
+
+let customFontEntries: BundledFontCatalogEntry[] = [];
+const CUSTOM_FONT_CATALOG_MAP = new Map<string, BundledFontCatalogEntry>();
+let customFontBytesLoader:
+  | ((customFontId: string) => Promise<Uint8Array | null>)
+  | null = null;
+
+export function setCustomFontCatalogEntries(
+  entries: BundledFontCatalogEntry[]
+): void {
+  customFontEntries = [...entries];
+  CUSTOM_FONT_CATALOG_MAP.clear();
+  for (const entry of customFontEntries) {
+    CUSTOM_FONT_CATALOG_MAP.set(entry.id.toLowerCase(), entry);
+  }
+}
+
+export function getCustomFontCatalogEntries(): BundledFontCatalogEntry[] {
+  return customFontEntries;
+}
+
+export function getAllAvailableFonts(): BundledFontCatalogEntry[] {
+  if (customFontEntries.length === 0) return FONT_CATALOG;
+  return [...customFontEntries, ...FONT_CATALOG];
+}
+
+export function setCustomFontBytesLoader(
+  loader: ((customFontId: string) => Promise<Uint8Array | null>) | null
+): void {
+  customFontBytesLoader = loader;
+}
+
+export function buildCustomFontCssFamily(cssFamilyName: string): string {
+  return `"${cssFamilyName.replace(/"/g, '')}", ${SCRIPT_FALLBACK_STACK}`;
+}
 
 /** Legacy `'handwriting'` id maps cleanly to Kalam */
 export function resolveFontSpec(
@@ -510,6 +560,10 @@ export function resolveFontSpec(
   const key = (fontFamily ?? 'sans').trim().toLowerCase();
   if (key === 'handwriting') {
     return FONT_CATALOG_MAP.get('kalam')!;
+  }
+  const customHit = CUSTOM_FONT_CATALOG_MAP.get(key);
+  if (customHit) {
+    return customHit;
   }
   return FONT_CATALOG_MAP.get(key) ?? FONT_CATALOG_MAP.get('sans')!;
 }
@@ -528,6 +582,7 @@ export function getBundledFontCss(fontFamily: string | undefined | null): string
 export function isValidNotebookFontFamily(val: unknown): val is NotebookFontFamily {
   if (typeof val !== 'string') return false;
   if (val === 'handwriting') return true;
+  if (isCustomFontId(val)) return true;
   return (
     val === 'sans' ||
     val === 'display' ||
@@ -859,7 +914,38 @@ export async function embedPdfFontSet(
   const sample = opts?.sampleText ?? '';
 
   let latin: PDFFont;
-  if (spec.id === 'serif') {
+  if (spec.isCustom && spec.customFontId && customFontBytesLoader) {
+    let cache = pdfDocFontCache.get(pdfDoc);
+    if (!cache) {
+      cache = new Map();
+      pdfDocFontCache.set(pdfDoc, cache);
+    }
+    const cacheKey = `custom:${spec.customFontId}`;
+    const existing = cache.get(cacheKey);
+    if (existing) {
+      latin = existing;
+    } else {
+      try {
+        const bytes = await customFontBytesLoader(spec.customFontId);
+        if (!bytes || bytes.byteLength === 0) {
+          throw new Error('Custom font bytes unavailable');
+        }
+        ensureFontkitRegistered(pdfDoc);
+        let embedded: PDFFont;
+        try {
+          embedded = await pdfDoc.embedFont(bytes, {subset: true});
+        } catch {
+          embedded = await pdfDoc.embedFont(bytes, {subset: false});
+        }
+        cache.set(cacheKey, embedded);
+        latin = embedded;
+      } catch {
+        latin = await pdfDoc.embedFont(
+          wantBold ? StandardFonts.HelveticaBold : StandardFonts.Helvetica
+        );
+      }
+    }
+  } else if (spec.id === 'serif') {
     if (wantBold && wantItalic) {
       latin = await pdfDoc.embedFont(StandardFonts.TimesRomanBoldItalic);
     } else if (wantBold) {
@@ -1037,7 +1123,7 @@ export interface FontLicenceReportEntry {
   attribution: string;
   scriptCoverage: string;
   fallbackNote: string;
-  category: 'handwriting' | 'core';
+  category: 'handwriting' | 'core' | 'custom';
 }
 
 export function getBundledFontLicencesReport(): FontLicenceReportEntry[] {

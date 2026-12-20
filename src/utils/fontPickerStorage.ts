@@ -1,5 +1,6 @@
 import {
-  FONT_CATALOG,
+  getAllAvailableFonts,
+  isCustomFontId,
   resolveFontSpec,
   type BundledFontCatalogEntry,
 } from '../engines/handwritingFontsEngine';
@@ -22,6 +23,7 @@ export const FONT_COLOR_PRESETS = [
 
 export type FontPickerCategory =
   | 'all'
+  | 'custom'
   | 'handwriting'
   | 'sans'
   | 'serif'
@@ -34,6 +36,7 @@ export const FONT_PICKER_CATEGORIES: Array<{
   label: string;
 }> = [
   {id: 'all', label: 'All'},
+  {id: 'custom', label: 'Imported'},
   {id: 'handwriting', label: 'Handwriting'},
   {id: 'sans', label: 'Clean sans'},
   {id: 'serif', label: 'Serif'},
@@ -51,12 +54,17 @@ const GURMUKHI_RE = /[\u0A00-\u0A7F]/;
 
 function sanitizeFontIdList(raw: unknown): TextEditFontFamily[] {
   if (!Array.isArray(raw)) return [];
-  const validIds = new Set<string>(FONT_CATALOG.map((f) => f.id));
+  const validIds = new Set<string>(
+    getAllAvailableFonts().map((f) => f.id)
+  );
   const out: TextEditFontFamily[] = [];
   for (const item of raw) {
     if (typeof item !== 'string') continue;
     const normalized = item === 'handwriting' ? 'kalam' : item;
-    if (validIds.has(normalized) && !out.includes(normalized as TextEditFontFamily)) {
+    if (
+      (validIds.has(normalized) || isCustomFontId(normalized)) &&
+      !out.includes(normalized as TextEditFontFamily)
+    ) {
       out.push(normalized as TextEditFontFamily);
     }
   }
@@ -118,6 +126,8 @@ export function matchesFontCategory(
   switch (category) {
     case 'all':
       return true;
+    case 'custom':
+      return entry.category === 'custom' || Boolean(entry.isCustom);
     case 'handwriting':
       return entry.category === 'handwriting';
     case 'sans':

@@ -1,8 +1,13 @@
 import {Feather, RotateCcw} from 'lucide-react';
-import React from 'react';
+import React, {useEffect, useState} from 'react';
+import {
+  loadAndRegisterAllCustomFonts,
+  subscribeCustomFonts,
+} from '../engines/customFontsDb';
 import {
   FONT_CATALOG,
   INK_STYLE_PRESETS,
+  getCustomFontCatalogEntries,
   resolveFontSpec,
   type InkStylePreset,
 } from '../engines/handwritingFontsEngine';
@@ -38,10 +43,18 @@ export const WritingStyleControls: React.FC<WritingStyleControlsProps> = ({
   showSizeSlider = true,
   onSelectFontExtra,
 }) => {
+  const [customFontsTick, setCustomFontsTick] = useState(0);
+  useEffect(() => {
+    void loadAndRegisterAllCustomFonts();
+    return subscribeCustomFonts(() => setCustomFontsTick((v) => v + 1));
+  }, []);
+  void customFontsTick;
+
   const tplId = (activeTemplateId || 'notebook').trim().toLowerCase() || 'notebook';
   const style = getWritingStyleForTemplate(theme, tplId, defaultWritingFont);
   const activeSpec = resolveFontSpec(style.fontFamily);
 
+  const customFonts = getCustomFontCatalogEntries();
   const handwritingFonts = FONT_CATALOG.filter((f) => f.category === 'handwriting');
   const coreFonts = FONT_CATALOG.filter((f) =>
     ['sans', 'display', 'serif', 'mono'].includes(f.id)
@@ -169,6 +182,42 @@ export const WritingStyleControls: React.FC<WritingStyleControlsProps> = ({
             );
           })}
         </div>
+
+        {/* Imported Custom Fonts */}
+        {customFonts.length > 0 && (
+          <div className="pt-1">
+            <div className="text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-400 mb-1">
+              Imported fonts ({customFonts.length})
+            </div>
+            <div className="grid grid-cols-1 gap-1">
+              {customFonts.map((font) => {
+                const selected = style.fontFamily === font.id;
+                return (
+                  <button
+                    key={font.id}
+                    type="button"
+                    data-writing-font-id={font.id}
+                    onClick={() => {
+                      applyPatch({
+                        fontFamily: font.id as NotebookFontFamily,
+                        fontSizeRatio: font.recommendedSizeRatio,
+                      });
+                      onSelectFontExtra?.(font.id as TextEditFontFamily);
+                    }}
+                    className={`h-8 px-2 rounded-lg border text-left text-[12px] truncate transition-colors cursor-pointer ${
+                      selected
+                        ? 'border-[#D93025] bg-[#D93025]/8 text-[#D93025] font-semibold'
+                        : 'border-[#E2E8F0] dark:border-[#283347] text-[#334155] dark:text-slate-300 hover:border-[#94A3B8]'
+                    }`}
+                    style={{fontFamily: font.cssFamily}}
+                  >
+                    {font.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Core Document Fonts */}
         <div className="pt-1">

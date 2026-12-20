@@ -43,6 +43,8 @@ export type HandwritingFontId =
   | 'homemade-apple'
   | 'baloo-paaji-2';
 
+export type CustomFontFamilyId = `custom:${string}`;
+
 export type NotebookFontFamily =
   | 'sans'
   | 'display'
@@ -50,7 +52,8 @@ export type NotebookFontFamily =
   | 'mono'
   | 'devanagari'
   | 'gurmukhi'
-  | HandwritingFontId;
+  | HandwritingFontId
+  | CustomFontFamilyId;
 
 export type InkStyleId =
   | 'custom'
@@ -1313,7 +1316,8 @@ export type TextEditFontFamily =
   | 'mono'
   | 'devanagari'
   | 'gurmukhi'
-  | HandwritingFontId;
+  | HandwritingFontId
+  | CustomFontFamilyId;
 
 export interface TextEditFormatStyle {
   fontFamily: TextEditFontFamily;

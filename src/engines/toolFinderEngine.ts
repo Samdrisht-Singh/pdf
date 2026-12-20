@@ -164,12 +164,12 @@ export const TOOL_FINDER_REGISTRY: ToolFinderItem[] = [
   {
     id: 'tool-font-picker',
     name: 'Font',
-    description: 'Choose font family, size, favourites, Hindi/Punjabi fallback & defaults.',
-    explain: 'Opens the unified offline Font & Text Style picker with live hover previews, search, categories, and scope choices.',
+    description: 'Choose or import any font (.ttf/.otf/.woff/.woff2), size, favourites & defaults.',
+    explain: 'Opens the unified offline Font & Text Style picker with live hover previews, search, categories, custom font import, and scope choices.',
     location: 'Reader → Toolbar → Aa Font',
     shortcut: 'Alt+Shift+F',
     category: 'Edit',
-    keywords: ['font', 'fonts', 'typeface', 'handwriting', 'hindi font', 'punjabi font', 'kalam', 'font size', 'aa', 'akshar', 'likhawat'],
+    keywords: ['font', 'fonts', 'typeface', 'handwriting', 'hindi font', 'punjabi font', 'kalam', 'font size', 'aa', 'akshar', 'likhawat', 'import font', 'custom font', 'upload font', 'ttf', 'otf', 'woff', 'woff2'],
     popular: true,
   },
   {

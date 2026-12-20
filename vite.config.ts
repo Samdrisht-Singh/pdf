@@ -35,9 +35,23 @@ function resolveBasePath(): string {
 export default defineConfig(() => {
   const base = resolveBasePath();
   const pwaAssetPrefix = base === './' ? '' : base;
+  let appVersion = '1.0.0';
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8')
+    ) as {version?: string};
+    if (pkg.version) appVersion = pkg.version;
+  } catch {
+    // keep default version
+  }
+  const buildDateIso = new Date().toISOString();
 
   return {
     base,
+    define: {
+      __APP_BUILD_DATE__: JSON.stringify(buildDateIso),
+      __APP_VERSION__: JSON.stringify(appVersion),
+    },
     plugins: [
       react(),
       tailwindcss(),
