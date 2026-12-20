@@ -1,6 +1,10 @@
 import {BookPlus, Move, ScanText, Sparkles, Trash2, X} from 'lucide-react';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {computeNormalizedRectFromLassoPoints} from '../engines/lassoOcrEngine';
+import {
+  checkInkTooLargeForLine,
+  neatenStrokes,
+} from '../engines/handwritingNeatenEngine';
 import {computeSafeCanvasDimensions} from '../engines/pdfViewportLayout';
 import {
   applyAreaEraseToStrokes,
@@ -22,7 +26,9 @@ import {
   type PalmRejectionTracker,
 } from '../engines/stylusInkEngine';
 import type {
+  HandwritingLanguage,
   NormalizedRect,
+  QuietInkMarker,
   StraightenedShapeKind,
   StylusBrushTool,
   StylusSettings,
@@ -75,8 +81,26 @@ export interface StylusInkLayerProps {
   }) => void;
   /** Enable automatic conversion after pause while drawing */
   autoConvertEnabled?: boolean;
+  /** Allow weak fallback recognizer to run on every Auto pause (default true; false when no strong recognizer is installed) */
+  autoConvertAllowWeak?: boolean;
   /** Auto conversion pause in ms */
   autoConvertPauseMs?: number;
+  /** Non-destructive ink display mode: 'raw' or 'neat' */
+  inkDisplayMode?: 'raw' | 'neat';
+  /** Optional ruled line spacing in px for neatening & "write smaller" hint */
+  ruledLineHeightPx?: number;
+  /** Active recognition language (for quiet marker quick switcher) */
+  handwritingLanguage?: HandwritingLanguage;
+  /** Quiet clickable markers placed beside failed or low-confidence ink */
+  quietInkMarkers?: QuietInkMarker[];
+  /** Called when user picks an option in a quiet marker popover */
+  onQuietMarkerAction?: (
+    action: 'retry' | 'neaten' | 'dismiss' | 'accept' | 'set-language',
+    marker: QuietInkMarker,
+    language?: HandwritingLanguage
+  ) => void;
+  /** Reports quietly if recent ink is much taller than a ruled line (never triggers a toast) */
+  onInkSizeHint?: (tooLarge: boolean) => void;
   /** Optional scribble-over-text erase callback */
   onScribbleStrokeEnded?: (stroke: StylusStroke) => boolean;
 }
@@ -153,7 +177,14 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   showConvertedInk = true,
   onConvertStrokesToText,
   autoConvertEnabled = false,
+  autoConvertAllowWeak = true,
   autoConvertPauseMs = 1100,
+  inkDisplayMode = 'raw',
+  ruledLineHeightPx,
+  handwritingLanguage = 'eng',
+  quietInkMarkers = [],
+  onQuietMarkerAction,
+  onInkSizeHint,
   onScribbleStrokeEnded,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -212,6 +243,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [lassoOcrRect, setLassoOcrRect] = useState<NormalizedRect | null>(null);
   const [snappedBadge, setSnappedBadge] = useState<string | null>(null);
+  const [openMarkerId, setOpenMarkerId] = useState<string | null>(null);
   const autoConvertTimerRef = useRef<number | null>(null);
   const pendingAutoIdsRef = useRef<Set<string>>(new Set());
 
@@ -291,9 +323,23 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     const dragDx = draggingLasso ? drawingRef.current!.lassoDragDx : 0;
     const dragDy = draggingLasso ? drawingRef.current!.lassoDragDy : 0;
 
+    const neatPointsMap =
+      inkDisplayMode === 'neat'
+        ? neatenStrokes(strokes, {
+            surfaceWidth: width,
+            surfaceHeight: height,
+            ruledLineHeightPx,
+            snapToGrid: Boolean(ruledLineHeightPx && ruledLineHeightPx >= 16),
+          }).pointsById
+        : null;
+
     for (const stroke of strokes) {
       if (!showConvertedInk && stroke.hiddenByConversionId) continue;
-      const projected = projectStrokeToCanvas(stroke, width, height, map);
+      const effectiveStroke =
+        neatPointsMap && neatPointsMap.has(stroke.id)
+          ? {...stroke, points: neatPointsMap.get(stroke.id)!}
+          : stroke;
+      const projected = projectStrokeToCanvas(effectiveStroke, width, height, map);
       if (!projected || projected.length === 0) continue;
 
       const isSelected = selectedIdSet.has(stroke.id);
@@ -345,6 +391,9 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     selectedIdSet,
     isDarkSurface,
     readBlockRects,
+    inkDisplayMode,
+    ruledLineHeightPx,
+    showConvertedInk,
   ]);
 
   useEffect(() => {
@@ -997,9 +1046,20 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       const nextPageStrokes = [...strokesRef.current, newStroke];
       onCommitPageStrokes(nextPageStrokes);
 
-      // Optional Auto Ink-to-text conversion after pause (never blocks drawing)
+      // Quiet "write smaller" hint sent ONLY to Stylus panel status line (never a pop-up!)
+      if (!isHl && !shapeKind && onInkSizeHint) {
+        const recent = nextPageStrokes
+          .filter((s) => !s.hiddenByConversionId && !s.shapeKind && s.tool !== 'highlighter')
+          .slice(-6);
+        const check = checkInkTooLargeForLine(recent, height, ruledLineHeightPx);
+        onInkSizeHint(check.tooLarge);
+      }
+
+      // Optional Auto Ink-to-text conversion after pause (never blocks drawing;
+      // skipped automatically when no strong recognizer exists on this device!)
       if (
         autoConvertEnabled &&
+        autoConvertAllowWeak &&
         onConvertStrokesToText &&
         !isHl &&
         !shapeKind &&
@@ -1282,6 +1342,133 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
             </button>
           </div>
         )}
+
+      {/* Quiet clickable markers next to failed or low-confidence ink (zero pop-ups / toasts) */}
+      {!hidden &&
+        quietInkMarkers.map((marker) => {
+          const mx = Math.max(8, Math.min(width - 20, marker.x * width + 6));
+          const my = Math.max(8, Math.min(height - 20, marker.y * height));
+          const isOpen = openMarkerId === marker.id;
+          const isLowConf = marker.reason === 'low-confidence';
+          return (
+            <div
+              key={marker.id}
+              data-hw-quiet-marker={marker.reason}
+              style={{left: mx, top: my}}
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute z-35 pointer-events-auto"
+            >
+              <button
+                type="button"
+                onClick={() => setOpenMarkerId((prev) => (prev === marker.id ? null : marker.id))}
+                title={
+                  isLowConf
+                    ? `Low-confidence ink (${Math.round((marker.confidence ?? 0) * 100)}%) — tap for options`
+                    : 'Could not read ink — tap for options'
+                }
+                aria-label={isLowConf ? 'Low-confidence ink options' : 'Unrecognized ink options'}
+                className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold shadow-sm border cursor-pointer transition-transform hover:scale-110 ${
+                  isLowConf
+                    ? 'bg-amber-400 border-amber-600/60 text-amber-950'
+                    : 'bg-white dark:bg-[#1E293B] border-amber-500/70 text-amber-700 dark:text-amber-300'
+                }`}
+              >
+                {isLowConf ? '·' : '?'}
+              </button>
+
+              {isOpen && (
+                <div
+                  data-hw-quiet-marker-popover="true"
+                  className="absolute left-0 top-6 z-50 w-52 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-lg p-2 space-y-1.5 text-[11px] ff-popup-enter"
+                >
+                  <div className="flex items-center justify-between gap-1 text-[10px] text-[#5A6578] dark:text-slate-400">
+                    <span className="font-semibold text-[#141B29] dark:text-slate-200">
+                      {isLowConf
+                        ? `Uncertain (${Math.round((marker.confidence ?? 0) * 100)}%)`
+                        : 'Kept as ink'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMarkerId(null);
+                        onQuietMarkerAction?.('dismiss', marker);
+                      }}
+                      className="p-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      aria-label="Dismiss marker"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+
+                  {isLowConf && marker.candidateText && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMarkerId(null);
+                        onQuietMarkerAction?.('accept', marker);
+                      }}
+                      className="w-full text-left px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300/70 text-amber-900 dark:text-amber-200 text-[10.5px] font-medium hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer truncate"
+                    >
+                      Use &ldquo;{marker.candidateText}&rdquo;
+                    </button>
+                  )}
+
+                  <div className="flex flex-wrap gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMarkerId(null);
+                        onQuietMarkerAction?.('retry', marker);
+                      }}
+                      className="px-2 py-1 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white text-[10.5px] font-semibold cursor-pointer"
+                    >
+                      Try again
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMarkerId(null);
+                        onQuietMarkerAction?.('neaten', marker);
+                      }}
+                      className="px-2 py-1 rounded-lg border border-[#DCE1EA] dark:border-[#2A364B] text-[#141B29] dark:text-slate-200 hover:border-[#D93025] text-[10.5px] font-medium cursor-pointer"
+                    >
+                      Neaten only
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1 pt-0.5 border-t border-[#ECEFF4] dark:border-[#243044]">
+                    <span className="text-[9.5px] text-[#5A6578] dark:text-slate-400 mr-auto">
+                      Choose language
+                    </span>
+                    {(
+                      [
+                        {id: 'eng', label: 'EN'},
+                        {id: 'hin', label: 'हि'},
+                        {id: 'auto', label: 'Auto'},
+                      ] as const
+                    ).map((l) => (
+                      <button
+                        key={l.id}
+                        type="button"
+                        onClick={() => {
+                          setOpenMarkerId(null);
+                          onQuietMarkerAction?.('set-language', marker, l.id);
+                        }}
+                        className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold cursor-pointer ${
+                          handwritingLanguage === l.id
+                            ? 'bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29]'
+                            : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {l.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
     </div>
   );
 };

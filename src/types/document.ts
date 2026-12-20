@@ -1217,6 +1217,23 @@ export interface HandwritingRecognitionResult {
   conversionId?: string;
 }
 
+export interface QuietInkMarker {
+  id: string;
+  pageNumber: number;
+  surface: StylusSurface;
+  /** Normalized anchor X (0..1) just next to the ink */
+  x: number;
+  /** Normalized anchor Y (0..1) just next to the ink */
+  y: number;
+  strokeIds: string[];
+  reason: 'failed' | 'low-confidence';
+  candidateText?: string;
+  confidence?: number;
+  alternatives?: HandwritingWordAlternative[];
+  suggestedFontSizePx?: number;
+  bbox?: {x: number; y: number; w: number; h: number};
+}
+
 export interface HandwritingSettings {
   enabled: boolean;
   mode: HandwritingMode;
@@ -1231,6 +1248,8 @@ export interface HandwritingSettings {
   autoDetectScribbleErase: boolean;
   /** Allow vertical slash/bridge gesture between words to split/join */
   splitJoinEnabled: boolean;
+  /** Non-destructive ink display mode: original raw strokes vs neatened strokes */
+  displayMode?: 'raw' | 'neat';
 }
 
 export interface ToastMessage {

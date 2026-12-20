@@ -67,8 +67,10 @@ import type {
   StampKind,
   StylusSettings,
   StylusStroke,
+  HandwritingLanguage,
   HandwritingSettings,
   NormalizedRect,
+  QuietInkMarker,
   TextEditFormatStyle,
 } from '../types/document';
 import type {
@@ -193,6 +195,15 @@ interface PdfPageCanvasProps {
   onPreviewStylusStrokes?: (pageNumber: number, nextPageStrokes: StylusStroke[]) => void;
   onAutoActivateStylus?: () => void;
   handwritingSettings?: HandwritingSettings;
+  hasStrongHwEngine?: boolean;
+  ruledLineHeightPx?: number;
+  quietInkMarkers?: QuietInkMarker[];
+  onQuietMarkerAction?: (
+    action: 'retry' | 'neaten' | 'dismiss' | 'accept' | 'set-language',
+    marker: QuietInkMarker,
+    language?: HandwritingLanguage
+  ) => void;
+  onInkSizeHint?: (tooLarge: boolean) => void;
   onConvertStrokesToText?: (payload: {
     pageNumber: number;
     surface: 'pdf' | 'notebook';
@@ -358,6 +369,11 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   onPreviewStylusStrokes,
   onAutoActivateStylus,
   handwritingSettings,
+  hasStrongHwEngine = false,
+  ruledLineHeightPx,
+  quietInkMarkers = [],
+  onQuietMarkerAction,
+  onInkSizeHint,
   onConvertStrokesToText,
   selectedTextAnnotationId = null,
   onSelectTextAnnotation,
@@ -2513,7 +2529,14 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             handwritingSettings?.enabled &&
               handwritingSettings?.mode === 'auto'
           )}
+          autoConvertAllowWeak={hasStrongHwEngine}
           autoConvertPauseMs={handwritingSettings?.autoPauseMs ?? 1100}
+          inkDisplayMode={handwritingSettings?.displayMode ?? 'raw'}
+          ruledLineHeightPx={ruledLineHeightPx}
+          handwritingLanguage={handwritingSettings?.language ?? 'eng'}
+          quietInkMarkers={quietInkMarkers}
+          onQuietMarkerAction={onQuietMarkerAction}
+          onInkSizeHint={onInkSizeHint}
           onConvertStrokesToText={
             onConvertStrokesToText
               ? (payload) => {
@@ -2523,6 +2546,10 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
                     surfaceHeight: displayPageHeight,
                     onAddTextBox: (text, normRect, fontSizePx) => {
                       const newId = `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                      const chosenFont = (defaultWritingFont ?? 'kalam') as import('../types/document').TextEditFontFamily;
+                      const snappedSize = ruledLineHeightPx && ruledLineHeightPx >= 16
+                        ? Math.max(11, Math.min(Math.round(ruledLineHeightPx * 0.85), Math.round(fontSizePx)))
+                        : Math.max(10, Math.min(36, fontSizePx));
                       onAddAnnotation({
                         id: newId,
                         pageNumber,
@@ -2532,7 +2559,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
                         w: Math.max(0.16, Math.min(0.92, normRect.w)),
                         h: Math.max(0.045, Math.min(0.5, normRect.h)),
                         text,
-                        fontSize: Math.max(10, Math.min(36, fontSizePx)),
+                        fontFamily: chosenFont,
+                        fontSize: snappedSize,
                         color: '#141B29',
                         coverBgColor: '#FFFFFF',
                         strokeWidth: 1,

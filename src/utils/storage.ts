@@ -35,6 +35,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
     preferredEngine: 'auto',
     autoDetectScribbleErase: true,
     splitJoinEnabled: false,
+    displayMode: 'raw',
   },
 };
 
@@ -47,6 +48,7 @@ export const DEFAULT_HANDWRITING_SETTINGS: HandwritingSettings = {
   preferredEngine: 'auto',
   autoDetectScribbleErase: true,
   splitJoinEnabled: false,
+  displayMode: 'raw',
 };
 
 export function clampNotebookLineHeight(val: unknown): number {

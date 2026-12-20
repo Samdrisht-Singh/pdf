@@ -153,7 +153,11 @@ import {
   loadNotebookDocState,
   saveNotebookDocState,
 } from '../utils/notebookTheme';
-import type {HandwritingSettings} from '../types/document';
+import type {
+  HandwritingLanguage,
+  HandwritingSettings,
+  QuietInkMarker,
+} from '../types/document';
 import type {OcclusionLayerMode} from './ImageOcclusionLayer';
 import {LaserPointerOverlay} from './LaserPointerOverlay';
 import {LaserToolbar} from './LaserToolbar';
@@ -246,6 +250,18 @@ interface PdfReaderProps {
   handwritingSettings?: HandwritingSettings;
   onUpdateHandwritingSettings?: (patch: Partial<HandwritingSettings>) => void;
   onOpenWriteBox?: () => void;
+  onOpenHandwritingSettings?: () => void;
+  activeHwEngineLabel?: string;
+  hasStrongHwEngine?: boolean;
+  hwStatusNote?: string | null;
+  hwWriteTooLarge?: boolean;
+  quietInkMarkers?: QuietInkMarker[];
+  onQuietMarkerAction?: (
+    action: 'retry' | 'neaten' | 'dismiss' | 'accept' | 'set-language',
+    marker: QuietInkMarker,
+    language?: HandwritingLanguage
+  ) => void;
+  onInkSizeHint?: (tooLarge: boolean) => void;
   onConvertStrokesToText?: (payload: {
     pageNumber: number;
     surface: 'pdf' | 'notebook';
@@ -511,6 +527,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   handwritingSettings,
   onUpdateHandwritingSettings,
   onOpenWriteBox,
+  onOpenHandwritingSettings,
+  activeHwEngineLabel,
+  hasStrongHwEngine = false,
+  hwStatusNote = null,
+  hwWriteTooLarge = false,
+  quietInkMarkers = [],
+  onQuietMarkerAction,
+  onInkSizeHint,
   onConvertStrokesToText,
   topStrip,
   notebookStateRevision = 0,
@@ -4130,6 +4154,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       }
                       onAutoActivateStylus={handleAutoActivateStylus}
                       handwritingSettings={handwritingSettings}
+                      hasStrongHwEngine={hasStrongHwEngine}
+                      ruledLineHeightPx={notebookLineHeight}
+                      quietInkMarkers={quietInkMarkers.filter(
+                        (m) => m.pageNumber === pNum && m.surface === 'pdf'
+                      )}
+                      onQuietMarkerAction={onQuietMarkerAction}
+                      onInkSizeHint={onInkSizeHint}
                       onConvertStrokesToText={onConvertStrokesToText}
                       selectedTextAnnotationId={selectedTextAnnotationId}
                       onSelectTextAnnotation={onSelectTextAnnotation}
@@ -4265,6 +4296,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               handwritingSettings={handwritingSettings}
               onUpdateHandwritingSettings={onUpdateHandwritingSettings}
               onOpenWriteBox={onOpenWriteBox}
+              onOpenHandwritingSettings={onOpenHandwritingSettings}
+              activeHwEngineLabel={activeHwEngineLabel}
+              hasStrongHwEngine={hasStrongHwEngine}
+              hwStatusNote={hwStatusNote}
+              hwWriteTooLarge={hwWriteTooLarge}
               onClose={() => onSetStylusActive?.(false)}
             />
           )}

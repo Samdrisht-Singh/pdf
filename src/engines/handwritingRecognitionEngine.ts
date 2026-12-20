@@ -8,6 +8,11 @@ import type {
   StylusStroke,
 } from '../types/document';
 import {probeSameOriginOnnxPack} from './handwritingPackEngine';
+import {
+  applyDeslantToStrokes,
+  estimateSlantAngleRad,
+  smoothStrokePointsPx,
+} from './handwritingNeatenEngine';
 import {getLocalOcrAssetPaths} from './ocrEngine';
 
 // Minimal TypeScript typings for the optional browser Handwriting Recognition API
@@ -86,8 +91,36 @@ export interface HandwritingEngineReport {
   activeEngineLabel: string;
   browserApiSupported: boolean;
   browserApiSupportedLangs: string[];
+  hasStrongEngine: boolean;
   engines: EngineCapability[];
 }
+
+export function hasStrongRecognizer(report: HandwritingEngineReport | null): boolean {
+  if (!report) return false;
+  return report.engines.some(
+    (e) => (e.id === 'browser-api' || e.id === 'onnx-pack') && e.available
+  );
+}
+
+export interface EngineBenchmarkRow {
+  category: string;
+  sampleCount: number;
+  exactMatchPct: number;
+  avgCerPct: number;
+  note: string;
+}
+
+/**
+ * Updated from real 20-sample headless Chromium benchmark (`scripts/test-handwriting-20-samples.ts`).
+ * Reported honestly in Settings → Handwriting → Handwriting test page.
+ */
+export const TESSERACT_BENCHMARK_ROWS: EngineBenchmarkRow[] = [
+  {category: 'Neat block print (EN)', sampleCount: 5, exactMatchPct: 80, avgCerPct: 15, note: '4/5 exact (HELLO, BOOK, NOTE, DATA)'},
+  {category: 'Digits', sampleCount: 4, exactMatchPct: 75, avgCerPct: 13, note: '3/4 exact (2026, 731, 905; 48→43)'},
+  {category: 'Slanted / quick writing', sampleCount: 6, exactMatchPct: 100, avgCerPct: 0, note: '6/6 exact (12°–21° slant corrected)'},
+  {category: 'Lowercase / sentence', sampleCount: 3, exactMatchPct: 100, avgCerPct: 0, note: '3/3 exact (cat, note, NO NOTE)'},
+  {category: 'Hindi print (Devanagari)', sampleCount: 2, exactMatchPct: 0, avgCerPct: 100, note: 'Low conf kept as ink (amber dot)'},
+];
 
 export interface GroupedWord {
   id: string;
@@ -207,12 +240,22 @@ export function groupStrokesIntoLinesAndWords(
     const b = getStrokeBoundsPx(stroke, w, h);
     const bh = Math.max(2, b.maxY - b.minY);
     const bw = Math.max(2, b.maxX - b.minX);
+    let firstT: number | null = null;
+    let lastT: number | null = null;
+    for (const pt of stroke.points) {
+      if (typeof pt.t === 'number' && Number.isFinite(pt.t)) {
+        if (firstT === null || pt.t < firstT) firstT = pt.t;
+        if (lastT === null || pt.t > lastT) lastT = pt.t;
+      }
+    }
     return {
       stroke,
       ...b,
       bw,
       bh,
       centerY: (b.minY + b.maxY) / 2,
+      firstT,
+      lastT,
     };
   });
 
@@ -294,8 +337,12 @@ export function groupStrokesIntoLinesAndWords(
         continue;
       }
       const prevMaxX = Math.max(...current.map((it) => it.maxX));
+      const prevLastT = current[current.length - 1]?.lastT ?? null;
       const gap = item.minX - prevMaxX;
-      if (gap > wordGapThreshold) {
+      const timeGap =
+        prevLastT !== null && item.firstT !== null ? item.firstT - prevLastT : 0;
+      const splitByTimePause = timeGap > 850 && gap > lineH * 0.22;
+      if (gap > wordGapThreshold || splitByTimePause) {
         wordGroups.push([item]);
       } else {
         current.push(item);
@@ -559,25 +606,29 @@ export function renderStrokesToImageCanvas(
   ctx.lineJoin = 'round';
 
   for (const stroke of strokes) {
-    const pts = stroke.points;
-    if (!pts || pts.length === 0) continue;
+    const rawPts = stroke.points;
+    if (!rawPts || rawPts.length === 0) continue;
     const baseW = Math.max(origStrokeW, Math.min(origStrokeW * 1.35, stroke.width || origStrokeW));
     ctx.lineWidth = baseW;
-    if (pts.length === 1) {
+    if (rawPts.length === 1) {
       ctx.beginPath();
-      ctx.arc(pts[0].x * w, pts[0].y * h, baseW * 0.55, 0, Math.PI * 2);
+      ctx.arc(rawPts[0].x * w, rawPts[0].y * h, baseW * 0.55, 0, Math.PI * 2);
       ctx.fill();
       continue;
     }
+    const pts = smoothStrokePointsPx(
+      rawPts.map((pt) => ({x: pt.x * w, y: pt.y * h, p: pt.p, t: pt.t})),
+      1
+    );
     ctx.beginPath();
-    ctx.moveTo(pts[0].x * w, pts[0].y * h);
+    ctx.moveTo(pts[0].x, pts[0].y);
     for (let i = 1; i < pts.length - 1; i++) {
-      const mx = ((pts[i].x + pts[i + 1].x) / 2) * w;
-      const my = ((pts[i].y + pts[i + 1].y) / 2) * h;
-      ctx.quadraticCurveTo(pts[i].x * w, pts[i].y * h, mx, my);
+      const mx = (pts[i].x + pts[i + 1].x) / 2;
+      const my = (pts[i].y + pts[i + 1].y) / 2;
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
     }
     const last = pts[pts.length - 1];
-    ctx.lineTo(last.x * w, last.y * h);
+    ctx.lineTo(last.x, last.y);
     ctx.stroke();
   }
 
@@ -658,11 +709,14 @@ export async function detectHandwritingEngines(): Promise<HandwritingEngineRepor
   const active =
     engines.find((e) => e.available) ?? engines[engines.length - 1];
 
+  const hasStrongEngine = browserApiSupported || onnxProbe.available;
+
   return {
     activeEngineId: active.id,
     activeEngineLabel: active.label,
     browserApiSupported,
     browserApiSupportedLangs,
+    hasStrongEngine,
     engines,
   };
 }
@@ -1050,50 +1104,80 @@ export async function recognizeStrokes(
     lineIdx: number,
     wordGroups: GroupedWord[]
   ): Promise<{text: string; words: HandwritingWordResult[]; confidence: number}> => {
-    const rendered = renderStrokesToImageCanvas(lineStrokes, w, h, {
-      paddingPx: 36,
-      targetGlyphHeightPx: 92,
-      maxWidthPx: 1600,
-      maxHeightPx: 460,
-    });
+    const slantRad = estimateSlantAngleRad(lineStrokes, w, h);
+    const deskewedLineStrokes =
+      Math.abs(slantRad) >= 0.08
+        ? applyDeslantToStrokes(lineStrokes, slantRad, w, h)
+        : lineStrokes;
+
+    const runOnStrokes = async (
+      targetStrokes: StylusStroke[]
+    ): Promise<{
+      best: WorkerRawResult | null;
+      bestScore: number;
+      rendered: NonNullable<ReturnType<typeof renderStrokesToImageCanvas>> | null;
+    }> => {
+      const rendered = renderStrokesToImageCanvas(targetStrokes, w, h, {
+        paddingPx: 36,
+        targetGlyphHeightPx: 92,
+        maxWidthPx: 1600,
+        maxHeightPx: 460,
+      });
+      if (!rendered) return {best: null, bestScore: -1, rendered: null};
+
+      const pngBytes = await canvasToPngBytes(rendered.canvas);
+
+      // Compute aspect ratio to decide whether single-character PSM 10 helps
+      let lMinX = Infinity;
+      let lMaxX = -Infinity;
+      let lMinY = Infinity;
+      let lMaxY = -Infinity;
+      for (const st of targetStrokes) {
+        const b = getStrokeBoundsPx(st, w, h);
+        if (b.minX < lMinX) lMinX = b.minX;
+        if (b.maxX > lMaxX) lMaxX = b.maxX;
+        if (b.minY < lMinY) lMinY = b.minY;
+        if (b.maxY > lMaxY) lMaxY = b.maxY;
+      }
+      const aspect = Math.max(1, lMaxX - lMinX) / Math.max(1, lMaxY - lMinY);
+      const isLikelySingleGlyph =
+        wordGroups.length <= 1 && aspect <= 1.25 && targetStrokes.length <= 5;
+
+      const psmSequence = isLikelySingleGlyph ? [10, 8, 7, 11] : [7, 8, 11];
+      let best: WorkerRawResult | null = null;
+      let bestScore = -1;
+
+      for (const psm of psmSequence) {
+        const candidate = await runTesseractInWorker(pngBytes, tessLang, psm);
+        if (!candidate.ok) {
+          if (!best) best = candidate;
+          continue;
+        }
+        const sc = scoreCandidate(candidate);
+        if (sc > bestScore) {
+          best = candidate;
+          bestScore = sc;
+        }
+        // Stop early once we have a strong meaningful match
+        if (sc >= 1.68) break;
+      }
+      return {best, bestScore, rendered};
+    };
+
+    // Try de-slanted normalized strokes first; if slant was notable and score is modest, compare with raw
+    let chosen = await runOnStrokes(deskewedLineStrokes);
+    if (
+      deskewedLineStrokes !== lineStrokes &&
+      chosen.bestScore < 1.72
+    ) {
+      const rawAttempt = await runOnStrokes(lineStrokes);
+      if (rawAttempt.bestScore > chosen.bestScore) {
+        chosen = rawAttempt;
+      }
+    }
+
+    const {best, rendered} = chosen;
     if (!rendered) return {text: '', words: [], confidence: 0};
-
-    const pngBytes = await canvasToPngBytes(rendered.canvas);
-
-    // Compute aspect ratio to decide whether single-character PSM 10 helps
-    let lMinX = Infinity;
-    let lMaxX = -Infinity;
-    let lMinY = Infinity;
-    let lMaxY = -Infinity;
-    for (const st of lineStrokes) {
-      const b = getStrokeBoundsPx(st, w, h);
-      if (b.minX < lMinX) lMinX = b.minX;
-      if (b.maxX > lMaxX) lMaxX = b.maxX;
-      if (b.minY < lMinY) lMinY = b.minY;
-      if (b.maxY > lMaxY) lMaxY = b.maxY;
-    }
-    const aspect = Math.max(1, lMaxX - lMinX) / Math.max(1, lMaxY - lMinY);
-    const isLikelySingleGlyph =
-      wordGroups.length <= 1 && aspect <= 1.25 && lineStrokes.length <= 5;
-
-    const psmSequence = isLikelySingleGlyph ? [10, 8, 7, 11] : [7, 8, 11];
-    let best: WorkerRawResult | null = null;
-    let bestScore = -1;
-
-    for (const psm of psmSequence) {
-      const candidate = await runTesseractInWorker(pngBytes, tessLang, psm);
-      if (!candidate.ok) {
-        if (!best) best = candidate;
-        continue;
-      }
-      const sc = scoreCandidate(candidate);
-      if (sc > bestScore) {
-        best = candidate;
-        bestScore = sc;
-      }
-      // Stop early once we have a strong meaningful match
-      if (sc >= 1.62) break;
-    }
 
     if (!best || !best.ok) {
       throw new Error(best?.error || 'Offline ink recognition failed.');

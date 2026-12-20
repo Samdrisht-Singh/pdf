@@ -43,6 +43,11 @@ interface StylusToolbarProps {
   handwritingSettings?: HandwritingSettings;
   onUpdateHandwritingSettings?: (patch: Partial<HandwritingSettings>) => void;
   onOpenWriteBox?: () => void;
+  onOpenHandwritingSettings?: () => void;
+  activeHwEngineLabel?: string;
+  hasStrongHwEngine?: boolean;
+  hwStatusNote?: string | null;
+  hwWriteTooLarge?: boolean;
   onClose: () => void;
 }
 
@@ -92,6 +97,11 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
   handwritingSettings,
   onUpdateHandwritingSettings,
   onOpenWriteBox,
+  onOpenHandwritingSettings,
+  activeHwEngineLabel,
+  hasStrongHwEngine = false,
+  hwStatusNote = null,
+  hwWriteTooLarge = false,
   onClose,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
@@ -481,6 +491,34 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
           </div>
 
           <div className="flex items-center gap-1 ml-auto">
+            {/* Non-destructive Raw | Neat toggle (always works offline, even without recognition) */}
+            <div
+              data-stylus-raw-neat-toggle="true"
+              className="flex items-center gap-0.5 rounded-lg border border-[#E2E8F0] dark:border-[#2A364B] p-0.5 text-[10px]"
+              title="Toggle between raw original strokes and neatened ink (straightened baseline, de-slanted, smoothed, snapped to ruled lines — lossless)"
+            >
+              {(['raw', 'neat'] as const).map((dm) => {
+                const isActive = (handwritingSettings.displayMode ?? 'raw') === dm;
+                return (
+                  <button
+                    key={dm}
+                    type="button"
+                    onClick={() =>
+                      onUpdateHandwritingSettings({displayMode: dm})
+                    }
+                    aria-pressed={isActive}
+                    className={`px-1.5 py-0.5 rounded-md font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                      isActive
+                        ? 'bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29]'
+                        : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {dm === 'raw' ? 'Raw' : 'Neat'}
+                  </button>
+                );
+              })}
+            </div>
+
             {onOpenWriteBox && (
               <button
                 type="button"
@@ -515,6 +553,36 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
                 <EyeOff className="w-3.5 h-3.5" />
               )}
             </button>
+          </div>
+
+          {/* Single quiet status line (active engine + problem once — never repeated toasts) */}
+          <div
+            data-stylus-hw-status-line="true"
+            className="w-full flex items-center justify-between gap-2 pt-1 text-[10px] leading-tight text-[#5A6578] dark:text-slate-400"
+          >
+            <span className="truncate">
+              {hwWriteTooLarge ? (
+                <span className="text-amber-700 dark:text-amber-300 font-medium">
+                  Write smaller (fit ~1 ruled line)
+                </span>
+              ) : hwStatusNote ? (
+                <span>{hwStatusNote}</span>
+              ) : !hasStrongHwEngine ? (
+                <span>Tesseract print-only · Auto paused</span>
+              ) : (
+                <span>{activeHwEngineLabel ?? 'Handwriting API ready'}</span>
+              )}
+            </span>
+
+            {!hasStrongHwEngine && onOpenHandwritingSettings && (
+              <button
+                type="button"
+                onClick={onOpenHandwritingSettings}
+                className="shrink-0 font-semibold text-[#D93025] hover:underline cursor-pointer whitespace-nowrap"
+              >
+                Install handwriting pack
+              </button>
+            )}
           </div>
         </div>
       )}

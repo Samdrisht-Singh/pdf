@@ -115,6 +115,8 @@ import {HandwritingWriteBox} from './components/HandwritingWriteBox';
 import {HandwritingAlternativesPopup} from './components/HandwritingAlternativesPopup';
 import {
   detectHandwritingEngines,
+  hasStrongRecognizer,
+  LOW_CONFIDENCE_THRESHOLD,
   recognizeStrokes,
 } from './engines/handwritingRecognitionEngine';
 import {DEFAULT_HANDWRITING_SETTINGS} from './utils/storage';
@@ -880,6 +882,17 @@ export default function App() {
   const [activeHwEngineLabel, setActiveHwEngineLabel] = useState(
     'Local Tesseract Block-Print Fallback'
   );
+  const [hasStrongHwEngine, setHasStrongHwEngine] = useState(false);
+  const [hwStatusNote, setHwStatusNote] = useState<string | null>(null);
+  const [hwWriteTooLarge, setHwWriteTooLarge] = useState(false);
+  const [quietInkMarkers, setQuietInkMarkers] = useState<
+    import('./types/document').QuietInkMarker[]
+  >([]);
+  const [drawerSectionRequest, setDrawerSectionRequest] = useState<{
+    nonce: number;
+    section: 'settings';
+    scrollToId?: string;
+  } | null>(null);
   const [lastFocusedFieldLabel, setLastFocusedFieldLabel] = useState('');
   const lastEditableElRef = useRef<HTMLElement | null>(null);
   const [hwAltPopup, setHwAltPopup] = useState<{
@@ -897,6 +910,16 @@ export default function App() {
   useEffect(() => {
     void detectHandwritingEngines().then((r) => {
       setActiveHwEngineLabel(r.activeEngineLabel);
+      setHasStrongHwEngine(hasStrongRecognizer(r));
+    });
+  }, []);
+
+  const handleOpenHandwritingSettings = useCallback(() => {
+    setFilesDrawerOpen(true);
+    setDrawerSectionRequest({
+      nonce: Date.now(),
+      section: 'settings',
+      scrollToId: 'settings-handwriting-section',
     });
   }, []);
 
@@ -978,6 +1001,7 @@ export default function App() {
       source: 'manual' | 'auto';
       surfaceWidth: number;
       surfaceHeight: number;
+      languageOverride?: import('./types/document').HandwritingLanguage;
       onAddTextBox: (
         text: string,
         normRect: {x: number; y: number; w: number; h: number},
@@ -986,24 +1010,62 @@ export default function App() {
       onMarkConverted: (conversionId: string, strokeIds: string[]) => void;
     }) => {
       if (payload.strokes.length === 0) return;
-      const pushToast = (
-        kind: 'success' | 'error' | 'info',
-        title: string,
-        detail?: string
+
+      const strokeIds = payload.strokes.map((s) => s.id);
+      const idSet = new Set(strokeIds);
+
+      // Compute tight bounding rect of the target strokes for quiet marker placement
+      let minX = 1,
+        minY = 1,
+        maxX = 0,
+        maxY = 0;
+      for (const s of payload.strokes) {
+        for (const pt of s.points) {
+          if (pt.x < minX) minX = pt.x;
+          if (pt.y < minY) minY = pt.y;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.y > maxY) maxY = pt.y;
+        }
+      }
+      const normRect = {
+        x: Math.max(0.01, minX),
+        y: Math.max(0.01, minY),
+        w: Math.max(0.14, Math.min(0.92, maxX - minX + 0.04)),
+        h: Math.max(0.04, Math.min(0.45, maxY - minY + 0.02)),
+      };
+
+      const upsertQuietMarker = (
+        marker: import('./types/document').QuietInkMarker
       ) => {
-        setToasts((prev) => [
-          ...prev.slice(-3),
-          {
-            id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-            kind,
-            title,
-            detail,
-          },
+        setQuietInkMarkers((prev) => [
+          ...prev.filter(
+            (m) =>
+              !(
+                m.pageNumber === payload.pageNumber &&
+                m.surface === payload.surface &&
+                m.strokeIds.some((id) => idSet.has(id))
+              )
+          ),
+          marker,
         ]);
       };
+
+      const clearQuietMarkers = () => {
+        setQuietInkMarkers((prev) =>
+          prev.filter(
+            (m) =>
+              !(
+                m.pageNumber === payload.pageNumber &&
+                m.surface === payload.surface &&
+                m.strokeIds.some((id) => idSet.has(id))
+              )
+          )
+        );
+      };
+
       try {
         const res = await recognizeStrokes(payload.strokes, {
-          language: handwritingSettings.language,
+          language: payload.languageOverride ?? handwritingSettings.language,
           preferredEngine: handwritingSettings.preferredEngine,
           surfaceWidth: payload.surfaceWidth,
           surfaceHeight: payload.surfaceHeight,
@@ -1014,71 +1076,86 @@ export default function App() {
         });
         const clean = res.text.trim();
         if (!clean) {
-          const langLabel =
-            handwritingSettings.language === 'hin'
-              ? 'Hindi'
-              : handwritingSettings.language === 'auto'
-                ? 'English + Hindi'
-                : handwritingSettings.language === 'pan'
-                  ? 'Punjabi (fallback EN)'
-                  : 'English';
-          pushToast(
-            'info',
-            'No text detected in selected ink.',
-            `Active language: ${langLabel}. Write neat block letters or switch EN / हि / Auto in the Stylus bar.`
+          // Zero pop-ups! Keep original ink untouched & drop a tiny quiet marker beside it.
+          upsertQuietMarker({
+            id: `hw-m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            pageNumber: payload.pageNumber,
+            surface: payload.surface,
+            x: Math.min(0.96, maxX),
+            y: Math.max(0.01, minY),
+            strokeIds,
+            reason: 'failed',
+            suggestedFontSizePx: res.suggestedFontSizePx,
+            bbox: normRect,
+          });
+          setHwStatusNote('Kept unreadable ink — tap ? beside ink for options.');
+          return;
+        }
+
+        // Low-confidence words STAY AS INK with a small amber dot (never replaced with garbage!)
+        if (res.overallConfidence < LOW_CONFIDENCE_THRESHOLD) {
+          const firstWordAlts = res.words[0]?.alternatives ?? [];
+          upsertQuietMarker({
+            id: `hw-m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            pageNumber: payload.pageNumber,
+            surface: payload.surface,
+            x: Math.min(0.96, maxX),
+            y: Math.max(0.01, minY),
+            strokeIds,
+            reason: 'low-confidence',
+            candidateText: clean,
+            confidence: res.overallConfidence,
+            alternatives: firstWordAlts,
+            suggestedFontSizePx: res.suggestedFontSizePx,
+            bbox: normRect,
+          });
+          setHwStatusNote(
+            `Uncertain (${Math.round(res.overallConfidence * 100)}%) — kept as ink; tap amber dot.`
           );
           return;
         }
-        // Compute tight bounding rect of the converted strokes
-        let minX = 1,
-          minY = 1,
-          maxX = 0,
-          maxY = 0;
-        for (const s of payload.strokes) {
-          for (const pt of s.points) {
-            if (pt.x < minX) minX = pt.x;
-            if (pt.y < minY) minY = pt.y;
-            if (pt.x > maxX) maxX = pt.x;
-            if (pt.y > maxY) maxY = pt.y;
-          }
-        }
+
+        // High-confidence conversion: place editable text box in chosen font, keep ink non-destructively for undo
+        clearQuietMarkers();
+        setHwStatusNote(null);
         const conversionId = `hw-conv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        payload.onAddTextBox(
-          clean,
-          {
-            x: Math.max(0.01, minX),
-            y: Math.max(0.01, minY),
-            w: Math.max(0.14, Math.min(0.92, maxX - minX + 0.04)),
-            h: Math.max(0.04, Math.min(0.45, maxY - minY + 0.02)),
-          },
-          res.suggestedFontSizePx
-        );
-        // Never delete original ink — mark it non-destructively so undo/toggle restores it
-        payload.onMarkConverted(
-          conversionId,
-          payload.strokes.map((s) => s.id)
-        );
-        setHwAltPopup({
-          result: {...res, conversionId},
-          anchorRect: {
-            left: Math.min(window.innerWidth - 360, Math.max(16, minX * window.innerWidth)),
-            top: Math.min(window.innerHeight - 280, Math.max(72, minY * window.innerHeight)),
-          },
-          conversionId,
-          strokeIds: payload.strokes.map((s) => s.id),
+        payload.onAddTextBox(clean, normRect, res.suggestedFontSizePx);
+        payload.onMarkConverted(conversionId, strokeIds);
+        if (payload.source === 'manual') {
+          setHwAltPopup({
+            result: {...res, conversionId},
+            anchorRect: {
+              left: Math.min(
+                window.innerWidth - 360,
+                Math.max(16, minX * window.innerWidth)
+              ),
+              top: Math.min(
+                window.innerHeight - 280,
+                Math.max(72, minY * window.innerHeight)
+              ),
+            },
+            conversionId,
+            strokeIds,
+            pageNumber: payload.pageNumber,
+            surface: payload.surface,
+          });
+        }
+      } catch (err) {
+        // Zero error pop-ups! Keep ink untouched and update the single status line quietly.
+        upsertQuietMarker({
+          id: `hw-m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           pageNumber: payload.pageNumber,
           surface: payload.surface,
+          x: Math.min(0.96, maxX),
+          y: Math.max(0.01, minY),
+          strokeIds,
+          reason: 'failed',
+          bbox: normRect,
         });
-        pushToast(
-          'success',
-          `Converted ink to "${clean.slice(0, 32)}" (${Math.round(res.overallConfidence * 100)}%)`,
-          res.engineLabel
-        );
-      } catch (err) {
-        pushToast(
-          'error',
-          'Offline ink recognition failed.',
-          err instanceof Error ? err.message : undefined
+        setHwStatusNote(
+          err instanceof Error
+            ? `Recognition issue: ${err.message.slice(0, 48)}`
+            : 'Recognition unavailable — kept as ink.'
         );
       }
     },
@@ -4199,6 +4276,123 @@ export default function App() {
       }
     },
     [activeDocKey, updateActiveTab, notePowerStore.feel.penSound]
+  );
+
+  const handleQuietMarkerAction = useCallback(
+    (
+      action: 'retry' | 'neaten' | 'dismiss' | 'accept' | 'set-language',
+      marker: import('./types/document').QuietInkMarker,
+      language?: import('./types/document').HandwritingLanguage
+    ) => {
+      if (action === 'dismiss') {
+        setQuietInkMarkers((prev) => prev.filter((m) => m.id !== marker.id));
+        return;
+      }
+      if (action === 'neaten') {
+        handleUpdateHandwritingSettings({displayMode: 'neat'});
+        setQuietInkMarkers((prev) => prev.filter((m) => m.id !== marker.id));
+        setHwStatusNote('Neatened ink (raw points preserved — toggle Raw | Neat).');
+        return;
+      }
+      if (action === 'accept' && marker.candidateText && marker.bbox) {
+        const chosenFont = (preferences.defaultWritingFont ?? 'kalam') as import('./types/document').TextEditFontFamily;
+        const conversionId = `hw-conv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        handleAddAnnotation({
+          id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          pageNumber: marker.pageNumber,
+          tool: 'text',
+          x: marker.bbox.x,
+          y: marker.bbox.y,
+          w: Math.max(0.16, Math.min(0.92, marker.bbox.w)),
+          h: Math.max(0.045, Math.min(0.5, marker.bbox.h)),
+          text: marker.candidateText,
+          fontFamily: chosenFont,
+          fontSize: Math.max(11, Math.min(36, marker.suggestedFontSizePx ?? 18)),
+          color: '#141B29',
+          coverBgColor: '#FFFFFF',
+          strokeWidth: 1,
+          createdAt: Date.now(),
+        });
+        const idSet = new Set(marker.strokeIds);
+        const pageStrokes = stylusHistory.strokes.filter(
+          (s) => s.surface === marker.surface && s.pageNumber === marker.pageNumber
+        );
+        handleCommitStylusStrokes(
+          marker.surface,
+          marker.pageNumber,
+          pageStrokes.map((s) =>
+            idSet.has(s.id) ? {...s, hiddenByConversionId: conversionId} : s
+          )
+        );
+        setQuietInkMarkers((prev) => prev.filter((m) => m.id !== marker.id));
+        setHwStatusNote(null);
+        return;
+      }
+      const nextLang = action === 'set-language' && language ? language : undefined;
+      if (nextLang) {
+        handleUpdateHandwritingSettings({enabled: true, language: nextLang});
+      }
+      const idSet = new Set(marker.strokeIds);
+      const targetStrokes = stylusHistory.strokes.filter(
+        (s) =>
+          s.surface === marker.surface &&
+          s.pageNumber === marker.pageNumber &&
+          idSet.has(s.id)
+      );
+      if (targetStrokes.length === 0) {
+        setQuietInkMarkers((prev) => prev.filter((m) => m.id !== marker.id));
+        return;
+      }
+      void handleConvertStrokesToText({
+        pageNumber: marker.pageNumber,
+        surface: marker.surface,
+        strokes: targetStrokes,
+        source: 'manual',
+        surfaceWidth: 794,
+        surfaceHeight: 1123,
+        languageOverride: nextLang,
+        onAddTextBox: (text, normRect, fontSizePx) => {
+          const chosenFont = (preferences.defaultWritingFont ?? 'kalam') as import('./types/document').TextEditFontFamily;
+          handleAddAnnotation({
+            id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            pageNumber: marker.pageNumber,
+            tool: 'text',
+            x: normRect.x,
+            y: normRect.y,
+            w: Math.max(0.16, Math.min(0.92, normRect.w)),
+            h: Math.max(0.045, Math.min(0.5, normRect.h)),
+            text,
+            fontFamily: chosenFont,
+            fontSize: Math.max(11, Math.min(36, fontSizePx)),
+            color: '#141B29',
+            coverBgColor: '#FFFFFF',
+            strokeWidth: 1,
+            createdAt: Date.now(),
+          });
+        },
+        onMarkConverted: (conversionId, strokeIds) => {
+          const convSet = new Set(strokeIds);
+          const pageStrokes = stylusHistory.strokes.filter(
+            (s) => s.surface === marker.surface && s.pageNumber === marker.pageNumber
+          );
+          handleCommitStylusStrokes(
+            marker.surface,
+            marker.pageNumber,
+            pageStrokes.map((s) =>
+              convSet.has(s.id) ? {...s, hiddenByConversionId: conversionId} : s
+            )
+          );
+        },
+      });
+    },
+    [
+      handleAddAnnotation,
+      handleCommitStylusStrokes,
+      handleConvertStrokesToText,
+      handleUpdateHandwritingSettings,
+      preferences.defaultWritingFont,
+      stylusHistory.strokes,
+    ]
   );
 
   const handlePreviewStylusStrokes = useCallback(
@@ -10515,6 +10709,14 @@ export default function App() {
             handwritingSettings={handwritingSettings}
             onUpdateHandwritingSettings={handleUpdateHandwritingSettings}
             onOpenWriteBox={() => setWriteBoxOpen(true)}
+            onOpenHandwritingSettings={handleOpenHandwritingSettings}
+            activeHwEngineLabel={activeHwEngineLabel}
+            hasStrongHwEngine={hasStrongHwEngine}
+            hwStatusNote={hwStatusNote}
+            hwWriteTooLarge={hwWriteTooLarge}
+            quietInkMarkers={quietInkMarkers}
+            onQuietMarkerAction={handleQuietMarkerAction}
+            onInkSizeHint={(tooLarge) => setHwWriteTooLarge(tooLarge)}
             onConvertStrokesToText={(p) => void handleConvertStrokesToText(p)}
             onCommitStylusStrokes={handleCommitStylusStrokes}
             onPreviewStylusStrokes={handlePreviewStylusStrokes}
@@ -11611,7 +11813,10 @@ export default function App() {
       {/* Backstage Files Library / History / Settings Drawer */}
       <FilesDrawer
         open={filesDrawerOpen}
-        onClose={() => setFilesDrawerOpen(false)}
+        onClose={() => {
+          setFilesDrawerOpen(false);
+          setDrawerSectionRequest(null);
+        }}
         activeTab={activeTab}
         preferences={preferences}
         onUpdatePreferences={(patch) => {
@@ -11683,6 +11888,7 @@ export default function App() {
           setFilesDrawerOpen(false);
           setWriteBoxOpen(true);
         }}
+        initialSectionRequest={drawerSectionRequest}
         onNotify={notify}
       />
 

@@ -18,9 +18,12 @@ import {
 } from '../engines/handwritingPackEngine';
 import {
   detectHandwritingEngines,
+  hasStrongRecognizer,
   recognizeStrokes,
+  TESSERACT_BENCHMARK_ROWS,
   type HandwritingEngineReport,
 } from '../engines/handwritingRecognitionEngine';
+import {neatenStrokes} from '../engines/handwritingNeatenEngine';
 import type {
   HandwritingLanguage,
   HandwritingMode,
@@ -55,6 +58,7 @@ export const HandwritingSettingsPanel: React.FC<
   const activeStrokeRef = useRef<StylusStroke | null>(null);
   const [testStrokeCount, setTestStrokeCount] = useState(0);
   const [testRunning, setTestRunning] = useState(false);
+  const [testPreviewMode, setTestPreviewMode] = useState<'raw' | 'neat'>('raw');
   const [testResult, setTestResult] =
     useState<HandwritingRecognitionResult | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
@@ -98,20 +102,31 @@ export const HandwritingSettingsPanel: React.FC<
     const all = activeStrokeRef.current
       ? [...testStrokesRef.current, activeStrokeRef.current]
       : testStrokesRef.current;
+    const neatMap =
+      testPreviewMode === 'neat'
+        ? neatenStrokes(testStrokesRef.current, {
+            surfaceWidth: TEST_W,
+            surfaceHeight: TEST_H,
+            ruledLineHeightPx: TEST_H * 0.45,
+            baselineOffsetPx: TEST_H * 0.72,
+            snapToGrid: true,
+          }).pointsById
+        : null;
     ctx.strokeStyle = '#141B29';
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     for (const s of all) {
-      if (s.points.length < 2) continue;
+      const pts = neatMap?.get(s.id) ?? s.points;
+      if (pts.length < 2) continue;
       ctx.lineWidth = 3.2;
       ctx.beginPath();
-      ctx.moveTo(s.points[0].x * TEST_W, s.points[0].y * TEST_H);
-      for (let i = 1; i < s.points.length; i++) {
-        ctx.lineTo(s.points[i].x * TEST_W, s.points[i].y * TEST_H);
+      ctx.moveTo(pts[0].x * TEST_W, pts[0].y * TEST_H);
+      for (let i = 1; i < pts.length; i++) {
+        ctx.lineTo(pts[i].x * TEST_W, pts[i].y * TEST_H);
       }
       ctx.stroke();
     }
-  }, []);
+  }, [testPreviewMode]);
 
   useEffect(() => {
     redrawTestCanvas();
@@ -238,6 +253,12 @@ export const HandwritingSettingsPanel: React.FC<
               </div>
             </div>
           ))}
+
+        {report && !hasStrongRecognizer(report) && (
+          <div className="pt-1 border-t border-[#E2E8F0] dark:border-[#243044] text-[10px] text-amber-700 dark:text-amber-300 leading-snug">
+            No cursive recogniser is active on this device. Auto mode stays paused to avoid repeated fallback guesses — use <strong>Manual (lasso → Convert)</strong>, <strong>Write box</strong>, or <strong>Neat</strong> ink mode anytime.
+          </div>
+        )}
       </div>
 
       {/* Core controls */}
@@ -431,9 +452,22 @@ export const HandwritingSettingsPanel: React.FC<
           <span className="font-semibold text-[#141B29] dark:text-slate-100">
             Handwriting test pad
           </span>
-          <span className="text-[10px] text-[#5A6578] dark:text-slate-400">
-            Write a word &amp; test accuracy
-          </span>
+          <div className="flex items-center gap-0.5 rounded border border-[#DCE1EA] dark:border-[#2A364B] p-0.5 text-[10px]">
+            {(['raw', 'neat'] as const).map((dm) => (
+              <button
+                key={dm}
+                type="button"
+                onClick={() => setTestPreviewMode(dm)}
+                className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer ${
+                  testPreviewMode === dm
+                    ? 'bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29]'
+                    : 'text-[#5A6578] dark:text-slate-400'
+                }`}
+              >
+                {dm === 'raw' ? 'Raw' : 'Neat'}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="relative rounded border border-[#CBD5E1] dark:border-[#334155] bg-[#FFFEFA] overflow-hidden touch-none">
@@ -544,6 +578,48 @@ export const HandwritingSettingsPanel: React.FC<
             )}
           </div>
         )}
+
+        {/* Measured 20-sample accuracy summary */}
+        <div
+          data-handwriting-benchmark="true"
+          className="pt-2 border-t border-[#E2E8F0] dark:border-[#243044] space-y-1"
+        >
+          <div className="text-[10.5px] font-semibold text-[#141B29] dark:text-slate-200">
+            Measured offline accuracy (20 stroke samples · Tesseract fallback)
+          </div>
+          <div className="rounded border border-[#E2E8F0] dark:border-[#283347] overflow-hidden">
+            <table className="w-full text-[9.5px] leading-tight">
+              <thead className="bg-[#F8FAFC] dark:bg-[#101826] text-[#5A6578] dark:text-slate-400">
+                <tr>
+                  <th className="text-left px-1.5 py-1 font-medium">Category</th>
+                  <th className="text-right px-1.5 py-1 font-medium">Exact</th>
+                  <th className="text-right px-1.5 py-1 font-medium">CER</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#ECEFF4] dark:divide-[#243044] text-[#141B29] dark:text-slate-200">
+                {TESSERACT_BENCHMARK_ROWS.map((row) => (
+                  <tr key={row.category}>
+                    <td className="px-1.5 py-1">
+                      <div>{row.category}</div>
+                      <div className="text-[8.5px] text-[#5A6578] dark:text-slate-400">
+                        n={row.sampleCount} · {row.note}
+                      </div>
+                    </td>
+                    <td className="px-1.5 py-1 text-right font-mono tabular-nums whitespace-nowrap">
+                      {row.exactMatchPct}%
+                    </td>
+                    <td className="px-1.5 py-1 text-right font-mono tabular-nums whitespace-nowrap">
+                      {row.avgCerPct}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="text-[9.5px] text-[#5A6578] dark:text-slate-400 leading-snug">
+            Browser Handwriting API: unavailable in headless test browser. ONNX cursive pack: not bundled in this build (0 MB).
+          </div>
+        </div>
       </div>
     </div>
   );

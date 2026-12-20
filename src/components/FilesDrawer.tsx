@@ -143,6 +143,12 @@ interface FilesDrawerProps {
   ctrlWCapabilityNotice?: string;
   onOpenDictionarySources?: () => void;
   onOpenWriteBox?: () => void;
+  /** Optional one-shot request to jump directly to a drawer section & scroll to an element ID */
+  initialSectionRequest?: {
+    nonce: number;
+    section: DrawerSection;
+    scrollToId?: string;
+  } | null;
   onNotify: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
@@ -193,6 +199,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   ctrlWCapabilityNotice,
   onOpenDictionarySources,
   onOpenWriteBox,
+  initialSectionRequest,
   onNotify,
 }) => {
   const [diagnosticEntries, setDiagnosticEntries] = useState<RenderDiagnosticEntry[]>(
@@ -205,6 +212,18 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
     });
   }, [open]);
   const [section, setSection] = useState<DrawerSection>('library');
+  useEffect(() => {
+    if (!open || !initialSectionRequest) return;
+    setSection(initialSectionRequest.section);
+    if (initialSectionRequest.scrollToId) {
+      const targetId = initialSectionRequest.scrollToId;
+      const t = window.setTimeout(() => {
+        const el = document.getElementById(targetId);
+        el?.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }, 160);
+      return () => window.clearTimeout(t);
+    }
+  }, [open, initialSectionRequest]);
   const [blankSize, setBlankSize] = useState<Exclude<PageSizeKey, 'Fit'>>(
     preferences.defaultPageSize
   );
@@ -318,10 +337,12 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
 
   useEffect(() => {
     if (open) {
-      setSection('library');
+      if (!initialSectionRequest) {
+        setSection('library');
+      }
       void refreshVault();
     }
-  }, [open, refreshVault]);
+  }, [open, refreshVault, initialSectionRequest]);
 
   const explorerItems = useMemo(
     () =>
