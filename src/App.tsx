@@ -8276,7 +8276,7 @@ export default function App() {
             </div>
 
             {/* Group 2: Contextual Tools for Active Workspace (Select · Mark up · Add · View · Study) */}
-            <div className="flex items-center gap-1 min-w-0 flex-1 justify-center">
+            <div className="flex items-center gap-1 min-w-0 flex-1 justify-center overflow-hidden">
               {showStartScreen || !activeTab ? (
                 isReaderRibbon && (
                   <span className="text-xs text-[#64748B] dark:text-slate-400 truncate">

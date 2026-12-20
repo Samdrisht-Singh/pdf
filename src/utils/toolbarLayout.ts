@@ -90,10 +90,11 @@ export interface DesktopToolbarLayoutResult {
  * Conservative pixel budgets (including gap-1 / gap-0.5 spacing and safety margin)
  * so no button is ever clipped or truncated across 768px–1920px viewports.
  */
-export const TOOLBAR_CHROME_OVERHEAD_PX = 44; // px-2.5 (20) + outer gap-2 (16) + safety (8)
+export const TOOLBAR_CHROME_OVERHEAD_PX = 48; // px-2.5 (20) + outer gap-2 (16) + safety (12)
 export const FILES_BUTTON_WIDTH_PX = 78;
 export const MORE_BUTTON_WIDTH_PX = 82;
 export const HIGHLIGHT_DOTS_WIDTH_PX = 104;
+export const FONT_PICKER_BUTTON_WIDTH_PX = 122; // "Aa" + max-w-[74px] font label + padding + border
 export const APPLY_BUTTON_WIDTH_PX = 108;
 
 /** Fixed widths of non-reader studio sub-mode strips (rendered inline in Group 2). */
@@ -127,17 +128,17 @@ export const TOOLBAR_ITEM_WIDTH_PX: Record<ToolbarItemId, number> = {
   text: 34,
   ink: 34,
   laser: 34,
-  insert: 74,
-  signForms: 106,
+  insert: 80,
+  signForms: 118,
   rotateLeft: 34,
   rotateRight: 34,
   bookmark: 34,
   search: 34,
   comments: 34,
   hideAnnotations: 34,
-  notes: 76,
-  study: 72,
-  dictionary: 86,
+  notes: 80,
+  study: 76,
+  dictionary: 94,
   templates: 34,
   examTools: 34,
 
@@ -407,6 +408,7 @@ export function computeDesktopToolbarLayout(
       w += TOOLBAR_ITEM_WIDTH_PX[id];
     }
     if (mode === 'reader') {
+      w += FONT_PICKER_BUTTON_WIDTH_PX;
       if (highlightActive) w += HIGHLIGHT_DOTS_WIDTH_PX;
       if (hasPendingAnnotations) w += APPLY_BUTTON_WIDTH_PX;
     }
