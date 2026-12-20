@@ -433,12 +433,12 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
         onKeyDown={handleKeyDown}
         onPointerDown={(e) => e.stopPropagation()}
         style={{
-          bottom: `${Math.max(56, window.innerHeight - bounds.maxY)}px`,
+          bottom: `${Math.max(60, window.innerHeight - bounds.maxY)}px`,
           height: `${sheetH}px`,
         }}
-        className={`fixed left-2 right-2 z-[42] rounded-t-2xl border border-[#DDE2EA] dark:border-[#283347] shadow-2xl flex flex-col overflow-hidden ${
+        className={`fixed left-1.5 right-1.5 z-[42] rounded-t-2xl border border-[#DDE2EA] dark:border-[#283347] shadow-2xl flex flex-col overflow-hidden ${
           rect.translucent
-            ? 'bg-white/85 dark:bg-[#151C28]/85 backdrop-blur-md'
+            ? 'bg-white/90 dark:bg-[#151C28]/90 backdrop-blur-md'
             : 'bg-white dark:bg-[#151C28]'
         } ${className}`}
         role="dialog"
@@ -453,7 +453,7 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
             const startRatio = sheetHeightRatio;
             const onMove = (ev: PointerEvent) => {
               const deltaRatio = (startY - ev.clientY) / window.innerHeight;
-              setSheetHeightRatio(Math.max(0.24, Math.min(0.75, startRatio + deltaRatio)));
+              setSheetHeightRatio(Math.max(0.24, Math.min(0.78, startRatio + deltaRatio)));
             };
             const onUp = () => {
               window.removeEventListener('pointermove', onMove);
@@ -462,26 +462,26 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
             window.addEventListener('pointermove', onMove);
             window.addEventListener('pointerup', onUp);
           }}
-          className="h-10 px-3 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between gap-2 touch-none select-none cursor-ns-resize shrink-0"
+          className="h-12 px-3 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between gap-2 touch-none select-none cursor-ns-resize shrink-0"
         >
           <div className="flex items-center gap-2 min-w-0">
             <GripHorizontal className="w-4 h-4 text-slate-400 shrink-0" />
-            <span className="text-xs font-bold truncate">{title}</span>
+            <span className="text-[13px] font-semibold truncate">{title}</span>
           </div>
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
             {collapsible && (
               <button
                 type="button"
                 onClick={() =>
                   setRect((p) => ({...p, collapsed: !p.collapsed}))
                 }
-                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                className="w-10 h-10 rounded-lg inline-flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 aria-label={rect.collapsed ? 'Expand' : 'Collapse'}
               >
                 {rect.collapsed ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
+                  <ChevronUp className="w-4 h-4" />
                 ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
+                  <ChevronDown className="w-4 h-4" />
                 )}
               </button>
             )}
@@ -489,16 +489,16 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                className="w-10 h-10 rounded-lg inline-flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 aria-label="Close"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4" />
               </button>
             )}
           </div>
         </div>
         {!rect.collapsed && (
-          <div className="flex-1 overflow-y-auto p-3 min-h-0">{children}</div>
+          <div className="flex-1 overflow-y-auto overflow-x-hidden p-2.5 min-h-0">{children}</div>
         )}
       </div>
     );

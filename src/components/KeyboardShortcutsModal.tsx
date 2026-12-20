@@ -50,6 +50,7 @@ export const KEYBOARD_SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Notes, Tables, Text Editing & Safety',
     items: [
+      {keys: ['Alt', 'Shift', 'F'], label: 'Open Font & Text Style picker'},
       {keys: ['Ctrl', 'Z'], label: 'Undo last edit / annotation / table change'},
       {keys: ['Ctrl', 'Shift', 'Z'], label: 'Redo edit'},
       {keys: ['Ctrl', 'A'], label: 'Select all text on page (Edit Text) or all table cells'},

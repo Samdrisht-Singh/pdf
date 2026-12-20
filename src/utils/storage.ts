@@ -1,4 +1,8 @@
-import type {AppPreferences, LeftPanelMode} from '../types/document';
+import type {
+  AppPreferences,
+  HandwritingSettings,
+  LeftPanelMode,
+} from '../types/document';
 
 const PREFS_KEY = 'folioforge_prefs_v1';
 const LEFT_PANEL_KEY = 'folioforge_left_panel_v1';
@@ -21,6 +25,28 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   openDictionaryOnDoubleClick: false,
   showMeaningInSelectionPopup: true,
   defaultWritingFont: 'kalam',
+  defaultFontSizePx: 14,
+  handwritingSettings: {
+    enabled: false,
+    mode: 'manual',
+    language: 'eng',
+    autoPauseMs: 1100,
+    keepOriginalInkVisible: true,
+    preferredEngine: 'auto',
+    autoDetectScribbleErase: true,
+    splitJoinEnabled: false,
+  },
+};
+
+export const DEFAULT_HANDWRITING_SETTINGS: HandwritingSettings = {
+  enabled: false,
+  mode: 'manual',
+  language: 'eng',
+  autoPauseMs: 1100,
+  keepOriginalInkVisible: true,
+  preferredEngine: 'auto',
+  autoDetectScribbleErase: true,
+  splitJoinEnabled: false,
 };
 
 export function clampNotebookLineHeight(val: unknown): number {
@@ -99,6 +125,54 @@ export function loadPreferences(): AppPreferences {
         typeof parsed.defaultWritingFont === 'string' && parsed.defaultWritingFont.trim()
           ? (parsed.defaultWritingFont.trim() as AppPreferences['defaultWritingFont'])
           : DEFAULT_PREFERENCES.defaultWritingFont,
+      defaultFontSizePx:
+        typeof parsed.defaultFontSizePx === 'number' &&
+        Number.isFinite(parsed.defaultFontSizePx)
+          ? Math.max(8, Math.min(72, Math.round(parsed.defaultFontSizePx)))
+          : DEFAULT_PREFERENCES.defaultFontSizePx,
+      handwritingSettings: (() => {
+        const rawHw = parsed.handwritingSettings;
+        if (!rawHw || typeof rawHw !== 'object') {
+          return {...DEFAULT_HANDWRITING_SETTINGS};
+        }
+        return {
+          enabled: Boolean(rawHw.enabled),
+          mode:
+            rawHw.mode === 'manual' ||
+            rawHw.mode === 'auto' ||
+            rawHw.mode === 'write-box'
+              ? rawHw.mode
+              : 'manual',
+          language:
+            rawHw.language === 'eng' ||
+            rawHw.language === 'hin' ||
+            rawHw.language === 'pan' ||
+            rawHw.language === 'auto'
+              ? rawHw.language
+              : 'eng',
+          autoPauseMs:
+            typeof rawHw.autoPauseMs === 'number' &&
+            Number.isFinite(rawHw.autoPauseMs)
+              ? Math.max(500, Math.min(3000, Math.round(rawHw.autoPauseMs)))
+              : 1100,
+          keepOriginalInkVisible:
+            rawHw.keepOriginalInkVisible === undefined
+              ? true
+              : Boolean(rawHw.keepOriginalInkVisible),
+          preferredEngine:
+            rawHw.preferredEngine === 'auto' ||
+            rawHw.preferredEngine === 'browser-api' ||
+            rawHw.preferredEngine === 'onnx-pack' ||
+            rawHw.preferredEngine === 'tesseract-fallback'
+              ? rawHw.preferredEngine
+              : 'auto',
+          autoDetectScribbleErase:
+            rawHw.autoDetectScribbleErase === undefined
+              ? true
+              : Boolean(rawHw.autoDetectScribbleErase),
+          splitJoinEnabled: Boolean(rawHw.splitJoinEnabled),
+        };
+      })(),
     };
   } catch {
     return {...DEFAULT_PREFERENCES};

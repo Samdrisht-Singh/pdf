@@ -2,37 +2,49 @@ import {
   ArrowRightLeft,
   Bookmark,
   BookOpen,
+  BookOpenCheck,
   Check,
   ChevronLeft,
   ChevronRight,
+  CircleDot,
   Download,
   FileCheck2,
+  FileDiff,
   FileImage,
   FileText,
   FolderOpen,
+  GraduationCap,
   Highlighter,
   Layers,
+  LayoutGrid,
+  LayoutTemplate,
   Lock,
   Maximize2,
+  MessageSquare,
   MessageSquarePlus,
+  Moon,
   MousePointer2,
+  Package,
   PenLine,
   PenTool,
   ScanLine,
   ScanText,
   Search,
+  Sparkles,
   Square,
   Stamp,
   Strikethrough,
+  Sun,
   SunMoon,
   Type,
   Underline,
+  Undo2,
   Wrench,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import React, {useEffect, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
 import {
   loadHighlighterSettings,
   type HighlighterPaletteSettings,
@@ -77,7 +89,26 @@ interface MobileBottomBarProps {
   ) => void;
   stylusActive?: boolean;
   pendingStylusCount?: number;
+  studyModeActive?: boolean;
+  laserActive?: boolean;
+  templateModalOpen?: boolean;
+  isDark?: boolean;
+  canUndo?: boolean;
+  onUndo?: () => void;
+  onOpenFontPicker?: () => void;
+  onOpenStylus?: () => void;
+  onOpenInkToText?: () => void;
+  onOpenWriteBox?: () => void;
+  onOpenTemplates?: () => void;
+  onOpenStudyMode?: () => void;
+  onToggleLaser?: () => void;
+  onOpenExamTools?: () => void;
+  onOpenToolFinder?: () => void;
+  onOpenStudyPacks?: () => void;
+  onToggleTheme?: () => void;
 }
+
+type SheetMode = 'none' | 'annotate' | 'pages' | 'study' | 'all';
 
 export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
   activeTab,
@@ -106,13 +137,30 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
   onOpenEditModal,
   stylusActive = false,
   pendingStylusCount = 0,
+  studyModeActive = false,
+  laserActive = false,
+  templateModalOpen = false,
+  isDark = false,
+  canUndo = false,
+  onUndo,
+  onOpenFontPicker,
+  onOpenStylus,
+  onOpenInkToText,
+  onOpenWriteBox,
+  onOpenTemplates,
+  onOpenStudyMode,
+  onToggleLaser,
+  onOpenExamTools,
+  onOpenToolFinder,
+  onOpenStudyPacks,
+  onToggleTheme,
 }) => {
-  const [sheet, setSheet] = useState<'none' | 'annotate' | 'pages' | 'studios'>(
-    'none'
-  );
+  const [sheet, setSheet] = useState<SheetMode>('none');
+  const [allQuery, setAllQuery] = useState('');
   const [hlSettings, setHlSettings] = useState<HighlighterPaletteSettings>(() =>
     loadHighlighterSettings()
   );
+
   useEffect(() => {
     const sync = () => setHlSettings(loadHighlighterSettings());
     window.addEventListener('ff-highlighter-settings-changed', sync);
@@ -122,6 +170,10 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
       window.removeEventListener('storage', sync);
     };
   }, []);
+
+  useEffect(() => {
+    if (sheet !== 'all') setAllQuery('');
+  }, [sheet]);
 
   const isReader =
     ribbonTab === 'home' ||
@@ -137,6 +189,120 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
     onUpdateTab({readingFilter: next});
   };
 
+  const quickActions = useMemo(
+    () => [
+      {
+        id: 'finder',
+        label: 'Find Tool',
+        keywords: 'search command all tools',
+        icon: Search,
+        run: () => onOpenToolFinder?.(),
+      },
+      {
+        id: 'font',
+        label: 'Font Aa',
+        keywords: 'font size handwriting style hindi punjabi',
+        icon: Type,
+        run: () => onOpenFontPicker?.(),
+      },
+      {
+        id: 'write-box',
+        label: 'Write Box',
+        keywords: 'handwriting ink pad dictionary',
+        icon: PenTool,
+        run: () => onOpenWriteBox?.(),
+      },
+      {
+        id: 'ink-text',
+        label: 'Ink→Text',
+        keywords: 'handwriting convert stylus ocr',
+        icon: Sparkles,
+        run: () => onOpenInkToText?.(),
+      },
+      {
+        id: 'packs',
+        label: 'Packs',
+        keywords: 'study pack folio backup export offline',
+        icon: Package,
+        run: () => onOpenStudyPacks?.(),
+      },
+      {
+        id: 'theme',
+        label: isDark ? 'Light' : 'Dark',
+        keywords: 'theme night mode light mode',
+        icon: isDark ? Sun : Moon,
+        run: () => onToggleTheme?.(),
+      },
+      {
+        id: 'focus',
+        label: 'Focus',
+        keywords: 'fullscreen distraction free read',
+        icon: Maximize2,
+        run: () => onToggleFocusMode(),
+      },
+      {
+        id: 'save',
+        label: 'Save PDF',
+        keywords: 'download export save file',
+        icon: Download,
+        accent: true,
+        run: () => onDownloadPdf(),
+      },
+    ],
+    [
+      isDark,
+      onDownloadPdf,
+      onOpenFontPicker,
+      onOpenInkToText,
+      onOpenStudyPacks,
+      onOpenToolFinder,
+      onOpenWriteBox,
+      onToggleFocusMode,
+      onToggleTheme,
+    ]
+  );
+
+  const workspaces = useMemo(
+    () => [
+      {id: 'home' as RibbonTab, label: 'Reader', icon: FileText, keywords: 'read pdf'},
+      {id: 'page' as RibbonTab, label: 'Pages', icon: Layers, keywords: 'organize reorder rotate merge split'},
+      {id: 'convert' as RibbonTab, label: 'Convert', icon: ArrowRightLeft, keywords: 'word docx html markdown'},
+      {id: 'images' as RibbonTab, label: 'Images', icon: FileImage, keywords: 'photo jpg png'},
+      {id: 'ocr' as RibbonTab, label: 'OCR', icon: ScanText, keywords: 'scan text recognize'},
+      {id: 'scan' as RibbonTab, label: 'Scan', icon: ScanLine, keywords: 'camera scan document'},
+      {id: 'protect' as RibbonTab, label: 'Protect', icon: Lock, keywords: 'password encrypt lock'},
+      {id: 'tools' as RibbonTab, label: 'Studio', icon: Wrench, keywords: 'tools studio utilities'},
+    ],
+    []
+  );
+
+  const q = allQuery.trim().toLowerCase();
+  const filteredWorkspaces = q
+    ? workspaces.filter(
+        (w) =>
+          w.label.toLowerCase().includes(q) ||
+          w.keywords.toLowerCase().includes(q)
+      )
+    : workspaces;
+  const filteredQuick = q
+    ? quickActions.filter(
+        (a) =>
+          a.label.toLowerCase().includes(q) ||
+          a.keywords.toLowerCase().includes(q)
+      )
+    : quickActions;
+
+  const sheetCloseBtn = (
+    <button
+      type="button"
+      onClick={() => setSheet('none')}
+      className="w-10 h-10 -mr-2 rounded-lg inline-flex items-center justify-center text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+      aria-label="Close"
+    >
+      <X className="w-4 h-4" />
+    </button>
+  );
+
   return (
     <>
       {/* Slide-up Mobile Sheet */}
@@ -144,25 +310,21 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
         <div className="md:hidden fixed inset-0 z-40 flex flex-col justify-end">
           <div
             onClick={() => setSheet('none')}
-            className="flex-1 bg-black/40 backdrop-blur-[1px]"
+            className="flex-1 bg-black/45 backdrop-blur-[1px]"
           />
-          <div className="bg-white dark:bg-[#151C28] rounded-t-2xl border-t border-[#E2E8F0] dark:border-[#243044] shadow-2xl px-4 pt-2.5 pb-6 max-h-[70vh] overflow-y-auto ff-popup-enter">
-            <div className="w-10 h-1 bg-slate-300 dark:bg-slate-600 rounded-full mx-auto mb-3" />
+          <div
+            data-mobile-sheet={sheet}
+            className="bg-white dark:bg-[#151C28] rounded-t-2xl border-t border-[#E2E8F0] dark:border-[#243044] shadow-2xl px-4 pt-2 pb-[calc(16px+env(safe-area-inset-bottom))] max-h-[78vh] overflow-y-auto ff-popup-enter"
+          >
+            <div className="w-10 h-1 bg-slate-300 dark:bg-slate-600 rounded-full mx-auto mb-2" />
 
             {sheet === 'annotate' && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#141B29] dark:text-slate-100">
-                    Annotate &amp; Edit
+                  <span className="text-[13px] font-semibold text-[#141B29] dark:text-slate-100">
+                    Annotate &amp; Write
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setSheet('none')}
-                    className="p-1.5 rounded-lg text-slate-500 cursor-pointer"
-                    aria-label="Close"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+                  {sheetCloseBtn}
                 </div>
 
                 {/* Synced Dynamic Highlighter Color Dots */}
@@ -184,79 +346,144 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
                   />
                 </div>
 
+                {/* 4x3 = 12 balanced touch controls */}
                 <div className="grid grid-cols-4 gap-2">
-                  {(
-                    [
-                      {id: 'select', label: 'Select', icon: MousePointer2},
-                      {id: 'highlight', label: 'Highlight', icon: Highlighter, color: activeColor || hlSettings.toolbarDots[0]?.hex || DEFAULT_MARKER_HEX},
-                      {id: 'underline', label: 'Underline', icon: Underline, color: '#16A34A'},
-                      {id: 'strikethrough', label: 'Strike', icon: Strikethrough, color: '#D93025'},
-                      {id: 'note', label: 'Note', icon: MessageSquarePlus, color: '#F59E0B'},
-                      {id: 'text', label: 'Text', icon: Type, color: '#141B29'},
-                      {id: 'ink', label: 'Draw', icon: PenLine, color: '#141B29'},
-                      {id: 'area', label: 'Area', icon: Square, color: '#F59E0B'},
-                      {id: 'stamp', label: 'Stamp', icon: Stamp, color: '#D93025'},
-                    ] as {
-                      id: AnnotationTool;
-                      label: string;
-                      icon: typeof MousePointer2;
-                      color?: string;
-                    }[]
-                  ).map(({id, label, icon: Icon, color}) => (
+                  {[
+                    {
+                      id: 'select',
+                      label: 'Select',
+                      icon: MousePointer2,
+                      active: activeTool === 'select' && !stylusActive,
+                      onTap: () => onSelectTool('select'),
+                    },
+                    {
+                      id: 'highlight',
+                      label: 'Highlight',
+                      icon: Highlighter,
+                      active: activeTool === 'highlight',
+                      onTap: () =>
+                        onSelectTool(
+                          'highlight',
+                          activeColor ||
+                            hlSettings.toolbarDots[0]?.hex ||
+                            DEFAULT_MARKER_HEX
+                        ),
+                    },
+                    {
+                      id: 'underline',
+                      label: 'Underline',
+                      icon: Underline,
+                      active: activeTool === 'underline',
+                      onTap: () => onSelectTool('underline', '#16A34A'),
+                    },
+                    {
+                      id: 'strikethrough',
+                      label: 'Strike',
+                      icon: Strikethrough,
+                      active: activeTool === 'strikethrough',
+                      onTap: () => onSelectTool('strikethrough', '#D93025'),
+                    },
+                    {
+                      id: 'note',
+                      label: 'Note',
+                      icon: MessageSquarePlus,
+                      active: activeTool === 'note',
+                      onTap: () => onSelectTool('note', '#F59E0B'),
+                    },
+                    {
+                      id: 'text',
+                      label: 'Text',
+                      icon: Type,
+                      active: activeTool === 'text',
+                      onTap: () => onSelectTool('text', '#141B29'),
+                    },
+                    {
+                      id: 'font',
+                      label: 'Font Aa',
+                      icon: Type,
+                      active: false,
+                      onTap: () => onOpenFontPicker?.(),
+                    },
+                    {
+                      id: 'ink',
+                      label: 'Stylus',
+                      icon: PenLine,
+                      active: stylusActive,
+                      onTap: () =>
+                        onOpenStylus
+                          ? onOpenStylus()
+                          : onSelectTool('ink', '#141B29'),
+                    },
+                    {
+                      id: 'ink-to-text',
+                      label: 'Ink→Text',
+                      icon: Sparkles,
+                      active: false,
+                      onTap: () => onOpenInkToText?.(),
+                    },
+                    {
+                      id: 'write-box',
+                      label: 'Write Box',
+                      icon: PenTool,
+                      active: false,
+                      onTap: () => onOpenWriteBox?.(),
+                    },
+                    {
+                      id: 'area',
+                      label: 'Area',
+                      icon: Square,
+                      active: activeTool === 'area',
+                      onTap: () => onSelectTool('area', '#F59E0B'),
+                    },
+                    {
+                      id: 'stamp',
+                      label: 'Stamp',
+                      icon: Stamp,
+                      active: activeTool === 'stamp',
+                      onTap: () => onSelectTool('stamp', '#D93025'),
+                    },
+                  ].map(({id, label, icon: Icon, active, onTap}) => (
+                    <button
+                      key={id}
+                      type="button"
+                      disabled={!activeTab && id !== 'font' && id !== 'write-box'}
+                      onClick={() => {
+                        onTap();
+                        setSheet('none');
+                      }}
+                      className={`min-h-[56px] rounded-xl flex flex-col items-center justify-center gap-1 text-[11px] font-medium border transition-colors cursor-pointer disabled:opacity-40 ${
+                        active
+                          ? 'bg-[#D93025]/10 border-[#D93025]/45 text-[#D93025]'
+                          : 'border-[#E2E8F0] dark:border-[#243044] text-[#141B29] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                      <span className="truncate max-w-full px-1">{label}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Sign / Forms / Watermark row */}
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    {id: 'signature' as const, label: 'Sign', icon: PenTool},
+                    {id: 'forms' as const, label: 'Forms', icon: FileCheck2},
+                    {id: 'watermark' as const, label: 'Watermark', icon: Layers},
+                  ].map(({id, label, icon: Icon}) => (
                     <button
                       key={id}
                       type="button"
                       disabled={!activeTab}
                       onClick={() => {
-                        onSelectTool(id, color);
+                        onOpenEditModal(id);
                         setSheet('none');
                       }}
-                      className={`min-h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-[11px] font-medium border transition-colors cursor-pointer disabled:opacity-40 ${
-                        activeTool === id || (id === 'ink' && stylusActive)
-                          ? 'bg-[#D93025]/10 border-[#D93025]/40 text-[#D93025]'
-                          : 'border-[#E2E8F0] dark:border-[#243044] text-[#141B29] dark:text-slate-200'
-                      }`}
+                      className="min-h-[44px] rounded-xl flex items-center justify-center gap-1.5 text-xs font-medium border border-[#E2E8F0] dark:border-[#243044] text-[#141B29] dark:text-slate-200 disabled:opacity-40 cursor-pointer"
                     >
                       <Icon className="w-4 h-4" />
                       <span>{label}</span>
                     </button>
                   ))}
-                  <button
-                    type="button"
-                    disabled={!activeTab}
-                    onClick={() => {
-                      onOpenEditModal('signature');
-                      setSheet('none');
-                    }}
-                    className="min-h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-[11px] font-medium border border-[#E2E8F0] dark:border-[#243044] text-[#141B29] dark:text-slate-200 disabled:opacity-40 cursor-pointer"
-                  >
-                    <PenTool className="w-4 h-4" />
-                    <span>Sign</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!activeTab}
-                    onClick={() => {
-                      onOpenEditModal('forms');
-                      setSheet('none');
-                    }}
-                    className="min-h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-[11px] font-medium border border-[#E2E8F0] dark:border-[#243044] text-[#141B29] dark:text-slate-200 disabled:opacity-40 cursor-pointer"
-                  >
-                    <FileCheck2 className="w-4 h-4" />
-                    <span>Forms</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!activeTab}
-                    onClick={() => {
-                      onOpenEditModal('watermark');
-                      setSheet('none');
-                    }}
-                    className="min-h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-[11px] font-medium border border-[#E2E8F0] dark:border-[#243044] text-[#141B29] dark:text-slate-200 disabled:opacity-40 cursor-pointer"
-                  >
-                    <Layers className="w-4 h-4" />
-                    <span>Watermark</span>
-                  </button>
                 </div>
 
                 {activeTab && activeTab.annotations.length + pendingStylusCount > 0 && (
@@ -281,12 +508,15 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
             {sheet === 'pages' && activeTab && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#141B29] dark:text-slate-100">
+                  <span className="text-[13px] font-semibold text-[#141B29] dark:text-slate-100">
                     Page &amp; Reading View
                   </span>
-                  <span className="text-xs font-mono tabular-nums text-[#5A6578] dark:text-slate-400">
-                    Page {activeTab.currentPage} / {activeTab.numPages}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-mono tabular-nums text-[#5A6578] dark:text-slate-400">
+                      {activeTab.currentPage} / {activeTab.numPages}
+                    </span>
+                    {sheetCloseBtn}
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between gap-2">
@@ -393,7 +623,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
                   </button>
                 </div>
 
-                {/* Page view | Notebook view segmented switch & Paper controls */}
+                {/* Page view | Notebook view switch & Paper controls */}
                 <div className="rounded-xl border border-[#E2E8F0] dark:border-[#243044] p-2.5 space-y-2 bg-[#F8FAFC] dark:bg-[#111723]">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
@@ -403,7 +633,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
                           Reading view
                         </div>
                         <div className="text-[10.5px] text-[#5A6578] dark:text-slate-400">
-                          Page view or ruled Notebook view
+                          Original PDF or ruled notebook
                         </div>
                       </div>
                     </div>
@@ -417,28 +647,28 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
                         onClick={() => {
                           if (notebookMode) onToggleNotebookMode();
                         }}
-                        className={`h-8 px-2.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                        className={`h-9 px-2.5 text-[11px] font-semibold transition-colors cursor-pointer ${
                           !notebookMode
                             ? 'bg-[#162032] dark:bg-slate-700 text-white'
                             : 'text-[#5A6578] dark:text-slate-300'
                         }`}
                         aria-pressed={!notebookMode}
                       >
-                        Page view
+                        Page
                       </button>
                       <button
                         type="button"
                         onClick={() => {
                           if (!notebookMode) onToggleNotebookMode();
                         }}
-                        className={`h-8 px-2.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                        className={`h-9 px-2.5 text-[11px] font-semibold transition-colors cursor-pointer ${
                           notebookMode
                             ? 'bg-[#D93025] text-white'
                             : 'text-[#5A6578] dark:text-slate-300'
                         }`}
                         aria-pressed={notebookMode}
                       >
-                        Notebook view
+                        Notebook
                       </button>
                     </div>
                   </div>
@@ -459,7 +689,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
                             key={st.id}
                             type="button"
                             onClick={() => onChangeNotebookPaper(st.id)}
-                            className={`h-9 rounded-lg border text-xs font-medium cursor-pointer ${
+                            className={`h-10 rounded-lg border text-xs font-medium cursor-pointer ${
                               notebookPaper === st.id
                                 ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025]'
                                 : 'border-[#E2E8F0] dark:border-[#243044] text-[#5A6578] dark:text-slate-300'
@@ -522,17 +752,13 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
                     type="button"
                     onClick={() => {
                       onSelectStudio('home');
-                      onToggleNotes();
+                      onOpenLeftPanel('changes');
                       setSheet('none');
                     }}
-                    className={`h-11 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer ${
-                      notesOpen
-                        ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025]'
-                        : 'border-[#E2E8F0] dark:border-[#243044]'
-                    }`}
+                    className="h-11 rounded-xl border border-[#E2E8F0] dark:border-[#243044] flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
                   >
-                    <BookOpen className="w-4 h-4" />
-                    <span>Study Notes</span>
+                    <FileDiff className="w-4 h-4" />
+                    <span>Changes</span>
                   </button>
                   <button
                     type="button"
@@ -549,71 +775,96 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
               </div>
             )}
 
-            {sheet === 'studios' && (
+            {sheet === 'study' && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#141B29] dark:text-slate-100">
-                    Workspaces &amp; Quick Actions
+                  <span className="text-[13px] font-semibold text-[#141B29] dark:text-slate-100">
+                    Study &amp; Templates
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setSheet('none')}
-                    className="p-1.5 rounded-lg text-slate-500 cursor-pointer"
-                    aria-label="Close"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
+                  {sheetCloseBtn}
                 </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {(
-                    [
-                      {id: 'home', label: 'Reader', icon: FileText},
-                      {id: 'page', label: 'Pages', icon: Layers},
-                      {id: 'convert', label: 'Convert', icon: ArrowRightLeft},
-                      {id: 'images', label: 'Images', icon: FileImage},
-                      {id: 'ocr', label: 'OCR', icon: ScanText},
-                      {id: 'scan', label: 'Scan', icon: ScanLine},
-                      {id: 'protect', label: 'Protect', icon: Lock},
-                      {id: 'tools', label: 'Tools', icon: Wrench},
-                    ] as {id: RibbonTab; label: string; icon: typeof FileText}[]
-                  ).map(({id, label, icon: Icon}) => (
+
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    {
+                      id: 'notes',
+                      label: 'Study Notes',
+                      sub: 'Cornell & outlines',
+                      icon: BookOpen,
+                      active: notesOpen,
+                      onTap: () => {
+                        onSelectStudio('home');
+                        onToggleNotes();
+                      },
+                    },
+                    {
+                      id: 'study-mode',
+                      label: 'Study Mode',
+                      sub: 'Sprint & occlusion',
+                      icon: BookOpenCheck,
+                      active: studyModeActive,
+                      onTap: () => onOpenStudyMode?.(),
+                    },
+                    {
+                      id: 'templates',
+                      label: 'Templates',
+                      sub: '17 study templates',
+                      icon: LayoutTemplate,
+                      active: templateModalOpen,
+                      onTap: () => onOpenTemplates?.(),
+                    },
+                    {
+                      id: 'exam',
+                      label: 'Exam Tools',
+                      sub: 'Cheat sheet & snips',
+                      icon: GraduationCap,
+                      active: false,
+                      onTap: () => onOpenExamTools?.(),
+                    },
+                    {
+                      id: 'laser',
+                      label: 'Laser Pointer',
+                      sub: 'Present & guide',
+                      icon: CircleDot,
+                      active: laserActive,
+                      onTap: () => onToggleLaser?.(),
+                    },
+                    {
+                      id: 'dict',
+                      label: 'Dictionary',
+                      sub: 'Offline meanings',
+                      icon: BookOpen,
+                      active: false,
+                      onTap: () => onOpenDictionary?.(),
+                    },
+                  ].map(({id, label, sub, icon: Icon, active, onTap}) => (
                     <button
                       key={id}
                       type="button"
+                      disabled={!activeTab && id !== 'dict' && id !== 'templates'}
                       onClick={() => {
-                        onSelectStudio(id);
+                        onTap();
                         setSheet('none');
                       }}
-                      className={`min-h-[54px] rounded-xl flex flex-col items-center justify-center gap-1 text-xs font-medium border cursor-pointer ${
-                        ribbonTab === id
-                          ? 'bg-[#D93025]/10 border-[#D93025]/40 text-[#D93025]'
-                          : 'border-[#E2E8F0] dark:border-[#243044] text-[#141B29] dark:text-slate-200'
+                      className={`min-h-[60px] rounded-xl border px-3 py-2 flex items-center gap-2.5 text-left cursor-pointer disabled:opacity-40 ${
+                        active
+                          ? 'border-[#D93025]/45 bg-[#D93025]/10 text-[#D93025]'
+                          : 'border-[#E2E8F0] dark:border-[#243044] text-[#141B29] dark:text-slate-100'
                       }`}
                     >
-                      <Icon className="w-4 h-4" />
-                      <span>{label}</span>
+                      <Icon className="w-5 h-5 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold truncate">{label}</div>
+                        <div className="text-[10.5px] text-[#5A6578] dark:text-slate-400 truncate">
+                          {sub}
+                        </div>
+                      </div>
                     </button>
                   ))}
                 </div>
 
                 {activeTab && (
-                  <div className="grid grid-cols-2 gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSelectStudio('home');
-                        onToggleNotes();
-                        setSheet('none');
-                      }}
-                      className={`h-11 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer ${
-                        notesOpen
-                          ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025]'
-                          : 'border-[#E2E8F0] dark:border-[#243044]'
-                      }`}
-                    >
-                      <BookOpen className="w-4 h-4" />
-                      <span>Study Notes</span>
-                    </button>
+                  <div className="grid grid-cols-2 gap-2 pt-0.5">
                     <button
                       type="button"
                       onClick={() => {
@@ -623,43 +874,130 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
                       className="h-11 rounded-xl border border-[#E2E8F0] dark:border-[#243044] flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
                     >
                       <Search className="w-4 h-4" />
-                      <span>Find</span>
-                    </button>
-                    {onOpenDictionary && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onOpenDictionary();
-                          setSheet('none');
-                        }}
-                        className="h-11 rounded-xl border border-[#E2E8F0] dark:border-[#243044] flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
-                      >
-                        <BookOpen className="w-4 h-4 text-[#D93025]" />
-                        <span>Meaning</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onToggleFocusMode();
-                        setSheet('none');
-                      }}
-                      className="h-11 rounded-xl border border-[#E2E8F0] dark:border-[#243044] flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
-                    >
-                      <Maximize2 className="w-4 h-4" />
-                      <span>Focus</span>
+                      <span>Find in PDF</span>
                     </button>
                     <button
                       type="button"
+                      disabled={!canUndo}
                       onClick={() => {
-                        onDownloadPdf();
+                        onUndo?.();
                         setSheet('none');
                       }}
-                      className="h-11 rounded-xl bg-[#D93025] text-white flex items-center justify-center gap-1.5 text-xs font-semibold cursor-pointer"
+                      className="h-11 rounded-xl border border-[#E2E8F0] dark:border-[#243044] flex items-center justify-center gap-1.5 text-xs font-medium disabled:opacity-40 cursor-pointer"
                     >
-                      <Download className="w-4 h-4" />
-                      <span>Save</span>
+                      <Undo2 className="w-4 h-4" />
+                      <span>Undo</span>
                     </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {sheet === 'all' && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-semibold text-[#141B29] dark:text-slate-100">
+                    All Features &amp; Workspaces
+                  </span>
+                  {sheetCloseBtn}
+                </div>
+
+                {/* Live quick filter for all mobile actions */}
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[#5A6578] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={allQuery}
+                    onChange={(e) => setAllQuery(e.target.value)}
+                    placeholder="Filter tools (font, OCR, handwriting, pack…)"
+                    className="w-full h-10 pl-9 pr-3 rounded-xl border border-[#DCE1EA] dark:border-[#2A364B] bg-[#F8FAFC] dark:bg-[#101826] text-xs focus:outline-none focus:ring-2 focus:ring-[#D93025]/35"
+                    aria-label="Filter mobile tools"
+                  />
+                </div>
+
+                {filteredWorkspaces.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-medium text-[#5A6578] dark:text-slate-400">
+                      Workspaces
+                    </div>
+                    <div className="grid grid-cols-4 gap-2">
+                      {filteredWorkspaces.map(({id, label, icon: Icon}) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => {
+                            onSelectStudio(id);
+                            setSheet('none');
+                          }}
+                          className={`min-h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 text-[11px] font-medium border cursor-pointer ${
+                            ribbonTab === id
+                              ? 'bg-[#D93025]/10 border-[#D93025]/45 text-[#D93025]'
+                              : 'border-[#E2E8F0] dark:border-[#243044] text-[#141B29] dark:text-slate-200'
+                          }`}
+                        >
+                          <Icon className="w-4 h-4" />
+                          <span className="truncate max-w-full px-0.5">{label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {filteredQuick.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-medium text-[#5A6578] dark:text-slate-400">
+                      Quick Actions
+                    </div>
+                    <div className="grid grid-cols-4 gap-2">
+                      {filteredQuick.map(({id, label, icon: Icon, accent, run}) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => {
+                            run();
+                            setSheet('none');
+                          }}
+                          className={`min-h-[58px] rounded-xl flex flex-col items-center justify-center gap-1 text-[11px] font-medium border cursor-pointer ${
+                            accent
+                              ? 'bg-[#D93025] border-[#D93025] text-white'
+                              : 'border-[#E2E8F0] dark:border-[#243044] text-[#141B29] dark:text-slate-200'
+                          }`}
+                        >
+                          <Icon className="w-4 h-4" />
+                          <span className="truncate max-w-full px-0.5">{label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {activeTab && !q && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-medium text-[#5A6578] dark:text-slate-400">
+                      Document Panels
+                    </div>
+                    <div className="grid grid-cols-4 gap-2">
+                      {[
+                        {id: 'thumbnails' as const, label: 'Pages', icon: FileText},
+                        {id: 'bookmarks' as const, label: 'Marks', icon: Bookmark},
+                        {id: 'comments' as const, label: 'Notes', icon: MessageSquare},
+                        {id: 'changes' as const, label: 'Changes', icon: FileDiff},
+                      ].map(({id, label, icon: Icon}) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => {
+                            onSelectStudio('home');
+                            onOpenLeftPanel(id);
+                            setSheet('none');
+                          }}
+                          className="min-h-[48px] rounded-xl border border-[#E2E8F0] dark:border-[#243044] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-[#141B29] dark:text-slate-200 cursor-pointer"
+                        >
+                          <Icon className="w-4 h-4" />
+                          <span>{label}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
@@ -672,12 +1010,12 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
       <nav
         data-mobile-bottom-bar="true"
         aria-label="Mobile toolbar"
-        className="md:hidden h-14 bg-white/92 dark:bg-[#151C28]/92 backdrop-blur-md border-t border-[#E2E8F0] dark:border-[#243044] grid grid-cols-5 items-center shrink-0 select-none z-30"
+        className="md:hidden min-h-[60px] pb-[env(safe-area-inset-bottom)] bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border-t border-[#E2E8F0] dark:border-[#243044] grid grid-cols-5 items-center shrink-0 select-none z-30"
       >
         <button
           type="button"
           onClick={onOpenFilesDrawer}
-          className="h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-[#5A6578] dark:text-slate-400 active:text-[#D93025] cursor-pointer"
+          className="h-full min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium text-[#5A6578] dark:text-slate-400 active:text-[#D93025] cursor-pointer"
         >
           <FolderOpen className="w-5 h-5" />
           <span>Files</span>
@@ -686,49 +1024,15 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
         <button
           type="button"
           disabled={!activeTab}
-          onClick={() => {
-            if (!isReader) onSelectStudio('home');
-            onSelectTool(
-              activeTool === 'highlight' ? 'select' : 'highlight',
-              activeColor || hlSettings.toolbarDots[0]?.hex || DEFAULT_MARKER_HEX
-            );
-          }}
-          className={`h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium disabled:opacity-35 cursor-pointer ${
-            activeTool === 'highlight' && isReader
-              ? 'text-[#D93025]'
-              : 'text-[#5A6578] dark:text-slate-400'
-          }`}
-        >
-          <Highlighter className="w-5 h-5" />
-          <span>Highlight</span>
-        </button>
-
-        <button
-          type="button"
-          disabled={!activeTab}
-          onClick={() => setSheet(sheet === 'annotate' ? 'none' : 'annotate')}
-          className={`h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium disabled:opacity-35 cursor-pointer ${
-            sheet === 'annotate'
-              ? 'text-[#D93025]'
-              : 'text-[#5A6578] dark:text-slate-400'
-          }`}
-        >
-          <PenLine className="w-5 h-5" />
-          <span>Annotate</span>
-        </button>
-
-        <button
-          type="button"
-          disabled={!activeTab}
           onClick={() => setSheet(sheet === 'pages' ? 'none' : 'pages')}
-          className={`h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium disabled:opacity-35 cursor-pointer ${
+          className={`h-full min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium disabled:opacity-35 cursor-pointer ${
             sheet === 'pages'
               ? 'text-[#D93025]'
               : 'text-[#5A6578] dark:text-slate-400'
           }`}
         >
           <FileText className="w-5 h-5" />
-          <span>
+          <span className="tabular-nums">
             {activeTab
               ? notebookMode
                 ? `Nb ${activeTab.currentPage}/${activeTab.numPages}`
@@ -739,14 +1043,41 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
 
         <button
           type="button"
-          onClick={() => setSheet(sheet === 'studios' ? 'none' : 'studios')}
-          className={`h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium cursor-pointer ${
-            sheet === 'studios' || !isReader
+          disabled={!activeTab}
+          onClick={() => setSheet(sheet === 'annotate' ? 'none' : 'annotate')}
+          className={`h-full min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium disabled:opacity-35 cursor-pointer ${
+            sheet === 'annotate' || stylusActive
               ? 'text-[#D93025]'
               : 'text-[#5A6578] dark:text-slate-400'
           }`}
         >
-          <Layers className="w-5 h-5" />
+          <PenLine className="w-5 h-5" />
+          <span>Annotate</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSheet(sheet === 'study' ? 'none' : 'study')}
+          className={`h-full min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium cursor-pointer ${
+            sheet === 'study' || notesOpen || studyModeActive
+              ? 'text-[#D93025]'
+              : 'text-[#5A6578] dark:text-slate-400'
+          }`}
+        >
+          <BookOpen className="w-5 h-5" />
+          <span>Study</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSheet(sheet === 'all' ? 'none' : 'all')}
+          className={`h-full min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium cursor-pointer ${
+            sheet === 'all' || !isReader
+              ? 'text-[#D93025]'
+              : 'text-[#5A6578] dark:text-slate-400'
+          }`}
+        >
+          <LayoutGrid className="w-5 h-5" />
           <span>Tools</span>
         </button>
       </nav>

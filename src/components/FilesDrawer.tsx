@@ -80,7 +80,6 @@ import {
 } from '../engines/fileDisplayEngine';
 import {useOnlineStatus} from '../hooks/useOnlineStatus';
 import {
-  FONT_CATALOG,
   getBundledFontLicencesReport,
   resolveFontSpec,
 } from '../engines/handwritingFontsEngine';
@@ -101,6 +100,9 @@ import type {
 } from '../types/document';
 import {downloadBlob, formatBytes} from '../utils/download';
 import {PWAInstallButton} from './PWAInstallButton';
+import {FontPicker} from './FontPicker';
+import {HandwritingSettingsPanel} from './HandwritingSettingsPanel';
+import {DEFAULT_HANDWRITING_SETTINGS} from '../utils/storage';
 import {
   renderDiagnostics,
   type RenderDiagnosticEntry,
@@ -139,6 +141,7 @@ interface FilesDrawerProps {
   onReloadActiveDocument?: () => Promise<void> | void;
   ctrlWCapabilityNotice?: string;
   onOpenDictionarySources?: () => void;
+  onOpenWriteBox?: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
@@ -170,6 +173,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   onReloadActiveDocument,
   ctrlWCapabilityNotice,
   onOpenDictionarySources,
+  onOpenWriteBox,
   onNotify,
 }) => {
   const [diagnosticEntries, setDiagnosticEntries] = useState<RenderDiagnosticEntry[]>(
@@ -1254,15 +1258,16 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                     />
                   </div>
 
-                  {/* Default Font for New Pages */}
-                  <div className="pt-2 border-t border-[#DDE2EA] dark:border-[#283347] space-y-1.5">
+                  {/* Settings → Fonts (App-wide default font & size) */}
+                  <div
+                    id="settings-fonts-section"
+                    data-settings-fonts="true"
+                    className="pt-2 border-t border-[#DDE2EA] dark:border-[#283347] space-y-2"
+                  >
                     <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor="settings-default-writing-font"
-                        className="text-[11px] font-semibold text-[#5A6578] dark:text-slate-400"
-                      >
-                        Default font for new pages &amp; templates
-                      </label>
+                      <span className="text-[11px] font-semibold text-[#5A6578] dark:text-slate-400">
+                        Fonts — App-wide default font &amp; size
+                      </span>
                       <span
                         className="text-[11.5px] font-semibold text-[#141B29] dark:text-slate-100"
                         style={{
@@ -1274,41 +1279,70 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                         {
                           resolveFontSpec(preferences.defaultWritingFont ?? 'kalam')
                             .shortLabel
-                        }
+                        }{' '}
+                        · {preferences.defaultFontSizePx ?? 14}px
                       </span>
                     </div>
-                    <select
-                      id="settings-default-writing-font"
-                      data-default-writing-font-select="true"
-                      value={preferences.defaultWritingFont ?? 'kalam'}
-                      onChange={(e) =>
-                        onUpdatePreferences({
-                          defaultWritingFont: e.target.value as NotebookFontFamily,
-                        })
-                      }
-                      style={{
-                        fontFamily: resolveFontSpec(
-                          preferences.defaultWritingFont ?? 'kalam'
-                        ).cssFamily,
+                    <FontPicker
+                      mode="inline"
+                      title="Default Font & Size"
+                      contextLabel="Applies to new pages, text boxes & templates"
+                      value={{
+                        fontFamily: preferences.defaultWritingFont ?? 'kalam',
+                        fontSizePx: preferences.defaultFontSizePx ?? 14,
                       }}
-                      className="w-full h-9 px-2.5 rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#18202F] text-xs cursor-pointer"
-                    >
-                      {FONT_CATALOG.filter(
-                        (f) => !['devanagari', 'gurmukhi'].includes(f.id)
-                      ).map((f) => (
-                        <option key={f.id} value={f.id}>
-                          {f.label} — {f.scriptCoverage}
-                        </option>
-                      ))}
-                    </select>
+                      showStyleControls={false}
+                      showSizeControl={true}
+                      showColorControl={false}
+                      compact={true}
+                      onChange={(patch) => {
+                        const updates: Partial<AppPreferences> = {};
+                        if (patch.fontFamily) {
+                          updates.defaultWritingFont =
+                            patch.fontFamily as NotebookFontFamily;
+                        }
+                        if (patch.fontSizePx !== undefined) {
+                          updates.defaultFontSizePx = Math.max(
+                            8,
+                            Math.min(72, Math.round(patch.fontSizePx))
+                          );
+                        }
+                        if (Object.keys(updates).length > 0) {
+                          onUpdatePreferences(updates);
+                        }
+                      }}
+                      onSetDefault={(val) => {
+                        onUpdatePreferences({
+                          defaultWritingFont:
+                            val.fontFamily as NotebookFontFamily,
+                          defaultFontSizePx: Math.max(
+                            8,
+                            Math.min(72, Math.round(val.fontSizePx))
+                          ),
+                        });
+                      }}
+                    />
                     <p className="text-[10.5px] text-[#5A6578] dark:text-slate-400">
-                      Used on new notebook &amp; template pages before per-template style overrides.{' '}
-                      {
-                        resolveFontSpec(preferences.defaultWritingFont ?? 'kalam')
-                          .fallbackNote
-                      }
+                      Used across new text boxes, notebook pages, and templates before per-template style overrides.
                     </p>
                   </div>
+
+                  {/* Settings → Handwriting (Ink to text, engines, offline packs, test pad) */}
+                  <HandwritingSettingsPanel
+                    settings={
+                      preferences.handwritingSettings ??
+                      DEFAULT_HANDWRITING_SETTINGS
+                    }
+                    onUpdateSettings={(patch) => {
+                      const prev =
+                        preferences.handwritingSettings ??
+                        DEFAULT_HANDWRITING_SETTINGS;
+                      onUpdatePreferences({
+                        handwritingSettings: {...prev, ...patch},
+                      });
+                    }}
+                    onOpenWriteBox={onOpenWriteBox}
+                  />
                 </div>
 
                 {/* Highlighter Toolbar Dots Count (4 / 5 / 6) */}

@@ -30,7 +30,10 @@ import {
   WrapText,
 } from 'lucide-react';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {chartFromTable} from '../engines/chartEngine';
+import {resolveFontSpec} from '../engines/handwritingFontsEngine';
+import {FontPicker} from './FontPicker';
 import {
   colIndexToLetter,
   computeAutoSumFormula,
@@ -117,10 +120,9 @@ const CELL_TEXT_SWATCHES = [
 ];
 
 function resolveFontFamilyCss(family?: string): string {
-  if (family === 'serif') return 'Georgia, "Times New Roman", serif';
-  if (family === 'mono') return 'ui-monospace, SFMono-Regular, Menlo, monospace';
-  if (family === 'devanagari') return '"Noto Sans Devanagari", sans-serif';
-  return 'inherit';
+  if (!family) return 'inherit';
+  if (family === 'sans') return 'inherit';
+  return resolveFontSpec(family).cssFamily;
 }
 
 export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
@@ -169,6 +171,7 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
     {axis: 'row' | 'col'; fromIdx: number; overIdx: number} | null
   >(null);
   const [showFilterRow, setShowFilterRow] = useState(false);
+  const [fontPickerOpen, setFontPickerOpen] = useState(false);
   const [internalClipboard, setInternalClipboard] = useState<{
     tsv: string;
     html: string;
@@ -786,8 +789,71 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
             )}
           </div>
 
-          {/* Row 2: Formatting (Bold/Italic/Underline, Align, Wrap, Colors, Number Format, Borders, Merge) */}
+          {/* Row 2: Formatting (Font, Bold/Italic/Underline, Align, Wrap, Colors, Number Format, Borders, Merge) */}
           <div className="flex flex-wrap items-center gap-1">
+            <div className="relative">
+              <button
+                type="button"
+                data-table-font-btn="true"
+                onClick={() => setFontPickerOpen((v) => !v)}
+                className={`min-h-[44px] xl:min-h-7 px-2 rounded border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                  fontPickerOpen
+                    ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025]'
+                    : 'border-slate-300 dark:border-slate-600 hover:bg-black/5 dark:hover:bg-white/10'
+                }`}
+                title="Change font, size & style for selected table cells"
+              >
+                <span className="font-bold text-[#D93025]">Aa</span>
+                <span
+                  className="max-w-[82px] truncate"
+                  style={{
+                    fontFamily: resolveFontSpec(activeCell?.fontFamily ?? 'sans')
+                      .cssFamily,
+                  }}
+                >
+                  {resolveFontSpec(activeCell?.fontFamily ?? 'sans').shortLabel}
+                </span>
+              </button>
+              {fontPickerOpen &&
+                createPortal(
+                  <div
+                    className="fixed inset-0 z-[120] flex items-center justify-center p-3 bg-black/20"
+                    onClick={() => setFontPickerOpen(false)}
+                  >
+                    <div onClick={(e) => e.stopPropagation()}>
+                      <FontPicker
+                        mode="popover"
+                        title="Table Cell Font"
+                        contextLabel="Applies to selected cells"
+                        value={{
+                          fontFamily: activeCell?.fontFamily ?? 'sans',
+                          fontSizePx: activeCell?.fontSize ?? fontSizePx,
+                          bold: Boolean(activeCell?.bold),
+                          italic: Boolean(activeCell?.italic),
+                          color: activeCell?.textColor,
+                        }}
+                        availableScopes={['selection']}
+                        activeScope="selection"
+                        compact={true}
+                        onChange={(patch) => {
+                          const fmt: Record<string, unknown> = {};
+                          if (patch.fontFamily) fmt.fontFamily = patch.fontFamily;
+                          if (patch.fontSizePx !== undefined) {
+                            fmt.fontSize = patch.fontSizePx;
+                          }
+                          if (patch.bold !== undefined) fmt.bold = patch.bold;
+                          if (patch.italic !== undefined) fmt.italic = patch.italic;
+                          if (patch.color !== undefined) fmt.textColor = patch.color;
+                          applyFormat(fmt);
+                        }}
+                        onClose={() => setFontPickerOpen(false)}
+                      />
+                    </div>
+                  </div>,
+                  document.body
+                )}
+            </div>
+
             <button
               type="button"
               onClick={() => applyFormat({bold: !activeCell?.bold})}

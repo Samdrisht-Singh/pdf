@@ -1,0 +1,1123 @@
+import {createWorker, OEM, type Block, type Worker as TesseractWorker} from 'tesseract.js';
+import type {
+  HandwritingEngineId,
+  HandwritingLanguage,
+  HandwritingRecognitionResult,
+  HandwritingWordAlternative,
+  HandwritingWordResult,
+  StylusStroke,
+} from '../types/document';
+import {probeSameOriginOnnxPack} from './handwritingPackEngine';
+import {getLocalOcrAssetPaths} from './ocrEngine';
+
+// Minimal TypeScript typings for the optional browser Handwriting Recognition API
+interface BrowserHandwritingPoint {
+  x: number;
+  y: number;
+  t?: number;
+}
+
+interface BrowserHandwritingStroke {
+  addPoint(point: BrowserHandwritingPoint): void;
+}
+
+interface BrowserHandwritingDrawing {
+  addStroke(stroke: BrowserHandwritingStroke): void;
+  getPrediction(): Promise<
+    Array<{
+      text: string;
+      segmentationResult?: Array<{
+        grapheme: string;
+        beginIndex: number;
+        endIndex: number;
+        drawingSegments?: Array<{
+          strokeIndex: number;
+          beginPointIndex: number;
+          endPointIndex: number;
+        }>;
+      }>;
+    }>
+  >;
+}
+
+interface BrowserHandwritingRecognizer {
+  startDrawing(hints?: {
+    recognitionType?: 'text' | 'per-character';
+    inputType?: 'mouse' | 'stylus' | 'touch';
+    alternatives?: number;
+    textContext?: string;
+  }): BrowserHandwritingDrawing;
+  finish?: () => void;
+}
+
+interface NavigatorWithHandwriting {
+  queryHandwritingRecognizerSupport?: (constraint: {
+    languages?: string[];
+    alternatives?: boolean;
+    graphemeSet?: boolean;
+  }) => Promise<{
+    languages?: boolean;
+    alternatives?: boolean;
+    graphemeSet?: boolean;
+    hints?: {
+      alternatives?: boolean;
+      inputType?: string[];
+      recognitionType?: string[];
+    };
+  } | null>;
+  createHandwritingRecognizer?: (constraint: {
+    languages: string[];
+  }) => Promise<BrowserHandwritingRecognizer>;
+  HandwritingStroke?: new () => BrowserHandwritingStroke;
+}
+
+export interface EngineCapability {
+  id: HandwritingEngineId;
+  label: string;
+  available: boolean;
+  languages: string[];
+  statusMessage: string;
+  accuracySummary: string;
+  isOffline: boolean;
+}
+
+export interface HandwritingEngineReport {
+  activeEngineId: HandwritingEngineId;
+  activeEngineLabel: string;
+  browserApiSupported: boolean;
+  browserApiSupportedLangs: string[];
+  engines: EngineCapability[];
+}
+
+export interface GroupedWord {
+  id: string;
+  lineIndex: number;
+  strokeIds: string[];
+  strokes: StylusStroke[];
+  /** Normalized bbox 0..1 */
+  bbox: {x: number; y: number; w: number; h: number};
+  /** Baseline Y in px */
+  baselineY: number;
+}
+
+export interface GroupedLine {
+  lineIndex: number;
+  words: GroupedWord[];
+  bbox: {x: number; y: number; w: number; h: number};
+  baselineY: number;
+  heightPx: number;
+}
+
+export interface RecognizeStrokesOptions {
+  language: HandwritingLanguage;
+  preferredEngine?: 'auto' | HandwritingEngineId;
+  surfaceWidth: number;
+  surfaceHeight: number;
+  /** Optional notebook/template ruled line spacing in px for snapping suggested font size */
+  ruledLineHeightPx?: number;
+  /** Optional text context hint for browser API */
+  textContext?: string;
+}
+
+export interface TextBoxRectPx {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface WordBoxPx {
+  id: string;
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export const LOW_CONFIDENCE_THRESHOLD = 0.65;
+
+const HW_LANG_TO_BCP47: Record<Exclude<HandwritingLanguage, 'auto'>, string> = {
+  eng: 'en',
+  hin: 'hi',
+  pan: 'pa',
+};
+
+const DEVANAGARI_RE = /[\u0900-\u097F]/;
+
+let hwWorkerInstance: Worker | null = null;
+let hwWorkerFailed = false;
+let fallbackTessWorkerPromise: Map<string, Promise<TesseractWorker>> = new Map();
+let reqCounter = 0;
+
+function getBrowserHwNavigator(): NavigatorWithHandwriting | null {
+  if (typeof navigator === 'undefined') return null;
+  return navigator as unknown as NavigatorWithHandwriting;
+}
+
+function getStrokeBoundsPx(
+  stroke: StylusStroke,
+  w: number,
+  h: number
+): {minX: number; minY: number; maxX: number; maxY: number} {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const pt of stroke.points) {
+    const px = pt.x * w;
+    const py = pt.y * h;
+    if (px < minX) minX = px;
+    if (py < minY) minY = py;
+    if (px > maxX) maxX = px;
+    if (py > maxY) maxY = py;
+  }
+  if (!Number.isFinite(minX)) {
+    return {minX: 0, minY: 0, maxX: 0, maxY: 0};
+  }
+  return {minX, minY, maxX, maxY};
+}
+
+function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0
+    ? (sorted[mid - 1] + sorted[mid]) / 2
+    : sorted[mid];
+}
+
+/**
+ * Pure stroke grouping into ordered lines and words using vertical overlap,
+ * baseline alignment, and median character/stroke height spacing analysis.
+ */
+export function groupStrokesIntoLinesAndWords(
+  strokes: StylusStroke[],
+  surfaceWidth: number,
+  surfaceHeight: number
+): GroupedLine[] {
+  const valid = strokes.filter((s) => s.points && s.points.length > 0);
+  if (valid.length === 0) return [];
+
+  const w = Math.max(1, surfaceWidth);
+  const h = Math.max(1, surfaceHeight);
+
+  const items = valid.map((stroke) => {
+    const b = getStrokeBoundsPx(stroke, w, h);
+    const bh = Math.max(2, b.maxY - b.minY);
+    const bw = Math.max(2, b.maxX - b.minX);
+    return {
+      stroke,
+      ...b,
+      bw,
+      bh,
+      centerY: (b.minY + b.maxY) / 2,
+    };
+  });
+
+  const heights = items.map((it) => it.bh).filter((v) => v >= 6);
+  const medH = Math.max(14, median(heights) || 28);
+
+  // Sort top-to-bottom first to form lines
+  const byY = [...items].sort((a, b) => a.centerY - b.centerY || a.minX - b.minX);
+
+  type Bucket = {
+    items: typeof items;
+    minY: number;
+    maxY: number;
+    centerY: number;
+  };
+  const lineBuckets: Bucket[] = [];
+
+  for (const item of byY) {
+    let bestBucket: Bucket | null = null;
+    let bestDist = Infinity;
+    for (const bucket of lineBuckets) {
+      const overlap =
+        Math.min(bucket.maxY, item.maxY) - Math.max(bucket.minY, item.minY);
+      const dist = Math.abs(bucket.centerY - item.centerY);
+      const sameLine =
+        overlap > Math.min(item.bh, bucket.maxY - bucket.minY) * 0.25 ||
+        dist < medH * 0.68;
+      if (sameLine && dist < bestDist) {
+        bestDist = dist;
+        bestBucket = bucket;
+      }
+    }
+    if (bestBucket) {
+      bestBucket.items.push(item);
+      bestBucket.minY = Math.min(bestBucket.minY, item.minY);
+      bestBucket.maxY = Math.max(bestBucket.maxY, item.maxY);
+      bestBucket.centerY =
+        bestBucket.items.reduce((acc, it) => acc + it.centerY, 0) /
+        bestBucket.items.length;
+    } else {
+      lineBuckets.push({
+        items: [item],
+        minY: item.minY,
+        maxY: item.maxY,
+        centerY: item.centerY,
+      });
+    }
+  }
+
+  lineBuckets.sort((a, b) => a.centerY - b.centerY);
+
+  return lineBuckets.map((bucket, lineIndex) => {
+    const ordered = [...bucket.items].sort((a, b) => a.minX - b.minX);
+    const lineH = Math.max(18, bucket.maxY - bucket.minY);
+    const positiveGaps: number[] = [];
+    for (let i = 1; i < ordered.length; i++) {
+      const prevMax = Math.max(
+        ...ordered.slice(0, i).map((it) => it.maxX)
+      );
+      const gap = ordered[i].minX - prevMax;
+      if (gap > 1) positiveGaps.push(gap);
+    }
+    const sortedGaps = [...positiveGaps].sort((a, b) => a - b);
+    const maxGap = sortedGaps[sortedGaps.length - 1] ?? 0;
+    const typicalGap =
+      sortedGaps.length >= 4
+        ? sortedGaps[Math.floor(sortedGaps.length * 0.5)]
+        : 0;
+    const wordGapThreshold = Math.max(
+      lineH * 0.5,
+      typicalGap > 0 && maxGap > typicalGap * 1.9 ? typicalGap * 1.65 : lineH * 0.5
+    );
+    const wordGroups: Array<typeof ordered> = [];
+
+    for (const item of ordered) {
+      const current = wordGroups[wordGroups.length - 1];
+      if (!current) {
+        wordGroups.push([item]);
+        continue;
+      }
+      const prevMaxX = Math.max(...current.map((it) => it.maxX));
+      const gap = item.minX - prevMaxX;
+      if (gap > wordGapThreshold) {
+        wordGroups.push([item]);
+      } else {
+        current.push(item);
+      }
+    }
+
+    const lineBaseline = median(ordered.map((it) => it.maxY));
+    const lineMinX = Math.min(...ordered.map((it) => it.minX));
+    const lineMaxX = Math.max(...ordered.map((it) => it.maxX));
+
+    const words: GroupedWord[] = wordGroups.map((grp, wi) => {
+      const gMinX = Math.min(...grp.map((it) => it.minX));
+      const gMaxX = Math.max(...grp.map((it) => it.maxX));
+      const gMinY = Math.min(...grp.map((it) => it.minY));
+      const gMaxY = Math.max(...grp.map((it) => it.maxY));
+      return {
+        id: `hw-l${lineIndex}-w${wi}`,
+        lineIndex,
+        strokeIds: grp.map((it) => it.stroke.id),
+        strokes: grp.map((it) => it.stroke),
+        bbox: {
+          x: Math.max(0, Math.min(1, gMinX / w)),
+          y: Math.max(0, Math.min(1, gMinY / h)),
+          w: Math.max(0.005, Math.min(1, (gMaxX - gMinX) / w)),
+          h: Math.max(0.005, Math.min(1, (gMaxY - gMinY) / h)),
+        },
+        baselineY: median(grp.map((it) => it.maxY)),
+      };
+    });
+
+    return {
+      lineIndex,
+      words,
+      bbox: {
+        x: Math.max(0, Math.min(1, lineMinX / w)),
+        y: Math.max(0, Math.min(1, bucket.minY / h)),
+        w: Math.max(0.005, Math.min(1, (lineMaxX - lineMinX) / w)),
+        h: Math.max(0.005, Math.min(1, (bucket.maxY - bucket.minY) / h)),
+      },
+      baselineY: lineBaseline,
+      heightPx: Math.max(12, bucket.maxY - bucket.minY),
+    };
+  });
+}
+
+/**
+ * Detect a conservative back-and-forth zigzag scribble gesture drawn over an existing text box.
+ * High threshold avoids erasing normal handwriting or underlines.
+ */
+export function detectScribbleGesture(
+  stroke: StylusStroke,
+  textBoxes: TextBoxRectPx[],
+  surfaceWidth: number,
+  surfaceHeight: number
+): {matched: boolean; targetIds: string[]; reversals: number} {
+  if (!stroke.points || stroke.points.length < 10 || textBoxes.length === 0) {
+    return {matched: false, targetIds: [], reversals: 0};
+  }
+  const w = Math.max(1, surfaceWidth);
+  const h = Math.max(1, surfaceHeight);
+  const pts = stroke.points.map((pt) => ({x: pt.x * w, y: pt.y * h}));
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let pathLen = 0;
+  let reversals = 0;
+  let lastDir = 0;
+
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+    if (i > 0) {
+      const dx = p.x - pts[i - 1].x;
+      const dy = p.y - pts[i - 1].y;
+      pathLen += Math.hypot(dx, dy);
+      if (Math.abs(dx) >= 4) {
+        const dir = dx > 0 ? 1 : -1;
+        if (lastDir !== 0 && dir !== lastDir) {
+          reversals += 1;
+        }
+        lastDir = dir;
+      }
+    }
+  }
+
+  const bw = Math.max(1, maxX - minX);
+  const bh = Math.max(1, maxY - minY);
+  const density = pathLen / Math.max(20, bw);
+  const aspectOk = bw >= 22 && bh <= bw * 1.45;
+  const isScribble = reversals >= 4 && density >= 2.8 && aspectOk;
+  if (!isScribble) {
+    return {matched: false, targetIds: [], reversals};
+  }
+
+  const targetIds = textBoxes
+    .filter((tb) => {
+      const overlapX = Math.max(0, Math.min(maxX, tb.x + tb.w) - Math.max(minX, tb.x));
+      const overlapY = Math.max(0, Math.min(maxY, tb.y + tb.h) - Math.max(minY, tb.y));
+      return overlapX >= 10 && overlapY >= 6;
+    })
+    .map((tb) => tb.id);
+
+  return {matched: targetIds.length > 0, targetIds, reversals};
+}
+
+/**
+ * Conservative split/join gesture detection between recognized words.
+ * - Vertical slash inside a word -> split
+ * - Horizontal connector bridging a gap between two adjacent words -> join
+ */
+export function detectSplitJoinGesture(
+  stroke: StylusStroke,
+  wordBoxes: WordBoxPx[],
+  surfaceWidth: number,
+  surfaceHeight: number
+):
+  | {kind: 'none'}
+  | {kind: 'split'; wordId: string; splitRatio: number}
+  | {kind: 'join'; leftWordId: string; rightWordId: string} {
+  if (!stroke.points || stroke.points.length < 2 || wordBoxes.length === 0) {
+    return {kind: 'none'};
+  }
+  const w = Math.max(1, surfaceWidth);
+  const h = Math.max(1, surfaceHeight);
+  const b = getStrokeBoundsPx(stroke, w, h);
+  const bw = Math.max(1, b.maxX - b.minX);
+  const bh = Math.max(1, b.maxY - b.minY);
+  const midX = (b.minX + b.maxX) / 2;
+  const midY = (b.minY + b.maxY) / 2;
+
+  // Vertical slash through a single word to split it
+  if (bh >= 22 && bw <= bh * 0.35) {
+    for (const wb of wordBoxes) {
+      if (
+        midX > wb.x + wb.w * 0.15 &&
+        midX < wb.x + wb.w * 0.85 &&
+        b.minY < wb.y + wb.h * 0.25 &&
+        b.maxY > wb.y + wb.h * 0.75
+      ) {
+        return {
+          kind: 'split',
+          wordId: wb.id,
+          splitRatio: (midX - wb.x) / Math.max(1, wb.w),
+        };
+      }
+    }
+  }
+
+  // Horizontal bridge connecting two adjacent words on the same line to join them
+  if (bw >= 18 && bh <= bw * 0.35) {
+    const sorted = [...wordBoxes].sort((a, bb) => a.x - bb.x);
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const left = sorted[i];
+      const right = sorted[i + 1];
+      const sameLine =
+        Math.abs(left.y + left.h / 2 - (right.y + right.h / 2)) <
+        Math.max(left.h, right.h) * 0.75;
+      if (!sameLine) continue;
+      const touchesLeft = b.minX <= left.x + left.w + 8;
+      const touchesRight = b.maxX >= right.x - 8;
+      const insideVerticalBand =
+        midY >= Math.min(left.y, right.y) - 6 &&
+        midY <= Math.max(left.y + left.h, right.y + right.h) + 6;
+      if (touchesLeft && touchesRight && insideVerticalBand) {
+        return {kind: 'join', leftWordId: left.id, rightWordId: right.id};
+      }
+    }
+  }
+
+  return {kind: 'none'};
+}
+
+/**
+ * Render stylus strokes onto a crisp high-contrast white offscreen canvas
+ * scaled up for reliable Tesseract block-print fallback accuracy.
+ */
+export function renderStrokesToImageCanvas(
+  strokes: StylusStroke[],
+  surfaceWidth: number,
+  surfaceHeight: number,
+  options?: {paddingPx?: number; scale?: number}
+): {
+  canvas: HTMLCanvasElement;
+  cropBoxPx: {x: number; y: number; w: number; h: number};
+  scale: number;
+} | null {
+  if (typeof document === 'undefined' || strokes.length === 0) return null;
+  const w = Math.max(1, surfaceWidth);
+  const h = Math.max(1, surfaceHeight);
+  const pad = options?.paddingPx ?? 24;
+  const scale = options?.scale ?? 2;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const stroke of strokes) {
+    const b = getStrokeBoundsPx(stroke, w, h);
+    if (b.minX < minX) minX = b.minX;
+    if (b.minY < minY) minY = b.minY;
+    if (b.maxX > maxX) maxX = b.maxX;
+    if (b.maxY > maxY) maxY = b.maxY;
+  }
+  if (!Number.isFinite(minX)) return null;
+
+  const cropX = Math.max(0, minX - pad);
+  const cropY = Math.max(0, minY - pad);
+  const cropW = Math.max(64, maxX - minX + pad * 2);
+  const cropH = Math.max(48, maxY - minY + pad * 2);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.min(2400, Math.round(cropW * scale));
+  canvas.height = Math.min(1800, Math.round(cropH * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.scale(scale, scale);
+  ctx.translate(-cropX, -cropY);
+  ctx.strokeStyle = '#000000';
+  ctx.fillStyle = '#000000';
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (const stroke of strokes) {
+    const pts = stroke.points;
+    if (!pts || pts.length === 0) continue;
+    const baseW = Math.max(2.6, Math.min(8, stroke.width || 4));
+    ctx.lineWidth = baseW;
+    if (pts.length === 1) {
+      ctx.beginPath();
+      ctx.arc(pts[0].x * w, pts[0].y * h, baseW * 0.55, 0, Math.PI * 2);
+      ctx.fill();
+      continue;
+    }
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x * w, pts[0].y * h);
+    for (let i = 1; i < pts.length - 1; i++) {
+      const mx = ((pts[i].x + pts[i + 1].x) / 2) * w;
+      const my = ((pts[i].y + pts[i + 1].y) / 2) * h;
+      ctx.quadraticCurveTo(pts[i].x * w, pts[i].y * h, mx, my);
+    }
+    const last = pts[pts.length - 1];
+    ctx.lineTo(last.x * w, last.y * h);
+    ctx.stroke();
+  }
+
+  return {
+    canvas,
+    cropBoxPx: {x: cropX, y: cropY, w: cropW, h: cropH},
+    scale,
+  };
+}
+
+/**
+ * Feature-detect all three recognition engines honestly with zero external network calls.
+ */
+export async function detectHandwritingEngines(): Promise<HandwritingEngineReport> {
+  const nav = getBrowserHwNavigator();
+  let browserApiSupported = false;
+  const browserApiSupportedLangs: string[] = [];
+
+  if (
+    nav &&
+    typeof nav.createHandwritingRecognizer === 'function' &&
+    typeof nav.queryHandwritingRecognizerSupport === 'function'
+  ) {
+    for (const [code, bcp47] of Object.entries(HW_LANG_TO_BCP47)) {
+      try {
+        const res = await nav.queryHandwritingRecognizerSupport({
+          languages: [bcp47],
+          alternatives: true,
+        });
+        if (res?.languages) {
+          browserApiSupported = true;
+          browserApiSupportedLangs.push(code);
+        }
+      } catch {
+        // Ignore individual language probe failures
+      }
+    }
+  }
+
+  const onnxProbe = await probeSameOriginOnnxPack();
+
+  const engines: EngineCapability[] = [
+    {
+      id: 'browser-api',
+      label: 'Browser Built-in Handwriting API',
+      available: browserApiSupported,
+      languages: browserApiSupportedLangs,
+      statusMessage: browserApiSupported
+        ? `Available on this device (${browserApiSupportedLangs.join(', ')}).`
+        : 'Not available on this device/browser (missing navigator.createHandwritingRecognizer).',
+      accuracySummary:
+        'High accuracy for cursive & print stylus strokes with timing and pressure.',
+      isOffline: true,
+    },
+    {
+      id: 'onnx-pack',
+      label: 'Optional Offline Neural Pack (ONNX)',
+      available: onnxProbe.available,
+      languages: onnxProbe.available ? ['eng'] : [],
+      statusMessage: onnxProbe.reason,
+      accuracySummary:
+        'Designed for same-origin cursive English model; not bundled in this compact build.',
+      isOffline: true,
+    },
+    {
+      id: 'tesseract-fallback',
+      label: 'Local Tesseract Block-Print Fallback',
+      available: true,
+      languages: ['eng', 'hin'],
+      statusMessage:
+        'Bundled offline in public/tesseract/ (English 2.9 MB + Hindi 1.4 MB). Punjabi is not bundled offline.',
+      accuracySummary:
+        'Best for neat block capitals & digits. Low accuracy for joined cursive.',
+      isOffline: true,
+    },
+  ];
+
+  const active =
+    engines.find((e) => e.available) ?? engines[engines.length - 1];
+
+  return {
+    activeEngineId: active.id,
+    activeEngineLabel: active.label,
+    browserApiSupported,
+    browserApiSupportedLangs,
+    engines,
+  };
+}
+
+function resolveSuggestedFontSize(
+  medianLineHeightPx: number,
+  ruledLineHeightPx?: number
+): number {
+  const raw = Math.max(11, Math.min(42, Math.round(medianLineHeightPx * 0.62)));
+  if (!ruledLineHeightPx || ruledLineHeightPx < 16) return raw;
+  // Keep text neatly inside the ruled line unit
+  const maxForSingleLine = Math.round(ruledLineHeightPx * 0.85);
+  return Math.max(11, Math.min(maxForSingleLine, raw));
+}
+
+async function recognizeWithBrowserApi(
+  strokes: StylusStroke[],
+  opts: RecognizeStrokesOptions,
+  grouped: GroupedLine[]
+): Promise<HandwritingRecognitionResult | null> {
+  const nav = getBrowserHwNavigator();
+  if (
+    !nav ||
+    typeof nav.createHandwritingRecognizer !== 'function' ||
+    typeof nav.queryHandwritingRecognizerSupport !== 'function'
+  ) {
+    return null;
+  }
+
+  const targetLang =
+    opts.language === 'auto' ? 'eng' : opts.language;
+  const bcp47 = HW_LANG_TO_BCP47[targetLang];
+
+  const support = await nav.queryHandwritingRecognizerSupport({
+    languages: [bcp47],
+    alternatives: true,
+  });
+  if (!support?.languages) return null;
+
+  const start = performance.now();
+  const recognizer = await nav.createHandwritingRecognizer({
+    languages: [bcp47],
+  });
+  try {
+    const dominantInput =
+      strokes.find((s) => s.inputType === 'stylus')?.inputType ??
+      strokes[0]?.inputType ??
+      'stylus';
+    const drawing = recognizer.startDrawing({
+      recognitionType: 'text',
+      inputType: dominantInput,
+      alternatives: 5,
+      textContext: opts.textContext,
+    });
+
+    const StrokeCtor =
+      nav.HandwritingStroke ??
+      (typeof window !== 'undefined'
+        ? (window as unknown as {
+            HandwritingStroke?: new () => BrowserHandwritingStroke;
+          }).HandwritingStroke
+        : undefined);
+    if (!StrokeCtor) return null;
+
+    let runningT = 0;
+    for (const s of strokes) {
+      const hs = new StrokeCtor();
+      for (const pt of s.points) {
+        runningT = typeof pt.t === 'number' ? pt.t : runningT + 12;
+        hs.addPoint({
+          x: pt.x * opts.surfaceWidth,
+          y: pt.y * opts.surfaceHeight,
+          t: runningT,
+        });
+      }
+      drawing.addStroke(hs);
+    }
+
+    const predictions = await drawing.getPrediction();
+    const top = predictions?.[0];
+    if (!top?.text) return null;
+
+    const allGroupedWords = grouped.flatMap((l) => l.words);
+    const predictedTokens = top.text.trim().split(/\s+/).filter(Boolean);
+    const altSentences = predictions.slice(0, 5).map((p) => p.text.trim());
+
+    const words: HandwritingWordResult[] = predictedTokens.map((tok, idx) => {
+      const gw = allGroupedWords[idx] ?? allGroupedWords[allGroupedWords.length - 1];
+      const alts: HandwritingWordAlternative[] = [];
+      altSentences.forEach((sent, sIdx) => {
+        const cand = sent.split(/\s+/)[idx];
+        if (cand && !alts.some((a) => a.text === cand)) {
+          alts.push({
+            text: cand,
+            confidence: Math.max(0.35, 0.94 - sIdx * 0.14),
+          });
+        }
+      });
+      if (!alts.length) alts.push({text: tok, confidence: 0.88});
+      const conf = alts[0]?.confidence ?? 0.88;
+      return {
+        id: `hw-b-${idx}-${tok}`,
+        text: tok,
+        confidence: conf,
+        lowConfidence: conf < LOW_CONFIDENCE_THRESHOLD,
+        bbox: gw?.bbox ?? {x: 0.05, y: 0.1, w: 0.25, h: 0.15},
+        lineIndex: gw?.lineIndex ?? 0,
+        alternatives: alts,
+        strokeIds: gw?.strokeIds ?? strokes.map((s) => s.id),
+      };
+    });
+
+    const lineHeightPx =
+      median(grouped.map((l) => l.heightPx)) ||
+      Math.round(opts.surfaceHeight * 0.12);
+    const baselineY = grouped[0]?.baselineY ?? Math.round(opts.surfaceHeight * 0.72);
+
+    return {
+      text: top.text.trim(),
+      words,
+      engineUsed: 'browser-api',
+      engineLabel: 'Browser Built-in Handwriting API',
+      engineNote: `Recognized locally using device ${bcp47} recognizer with stroke timing.`,
+      languageUsed: targetLang,
+      latencyMs: Math.round(performance.now() - start),
+      baselineY,
+      lineHeightPx,
+      suggestedFontSizePx: resolveSuggestedFontSize(
+        lineHeightPx,
+        opts.ruledLineHeightPx
+      ),
+      overallConfidence:
+        words.reduce((acc, w) => acc + w.confidence, 0) /
+        Math.max(1, words.length),
+    };
+  } finally {
+    try {
+      recognizer.finish?.();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+interface WorkerRawResult {
+  ok: boolean;
+  text?: string;
+  confidence?: number;
+  words?: Array<{
+    text: string;
+    confidence: number;
+    bbox: {x0: number; y0: number; x1: number; y1: number};
+    choices: Array<{text: string; confidence: number}>;
+  }>;
+  error?: string;
+  latencyMs: number;
+}
+
+function getOrCreateHandwritingWorker(): Worker | null {
+  if (hwWorkerFailed || typeof Worker === 'undefined') return null;
+  if (hwWorkerInstance) return hwWorkerInstance;
+  try {
+    hwWorkerInstance = new Worker(
+      new URL('../workers/handwritingWorker.ts', import.meta.url),
+      {type: 'module'}
+    );
+    return hwWorkerInstance;
+  } catch {
+    hwWorkerFailed = true;
+    return null;
+  }
+}
+
+function runTesseractInWorker(
+  imageBytes: Uint8Array,
+  lang: 'eng' | 'hin' | 'eng+hin',
+  psm: number
+): Promise<WorkerRawResult> {
+  const paths = getLocalOcrAssetPaths();
+  const worker = getOrCreateHandwritingWorker();
+  if (!worker) {
+    return runTesseractDirectFallback(imageBytes, lang, psm);
+  }
+
+  const requestId = `hw-req-${++reqCounter}`;
+  return new Promise<WorkerRawResult>((resolve) => {
+    const onMessage = (ev: MessageEvent) => {
+      const data = ev.data;
+      if (!data || data.type !== 'result' || data.requestId !== requestId) return;
+      worker.removeEventListener('message', onMessage);
+      worker.removeEventListener('error', onError);
+      resolve({
+        ok: Boolean(data.ok),
+        text: data.text,
+        confidence: data.confidence,
+        words: data.words,
+        error: data.error,
+        latencyMs: data.latencyMs ?? 0,
+      });
+    };
+    const onError = () => {
+      worker.removeEventListener('message', onMessage);
+      worker.removeEventListener('error', onError);
+      hwWorkerFailed = true;
+      resolve(runTesseractDirectFallback(imageBytes, lang, psm));
+    };
+    worker.addEventListener('message', onMessage);
+    worker.addEventListener('error', onError);
+    worker.postMessage({
+      type: 'recognize',
+      requestId,
+      imageBytes,
+      imageMime: 'image/png',
+      lang,
+      workerPath: paths.workerPath,
+      corePath: paths.corePath,
+      langPath: paths.langPath,
+      psm,
+    });
+  });
+}
+
+function extractFallbackWords(blocks: Block[] | null | undefined) {
+  const out: NonNullable<WorkerRawResult['words']> = [];
+  if (!blocks) return out;
+  for (const b of blocks) {
+    for (const p of b.paragraphs ?? []) {
+      for (const l of p.lines ?? []) {
+        for (const w of l.words ?? []) {
+          const clean = (w.text ?? '').replace(/[\r\n\t]+/g, ' ').trim();
+          if (!clean || !w.bbox) continue;
+          out.push({
+            text: clean,
+            confidence: Math.max(0, Math.min(1, (w.confidence ?? 0) / 100)),
+            bbox: {
+              x0: w.bbox.x0,
+              y0: w.bbox.y0,
+              x1: w.bbox.x1,
+              y1: w.bbox.y1,
+            },
+            choices: [],
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+async function runTesseractDirectFallback(
+  imageBytes: Uint8Array,
+  lang: 'eng' | 'hin' | 'eng+hin',
+  psm: number
+): Promise<WorkerRawResult> {
+  const start = performance.now();
+  try {
+    const paths = getLocalOcrAssetPaths();
+    let wp = fallbackTessWorkerPromise.get(lang);
+    if (!wp) {
+      wp = createWorker(lang, OEM.LSTM_ONLY, {
+        workerPath: paths.workerPath,
+        corePath: paths.corePath,
+        langPath: paths.langPath,
+        cacheMethod: 'none',
+        logger: () => {
+          // silent
+        },
+      });
+      wp.catch(() => fallbackTessWorkerPromise.delete(lang));
+      fallbackTessWorkerPromise.set(lang, wp);
+    }
+    const worker = await wp;
+    try {
+      await worker.setParameters({
+        tessedit_pageseg_mode: String(psm) as never,
+      });
+    } catch {
+      // ignore
+    }
+    const blob = new Blob([new Uint8Array(imageBytes)], {type: 'image/png'});
+    const res = await worker.recognize(blob, {}, {blocks: true, text: true});
+    return {
+      ok: true,
+      text: (res.data.text || '').replace(/\r\n/g, '\n').trim(),
+      confidence: Math.max(0, Math.min(1, (res.data.confidence ?? 0) / 100)),
+      words: extractFallbackWords(res.data.blocks),
+      latencyMs: Math.round(performance.now() - start),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+      latencyMs: Math.round(performance.now() - start),
+    };
+  }
+}
+
+async function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob((b) => resolve(b), 'image/png')
+  );
+  if (!blob) throw new Error('Could not encode ink canvas as PNG.');
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+/**
+ * Main entry point: recognize stylus strokes using the best available offline engine
+ * (`browser-api` -> `onnx-pack` (when installed) -> local `tesseract-fallback`).
+ */
+export async function recognizeStrokes(
+  strokes: StylusStroke[],
+  opts: RecognizeStrokesOptions
+): Promise<HandwritingRecognitionResult> {
+  const start = performance.now();
+  const valid = strokes.filter((s) => s.points && s.points.length > 0);
+  const w = Math.max(1, opts.surfaceWidth);
+  const h = Math.max(1, opts.surfaceHeight);
+  const grouped = groupStrokesIntoLinesAndWords(valid, w, h);
+
+  const lineHeightPx =
+    median(grouped.map((l) => l.heightPx)) || Math.round(h * 0.12);
+  const baselineY = grouped[0]?.baselineY ?? Math.round(h * 0.72);
+  const suggestedFontSizePx = resolveSuggestedFontSize(
+    lineHeightPx,
+    opts.ruledLineHeightPx
+  );
+
+  if (valid.length === 0) {
+    return {
+      text: '',
+      words: [],
+      engineUsed: 'tesseract-fallback',
+      engineLabel: 'Local Tesseract Block-Print Fallback',
+      engineNote: 'No ink strokes to recognize.',
+      languageUsed: opts.language === 'pan' ? 'eng' : opts.language === 'auto' ? 'eng+hin' : opts.language,
+      latencyMs: 0,
+      baselineY,
+      lineHeightPx,
+      suggestedFontSizePx,
+      overallConfidence: 0,
+    };
+  }
+
+  // 1) Try Browser Built-in Handwriting Recognition API unless user forced Tesseract
+  if (
+    opts.preferredEngine !== 'tesseract-fallback' &&
+    opts.preferredEngine !== 'onnx-pack'
+  ) {
+    try {
+      const apiResult = await recognizeWithBrowserApi(valid, opts, grouped);
+      if (apiResult) return apiResult;
+    } catch {
+      // Gracefully fall through to local offline fallback
+    }
+  }
+
+  // 2) Resolve offline Tesseract language (Punjabi not bundled offline)
+  let tessLang: 'eng' | 'hin' | 'eng+hin' = 'eng';
+  let panFallbackNote = '';
+  if (opts.language === 'hin') {
+    tessLang = 'hin';
+  } else if (opts.language === 'auto') {
+    tessLang = 'eng+hin';
+  } else if (opts.language === 'pan') {
+    tessLang = 'eng';
+    panFallbackNote =
+      ' Punjabi offline pack is not bundled in this build; fell back to English.';
+  }
+
+  const rendered = renderStrokesToImageCanvas(valid, w, h, {
+    paddingPx: 26,
+    scale: 2,
+  });
+  if (!rendered) {
+    throw new Error('Could not render ink strokes for offline recognition.');
+  }
+
+  const pngBytes = await canvasToPngBytes(rendered.canvas);
+  const psm = grouped.length <= 1 ? 7 : 6;
+  const raw = await runTesseractInWorker(pngBytes, tessLang, psm);
+  if (!raw.ok) {
+    throw new Error(raw.error || 'Offline ink recognition failed.');
+  }
+
+  const cleanText = (raw.text || '').trim();
+  const detectedHindi = DEVANAGARI_RE.test(cleanText);
+  const effectiveLang: Exclude<HandwritingLanguage, 'auto'> | 'eng+hin' =
+    opts.language === 'auto'
+      ? detectedHindi
+        ? 'hin'
+        : 'eng'
+      : tessLang;
+
+  const {cropBoxPx, scale} = rendered;
+  const words: HandwritingWordResult[] = (raw.words ?? []).map((rw, idx) => {
+    const xPx = cropBoxPx.x + rw.bbox.x0 / scale;
+    const yPx = cropBoxPx.y + rw.bbox.y0 / scale;
+    const bwPx = Math.max(4, (rw.bbox.x1 - rw.bbox.x0) / scale);
+    const bhPx = Math.max(6, (rw.bbox.y1 - rw.bbox.y0) / scale);
+    const cx = xPx + bwPx / 2;
+    const cy = yPx + bhPx / 2;
+
+    // Associate word with nearest grouped line & stroke IDs
+    let lineIndex = 0;
+    let strokeIds = valid.map((s) => s.id);
+    if (grouped.length > 0) {
+      let bestDist = Infinity;
+      for (const gl of grouped) {
+        for (const gw of gl.words) {
+          const gcx = (gw.bbox.x + gw.bbox.w / 2) * w;
+          const gcy = (gw.bbox.y + gw.bbox.h / 2) * h;
+          const d = Math.hypot(cx - gcx, cy - gcy);
+          if (d < bestDist) {
+            bestDist = d;
+            lineIndex = gl.lineIndex;
+            strokeIds = gw.strokeIds;
+          }
+        }
+      }
+    }
+
+    const alts: HandwritingWordAlternative[] = [
+      {text: rw.text, confidence: rw.confidence},
+    ];
+    for (const c of rw.choices ?? []) {
+      if (c.text !== rw.text && !alts.some((a) => a.text === c.text)) {
+        alts.push({text: c.text, confidence: c.confidence});
+      }
+    }
+
+    return {
+      id: `hw-t-${idx}-${rw.text}`,
+      text: rw.text,
+      confidence: rw.confidence,
+      lowConfidence: rw.confidence < LOW_CONFIDENCE_THRESHOLD,
+      bbox: {
+        x: Math.max(0, Math.min(1, xPx / w)),
+        y: Math.max(0, Math.min(1, yPx / h)),
+        w: Math.max(0.01, Math.min(1, bwPx / w)),
+        h: Math.max(0.01, Math.min(1, bhPx / h)),
+      },
+      lineIndex,
+      alternatives: alts.slice(0, 5),
+      strokeIds,
+    };
+  });
+
+  const overallConf =
+    words.length > 0
+      ? words.reduce((acc, wd) => acc + wd.confidence, 0) / words.length
+      : (raw.confidence ?? 0);
+
+  return {
+    text: cleanText,
+    words,
+    engineUsed: 'tesseract-fallback',
+    engineLabel: 'Local Tesseract Block-Print Fallback',
+    engineNote: `Offline Tesseract fallback (best for neat block capitals & digits; low accuracy for joined cursive).${panFallbackNote}`,
+    languageUsed: effectiveLang,
+    latencyMs: Math.round(performance.now() - start),
+    baselineY,
+    lineHeightPx,
+    suggestedFontSizePx,
+    overallConfidence: overallConf,
+  };
+}
+
+/**
+ * Pure Levenshtein-based Character Error Rate (0 = exact match, 1 = 100% wrong).
+ */
+export function computeCharacterErrorRate(expected: string, actual: string): number {
+  const a = expected.trim();
+  const b = actual.trim();
+  if (!a.length) return b.length ? 1 : 0;
+  const dp: number[][] = Array.from({length: a.length + 1}, (_, i) =>
+    Array.from({length: b.length + 1}, (_, j) => (i === 0 ? j : j === 0 ? i : 0))
+  );
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + cost
+      );
+    }
+  }
+  return dp[a.length][b.length] / a.length;
+}

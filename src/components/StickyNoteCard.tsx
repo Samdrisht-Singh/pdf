@@ -31,7 +31,9 @@ import {
   X,
 } from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {FONT_CATALOG, resolveFontSpec} from '../engines/handwritingFontsEngine';
+import {FontPicker} from './FontPicker';
 import {
   applyPatchToStickySegments,
   buildZoomRectPatch,
@@ -175,6 +177,7 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
   const showTilt = Boolean(note.tilt) && defaultAllowShadowTilt;
 
   const [showStyleMenu, setShowStyleMenu] = useState(false);
+  const [showFontPicker, setShowFontPicker] = useState(false);
   const [showInkPad, setShowInkPad] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [tagInput, setTagInput] = useState('');
@@ -968,6 +971,18 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
               {/* Sticky Font Family + Align */}
               <div className="flex items-center gap-1 flex-wrap">
                 <span className="opacity-70">Font:</span>
+                <button
+                  type="button"
+                  data-sticky-font-picker-btn="true"
+                  onClick={() => setShowFontPicker((v) => !v)}
+                  className="min-h-[32px] px-1.5 rounded border border-black/20 bg-white/90 hover:bg-white text-slate-900 text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
+                  title="Open full Font Picker with search, favourites & previews"
+                >
+                  <span className="font-bold text-[#D93025]">Aa</span>
+                  <span style={{fontFamily: stickyFontSpec.cssFamily}}>
+                    {stickyFontSpec.shortLabel}
+                  </span>
+                </button>
                 <select
                   data-sticky-font-select="true"
                   aria-label="Sticky font family"
@@ -980,17 +995,77 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                     );
                   }}
                   style={{fontFamily: stickyFontSpec.cssFamily}}
-                  className="flex-1 min-w-[105px] h-6 px-1.5 rounded border border-black/20 bg-white/80 text-slate-900 text-[10.5px] cursor-pointer"
+                  className="flex-1 min-w-[80px] h-6 px-1.5 rounded border border-black/20 bg-white/80 text-slate-900 text-[10.5px] cursor-pointer"
                 >
                   {FONT_CATALOG.filter((f) =>
-                    ['handwriting', 'core'].includes(f.category) &&
-                    !['devanagari', 'gurmukhi'].includes(f.id)
+                    ['handwriting', 'core'].includes(f.category)
                   ).map((f) => (
                     <option key={f.id} value={f.id}>
                       {f.shortLabel}
                     </option>
                   ))}
                 </select>
+                {showFontPicker &&
+                  createPortal(
+                    <div
+                      className="fixed inset-0 z-[120] flex items-center justify-center p-3 bg-black/20"
+                      onClick={() => setShowFontPicker(false)}
+                    >
+                    <div onClick={(e) => e.stopPropagation()}>
+                      <FontPicker
+                        mode="popover"
+                        title="Sticky Note & Sticker Font"
+                        contextLabel={
+                          applyScope === 'selection'
+                            ? 'Applies to selected text'
+                            : 'Applies to this sticky note'
+                        }
+                        value={{
+                          fontFamily: stickyFontFamily,
+                          fontSizePx: chosenFontSizePx,
+                          bold: Boolean(note.stickyBold),
+                          italic: Boolean(note.stickyItalic),
+                          color: palette.text,
+                        }}
+                        availableScopes={['selection', 'box']}
+                        activeScope={applyScope === 'selection' ? 'selection' : 'box'}
+                        onScopeChange={(sc) =>
+                          setApplyScope(sc === 'selection' ? 'selection' : 'whole')
+                        }
+                        compact={true}
+                        onChange={(patch) => {
+                          const notePatch: Record<string, unknown> = {};
+                          const richPatch: Record<string, unknown> = {};
+                          if (patch.fontFamily) {
+                            notePatch.stickyFontFamily =
+                              patch.fontFamily as NotebookFontFamily;
+                            richPatch.fontFamily =
+                              patch.fontFamily as NotebookFontFamily;
+                          }
+                          if (patch.fontSizePx !== undefined) {
+                            const clamped = clampStickyFontSizePx(patch.fontSizePx);
+                            notePatch.stickyFontSizePx = clamped;
+                            richPatch.fontSizePx = clamped;
+                          }
+                          if (patch.bold !== undefined) {
+                            notePatch.stickyBold = patch.bold;
+                            richPatch.bold = patch.bold;
+                          }
+                          if (patch.italic !== undefined) {
+                            notePatch.stickyItalic = patch.italic;
+                            richPatch.italic = patch.italic;
+                          }
+                          if (patch.color !== undefined) {
+                            richPatch.color = patch.color;
+                          }
+                          applyRichOrWholeStyle(notePatch, richPatch);
+                        }}
+                        onClose={() => setShowFontPicker(false)}
+                      />
+                    </div>
+                  </div>,
+                    document.body
+                  )}
                 <div className="inline-flex rounded border border-black/15 overflow-hidden">
                   {(
                     [

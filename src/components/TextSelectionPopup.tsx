@@ -35,7 +35,13 @@ import {
   type DetectedPlatform,
   type SelectionInputKind,
 } from '../engines/touchSelectionEngine';
-import type {ReadingFilter, SelectionMode} from '../types/document';
+import type {
+  ReadingFilter,
+  SelectionMode,
+  TextEditFontFamily,
+} from '../types/document';
+import {resolveFontSpec} from '../engines/handwritingFontsEngine';
+import {FontPicker} from './FontPicker';
 
 export interface TextSelectionPopupAnchor {
   /** Center X of first line rect in page CSS pixels */
@@ -74,7 +80,9 @@ interface TextSelectionPopupProps {
   onEditText: (opts: {
     text: string;
     isBold: boolean;
+    isItalic?: boolean;
     fontSize: number;
+    fontFamily?: TextEditFontFamily;
     color: string;
   }) => void;
   onAddToNotes?: () => void;
@@ -137,6 +145,10 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
   }, [defaultHighlightColor]);
   const [editTextValue, setEditTextValue] = useState(selectedText);
   const [editBold, setEditBold] = useState(false);
+  const [editItalic, setEditItalic] = useState(false);
+  const [editFontFamily, setEditFontFamily] =
+    useState<TextEditFontFamily>('sans');
+  const [showEditFontPicker, setShowEditFontPicker] = useState(false);
   const [editFontSize, setEditFontSize] = useState(
     Math.max(8, Math.min(36, Math.round(estimatedFontSizePt || 12)))
   );
@@ -664,13 +676,33 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
             value={editTextValue}
             onChange={(e) => setEditTextValue(e.target.value)}
             placeholder="Replacement text..."
+            style={{
+              fontFamily: resolveFontSpec(editFontFamily).cssFamily,
+              fontStyle: editItalic ? 'italic' : 'normal',
+            }}
             className={`w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F141E] p-1.5 text-xs text-[#141B29] dark:text-slate-100 focus:outline-none focus:border-[#D93025] ${
               editBold ? 'font-bold' : 'font-normal'
             }`}
           />
 
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1 flex-wrap">
+              <button
+                type="button"
+                data-selection-font-btn="true"
+                onClick={() => setShowEditFontPicker((v) => !v)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F141E] text-[11px] font-medium cursor-pointer hover:border-[#D93025]"
+                title="Pick font family, size & style"
+              >
+                <span className="font-bold text-[#D93025]">Aa</span>
+                <span
+                  className="max-w-[74px] truncate"
+                  style={{fontFamily: resolveFontSpec(editFontFamily).cssFamily}}
+                >
+                  {resolveFontSpec(editFontFamily).shortLabel}
+                </span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => setEditBold((b) => !b)}
@@ -683,7 +715,6 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
                 aria-pressed={editBold}
               >
                 <Bold className="w-3 h-3" />
-                <span>Bold</span>
               </button>
 
               <select
@@ -723,7 +754,9 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
                   onEditText({
                     text: editTextValue,
                     isBold: editBold,
+                    isItalic: editItalic,
                     fontSize: editFontSize,
+                    fontFamily: editFontFamily,
                     color: editInkColor,
                   })
                 }
@@ -733,6 +766,35 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
               </button>
             </div>
           </div>
+
+          {showEditFontPicker && (
+            <div className="pt-1.5">
+              <FontPicker
+                mode="inline"
+                title="Selection Font"
+                value={{
+                  fontFamily: editFontFamily,
+                  fontSizePx: editFontSize,
+                  bold: editBold,
+                  italic: editItalic,
+                  color: editInkColor,
+                }}
+                availableScopes={['selection']}
+                activeScope="selection"
+                compact={true}
+                onChange={(patch) => {
+                  if (patch.fontFamily) setEditFontFamily(patch.fontFamily);
+                  if (patch.fontSizePx !== undefined) {
+                    setEditFontSize(patch.fontSizePx);
+                  }
+                  if (patch.bold !== undefined) setEditBold(patch.bold);
+                  if (patch.italic !== undefined) setEditItalic(patch.italic);
+                  if (patch.color !== undefined) setEditInkColor(patch.color);
+                }}
+                onClose={() => setShowEditFontPicker(false)}
+              />
+            </div>
+          )}
         </div>
       )}
     </div>

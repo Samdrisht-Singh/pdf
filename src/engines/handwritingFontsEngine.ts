@@ -533,6 +533,8 @@ export function isValidNotebookFontFamily(val: unknown): val is NotebookFontFami
     val === 'display' ||
     val === 'serif' ||
     val === 'mono' ||
+    val === 'devanagari' ||
+    val === 'gurmukhi' ||
     (HANDWRITING_FONT_IDS as readonly string[]).includes(val)
   );
 }

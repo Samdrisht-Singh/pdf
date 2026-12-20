@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import React, {useState} from 'react';
+import {createPortal} from 'react-dom';
 import {resolveFontSpec} from '../engines/handwritingFontsEngine';
 import {getClearedTextFormat, getParagraphStylePreset} from '../engines/insertExtrasEngine';
 import {TEXT_EDIT_FONTS} from '../engines/pdfTextEditEngine';
@@ -42,6 +43,7 @@ import type {
   TextEditHistoryEntry,
 } from '../types/document';
 import {WritingStyleControls} from './WritingStyleControls';
+import {FontPicker} from './FontPicker';
 
 interface TextEditStudioBarProps {
   notebookMode: boolean;
@@ -130,7 +132,7 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
   onClose,
 }) => {
   const [popover, setPopover] = useState<
-    'none' | 'spacing' | 'find' | 'history' | 'more-format' | 'writing-style'
+    'none' | 'spacing' | 'find' | 'history' | 'more-format' | 'writing-style' | 'font-picker'
   >('none');
   const [findQuery, setFindQuery] = useState('');
   const [replaceValue, setReplaceValue] = useState('');
@@ -148,6 +150,74 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
       role="region"
       aria-label="Text Editing Toolbar"
     >
+      {/* Contextual Popover: Reusable Font Picker (viewport-safe fixed portal) */}
+      {popover === 'font-picker' &&
+        createPortal(
+          <div
+            data-text-edit-font-popover="true"
+            className="fixed inset-0 z-[120] flex items-center justify-center p-3 bg-black/20"
+            onClick={() => setPopover('none')}
+          >
+          <div onClick={(e) => e.stopPropagation()}>
+            <FontPicker
+              mode="popover"
+              title="Edit Text Font & Style"
+              contextLabel="Applies to selected text box or edit"
+              value={{
+                fontFamily: format.fontFamily,
+                fontSizePx: Math.round(format.fontSize),
+                bold: format.isBold,
+                italic: format.isItalic,
+                color: format.color,
+              }}
+              availableScopes={['selection', 'box', 'page', 'document']}
+              activeScope="box"
+              showStyleControls={true}
+              showSizeControl={true}
+              showColorControl={true}
+              compact={true}
+              onChange={(patch, scope) => {
+                const nextFmt: Partial<TextEditFormatStyle> = {};
+                if (patch.fontFamily) nextFmt.fontFamily = patch.fontFamily;
+                if (patch.fontSizePx !== undefined) nextFmt.fontSize = patch.fontSizePx;
+                if (patch.bold !== undefined) nextFmt.isBold = patch.bold;
+                if (patch.italic !== undefined) nextFmt.isItalic = patch.italic;
+                if (patch.color !== undefined) nextFmt.color = patch.color;
+                onPatchFormat(nextFmt);
+                if (
+                  (scope === 'page' || scope === 'document') &&
+                  notebookTheme &&
+                  onPatchNotebookTheme &&
+                  patch.fontFamily
+                ) {
+                  onPatchNotebookTheme({
+                    fontFamily: patch.fontFamily as NotebookFontFamily,
+                  });
+                }
+              }}
+              onSetDefault={
+                notebookTheme && onPatchNotebookTheme
+                  ? (val) => {
+                      onPatchFormat({
+                        fontFamily: val.fontFamily,
+                        fontSize: val.fontSizePx,
+                        ...(val.bold !== undefined ? {isBold: val.bold} : {}),
+                        ...(val.italic !== undefined ? {isItalic: val.italic} : {}),
+                        ...(val.color ? {color: val.color} : {}),
+                      });
+                      onPatchNotebookTheme({
+                        fontFamily: val.fontFamily as NotebookFontFamily,
+                      });
+                    }
+                  : undefined
+              }
+              onClose={() => setPopover('none')}
+            />
+          </div>
+        </div>,
+          document.body
+        )}
+
       {/* Contextual Popover: Live Writing Style + Paper Feel */}
       {popover === 'writing-style' && (
         <div
@@ -497,23 +567,28 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
 
       {/* Main Formatting Bar */}
       <div className="flex flex-wrap items-center justify-center gap-1 px-2.5 py-1.5 rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl text-xs text-[#141B29] dark:text-slate-100">
-        {/* Bundled Font Picker + Live-Preview Writing Style Trigger */}
-        <select
-          value={format.fontFamily}
-          onChange={(e) => {
-            const nextFont = e.target.value as TextEditFontFamily;
-            onPatchFormat({fontFamily: nextFont});
-          }}
-          aria-label="Font family"
-          style={{fontFamily: resolveFontSpec(format.fontFamily).cssFamily}}
-          className="h-8 max-w-[160px] px-2 rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] text-xs cursor-pointer"
+        {/* Reusable Font Picker Trigger (visible Aa + current font name) */}
+        <button
+          type="button"
+          data-text-edit-font-btn="true"
+          onClick={() =>
+            setPopover((p) => (p === 'font-picker' ? 'none' : 'font-picker'))
+          }
+          title="Open Font & Text Style picker (search, favourites, script fallback)"
+          className={`min-h-[44px] xl:min-h-8 h-8 max-w-[170px] px-2 rounded-lg border inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer transition-colors ${
+            popover === 'font-picker'
+              ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025]'
+              : 'border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] hover:border-[#94A3B8]'
+          }`}
         >
-          {TEXT_EDIT_FONTS.map((f) => (
-            <option key={f.id} value={f.id}>
-              {f.label}
-            </option>
-          ))}
-        </select>
+          <span className="font-bold text-[#D93025] shrink-0">Aa</span>
+          <span
+            className="truncate"
+            style={{fontFamily: resolveFontSpec(format.fontFamily).cssFamily}}
+          >
+            {resolveFontSpec(format.fontFamily).shortLabel}
+          </span>
+        </button>
 
         <button
           type="button"
@@ -521,15 +596,15 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
           onClick={() =>
             setPopover((p) => (p === 'writing-style' ? 'none' : 'writing-style'))
           }
-          title="Writing style picker with live handwriting previews & paper feel"
-          className={`h-8 px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer ${
+          title="Paper-feel options (ink presets, texture, pencil grain & wobble)"
+          className={`min-h-[44px] xl:min-h-8 h-8 px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer ${
             popover === 'writing-style'
               ? 'bg-[#D93025]/15 text-[#D93025]'
               : 'hover:bg-slate-100 dark:hover:bg-slate-800'
           }`}
         >
           <Feather className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">Writing style</span>
+          <span className="hidden md:inline">Paper feel</span>
         </button>
 
         {/* Font Size + Grow / Shrink */}

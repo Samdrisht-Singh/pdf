@@ -3,15 +3,19 @@ import {
   ChevronDown,
   ChevronUp,
   Eraser,
+  Eye,
+  EyeOff,
   FilePlus2,
   Hand,
   Highlighter,
   Lasso,
   Pencil,
   PenLine,
+  PenTool,
   Redo2,
   Scissors,
   Shapes,
+  Sparkles,
   Undo2,
   X,
 } from 'lucide-react';
@@ -20,7 +24,12 @@ import {
   STYLUS_HIGHLIGHTER_COLORS,
   STYLUS_PEN_COLORS,
 } from '../engines/stylusInkEngine';
-import type {StylusSettings, StylusTool} from '../types/document';
+import type {
+  HandwritingMode,
+  HandwritingSettings,
+  StylusSettings,
+  StylusTool,
+} from '../types/document';
 
 interface StylusToolbarProps {
   settings: StylusSettings;
@@ -31,6 +40,9 @@ interface StylusToolbarProps {
   onUndo: () => void;
   onRedo: () => void;
   onInsertBlankPage?: () => void;
+  handwritingSettings?: HandwritingSettings;
+  onUpdateHandwritingSettings?: (patch: Partial<HandwritingSettings>) => void;
+  onOpenWriteBox?: () => void;
   onClose: () => void;
 }
 
@@ -77,6 +89,9 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
   onUndo,
   onRedo,
   onInsertBlankPage,
+  handwritingSettings,
+  onUpdateHandwritingSettings,
+  onOpenWriteBox,
   onClose,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
@@ -381,6 +396,96 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
           )}
         </div>
       </div>
+
+      {/* Row 3: Offline Ink-to-Text (Handwriting Recognition) controls */}
+      {handwritingSettings && onUpdateHandwritingSettings && (
+        <div
+          data-stylus-ink-to-text-bar="true"
+          className="flex items-center justify-between gap-1.5 flex-wrap pt-1.5 border-t border-[#ECEFF4] dark:border-[#243044]"
+        >
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateHandwritingSettings({
+                enabled: !handwritingSettings.enabled,
+              })
+            }
+            className={`min-h-[30px] px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+              handwritingSettings.enabled
+                ? 'border-[#D93025]/50 bg-[#D93025]/10 text-[#D93025]'
+                : 'border-[#E2E8F0] dark:border-[#2A364B] text-[#141B29] dark:text-slate-200 hover:border-[#D93025]/40'
+            }`}
+            title="Enable offline Ink-to-text recognition (Manual lasso, Auto pause, or Write box)"
+            aria-pressed={handwritingSettings.enabled}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Ink to text</span>
+          </button>
+
+          <div className="flex items-center gap-0.5 rounded-lg border border-[#E2E8F0] dark:border-[#2A364B] p-0.5 text-[10.5px]">
+            {(['manual', 'auto', 'write-box'] as HandwritingMode[]).map((m) => {
+              const active =
+                handwritingSettings.enabled && handwritingSettings.mode === m;
+              const label =
+                m === 'manual' ? 'Manual' : m === 'auto' ? 'Auto' : 'Write box';
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => {
+                    onUpdateHandwritingSettings({enabled: true, mode: m});
+                    if (m === 'write-box') onOpenWriteBox?.();
+                  }}
+                  className={`px-1.5 py-0.5 rounded-md font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[#D93025] text-white'
+                      : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-1 ml-auto">
+            {onOpenWriteBox && (
+              <button
+                type="button"
+                onClick={onOpenWriteBox}
+                className="w-7 h-7 rounded-lg border border-[#E2E8F0] dark:border-[#2A364B] inline-flex items-center justify-center text-[#141B29] dark:text-slate-200 hover:border-[#D93025] cursor-pointer"
+                title="Open floating Write box pad (inserts into any focused field or Dictionary)"
+                aria-label="Open Write box"
+              >
+                <PenTool className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateHandwritingSettings({
+                  keepOriginalInkVisible:
+                    !handwritingSettings.keepOriginalInkVisible,
+                })
+              }
+              className="w-7 h-7 rounded-lg border border-[#E2E8F0] dark:border-[#2A364B] inline-flex items-center justify-center text-[#5A6578] dark:text-slate-300 hover:border-[#D93025] cursor-pointer"
+              title={
+                handwritingSettings.keepOriginalInkVisible
+                  ? 'Original ink stays visible after conversion (tap to hide converted ink)'
+                  : 'Converted ink is hidden (never deleted — tap to show original ink)'
+              }
+              aria-label="Toggle converted ink visibility"
+              aria-pressed={handwritingSettings.keepOriginalInkVisible}
+            >
+              {handwritingSettings.keepOriginalInkVisible ? (
+                <Eye className="w-3.5 h-3.5" />
+              ) : (
+                <EyeOff className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
     </FloatingPanel>
   );

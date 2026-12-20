@@ -48,6 +48,8 @@ export type NotebookFontFamily =
   | 'display'
   | 'serif'
   | 'mono'
+  | 'devanagari'
+  | 'gurmukhi'
   | HandwritingFontId;
 
 export type InkStyleId =
@@ -702,6 +704,10 @@ export interface StylusStroke {
   anchor?: InkTextAnchor;
   /** Populated when shape straightening snapped this stroke */
   shapeKind?: StraightenedShapeKind;
+  /** Pointer device that produced this stroke (stylus, touch, or mouse) */
+  inputType?: 'stylus' | 'touch' | 'mouse';
+  /** Set when converted to text so original ink can be hidden without deleting it */
+  hiddenByConversionId?: string;
   createdAt: number;
 }
 
@@ -1152,6 +1158,76 @@ export interface AppPreferences {
   showMeaningInSelectionPopup?: boolean;
   /** Default handwriting or document font for newly created pages/templates */
   defaultWritingFont?: NotebookFontFamily;
+  /** App-wide default font size in pixels for new text */
+  defaultFontSizePx?: number;
+  /** Handwriting-to-text (ink recognition) preferences */
+  handwritingSettings?: HandwritingSettings;
+}
+
+export type HandwritingEngineId =
+  | 'browser-api'
+  | 'onnx-pack'
+  | 'tesseract-fallback';
+
+export type HandwritingMode = 'manual' | 'auto' | 'write-box';
+
+export type HandwritingLanguage = 'eng' | 'hin' | 'pan' | 'auto';
+
+export interface HandwritingWordAlternative {
+  text: string;
+  confidence: number; // 0..1
+}
+
+export interface HandwritingWordResult {
+  id: string;
+  text: string;
+  confidence: number; // 0..1
+  lowConfidence: boolean;
+  /** Normalized bounding box 0..1 on the page/canvas */
+  bbox: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+  };
+  /** Line index (0-based) from stroke grouping */
+  lineIndex: number;
+  alternatives: HandwritingWordAlternative[];
+  strokeIds: string[];
+}
+
+export interface HandwritingRecognitionResult {
+  text: string;
+  words: HandwritingWordResult[];
+  engineUsed: HandwritingEngineId;
+  engineLabel: string;
+  engineNote: string;
+  languageUsed: Exclude<HandwritingLanguage, 'auto'> | 'eng+hin';
+  latencyMs: number;
+  /** Suggested baseline Y in px (when dimensions provided) */
+  baselineY: number;
+  /** Estimated median line height in px */
+  lineHeightPx: number;
+  /** Estimated font size in px to match stroke height */
+  suggestedFontSizePx: number;
+  overallConfidence: number; // 0..1
+  conversionId?: string;
+}
+
+export interface HandwritingSettings {
+  enabled: boolean;
+  mode: HandwritingMode;
+  language: HandwritingLanguage;
+  /** Pause duration in ms before Auto mode converts recently written ink */
+  autoPauseMs: number;
+  /** Keep original ink visible (subtle ghost or full) after converting to text */
+  keepOriginalInkVisible: boolean;
+  /** Prefer specific engine or automatically pick best available */
+  preferredEngine: 'auto' | HandwritingEngineId;
+  /** Allow zigzag scribble over text to erase */
+  autoDetectScribbleErase: boolean;
+  /** Allow vertical slash/bridge gesture between words to split/join */
+  splitJoinEnabled: boolean;
 }
 
 export interface ToastMessage {

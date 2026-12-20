@@ -153,6 +153,7 @@ import {
   loadNotebookDocState,
   saveNotebookDocState,
 } from '../utils/notebookTheme';
+import type {HandwritingSettings} from '../types/document';
 import type {OcclusionLayerMode} from './ImageOcclusionLayer';
 import {LaserPointerOverlay} from './LaserPointerOverlay';
 import {LaserToolbar} from './LaserToolbar';
@@ -242,6 +243,19 @@ interface PdfReaderProps {
   onUndoStylus?: () => void;
   onRedoStylus?: () => void;
   onInsertBlankPageAfterCurrent?: () => void;
+  handwritingSettings?: HandwritingSettings;
+  onUpdateHandwritingSettings?: (patch: Partial<HandwritingSettings>) => void;
+  onOpenWriteBox?: () => void;
+  onConvertStrokesToText?: (payload: {
+    pageNumber: number;
+    surface: 'pdf' | 'notebook';
+    strokes: StylusStroke[];
+    source: 'manual' | 'auto';
+    surfaceWidth: number;
+    surfaceHeight: number;
+    onAddTextBox: (text: string, normRect: {x: number; y: number; w: number; h: number}, fontSizePx: number) => void;
+    onMarkConverted: (conversionId: string, strokeIds: string[]) => void;
+  }) => void;
   /** Optional contextual strip above the reading desk (e.g. Working Copy bar) */
   topStrip?: React.ReactNode;
   /** Bumped when switching working copies or restoring a snapshot */
@@ -405,6 +419,7 @@ interface PdfReaderProps {
   customTemplates?: TemplateDefinition[];
   templateSpellcheck?: boolean;
   defaultWritingFont?: NotebookFontFamily;
+  onSetDefaultFont?: (fontFamily: NotebookFontFamily, fontSizePx: number) => void;
   onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
   onDismissTemplateOverlay?: (inst: TemplatePageInstance) => Promise<void> | void;
   onRemoveTemplateFromPage?: (inst: TemplatePageInstance) => Promise<void> | void;
@@ -493,6 +508,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onUndoStylus,
   onRedoStylus,
   onInsertBlankPageAfterCurrent,
+  handwritingSettings,
+  onUpdateHandwritingSettings,
+  onOpenWriteBox,
+  onConvertStrokesToText,
   topStrip,
   notebookStateRevision = 0,
   onNotebookDocStateChange,
@@ -587,6 +606,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   customTemplates = [],
   templateSpellcheck = false,
   defaultWritingFont,
+  onSetDefaultFont,
   onSaveTemplateInstance,
   onDismissTemplateOverlay,
   onRemoveTemplateFromPage,
@@ -3214,33 +3234,33 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           <>
             <div
               onClick={() => onChangeLeftPanel('none')}
-              className="md:hidden fixed inset-0 z-30 bg-black/40"
+              className="md:hidden fixed inset-0 z-[49] bg-black/45"
             />
             <aside
-              className={`fixed md:static inset-y-0 left-0 z-40 md:z-auto w-72 ${
+              className={`fixed md:static inset-y-0 left-0 z-[50] md:z-auto w-[min(85vw,320px)] ${
                 leftPanel === 'changes' ||
                 leftPanel === 'comments' ||
                 leftPanel === 'bookmarks'
                   ? 'md:w-72'
                   : 'md:w-56'
-              } bg-[#F8FAFC] dark:bg-[#121824] border-r border-[#E2E8F0] dark:border-[#243044] flex flex-col shrink-0 min-h-0 shadow-md md:shadow-none`}
+              } bg-[#F8FAFC] dark:bg-[#121824] border-r border-[#E2E8F0] dark:border-[#243044] flex flex-col shrink-0 min-h-0 shadow-2xl md:shadow-none`}
             >
-              <div className="h-10 px-3.5 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between shrink-0">
-                <span className="text-xs font-semibold text-[#141B29] dark:text-slate-200">
+              <div className="h-12 md:h-10 px-3.5 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between shrink-0">
+                <span className="text-[13px] md:text-xs font-semibold text-[#141B29] dark:text-slate-200">
                   {panelTitle}
                 </span>
                 <button
                   type="button"
                   onClick={() => onChangeLeftPanel('none')}
-                  className="p-1.5 rounded-lg text-[#5A6578] hover:text-[#141B29] hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 cursor-pointer"
+                  className="w-10 h-10 md:w-8 md:h-8 rounded-lg inline-flex items-center justify-center text-[#5A6578] hover:text-[#141B29] hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 cursor-pointer"
                   aria-label="Collapse Side Panel"
                   title="Collapse Side Panel"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-4 h-4 md:w-3.5 md:h-3.5" />
                 </button>
               </div>
               {/* Mobile/tablet quick panel switcher */}
-              <div className="md:hidden px-2 py-1.5 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0">
+              <div className="md:hidden px-2.5 py-2 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
                 {(
                   [
                     {id: 'thumbnails', label: 'Pages'},
@@ -3254,7 +3274,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => onChangeLeftPanel(item.id)}
-                    className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                    className={`min-h-[38px] px-3 rounded-lg text-xs font-medium whitespace-nowrap cursor-pointer ${
                       leftPanel === item.id
                         ? 'bg-[#D93025] text-white'
                         : 'text-[#5A6578] dark:text-slate-300 bg-white dark:bg-[#18202F] border border-[#E2E8F0] dark:border-[#243044]'
@@ -3686,6 +3706,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 (activeNbTheme.paperStyle === 'cornell' ? 'cornell' : 'notebook')
               }
               defaultWritingFont={defaultWritingFont}
+              onSetDefaultFont={onSetDefaultFont}
               onChangeScope={(scope) => onChangeNotebookScope?.(scope)}
               onPatchTheme={(patch) => {
                 onPatchNotebookTheme?.(patch);
@@ -4108,6 +4129,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                         onPreviewStylusStrokes ? handlePreviewPdfStylus : undefined
                       }
                       onAutoActivateStylus={handleAutoActivateStylus}
+                      handwritingSettings={handwritingSettings}
+                      onConvertStrokesToText={onConvertStrokesToText}
                       selectedTextAnnotationId={selectedTextAnnotationId}
                       onSelectTextAnnotation={onSelectTextAnnotation}
                       textEditFormat={textEditFormat}
@@ -4239,6 +4262,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               onUndo={() => onUndoStylus?.()}
               onRedo={() => onRedoStylus?.()}
               onInsertBlankPage={onInsertBlankPageAfterCurrent}
+              handwritingSettings={handwritingSettings}
+              onUpdateHandwritingSettings={onUpdateHandwritingSettings}
+              onOpenWriteBox={onOpenWriteBox}
               onClose={() => onSetStylusActive?.(false)}
             />
           )}

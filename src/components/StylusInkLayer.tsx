@@ -1,4 +1,4 @@
-import {BookPlus, Move, ScanText, Trash2, X} from 'lucide-react';
+import {BookPlus, Move, ScanText, Sparkles, Trash2, X} from 'lucide-react';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {computeNormalizedRectFromLassoPoints} from '../engines/lassoOcrEngine';
 import {computeSafeCanvasDimensions} from '../engines/pdfViewportLayout';
@@ -64,6 +64,21 @@ export interface StylusInkLayerProps {
     rect: NormalizedRect;
     target: 'textbox' | 'note';
   }) => void;
+  /** Keep original ink strokes visible after converting to text (default true; ink is never deleted) */
+  showConvertedInk?: boolean;
+  /** Convert selected or auto-paused ink strokes into an editable text box */
+  onConvertStrokesToText?: (payload: {
+    pageNumber: number;
+    surface: StylusSurface;
+    strokes: StylusStroke[];
+    source: 'manual' | 'auto';
+  }) => void;
+  /** Enable automatic conversion after pause while drawing */
+  autoConvertEnabled?: boolean;
+  /** Auto conversion pause in ms */
+  autoConvertPauseMs?: number;
+  /** Optional scribble-over-text erase callback */
+  onScribbleStrokeEnded?: (stroke: StylusStroke) => boolean;
 }
 
 function hashStrokeSeed(id: string): number {
@@ -135,6 +150,11 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   onAutoActivateStylus,
   onHint,
   onLassoOcrRequest,
+  showConvertedInk = true,
+  onConvertStrokesToText,
+  autoConvertEnabled = false,
+  autoConvertPauseMs = 1100,
+  onScribbleStrokeEnded,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -192,6 +212,16 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [lassoOcrRect, setLassoOcrRect] = useState<NormalizedRect | null>(null);
   const [snappedBadge, setSnappedBadge] = useState<string | null>(null);
+  const autoConvertTimerRef = useRef<number | null>(null);
+  const pendingAutoIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    return () => {
+      if (autoConvertTimerRef.current !== null) {
+        window.clearTimeout(autoConvertTimerRef.current);
+      }
+    };
+  }, []);
 
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
@@ -262,6 +292,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     const dragDy = draggingLasso ? drawingRef.current!.lassoDragDy : 0;
 
     for (const stroke of strokes) {
+      if (!showConvertedInk && stroke.hiddenByConversionId) continue;
       const projected = projectStrokeToCanvas(stroke, width, height, map);
       if (!projected || projected.length === 0) continue;
 
@@ -936,6 +967,12 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         list
       );
       const isHl = draw.mode === 'highlighter';
+      const mappedInputType: 'stylus' | 'touch' | 'mouse' =
+        draw.pointerType === 'pen'
+          ? 'stylus'
+          : draw.pointerType === 'touch'
+            ? 'touch'
+            : 'mouse';
       const newStroke: StylusStroke = {
         id: `ink-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         pageNumber,
@@ -947,9 +984,46 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         points: encoded.points,
         anchor: encoded.anchor,
         shapeKind,
+        inputType: mappedInputType,
         createdAt: Date.now(),
       };
-      onCommitPageStrokes([...strokesRef.current, newStroke]);
+
+      // Conservative scribble-over-text erase gesture check (skips normal strokes)
+      if (!isHl && !shapeKind && onScribbleStrokeEnded?.(newStroke)) {
+        scheduleLivePaint();
+        return;
+      }
+
+      const nextPageStrokes = [...strokesRef.current, newStroke];
+      onCommitPageStrokes(nextPageStrokes);
+
+      // Optional Auto Ink-to-text conversion after pause (never blocks drawing)
+      if (
+        autoConvertEnabled &&
+        onConvertStrokesToText &&
+        !isHl &&
+        !shapeKind
+      ) {
+        pendingAutoIdsRef.current.add(newStroke.id);
+        if (autoConvertTimerRef.current !== null) {
+          window.clearTimeout(autoConvertTimerRef.current);
+        }
+        autoConvertTimerRef.current = window.setTimeout(() => {
+          const ids = new Set(pendingAutoIdsRef.current);
+          pendingAutoIdsRef.current.clear();
+          const batch = strokesRef.current.filter(
+            (s) => ids.has(s.id) && !s.hiddenByConversionId
+          );
+          if (batch.length > 0) {
+            onConvertStrokesToText({
+              pageNumber,
+              surface,
+              strokes: batch,
+              source: 'auto',
+            });
+          }
+        }, Math.max(550, autoConvertPauseMs));
+      }
     }
 
     scheduleLivePaint();
@@ -1130,6 +1204,32 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
                 aria-label={`Recolor selection ${c.label}`}
               />
             ))}
+
+            {onConvertStrokesToText && (
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen = strokesRef.current.filter((s) =>
+                    selectedIdSet.has(s.id)
+                  );
+                  if (chosen.length > 0) {
+                    onConvertStrokesToText({
+                      pageNumber,
+                      surface,
+                      strokes: chosen,
+                      source: 'manual',
+                    });
+                  }
+                  setSelectedIds([]);
+                  setLassoOcrRect(null);
+                }}
+                className="h-7 px-2 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                title="Convert selected ink strokes to editable text (original ink kept for undo)"
+              >
+                <Sparkles className="w-3 h-3" />
+                <span>Convert to text</span>
+              </button>
+            )}
 
             {onLassoOcrRequest && lassoOcrRect && (
               <button

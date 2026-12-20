@@ -110,6 +110,15 @@ import {
   type ExamPowerTab,
 } from './components/ExamPowerToolsModal';
 import {FilesDrawer} from './components/FilesDrawer';
+import {FontPicker} from './components/FontPicker';
+import {HandwritingWriteBox} from './components/HandwritingWriteBox';
+import {HandwritingAlternativesPopup} from './components/HandwritingAlternativesPopup';
+import {
+  detectHandwritingEngines,
+  recognizeStrokes,
+} from './engines/handwritingRecognitionEngine';
+import {DEFAULT_HANDWRITING_SETTINGS} from './utils/storage';
+import {resolveFontSpec} from './engines/handwritingFontsEngine';
 import {FormFillerModal, SignatureModal} from './components/FillSignModals';
 import type {OcclusionLayerMode} from './components/ImageOcclusionLayer';
 import {
@@ -578,7 +587,9 @@ export default function App() {
   const [imagesSubMode, setImagesSubMode] =
     useState<ImagesStudioSubMode>('convert');
   const [leftPanel, setLeftPanelState] = useState<LeftPanelMode>(() =>
-    loadLeftPanelMode()
+    typeof window !== 'undefined' && window.innerWidth < 768
+      ? 'none'
+      : loadLeftPanelMode()
   );
   const setLeftPanel = useCallback(
     (updater: React.SetStateAction<LeftPanelMode>) => {
@@ -598,6 +609,11 @@ export default function App() {
   const [focusMode, setFocusMode] = useState(false);
   const [showStartScreen, setShowStartScreen] = useState(false);
   const [insertMenuOpen, setInsertMenuOpen] = useState(false);
+  const [fontPickerOpen, setFontPickerOpen] = useState(false);
+  const [fontPickerPos, setFontPickerPos] = useState<{
+    top: number;
+    left: number;
+  }>({top: 84, left: 200});
   const [insertSearch, setInsertSearch] = useState('');
   const [insertMenuPos, setInsertMenuPos] = useState<{
     top: number;
@@ -852,6 +868,212 @@ export default function App() {
   );
   const [stylusHistory, setStylusHistory] =
     useState<StylusHistoryState>(EMPTY_STYLUS_HISTORY);
+
+  // Handwriting-to-text (100% offline ink recognition) UI state
+  const [writeBoxOpen, setWriteBoxOpen] = useState(false);
+  const [activeHwEngineLabel, setActiveHwEngineLabel] = useState(
+    'Local Tesseract Block-Print Fallback'
+  );
+  const [lastFocusedFieldLabel, setLastFocusedFieldLabel] = useState('');
+  const lastEditableElRef = useRef<HTMLElement | null>(null);
+  const [hwAltPopup, setHwAltPopup] = useState<{
+    result: import('./types/document').HandwritingRecognitionResult;
+    anchorRect: {left: number; top: number};
+    conversionId: string;
+    strokeIds: string[];
+    pageNumber: number;
+    surface: 'pdf' | 'notebook';
+  } | null>(null);
+
+  const handwritingSettings =
+    preferences.handwritingSettings ?? DEFAULT_HANDWRITING_SETTINGS;
+
+  useEffect(() => {
+    void detectHandwritingEngines().then((r) => {
+      setActiveHwEngineLabel(r.activeEngineLabel);
+    });
+  }, []);
+
+  // Track last focused text input / textarea / contenteditable so Write box
+  // inserts into notes, sticky notes, table cells, Cornell fields, templates, or Dictionary search.
+  useEffect(() => {
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest('[data-handwriting-write-box="true"]')) return;
+      const isEditable =
+        target.tagName === 'TEXTAREA' ||
+        (target.tagName === 'INPUT' &&
+          !['checkbox', 'radio', 'range', 'color', 'file', 'button', 'submit'].includes(
+            (target as HTMLInputElement).type
+          )) ||
+        target.isContentEditable;
+      if (!isEditable) return;
+      lastEditableElRef.current = target;
+      const label =
+        target.getAttribute('aria-label') ||
+        target.getAttribute('placeholder') ||
+        (target.closest('[data-dictionary-popup]') ? 'Dictionary search' : '') ||
+        target.tagName.toLowerCase();
+      setLastFocusedFieldLabel(label.slice(0, 32));
+    };
+    document.addEventListener('focusin', onFocusIn, true);
+    return () => document.removeEventListener('focusin', onFocusIn, true);
+  }, []);
+
+  const handleUpdateHandwritingSettings = useCallback(
+    (patch: Partial<import('./types/document').HandwritingSettings>) => {
+      setPreferences((prev) => ({
+        ...prev,
+        handwritingSettings: {
+          ...(prev.handwritingSettings ?? DEFAULT_HANDWRITING_SETTINGS),
+          ...patch,
+        },
+      }));
+    },
+    []
+  );
+
+  const handleInsertFromWriteBox = useCallback((text: string): boolean => {
+    const el = lastEditableElRef.current;
+    if (!el || !el.isConnected) return false;
+    el.focus();
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      const input = el as HTMLInputElement | HTMLTextAreaElement;
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? input.value.length;
+      const before = input.value.slice(0, start);
+      const after = input.value.slice(end);
+      const prefix = before && !/\s$/.test(before) ? ' ' : '';
+      const nextVal = `${before}${prefix}${text}${after}`;
+      const proto =
+        el.tagName === 'TEXTAREA'
+          ? HTMLTextAreaElement.prototype
+          : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(input, nextVal);
+      else input.value = nextVal;
+      input.dispatchEvent(new Event('input', {bubbles: true}));
+      input.dispatchEvent(new Event('change', {bubbles: true}));
+      return true;
+    }
+    if (el.isContentEditable) {
+      document.execCommand('insertText', false, text);
+      return true;
+    }
+    return false;
+  }, []);
+
+  const handleConvertStrokesToText = useCallback(
+    async (payload: {
+      pageNumber: number;
+      surface: 'pdf' | 'notebook';
+      strokes: StylusStroke[];
+      source: 'manual' | 'auto';
+      surfaceWidth: number;
+      surfaceHeight: number;
+      onAddTextBox: (
+        text: string,
+        normRect: {x: number; y: number; w: number; h: number},
+        fontSizePx: number
+      ) => void;
+      onMarkConverted: (conversionId: string, strokeIds: string[]) => void;
+    }) => {
+      if (payload.strokes.length === 0) return;
+      const pushToast = (
+        kind: 'success' | 'error' | 'info',
+        title: string,
+        detail?: string
+      ) => {
+        setToasts((prev) => [
+          ...prev.slice(-3),
+          {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+            kind,
+            title,
+            detail,
+          },
+        ]);
+      };
+      try {
+        const res = await recognizeStrokes(payload.strokes, {
+          language: handwritingSettings.language,
+          preferredEngine: handwritingSettings.preferredEngine,
+          surfaceWidth: payload.surfaceWidth,
+          surfaceHeight: payload.surfaceHeight,
+          ruledLineHeightPx:
+            payload.surface === 'notebook'
+              ? preferences.notebookLineHeight
+              : undefined,
+        });
+        const clean = res.text.trim();
+        if (!clean) {
+          pushToast(
+            'info',
+            'No text detected in selected ink.',
+            'Try writing neat block letters or switch language in Settings → Handwriting.'
+          );
+          return;
+        }
+        // Compute tight bounding rect of the converted strokes
+        let minX = 1,
+          minY = 1,
+          maxX = 0,
+          maxY = 0;
+        for (const s of payload.strokes) {
+          for (const pt of s.points) {
+            if (pt.x < minX) minX = pt.x;
+            if (pt.y < minY) minY = pt.y;
+            if (pt.x > maxX) maxX = pt.x;
+            if (pt.y > maxY) maxY = pt.y;
+          }
+        }
+        const conversionId = `hw-conv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        payload.onAddTextBox(
+          clean,
+          {
+            x: Math.max(0.01, minX),
+            y: Math.max(0.01, minY),
+            w: Math.max(0.14, Math.min(0.92, maxX - minX + 0.04)),
+            h: Math.max(0.04, Math.min(0.45, maxY - minY + 0.02)),
+          },
+          res.suggestedFontSizePx
+        );
+        // Never delete original ink — mark it non-destructively so undo/toggle restores it
+        payload.onMarkConverted(
+          conversionId,
+          payload.strokes.map((s) => s.id)
+        );
+        setHwAltPopup({
+          result: {...res, conversionId},
+          anchorRect: {
+            left: Math.min(window.innerWidth - 360, Math.max(16, minX * window.innerWidth)),
+            top: Math.min(window.innerHeight - 280, Math.max(72, minY * window.innerHeight)),
+          },
+          conversionId,
+          strokeIds: payload.strokes.map((s) => s.id),
+          pageNumber: payload.pageNumber,
+          surface: payload.surface,
+        });
+        pushToast(
+          'success',
+          `Converted ink to "${clean.slice(0, 32)}" (${Math.round(res.overallConfidence * 100)}%)`,
+          res.engineLabel
+        );
+      } catch (err) {
+        pushToast(
+          'error',
+          'Offline ink recognition failed.',
+          err instanceof Error ? err.message : undefined
+        );
+      }
+    },
+    [
+      handwritingSettings.language,
+      handwritingSettings.preferredEngine,
+      preferences.notebookLineHeight,
+    ]
+  );
 
   // Step 3: Study Mode & Image Occlusion offline state
   const [studyModeOpen, setStudyModeOpen] = useState(false);
@@ -3094,6 +3316,16 @@ export default function App() {
         } else {
           handleUndo();
         }
+      } else if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setInsertMenuOpen(false);
+        setMoreMenuOpen(false);
+        setSignFormsMenuOpen(false);
+        setFontPickerPos({
+          top: 90,
+          left: Math.max(8, Math.min(window.innerWidth - 432, Math.round(window.innerWidth / 2 - 210))),
+        });
+        setFontPickerOpen((v) => !v);
       } else if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !inInput && e.key.toLowerCase() === 'f') {
         if (activeTab && !showStartScreen) {
           e.preventDefault();
@@ -7870,18 +8102,21 @@ export default function App() {
       {/* ONE SLIM, GROUPED TOP TOOLBAR (Hidden in Focus Mode) */}
       {!focusMode && (
         <div className="relative z-40 bg-white dark:bg-[#151C28] border-b border-[#E2E8F0] dark:border-[#243044] shrink-0 select-none">
-          {/* Mobile Compact Header (< 768px) */}
-          <div className="flex md:hidden h-11 px-2.5 items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0 flex-1">
+          {/* Mobile Compact Header (< 768px) — calm, readable title, >=40px touch targets */}
+          <div
+            data-mobile-header="true"
+            className="flex md:hidden min-h-[48px] px-2 pt-[env(safe-area-inset-top)] items-center justify-between gap-1.5"
+          >
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
               <button
                 type="button"
                 onClick={() => setShowStartScreen((v) => !v)}
-                className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 cursor-pointer"
+                className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 aria-label="Start Screen"
               >
                 <img src="./icon.svg" alt="FolioForge" className="w-5 h-5 rounded-xs" />
               </button>
-              <span className="text-xs font-semibold truncate text-[#141B29] dark:text-slate-100">
+              <span className="text-[13px] font-semibold truncate text-[#141B29] dark:text-slate-100">
                 {activeTab && !showStartScreen ? activeTab.name : 'FolioForge'}
               </span>
             </div>
@@ -7896,7 +8131,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleUndo}
-                  className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#5A6578] dark:text-slate-300 cursor-pointer"
+                  className="w-10 h-10 rounded-lg inline-flex items-center justify-center text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                   aria-label="Undo"
                 >
                   <Undo2 className="w-4 h-4" />
@@ -7906,117 +8141,41 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void handleApplyAnnotationsToPdf()}
-                  className="h-7 px-2.5 rounded-lg bg-[#D93025] text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
-                  title="Changes already autosave in My copy · Tap to permanently bake edits & ink into PDF bytes"
+                  className="h-9 px-2.5 rounded-lg bg-[#D93025] text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                  title="Changes autosave in My copy · Tap to bake into PDF bytes"
                 >
-                  Bake ({totalPendingPdfAnnotations})
+                  Save ({totalPendingPdfAnnotations})
                 </button>
-              )}
-              {activeTab && !showStartScreen && isReaderRibbon && (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleToggleNotes}
-                    className={`w-8 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
-                      notesOpen
-                        ? 'bg-[#D93025]/10 text-[#D93025]'
-                        : 'text-[#5A6578] dark:text-slate-300'
-                    }`}
-                    aria-label="Study Notes"
-                    title="Study Notes"
-                  >
-                    <BookOpen className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleToggleStudyMode}
-                    className={`w-8 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
-                      studyModeOpen || sprintState.active
-                        ? 'bg-[#D93025]/10 text-[#D93025]'
-                        : 'text-[#5A6578] dark:text-slate-300'
-                    }`}
-                    aria-label="Study Mode"
-                    title="Study Mode (Sprint, Battle, Occlusion)"
-                  >
-                    <BookOpenCheck className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleToggleLaser}
-                    className={`w-8 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
-                      laserActive
-                        ? 'bg-[#D93025]/10 text-[#D93025]'
-                        : 'text-[#5A6578] dark:text-slate-300'
-                    }`}
-                    aria-label="Laser Pointer"
-                    title="Laser Pointer (L)"
-                  >
-                    <CircleDot className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTemplateModalOpen(true)}
-                    className={`w-8 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
-                      templateModalOpen
-                        ? 'bg-[#D93025]/10 text-[#D93025]'
-                        : 'text-[#5A6578] dark:text-slate-300'
-                    }`}
-                    aria-label="Templates Studio"
-                    title="17 Study Templates"
-                  >
-                    <LayoutTemplate className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setExamModalTab('cheatsheet')}
-                    className={`w-8 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
-                      examModalTab !== 'none' || splitScreenOpen || snipModeActive
-                        ? 'bg-[#D93025]/10 text-[#D93025]'
-                        : 'text-[#5A6578] dark:text-slate-300'
-                    }`}
-                    aria-label="Exam Power Tools"
-                    title="Exam Power Tools — Cheat Sheet, Global Search, Split-Screen & Snips"
-                  >
-                    <GraduationCap className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFocusMode(true)}
-                    className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#5A6578] dark:text-slate-300 cursor-pointer"
-                    aria-label="Focus Mode"
-                    title="Focus Mode (Shift+F)"
-                  >
-                    <Maximize2 className="w-4 h-4" />
-                  </button>
-                </>
               )}
               <button
                 type="button"
                 onClick={() => setToolFinderOpen(true)}
                 data-tool-finder-trigger="true"
-                className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#5A6578] dark:text-slate-300 cursor-pointer"
-                aria-label="Find a tool (Ctrl+K)"
-                title="Find a tool (Ctrl+K)"
+                className="w-10 h-10 rounded-lg inline-flex items-center justify-center text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Find a tool"
+                title="Find any tool"
               >
-                <Command className="w-4 h-4" />
+                <Search className="w-4 h-4" />
               </button>
-              <button
-                type="button"
-                onClick={() => setStudyPackModalTab(activeTab ? 'export' : 'import')}
-                className={`w-8 h-8 rounded-lg inline-flex items-center justify-center cursor-pointer ${
-                  studyPackModalTab !== 'none'
-                    ? 'bg-[#D93025]/10 text-[#D93025]'
-                    : 'text-[#5A6578] dark:text-slate-300'
-                }`}
-                aria-label="Study Packs (.folio)"
-                title="Study Packs (.folio) & Offline PWA"
-              >
-                <Package className="w-4 h-4" />
-              </button>
+              {activeTab && !showStartScreen && isReaderRibbon && (
+                <button
+                  type="button"
+                  onClick={handleToggleNotes}
+                  className={`w-10 h-10 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+                    notesOpen
+                      ? 'bg-[#D93025]/10 text-[#D93025]'
+                      : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                  aria-label="Study Notes"
+                  title="Study Notes"
+                >
+                  <BookOpen className="w-4 h-4" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={toggleThemeQuick}
-                className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#5A6578] dark:text-slate-300 cursor-pointer"
+                className="w-10 h-10 rounded-lg inline-flex items-center justify-center text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 aria-label="Toggle Theme"
               >
                 {preferences.theme === 'dark' ? (
@@ -8260,6 +8419,58 @@ export default function App() {
                       onClick={() => pickTool('text', '#141B29')}
                     />
                   )}
+
+                  {/* Visible Aa Font Picker Button */}
+                  <button
+                    type="button"
+                    data-toolbar-font-button="true"
+                    onClick={(e) => {
+                      if (!fontPickerOpen) {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const pickerW = Math.min(420, window.innerWidth - 16);
+                        const clampedLeft = Math.max(
+                          8,
+                          Math.min(rect.left, window.innerWidth - pickerW - 8)
+                        );
+                        setFontPickerPos({
+                          top: Math.min(rect.bottom + 6, Math.max(8, window.innerHeight - 520)),
+                          left: clampedLeft,
+                        });
+                      }
+                      setInsertMenuOpen(false);
+                      setMoreMenuOpen(false);
+                      setSignFormsMenuOpen(false);
+                      setFontPickerOpen((v) => !v);
+                    }}
+                    className={`min-h-[44px] xl:min-h-8 h-8 px-2 rounded-lg border inline-flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      fontPickerOpen
+                        ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025]'
+                        : 'border-[#DDE2EA] dark:border-[#283347] text-[#334155] dark:text-slate-200 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
+                    }`}
+                    title="Font & Text Style (Alt+Shift+F)"
+                    aria-label="Open Font & Text Style picker"
+                    aria-expanded={fontPickerOpen}
+                  >
+                    <span className="font-bold text-[#D93025]">Aa</span>
+                    <span
+                      className="hidden sm:inline max-w-[74px] truncate"
+                      style={{
+                        fontFamily: resolveFontSpec(
+                          textEditFormat.fontFamily ??
+                            preferences.defaultWritingFont ??
+                            'kalam'
+                        ).cssFamily,
+                      }}
+                    >
+                      {
+                        resolveFontSpec(
+                          textEditFormat.fontFamily ??
+                            preferences.defaultWritingFont ??
+                            'kalam'
+                        ).shortLabel
+                      }
+                    </span>
+                  </button>
 
                   {/* Searchable Compact Insert Menu (5 categories, zero counts/signatures/flatten) */}
                   {isToolbarItemVisible('insert') && (
@@ -10279,6 +10490,10 @@ export default function App() {
               setStylusActive(next);
             }}
             onPatchStylusSettings={handlePatchStylusSettings}
+            handwritingSettings={handwritingSettings}
+            onUpdateHandwritingSettings={handleUpdateHandwritingSettings}
+            onOpenWriteBox={() => setWriteBoxOpen(true)}
+            onConvertStrokesToText={(p) => void handleConvertStrokesToText(p)}
             onCommitStylusStrokes={handleCommitStylusStrokes}
             onPreviewStylusStrokes={handlePreviewStylusStrokes}
             onUndoStylus={handleUndoStylus}
@@ -10356,6 +10571,15 @@ export default function App() {
             }
             templateInstances={isViewingOriginal ? EMPTY_TEMPLATE_INSTANCES : docTemplateInstances}
             defaultWritingFont={preferences.defaultWritingFont}
+            onSetDefaultFont={(fontFamily, fontSizePx) => {
+              setPreferences((prev) => ({
+                ...prev,
+                defaultWritingFont: fontFamily,
+                defaultFontSizePx: fontSizePx,
+              }));
+              handlePatchTextEditFormat({fontFamily, fontSize: fontSizePx});
+              notify('success', `Default font set to ${resolveFontSpec(fontFamily).shortLabel} (${fontSizePx}px)`);
+            }}
             customTemplates={customTemplates}
             templateSpellcheck={Boolean(preferences.templateSpellcheck)}
             onSaveTemplateInstance={handleSaveTemplateInstance}
@@ -10704,6 +10928,40 @@ export default function App() {
           onOpenEditModal={(modal) => setEditModal(modal)}
           stylusActive={stylusActive}
           pendingStylusCount={pendingPdfStylusCount}
+          studyModeActive={studyModeOpen || sprintState.active}
+          laserActive={laserActive}
+          templateModalOpen={templateModalOpen}
+          isDark={preferences.theme === 'dark'}
+          canUndo={Boolean(activeTab && activeTab.undoStack.length > 0)}
+          onUndo={handleUndo}
+          onOpenFontPicker={() => {
+            setFontPickerPos({
+              top: 64,
+              left: Math.max(8, Math.round((window.innerWidth - Math.min(390, window.innerWidth - 16)) / 2)),
+            });
+            setFontPickerOpen(true);
+          }}
+          onOpenStylus={() => {
+            setLaserActive(false);
+            setActiveTool('select');
+            setStylusActive(true);
+          }}
+          onOpenInkToText={() => {
+            setLaserActive(false);
+            setActiveTool('select');
+            setStylusActive(true);
+            handleUpdateHandwritingSettings({enabled: true});
+          }}
+          onOpenWriteBox={() => setWriteBoxOpen(true)}
+          onOpenTemplates={() => setTemplateModalOpen(true)}
+          onOpenStudyMode={handleToggleStudyMode}
+          onToggleLaser={handleToggleLaser}
+          onOpenExamTools={() => setExamModalTab('cheatsheet')}
+          onOpenToolFinder={() => setToolFinderOpen(true)}
+          onOpenStudyPacks={() =>
+            setStudyPackModalTab(activeTab ? 'export' : 'import')
+          }
+          onToggleTheme={toggleThemeQuick}
         />
       )}
 
@@ -10863,6 +11121,15 @@ export default function App() {
           spellCheck={Boolean(preferences.templateSpellcheck)}
           defaultWritingFont={preferences.defaultWritingFont}
           onPatchTheme={handlePatchNotebookTheme}
+          onSetDefaultFont={(fontFamily, fontSizePx) => {
+            setPreferences((prev) => ({
+              ...prev,
+              defaultWritingFont: fontFamily,
+              defaultFontSizePx: fontSizePx,
+            }));
+            handlePatchTextEditFormat({fontFamily, fontSize: fontSizePx});
+            notify('success', `Default font set to ${resolveFontSpec(fontFamily).shortLabel} (${fontSizePx}px)`);
+          }}
           onSaveInstance={handleSaveTemplateInstance}
           onDeleteInstance={handleDeleteTemplateInstance}
           onSaveCustomTemplate={handleSaveCustomTemplate}
@@ -10871,6 +11138,103 @@ export default function App() {
           onOpenSampleForm={() => void handleOpenSampleFormPdf()}
           onNotify={notify}
         />
+      )}
+
+      {/* Global Reusable Font Picker Popover (top toolbar Aa button & Alt+Shift+F) */}
+      {fontPickerOpen && (
+        <div
+          data-toolbar-font-popover="true"
+          className="fixed inset-0 z-[95]"
+          onClick={() => setFontPickerOpen(false)}
+        >
+          <div
+            className="fixed"
+            style={{top: `${fontPickerPos.top}px`, left: `${fontPickerPos.left}px`}}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <FontPicker
+              mode="popover"
+              title="Font & Text Style"
+              contextLabel="Alt+Shift+F · Offline bundled fonts"
+              value={{
+                fontFamily:
+                  textEditFormat.fontFamily ??
+                  preferences.defaultWritingFont ??
+                  'kalam',
+                fontSizePx:
+                  textEditFormat.fontSize ??
+                  preferences.defaultFontSizePx ??
+                  14,
+                bold: textEditFormat.isBold,
+                italic: textEditFormat.isItalic,
+                color: textEditFormat.color,
+              }}
+              availableScopes={['selection', 'box', 'page', 'document', 'notebook']}
+              activeScope="page"
+              showStyleControls={true}
+              showSizeControl={true}
+              showColorControl={true}
+              onChange={(patch, scope) => {
+                const fmtPatch: Partial<typeof textEditFormat> = {};
+                if (patch.fontFamily) fmtPatch.fontFamily = patch.fontFamily;
+                if (patch.fontSizePx !== undefined) {
+                  fmtPatch.fontSize = patch.fontSizePx;
+                }
+                if (patch.bold !== undefined) fmtPatch.isBold = patch.bold;
+                if (patch.italic !== undefined) fmtPatch.isItalic = patch.italic;
+                if (patch.color !== undefined) fmtPatch.color = patch.color;
+                if (Object.keys(fmtPatch).length > 0) {
+                  handlePatchTextEditFormat(fmtPatch);
+                }
+                if (
+                  (scope === 'page' ||
+                    scope === 'document' ||
+                    scope === 'notebook') &&
+                  patch.fontFamily
+                ) {
+                  const lh = activeNotebookTheme.lineHeight || 24;
+                  const nbPatch: Record<string, unknown> = {
+                    fontFamily: patch.fontFamily,
+                  };
+                  if (patch.fontSizePx !== undefined) {
+                    nbPatch.fontSizeRatio = Math.max(
+                      0.45,
+                      Math.min(1.2, patch.fontSizePx / lh)
+                    );
+                  }
+                  if (patch.color) {
+                    nbPatch.inkStyleId = 'custom';
+                    nbPatch.inkColor = patch.color;
+                  }
+                  handlePatchNotebookTheme(nbPatch);
+                }
+              }}
+              onSetDefault={(val) => {
+                setPreferences((prev) => ({
+                  ...prev,
+                  defaultWritingFont: val.fontFamily,
+                  defaultFontSizePx: val.fontSizePx,
+                }));
+                handlePatchTextEditFormat({
+                  fontFamily: val.fontFamily,
+                  fontSize: val.fontSizePx,
+                  ...(val.bold !== undefined ? {isBold: val.bold} : {}),
+                  ...(val.italic !== undefined ? {isItalic: val.italic} : {}),
+                  ...(val.color ? {color: val.color} : {}),
+                });
+                handlePatchNotebookTheme({
+                  fontFamily: val.fontFamily,
+                  ...(val.color ? {inkStyleId: 'custom', inkColor: val.color} : {}),
+                });
+                notify(
+                  'success',
+                  `Default font set to ${resolveFontSpec(val.fontFamily).shortLabel} (${val.fontSizePx}px)`
+                );
+              }}
+              onClose={() => setFontPickerOpen(false)}
+            />
+          </div>
+        </div>
       )}
 
       {/* Step 7: Exam & Multi-Doc Power Tools Modal (Cheat Sheet, Global Search, Snips & Split-Screen) */}
@@ -11289,8 +11653,63 @@ export default function App() {
           setFilesDrawerOpen(false);
           openDictionaryPopup('', undefined, 'sources');
         }}
+        onOpenWriteBox={() => {
+          setFilesDrawerOpen(false);
+          setWriteBoxOpen(true);
+        }}
         onNotify={notify}
       />
+
+      {/* Floating offline Handwriting Write Box pad */}
+      <HandwritingWriteBox
+        open={writeBoxOpen}
+        language={handwritingSettings.language}
+        autoPauseMs={handwritingSettings.autoPauseMs}
+        activeEngineLabel={activeHwEngineLabel}
+        targetFieldLabel={lastFocusedFieldLabel}
+        onChangeLanguage={(lang) =>
+          handleUpdateHandwritingSettings({language: lang})
+        }
+        onInsertText={handleInsertFromWriteBox}
+        onClose={() => setWriteBoxOpen(false)}
+      />
+
+      {/* Word alternatives pop-up after Ink-to-text conversion */}
+      {hwAltPopup && (
+        <HandwritingAlternativesPopup
+          result={hwAltPopup.result}
+          anchorRect={hwAltPopup.anchorRect}
+          originalInkVisible={handwritingSettings.keepOriginalInkVisible}
+          onReplaceWord={(wordId, nextText) => {
+            setHwAltPopup((prev) => {
+              if (!prev) return null;
+              const nextWords = prev.result.words.map((w) =>
+                w.id === wordId ? {...w, text: nextText, lowConfidence: false} : w
+              );
+              return {
+                ...prev,
+                result: {
+                  ...prev.result,
+                  words: nextWords,
+                  text: nextWords.map((w) => w.text).join(' '),
+                },
+              };
+            });
+          }}
+          onApplyAllText={() => setHwAltPopup(null)}
+          onToggleOriginalInk={() =>
+            handleUpdateHandwritingSettings({
+              keepOriginalInkVisible:
+                !handwritingSettings.keepOriginalInkVisible,
+            })
+          }
+          onUndoConversion={() => {
+            handleUndoStylus();
+            setHwAltPopup(null);
+          }}
+          onClose={() => setHwAltPopup(null)}
+        />
+      )}
 
       {/* Fallback Save / Don't Save prompt shown ONLY if autosave flush fails on tab close */}
       {pendingCloseFailTabId && (
@@ -11502,6 +11921,18 @@ export default function App() {
               setActiveTool('select');
               setStylusActive(true);
               break;
+            case 'tool-ink-to-text':
+              ensureReader();
+              setLaserActive(false);
+              setStylusActive(true);
+              handleUpdateHandwritingSettings({enabled: true});
+              break;
+            case 'tool-write-box':
+              setWriteBoxOpen(true);
+              break;
+            case 'tool-handwriting-test':
+              setFilesDrawerOpen(true);
+              break;
             case 'tool-sticky-note':
               ensureReader();
               setStylusActive(false);
@@ -11529,6 +11960,14 @@ export default function App() {
               setStylusActive(false);
               setLaserActive(false);
               setActiveTool('text');
+              break;
+            case 'tool-font-picker':
+            case 'tool-text-style':
+              setFontPickerPos({
+                top: 90,
+                left: Math.max(8, Math.min(window.innerWidth - 432, Math.round(window.innerWidth / 2 - 210))),
+              });
+              setFontPickerOpen(true);
               break;
             case 'tool-changes-panel':
               ensureReader();

@@ -67,6 +67,8 @@ import type {
   StampKind,
   StylusSettings,
   StylusStroke,
+  HandwritingSettings,
+  NormalizedRect,
   TextEditFormatStyle,
 } from '../types/document';
 import type {
@@ -190,6 +192,17 @@ interface PdfPageCanvasProps {
   onCommitStylusStrokes?: (pageNumber: number, nextPageStrokes: StylusStroke[]) => void;
   onPreviewStylusStrokes?: (pageNumber: number, nextPageStrokes: StylusStroke[]) => void;
   onAutoActivateStylus?: () => void;
+  handwritingSettings?: HandwritingSettings;
+  onConvertStrokesToText?: (payload: {
+    pageNumber: number;
+    surface: 'pdf' | 'notebook';
+    strokes: StylusStroke[];
+    source: 'manual' | 'auto';
+    surfaceWidth: number;
+    surfaceHeight: number;
+    onAddTextBox: (text: string, normRect: NormalizedRect, fontSizePx: number) => void;
+    onMarkConverted: (conversionId: string, strokeIds: string[]) => void;
+  }) => void;
   selectedTextAnnotationId?: string | null;
   onSelectTextAnnotation?: (id: string | null) => void;
   textEditFormat?: TextEditFormatStyle;
@@ -344,6 +357,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   onCommitStylusStrokes,
   onPreviewStylusStrokes,
   onAutoActivateStylus,
+  handwritingSettings,
+  onConvertStrokesToText,
   selectedTextAnnotationId = null,
   onSelectTextAnnotation,
   textEditFormat,
@@ -2491,6 +2506,52 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           onAutoActivateStylus={onAutoActivateStylus}
           onHint={handleStylusHint}
           onLassoOcrRequest={handleLassoOcrRequest}
+          showConvertedInk={handwritingSettings?.keepOriginalInkVisible ?? true}
+          autoConvertEnabled={Boolean(
+            handwritingSettings?.enabled &&
+              handwritingSettings?.mode === 'auto'
+          )}
+          autoConvertPauseMs={handwritingSettings?.autoPauseMs ?? 1100}
+          onConvertStrokesToText={
+            onConvertStrokesToText
+              ? (payload) => {
+                  onConvertStrokesToText({
+                    ...payload,
+                    surfaceWidth: size.w,
+                    surfaceHeight: displayPageHeight,
+                    onAddTextBox: (text, normRect, fontSizePx) => {
+                      const newId = `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                      onAddAnnotation({
+                        id: newId,
+                        pageNumber,
+                        tool: 'text',
+                        x: normRect.x,
+                        y: normRect.y,
+                        w: Math.max(0.16, Math.min(0.92, normRect.w)),
+                        h: Math.max(0.045, Math.min(0.5, normRect.h)),
+                        text,
+                        fontSize: Math.max(10, Math.min(36, fontSizePx)),
+                        color: '#141B29',
+                        coverBgColor: '#FFFFFF',
+                        strokeWidth: 1,
+                        createdAt: Date.now(),
+                      });
+                      onSelectTextAnnotation?.(newId);
+                    },
+                    onMarkConverted: (conversionId, strokeIds) => {
+                      const idSet = new Set(strokeIds);
+                      handleCommitStylusPage(
+                        stylusStrokes.map((s) =>
+                          idSet.has(s.id)
+                            ? {...s, hiddenByConversionId: conversionId}
+                            : s
+                        )
+                      );
+                    },
+                  });
+                }
+              : undefined
+          }
         />
       )}
 
@@ -2680,7 +2741,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             setCustomSelection(null);
             setPendingSelection(null);
           }}
-          onEditText={({text, isBold, fontSize: editSize, color}) => {
+          onEditText={({text, isBold, isItalic: editItalic, fontSize: editSize, fontFamily: editFont, color}) => {
             const bounds = computeNormalizedBounds(
               pendingSelection.lineRects,
               size.w,
@@ -2726,9 +2787,9 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
                   : undefined,
               originalText: pendingSelection.text,
               text,
-              fontFamily: matchedLine?.fontFamily ?? textEditFormat?.fontFamily ?? 'sans',
+              fontFamily: editFont ?? matchedLine?.fontFamily ?? textEditFormat?.fontFamily ?? 'sans',
               isBold,
-              isItalic: matchedLine?.isItalic ?? false,
+              isItalic: editItalic ?? matchedLine?.isItalic ?? false,
               fontSize: editSize,
               color,
               textAlign: matchedLine?.textAlign ?? 'left',

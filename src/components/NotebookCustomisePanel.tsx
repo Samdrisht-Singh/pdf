@@ -30,6 +30,7 @@ import {
   withThemeLineAlignment,
 } from '../utils/notebookTheme';
 import {WritingStyleControls} from './WritingStyleControls';
+import {FontPicker} from './FontPicker';
 
 interface NotebookCustomisePanelProps {
   theme: NotebookCustomTheme;
@@ -40,6 +41,7 @@ interface NotebookCustomisePanelProps {
   defaultWritingFont?: NotebookFontFamily;
   onChangeScope: (scope: 'file' | 'all') => void;
   onPatchTheme: (patch: Partial<NotebookCustomTheme>) => void;
+  onSetDefaultFont?: (fontFamily: NotebookFontFamily, fontSizePx: number) => void;
   onSavePreset: (name: string) => void;
   onApplyPreset: (preset: NotebookPreset) => void;
   onDeletePreset: (id: string) => void;
@@ -72,6 +74,7 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
   defaultWritingFont,
   onChangeScope,
   onPatchTheme,
+  onSetDefaultFont,
   onSavePreset,
   onApplyPreset,
   onDeletePreset,
@@ -98,8 +101,8 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
     <FloatingPanel
       panelId="notebook-customise"
       title="Customise Notebook"
-      defaultWidth={356}
-      defaultHeight={460}
+      defaultWidth={412}
+      defaultHeight={500}
       onClose={onClose}
     >
     <div
@@ -352,12 +355,100 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
         )}
 
         {section === 'writing' && (
-          <WritingStyleControls
-            theme={theme}
-            activeTemplateId={activeTemplateId}
-            defaultWritingFont={defaultWritingFont}
-            onPatchTheme={onPatchTheme}
-          />
+          <div className="space-y-3">
+            {(() => {
+              const activeStyle = getWritingStyleForTemplate(
+                theme,
+                activeTemplateId,
+                defaultWritingFont
+              );
+              const currentSizePx = Math.round(
+                (theme.lineHeight || 24) * activeStyle.fontSizeRatio
+              );
+              return (
+                <FontPicker
+                  mode="inline"
+                  title="Page & Notebook Font"
+                  contextLabel={
+                    applyScope === 'all'
+                      ? 'Applies to whole notebook'
+                      : 'Applies to this page / file'
+                  }
+                  value={{
+                    fontFamily: activeStyle.fontFamily,
+                    fontSizePx: currentSizePx,
+                    color: activeStyle.inkColor,
+                  }}
+                  availableScopes={['page', 'notebook']}
+                  activeScope={applyScope === 'all' ? 'notebook' : 'page'}
+                  onScopeChange={(sc) =>
+                    onChangeScope(sc === 'notebook' ? 'all' : 'file')
+                  }
+                  showStyleControls={true}
+                  showSizeControl={true}
+                  showColorControl={true}
+                  compact={true}
+                  onChange={(patch, scope) => {
+                    if (scope === 'notebook' && applyScope !== 'all') {
+                      onChangeScope('all');
+                    } else if (scope === 'page' && applyScope !== 'file') {
+                      onChangeScope('file');
+                    }
+                    const stylePatch: Partial<typeof activeStyle> = {};
+                    if (patch.fontFamily) {
+                      stylePatch.fontFamily =
+                        patch.fontFamily as NotebookFontFamily;
+                    }
+                    if (patch.fontSizePx !== undefined) {
+                      const lh = theme.lineHeight || 24;
+                      stylePatch.fontSizeRatio = Math.max(
+                        0.45,
+                        Math.min(1.2, patch.fontSizePx / lh)
+                      );
+                    }
+                    if (patch.color) {
+                      stylePatch.inkStyleId = 'custom';
+                      stylePatch.inkColor = patch.color;
+                    }
+                    const syncRoot =
+                      !activeTemplateId || activeTemplateId === 'notebook';
+                    const next = withTemplateWritingStyle(
+                      theme,
+                      activeTemplateId || 'notebook',
+                      stylePatch,
+                      syncRoot
+                    );
+                    onPatchTheme({
+                      writingStylesByTemplate: next.writingStylesByTemplate,
+                      ...(syncRoot
+                        ? {
+                            fontFamily: next.fontFamily,
+                            fontSizeRatio: next.fontSizeRatio,
+                            inkStyleId: next.inkStyleId,
+                            inkColor: next.inkColor,
+                          }
+                        : {}),
+                    });
+                  }}
+                  onSetDefault={
+                    onSetDefaultFont
+                      ? (val) =>
+                          onSetDefaultFont(
+                            val.fontFamily as NotebookFontFamily,
+                            val.fontSizePx
+                          )
+                      : undefined
+                  }
+                />
+              );
+            })()}
+            <WritingStyleControls
+              theme={theme}
+              activeTemplateId={activeTemplateId}
+              defaultWritingFont={defaultWritingFont}
+              onPatchTheme={onPatchTheme}
+            />
+          </div>
         )}
 
         {section === 'layout' && (

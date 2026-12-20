@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import React, {useMemo, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {
   BUILTIN_TEMPLATES,
   PAPER_TEMPLATES,
@@ -37,8 +38,11 @@ import {
   getThemeLineAlignment,
   getWritingStyleForTemplate,
   isHexDark,
+  withTemplateWritingStyle,
   withThemeLineAlignment,
 } from '../utils/notebookTheme';
+import {resolveFontSpec} from '../engines/handwritingFontsEngine';
+import {FontPicker} from './FontPicker';
 import {TemplatePage} from './TemplatePage';
 import {WritingStyleControls} from './WritingStyleControls';
 
@@ -56,6 +60,7 @@ interface TemplateStudioModalProps {
   spellCheck?: boolean;
   defaultWritingFont?: NotebookFontFamily;
   onPatchTheme?: (patch: Partial<NotebookCustomTheme>) => void;
+  onSetDefaultFont?: (fontFamily: NotebookFontFamily, fontSizePx: number) => void;
   onSaveInstance: (inst: TemplatePageInstance) => Promise<void>;
   onDeleteInstance: (id: string) => Promise<void>;
   onSaveCustomTemplate: (def: TemplateDefinition) => Promise<void>;
@@ -176,6 +181,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
   spellCheck = false,
   defaultWritingFont,
   onPatchTheme,
+  onSetDefaultFont,
   onSaveInstance,
   onDeleteInstance,
   onSaveCustomTemplate,
@@ -194,6 +200,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
   const [pageFilterOnlyCurrent, setPageFilterOnlyCurrent] = useState(false);
   const [sheetDrawMode, setSheetDrawMode] = useState(false);
   const [writingStyleOpen, setWritingStyleOpen] = useState(false);
+  const [fontPickerOpen, setFontPickerOpen] = useState(false);
   const [savingCustomName, setSavingCustomName] = useState(false);
   const [customNameInput, setCustomNameInput] = useState('');
   const [busyExport, setBusyExport] = useState(false);
@@ -704,12 +711,133 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
 
                       {onPatchTheme && (
                         <>
+                          {(() => {
+                            const activeStyle = getWritingStyleForTemplate(
+                              theme,
+                              activeDef.id,
+                              defaultWritingFont
+                            );
+                            const activeSpec = resolveFontSpec(
+                              activeStyle.fontFamily
+                            );
+                            const currentSizePx = Math.round(
+                              (theme.lineHeight || 24) * activeStyle.fontSizeRatio
+                            );
+                            return (
+                              <div className="relative">
+                                <button
+                                  type="button"
+                                  data-template-font-btn="true"
+                                  onClick={() => {
+                                    setWritingStyleOpen(false);
+                                    setFontPickerOpen((v) => !v);
+                                  }}
+                                  className={`min-h-[44px] xl:min-h-7 h-7 px-2 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                                    fontPickerOpen
+                                      ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025]'
+                                      : 'border-[#DDE2EA] dark:border-[#283347] text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                  }`}
+                                  title="Pick font, size & style for this template"
+                                >
+                                  <span className="font-bold text-[#D93025]">
+                                    Aa
+                                  </span>
+                                  <span
+                                    className="max-w-[92px] truncate"
+                                    style={{fontFamily: activeSpec.cssFamily}}
+                                  >
+                                    {activeSpec.shortLabel}
+                                  </span>
+                                </button>
+                                {fontPickerOpen &&
+                                  createPortal(
+                                    <div
+                                      className="fixed inset-0 z-[120] flex items-center justify-center p-3 bg-black/25"
+                                      onClick={() => setFontPickerOpen(false)}
+                                    >
+                                      <div onClick={(e) => e.stopPropagation()}>
+                                    <FontPicker
+                                      mode="popover"
+                                      title={`${activeDef.name} Font`}
+                                      contextLabel="Applies to template writing fields & PDF export"
+                                      value={{
+                                        fontFamily: activeStyle.fontFamily,
+                                        fontSizePx: currentSizePx,
+                                        color: activeStyle.inkColor,
+                                      }}
+                                      availableScopes={['page', 'notebook']}
+                                      activeScope="page"
+                                      showStyleControls={true}
+                                      showSizeControl={true}
+                                      showColorControl={true}
+                                      compact={true}
+                                      onChange={(patch, scope) => {
+                                        const stylePatch: Partial<
+                                          typeof activeStyle
+                                        > = {};
+                                        if (patch.fontFamily) {
+                                          stylePatch.fontFamily =
+                                            patch.fontFamily as NotebookFontFamily;
+                                        }
+                                        if (patch.fontSizePx !== undefined) {
+                                          const lh = theme.lineHeight || 24;
+                                          stylePatch.fontSizeRatio = Math.max(
+                                            0.45,
+                                            Math.min(1.2, patch.fontSizePx / lh)
+                                          );
+                                        }
+                                        if (patch.color) {
+                                          stylePatch.inkStyleId = 'custom';
+                                          stylePatch.inkColor = patch.color;
+                                        }
+                                        const syncAll = scope === 'notebook';
+                                        const next = withTemplateWritingStyle(
+                                          theme,
+                                          activeDef.id,
+                                          stylePatch,
+                                          syncAll
+                                        );
+                                        onPatchTheme({
+                                          writingStylesByTemplate:
+                                            next.writingStylesByTemplate,
+                                          ...(syncAll
+                                            ? {
+                                                fontFamily: next.fontFamily,
+                                                fontSizeRatio: next.fontSizeRatio,
+                                                inkStyleId: next.inkStyleId,
+                                                inkColor: next.inkColor,
+                                              }
+                                            : {}),
+                                        });
+                                      }}
+                                      onSetDefault={
+                                        onSetDefaultFont
+                                          ? (val) =>
+                                              onSetDefaultFont(
+                                                val.fontFamily as NotebookFontFamily,
+                                                val.fontSizePx
+                                              )
+                                          : undefined
+                                      }
+                                      onClose={() => setFontPickerOpen(false)}
+                                    />
+                                      </div>
+                                    </div>,
+                                    document.body
+                                  )}
+                              </div>
+                            );
+                          })()}
+
                           <div className="relative">
                             <button
                               type="button"
                               data-template-writing-style-btn="true"
-                              onClick={() => setWritingStyleOpen((v) => !v)}
-                              className={`h-7 px-2 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                              onClick={() => {
+                                setFontPickerOpen(false);
+                                setWritingStyleOpen((v) => !v);
+                              }}
+                              className={`min-h-[44px] xl:min-h-7 h-7 px-2 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ${
                                 writingStyleOpen
                                   ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025]'
                                   : 'border-[#DDE2EA] dark:border-[#283347] text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -717,7 +845,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                               title="Pick handwriting font, size & feels-like-paper options"
                             >
                               <Feather className="w-3 h-3" />
-                              <span>Writing style</span>
+                              <span>Paper feel</span>
                             </button>
                             {writingStyleOpen && (
                               <div className="absolute right-0 top-full mt-1.5 z-40 w-80 sm:w-96 max-h-[65vh] overflow-y-auto rounded-xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl p-3">
