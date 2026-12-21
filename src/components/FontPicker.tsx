@@ -3,7 +3,10 @@ import {
   Bold,
   Check,
   Clock,
+  FolderOpen,
   Italic,
+  Laptop,
+  RefreshCw,
   Search,
   Star,
   Trash2,
@@ -22,6 +25,12 @@ import {
   resolveFontSpec,
   type BundledFontCatalogEntry,
 } from '../engines/handwritingFontsEngine';
+import {
+  clearSavedSystemFonts,
+  isLocalFontAccessSupported,
+  scanAndSaveSystemFonts,
+  syncSystemFontsRegistry,
+} from '../engines/systemFontsEngine';
 import type {TextEditFontFamily} from '../types/document';
 import {
   FONT_COLOR_PRESETS,
@@ -37,6 +46,7 @@ import {
   toggleFavouriteFont,
   type FontPickerCategory,
 } from '../utils/fontPickerStorage';
+import {LaptopFontFolderGuide} from './LaptopFontFolderGuide';
 
 export type FontPickerScope =
   | 'selection'
@@ -130,6 +140,8 @@ export const FontPicker: React.FC<FontPickerProps> = ({
   const [defaultSavedFlash, setDefaultSavedFlash] = useState(false);
   const [customFontsTick, setCustomFontsTick] = useState(0);
   const [importingFont, setImportingFont] = useState(false);
+  const [loadingSystemFonts, setLoadingSystemFonts] = useState(false);
+  const [showFolderGuide, setShowFolderGuide] = useState(false);
   const [importFeedback, setImportFeedback] = useState<{
     kind: 'success' | 'error';
     text: string;
@@ -138,6 +150,8 @@ export const FontPicker: React.FC<FontPickerProps> = ({
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    syncSystemFontsRegistry();
+    setCustomFontsTick((v) => v + 1);
     void loadAndRegisterAllCustomFonts();
     return subscribeCustomFonts(() => {
       setCustomFontsTick((v) => v + 1);
@@ -178,6 +192,15 @@ export const FontPicker: React.FC<FontPickerProps> = ({
     return getAllAvailableFonts();
   }, [customFontsTick]);
 
+  const systemCount = useMemo(
+    () => availableFonts.filter((f) => f.isSystem).length,
+    [availableFonts]
+  );
+  const customCount = useMemo(
+    () => availableFonts.filter((f) => f.isCustom).length,
+    [availableFonts]
+  );
+
   const effectiveScope = activeScope ?? localScope;
   const activeSpec = useMemo(() => {
     void customFontsTick;
@@ -204,10 +227,16 @@ export const FontPicker: React.FC<FontPickerProps> = ({
         entry.shortLabel.toLowerCase().includes(normalizedQuery) ||
         entry.scriptCoverage.toLowerCase().includes(normalizedQuery) ||
         entry.id.toLowerCase().includes(normalizedQuery) ||
-        (entry.isCustom && 'imported custom user uploaded'.includes(normalizedQuery)) ||
-        (entry.supportsDevanagari && 'hindi devanagari'.includes(normalizedQuery)) ||
-        (entry.supportsGurmukhi && 'punjabi gurmukhi'.includes(normalizedQuery)) ||
-        (entry.category === 'handwriting' && 'handwriting cursive pen'.includes(normalizedQuery))
+        (entry.isCustom &&
+          'imported custom user uploaded'.includes(normalizedQuery)) ||
+        (entry.isSystem &&
+          'laptop system windows microsoft local'.includes(normalizedQuery)) ||
+        (entry.supportsDevanagari &&
+          'hindi devanagari'.includes(normalizedQuery)) ||
+        (entry.supportsGurmukhi &&
+          'punjabi gurmukhi'.includes(normalizedQuery)) ||
+        (entry.category === 'handwriting' &&
+          'handwriting cursive pen'.includes(normalizedQuery))
       );
     });
   }, [availableFonts, category, normalizedQuery]);
@@ -231,6 +260,54 @@ export const FontPicker: React.FC<FontPickerProps> = ({
     const id = entry.id as TextEditFontFamily;
     setRecents(recordRecentFont(id));
     onChange({fontFamily: id}, effectiveScope);
+  };
+
+  const handleLoadSystemFonts = async () => {
+    setLoadingSystemFonts(true);
+    setImportFeedback(null);
+    try {
+      const records = await scanAndSaveSystemFonts();
+      setCustomFontsTick((v) => v + 1);
+      setCategory('system');
+      setShowFolderGuide(false);
+      setImportFeedback({
+        kind: 'success',
+        text:
+          records.length === 0
+            ? 'No laptop fonts returned by the browser.'
+            : `Loaded ${records.length} laptop font families into “My Laptop”.`,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Could not read laptop fonts.';
+      const lower = msg.toLowerCase();
+      setCategory('system');
+      setShowFolderGuide(true);
+      setImportFeedback({
+        kind: 'error',
+        text: lower.includes('denied') || lower.includes('permission')
+          ? 'Browser permission was declined. Allow font access in Chrome/Edge, or click Import to pick files from your Fonts folder below.'
+          : msg,
+      });
+    } finally {
+      setLoadingSystemFonts(false);
+    }
+  };
+
+  const handleClearSystemFonts = () => {
+    clearSavedSystemFonts();
+    setCustomFontsTick((v) => v + 1);
+    setFavourites(loadFavouriteFonts());
+    setRecents(loadRecentFonts());
+    if (value.fontFamily.startsWith('sys:')) {
+      onChange({fontFamily: 'kalam'}, effectiveScope);
+    }
+    setImportFeedback({
+      kind: 'success',
+      text: 'Cleared saved laptop font list.',
+    });
   };
 
   const handleImportFontFiles = async (
@@ -345,7 +422,8 @@ export const FontPicker: React.FC<FontPickerProps> = ({
     const isSelected = activeSpec.id === entry.id;
     const isFav = favourites.includes(entry.id as TextEditFontFamily);
     const warnings = getFontScriptWarnings(entry.id, sampleText);
-    const hasPartialScript = warnings.missingHindi || warnings.missingPunjabi;
+    const hasPartialScript =
+      !entry.isSystem && (warnings.missingHindi || warnings.missingPunjabi);
 
     return (
       <div
@@ -362,7 +440,7 @@ export const FontPicker: React.FC<FontPickerProps> = ({
         className={`group flex items-center gap-2 rounded-lg border px-2.5 transition-colors cursor-pointer select-none min-h-[44px] xl:min-h-9 ${
           isSelected
             ? 'border-[#D93025] bg-[#D93025]/8 text-[#D93025]'
-            : 'border-[#E2E8F0] dark:border-[#283347] bg-white/80 dark:bg-[#0F141E]/70 hover:border-[#94A3B8] text-[#141B29] dark:text-slate-100'
+            : 'border-[#E2E8F0] dark:border-[#283347] bg-white/90 dark:bg-[#0F141E]/75 hover:border-[#94A3B8] text-[#141B29] dark:text-slate-100'
         }`}
       >
         <div className="min-w-0 flex-1 py-1">
@@ -376,6 +454,11 @@ export const FontPicker: React.FC<FontPickerProps> = ({
             {entry.isCustom && (
               <span className="text-[9px] font-semibold uppercase px-1 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 shrink-0">
                 Imported
+              </span>
+            )}
+            {entry.isSystem && (
+              <span className="text-[9px] font-semibold uppercase px-1 py-0.5 rounded bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 shrink-0">
+                Laptop
               </span>
             )}
             {isSelected && (
@@ -432,20 +515,22 @@ export const FontPicker: React.FC<FontPickerProps> = ({
     );
   };
 
+  const hasSystemApi = isLocalFontAccessSupported();
+
   return (
     <div
       data-font-picker="true"
       data-font-picker-mode={mode}
       className={`text-[#141B29] dark:text-slate-100 ${
         mode === 'popover'
-          ? 'w-[min(94vw,420px)] max-h-[min(86vh,680px)] rounded-2xl border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] shadow-2xl flex flex-col overflow-hidden'
+          ? 'w-[min(94vw,430px)] max-h-[min(86vh,700px)] rounded-2xl border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] shadow-2xl flex flex-col overflow-hidden'
           : 'w-full rounded-xl border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC]/80 dark:bg-[#101622]/80 flex flex-col overflow-hidden'
       } ${className}`}
       onClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
     >
       {/* Header */}
-      <div className="px-3 py-2 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between gap-2 bg-white/90 dark:bg-[#151C28]">
+      <div className="px-3 py-2 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between gap-2 bg-white/95 dark:bg-[#151C28]">
         <div className="min-w-0 flex items-center gap-2">
           <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded-md bg-[#D93025]/10 text-[#D93025] font-bold text-xs shrink-0">
             Aa
@@ -461,7 +546,7 @@ export const FontPicker: React.FC<FontPickerProps> = ({
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           <span
-            className="text-[11px] font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-[#E2E8F0] dark:border-[#283347] truncate max-w-[120px]"
+            className="text-[11px] font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-[#E2E8F0] dark:border-[#283347] truncate max-w-[130px]"
             style={{fontFamily: activeSpec.cssFamily}}
           >
             {activeSpec.shortLabel}
@@ -479,17 +564,127 @@ export const FontPicker: React.FC<FontPickerProps> = ({
         </div>
       </div>
 
-      {/* Scrollable Body */}
+      {/* Scrollable Body — Search, Categories, Preview, and Font List come FIRST */}
       <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
-        {/* Live Preview Sample Box */}
+        {/* 1. Search + Load Laptop Fonts + Import */}
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              data-font-search-input="true"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search Calibri, Kalam, Hindi..."
+              className="w-full rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0F141E] pl-8 pr-7 text-xs min-h-[42px] xl:min-h-8 focus:outline-none focus:ring-2 focus:ring-[#D93025]/40"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="Clear font search"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded text-[#64748B] hover:text-[#141B29] dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            data-font-load-system-btn="true"
+            disabled={loadingSystemFonts}
+            onClick={() => void handleLoadSystemFonts()}
+            title={
+              hasSystemApi
+                ? 'Load all installed Microsoft & laptop fonts (Chrome/Edge)'
+                : 'Load laptop fonts (requires Chrome/Edge, or click Import)'
+            }
+            className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 hover:bg-sky-600 text-sky-700 dark:text-sky-300 hover:text-white px-2 text-[11px] font-semibold cursor-pointer transition-colors min-h-[42px] xl:min-h-8 disabled:opacity-60"
+          >
+            {loadingSystemFonts ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Laptop className="w-3.5 h-3.5" />
+            )}
+            <span>{loadingSystemFonts ? 'Scanning…' : 'Laptop'}</span>
+          </button>
+          <input
+            ref={importInputRef}
+            type="file"
+            data-font-import-input="true"
+            accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2"
+            multiple
+            className="hidden"
+            onChange={(e) => void handleImportFontFiles(e)}
+          />
+          <button
+            type="button"
+            data-font-import-btn="true"
+            disabled={importingFont}
+            onClick={() => importInputRef.current?.click()}
+            title="Import .ttf, .otf, .woff, or .woff2 font permanently"
+            className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-[#D93025]/40 bg-[#D93025]/10 hover:bg-[#D93025] text-[#D93025] hover:text-white px-2 text-[11px] font-semibold cursor-pointer transition-colors min-h-[42px] xl:min-h-8 disabled:opacity-60"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>{importingFont ? 'Adding…' : 'Import'}</span>
+          </button>
+        </div>
+
+        {importFeedback && (
+          <div
+            data-font-import-feedback="true"
+            className={`rounded-lg border px-2 py-1 text-[10.5px] leading-snug ${
+              importFeedback.kind === 'error'
+                ? 'border-red-200 dark:border-red-800/60 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300'
+                : 'border-emerald-200 dark:border-emerald-800/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300'
+            }`}
+          >
+            {importFeedback.text}
+          </div>
+        )}
+
+        {/* 2. Category Filter Tabs */}
+        <div
+          className="flex items-center gap-1 overflow-x-auto pb-0.5"
+          data-font-category-tabs="true"
+        >
+          {FONT_PICKER_CATEGORIES.map((tab) => {
+            const active = category === tab.id;
+            const badgeCount =
+              tab.id === 'custom'
+                ? customCount
+                : tab.id === 'system'
+                  ? systemCount
+                  : 0;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                data-font-category={tab.id}
+                onClick={() => setCategory(tab.id)}
+                className={`shrink-0 rounded-md border px-2 text-[10.5px] font-medium cursor-pointer transition-colors min-h-[34px] xl:min-h-6 ${
+                  active
+                    ? 'border-[#141B29] dark:border-slate-100 bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29]'
+                    : 'border-[#E2E8F0] dark:border-[#283347] bg-white dark:bg-[#0F141E] text-[#475569] dark:text-slate-300 hover:border-[#94A3B8]'
+                }`}
+              >
+                {tab.label}
+                {badgeCount > 0 ? ` (${badgeCount})` : ''}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 3. Compact Live Preview Strip */}
         <div
           data-font-picker-preview="true"
           data-preview-font-id={previewSpec.id}
-          className="rounded-lg border border-[#E2E8F0] dark:border-[#283347] bg-[#FFFDF8] dark:bg-[#0F141E] px-2.5 py-1.5 space-y-0.5"
+          className="rounded-lg border border-[#E2E8F0] dark:border-[#283347] bg-[#FFFDF8] dark:bg-[#0F141E] px-2.5 py-1.5"
         >
           <div className="flex items-center justify-between gap-2 text-[10px] text-[#64748B] dark:text-slate-400">
             <span className="truncate font-medium">
-              {hoveredFontId ? `Previewing: ${previewSpec.label}` : previewSpec.label}
+              {hoveredFontId ? `Preview: ${previewSpec.label}` : previewSpec.label}
             </span>
             <span className="shrink-0 font-mono">
               {clampFontSizePx(value.fontSizePx, 14)}px
@@ -497,10 +692,10 @@ export const FontPicker: React.FC<FontPickerProps> = ({
           </div>
           <div
             data-font-picker-sample="true"
-            className="leading-snug break-words"
+            className="leading-snug truncate"
             style={{
               fontFamily: previewSpec.cssFamily,
-              fontSize: `${Math.min(26, Math.max(13, clampFontSizePx(value.fontSizePx, 14)))}px`,
+              fontSize: `${Math.min(22, Math.max(13, clampFontSizePx(value.fontSizePx, 14)))}px`,
               fontWeight: value.bold ? 700 : 400,
               fontStyle: value.italic ? 'italic' : 'normal',
               color: value.color || undefined,
@@ -508,10 +703,10 @@ export const FontPicker: React.FC<FontPickerProps> = ({
           >
             {FONT_SAMPLE_LINE}
           </div>
-          {previewWarnings.warningText && (
+          {previewWarnings.warningText && !previewSpec.isSystem && (
             <div
               data-font-picker-warning-banner="true"
-              className="flex items-center gap-1 text-[10px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded px-1.5 py-0.5 mt-0.5"
+              className="flex items-center gap-1 text-[9.5px] text-amber-800 dark:text-amber-300 mt-0.5 truncate"
             >
               <AlertTriangle className="w-3 h-3 shrink-0 text-amber-600 dark:text-amber-400" />
               <span className="truncate">{previewWarnings.warningText}</span>
@@ -519,81 +714,206 @@ export const FontPicker: React.FC<FontPickerProps> = ({
           )}
         </div>
 
-        {/* Size + Style Controls Row */}
-        {(showSizeControl || showStyleControls) && (
-          <div className="space-y-1.5 rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-white/80 dark:bg-[#0F141E]/60 p-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {showSizeControl && (
-                <div className="flex items-center gap-1">
-                  <label className="text-[10.5px] font-semibold text-[#5A6578] dark:text-slate-400">
-                    Size
-                  </label>
-                  <input
-                    type="number"
-                    data-font-size-input="true"
-                    min={6}
-                    max={96}
-                    value={sizeInput}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      setSizeInput(raw);
-                      const parsed = Number(raw);
-                      if (Number.isFinite(parsed) && parsed >= 6 && parsed <= 96) {
-                        onChange({fontSizePx: Math.round(parsed)}, effectiveScope);
-                      }
-                    }}
-                    onBlur={() => commitSizeValue(sizeInput)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        commitSizeValue(sizeInput);
-                      }
-                    }}
-                    className="w-14 rounded-md border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#151C28] px-1.5 text-xs font-mono text-center min-h-[44px] xl:min-h-7 focus:outline-none focus:ring-2 focus:ring-[#D93025]/40"
-                    aria-label="Font size in pixels"
-                  />
-                  <span className="text-[10px] text-[#64748B]">px</span>
-                </div>
-              )}
-
-              {showStyleControls && (
-                <div className="flex items-center gap-1 ml-auto">
-                  <button
-                    type="button"
-                    data-font-bold-toggle="true"
-                    onClick={() =>
-                      onChange({bold: !value.bold}, effectiveScope)
-                    }
-                    aria-pressed={Boolean(value.bold)}
-                    title="Bold"
-                    aria-label="Toggle bold"
-                    className={`flex items-center justify-center rounded-md border cursor-pointer transition-colors min-w-[44px] min-h-[44px] xl:min-w-7 xl:min-h-7 ${
-                      value.bold
-                        ? 'border-[#D93025] bg-[#D93025] text-white'
-                        : 'border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#151C28] hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <Bold className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    data-font-italic-toggle="true"
-                    onClick={() =>
-                      onChange({italic: !value.italic}, effectiveScope)
-                    }
-                    aria-pressed={Boolean(value.italic)}
-                    title="Italic"
-                    aria-label="Toggle italic"
-                    className={`flex items-center justify-center rounded-md border cursor-pointer transition-colors min-w-[44px] min-h-[44px] xl:min-w-7 xl:min-h-7 ${
-                      value.italic
-                        ? 'border-[#D93025] bg-[#D93025] text-white'
-                        : 'border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#151C28] hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <Italic className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
+        {/* 4. My Laptop tab controls */}
+        {category === 'system' && systemCount > 0 && (
+          <div className="flex items-center justify-between gap-2 text-[10px] text-[#5A6578] dark:text-slate-400 px-0.5">
+            <span>{systemCount} laptop font families loaded</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowFolderGuide((v) => !v)}
+                className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-400 hover:underline cursor-pointer"
+              >
+                <FolderOpen className="w-3 h-3" />
+                <span>{showFolderGuide ? 'Hide paths' : 'Folder paths'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleLoadSystemFonts()}
+                className="hover:text-[#141B29] dark:hover:text-white cursor-pointer"
+              >
+                Refresh
+              </button>
+              <button
+                type="button"
+                onClick={handleClearSystemFonts}
+                className="hover:text-[#D93025] cursor-pointer"
+              >
+                Clear
+              </button>
             </div>
+          </div>
+        )}
+
+        {category === 'system' && showFolderGuide && systemCount > 0 && (
+          <LaptopFontFolderGuide compact={true} />
+        )}
+
+        {/* 5. Favourites (only on All with no search) */}
+        {favouriteEntries.length > 0 && (
+          <div className="space-y-1" data-font-section="favourites">
+            <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400">
+              <Star className="w-3 h-3 fill-current" />
+              <span>Favourites ({favouriteEntries.length})</span>
+            </div>
+            <div className="space-y-1" role="listbox" aria-label="Favourite fonts">
+              {favouriteEntries.map((entry) => renderFontRow(entry, 'fav'))}
+            </div>
+          </div>
+        )}
+
+        {/* 6. Recently Used (only on All with no search) */}
+        {recentEntries.length > 0 && (
+          <div className="space-y-1" data-font-section="recent">
+            <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-[#5A6578] dark:text-slate-400">
+              <Clock className="w-3 h-3" />
+              <span>Recently used ({recentEntries.length})</span>
+            </div>
+            <div className="space-y-1" role="listbox" aria-label="Recently used fonts">
+              {recentEntries.map((entry) => renderFontRow(entry, 'recent'))}
+            </div>
+          </div>
+        )}
+
+        {/* 7. Main Font List */}
+        <div className="space-y-1" data-font-section="all">
+          <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wide text-[#5A6578] dark:text-slate-400">
+            <span>
+              {category === 'all'
+                ? 'All fonts'
+                : FONT_PICKER_CATEGORIES.find((c) => c.id === category)?.label}{' '}
+              ({filteredFonts.length})
+            </span>
+            <span className="font-normal normal-case text-[9.5px]">
+              Offline · bundled + laptop + imported
+            </span>
+          </div>
+
+          {filteredFonts.length === 0 ? (
+            category === 'system' && !query ? (
+              <div className="space-y-2">
+                <div className="rounded-lg border border-dashed border-sky-300 dark:border-sky-800 bg-sky-50/50 dark:bg-sky-950/20 p-3 text-center space-y-2">
+                  <div className="text-xs font-semibold text-[#141B29] dark:text-slate-100">
+                    Load all fonts from your laptop
+                  </div>
+                  <p className="text-[10.5px] text-[#5A6578] dark:text-slate-400 leading-snug">
+                    Include Calibri, Segoe UI, Aptos, Times New Roman, Cambria, Consolas, and every installed font.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={loadingSystemFonts}
+                    onClick={() => void handleLoadSystemFonts()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white px-3 text-xs font-semibold cursor-pointer min-h-[38px] xl:min-h-8 disabled:opacity-60"
+                  >
+                    <Laptop className="w-3.5 h-3.5" />
+                    <span>
+                      {loadingSystemFonts
+                        ? 'Reading laptop fonts…'
+                        : 'Load Laptop Fonts'}
+                    </span>
+                  </button>
+                </div>
+                <LaptopFontFolderGuide compact={true} />
+              </div>
+            ) : (
+              <div className="rounded-lg border border-dashed border-[#CBD5E1] dark:border-[#334155] py-5 px-3 text-center text-xs text-[#64748B]">
+                {category === 'custom' && !query
+                  ? 'No imported fonts yet. Click Import to add .ttf, .otf, .woff, or .woff2 files.'
+                  : `No fonts match “${query}”.`}
+              </div>
+            )
+          ) : (
+            <div
+              className={`space-y-1 overflow-y-auto pr-0.5 ${
+                compact ? 'max-h-52' : mode === 'inline' ? 'max-h-64' : 'max-h-60'
+              }`}
+              role="listbox"
+              aria-label="Fonts"
+            >
+              {filteredFonts.map((entry) => renderFontRow(entry, 'list'))}
+            </div>
+          )}
+        </div>
+
+        {/* 8. Compact Size, Style, Colour & Scope Controls (below the list so picking is fast) */}
+        {(showSizeControl ||
+          showStyleControls ||
+          (availableScopes && availableScopes.length > 0)) && (
+          <div className="space-y-1.5 rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-white/80 dark:bg-[#0F141E]/60 p-2">
+            {(showSizeControl || showStyleControls) && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {showSizeControl && (
+                  <div className="flex items-center gap-1">
+                    <label className="text-[10.5px] font-semibold text-[#5A6578] dark:text-slate-400">
+                      Size
+                    </label>
+                    <input
+                      type="number"
+                      data-font-size-input="true"
+                      min={6}
+                      max={96}
+                      value={sizeInput}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setSizeInput(raw);
+                        const parsed = Number(raw);
+                        if (Number.isFinite(parsed) && parsed >= 6 && parsed <= 96) {
+                          onChange({fontSizePx: Math.round(parsed)}, effectiveScope);
+                        }
+                      }}
+                      onBlur={() => commitSizeValue(sizeInput)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          commitSizeValue(sizeInput);
+                        }
+                      }}
+                      className="w-14 rounded-md border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#151C28] px-1.5 text-xs font-mono text-center min-h-[38px] xl:min-h-7 focus:outline-none focus:ring-2 focus:ring-[#D93025]/40"
+                      aria-label="Font size in pixels"
+                    />
+                    <span className="text-[10px] text-[#64748B]">px</span>
+                  </div>
+                )}
+
+                {showStyleControls && (
+                  <div className="flex items-center gap-1 ml-auto">
+                    <button
+                      type="button"
+                      data-font-bold-toggle="true"
+                      onClick={() =>
+                        onChange({bold: !value.bold}, effectiveScope)
+                      }
+                      aria-pressed={Boolean(value.bold)}
+                      title="Bold"
+                      aria-label="Toggle bold"
+                      className={`flex items-center justify-center rounded-md border cursor-pointer transition-colors min-w-[38px] min-h-[38px] xl:min-w-7 xl:min-h-7 ${
+                        value.bold
+                          ? 'border-[#D93025] bg-[#D93025] text-white'
+                          : 'border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#151C28] hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Bold className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      data-font-italic-toggle="true"
+                      onClick={() =>
+                        onChange({italic: !value.italic}, effectiveScope)
+                      }
+                      aria-pressed={Boolean(value.italic)}
+                      title="Italic"
+                      aria-label="Toggle italic"
+                      className={`flex items-center justify-center rounded-md border cursor-pointer transition-colors min-w-[38px] min-h-[38px] xl:min-w-7 xl:min-h-7 ${
+                        value.italic
+                          ? 'border-[#D93025] bg-[#D93025] text-white'
+                          : 'border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#151C28] hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Italic className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
 
             {showSizeControl && (
               <div
@@ -608,7 +928,7 @@ export const FontPicker: React.FC<FontPickerProps> = ({
                       type="button"
                       data-font-size-preset={preset}
                       onClick={() => commitSizeValue(preset)}
-                      className={`shrink-0 rounded border px-1.5 text-[10.5px] font-mono cursor-pointer transition-colors min-h-[34px] xl:min-h-6 ${
+                      className={`shrink-0 rounded border px-1.5 text-[10.5px] font-mono cursor-pointer transition-colors min-h-[30px] xl:min-h-6 ${
                         active
                           ? 'border-[#D93025] bg-[#D93025]/10 text-[#D93025] font-semibold'
                           : 'border-[#E2E8F0] dark:border-[#283347] hover:border-[#94A3B8] text-[#475569] dark:text-slate-300'
@@ -663,185 +983,37 @@ export const FontPicker: React.FC<FontPickerProps> = ({
                 />
               </div>
             )}
-          </div>
-        )}
 
-        {/* Scope Selector */}
-        {availableScopes && availableScopes.length > 0 && (
-          <div
-            className="flex items-center gap-1 overflow-x-auto pb-0.5"
-            data-font-scope-bar="true"
-          >
-            <span className="text-[10px] font-semibold text-[#5A6578] dark:text-slate-400 mr-0.5 shrink-0">
-              Apply:
-            </span>
-            {availableScopes.map((scope) => {
-              const active = effectiveScope === scope;
-              return (
-                <button
-                  key={scope}
-                  type="button"
-                  data-font-scope={scope}
-                  onClick={() => handleScopeSelect(scope)}
-                  className={`shrink-0 rounded-md border px-1.5 text-[10.5px] font-medium cursor-pointer transition-colors min-h-[34px] xl:min-h-6 ${
-                    active
-                      ? 'border-[#D93025] bg-[#D93025] text-white'
-                      : 'border-[#E2E8F0] dark:border-[#283347] bg-white dark:bg-[#0F141E] text-[#334155] dark:text-slate-300 hover:border-[#94A3B8]'
-                  }`}
-                >
-                  {SCOPE_LABELS[scope]}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Search Input + Import Font */}
-        <div className="flex items-center gap-1.5">
-          <div className="relative flex-1 min-w-0">
-            <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              data-font-search-input="true"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search fonts (Kalam, Hindi, Punjabi, Serif)..."
-              className="w-full rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0F141E] pl-8 pr-8 text-xs min-h-[44px] xl:min-h-8 focus:outline-none focus:ring-2 focus:ring-[#D93025]/40"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery('')}
-                aria-label="Clear font search"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 rounded text-[#64748B] hover:text-[#141B29] dark:hover:text-white cursor-pointer"
+            {availableScopes && availableScopes.length > 0 && (
+              <div
+                className="flex items-center gap-1 overflow-x-auto pt-0.5 border-t border-[#E2E8F0] dark:border-[#243044]"
+                data-font-scope-bar="true"
               >
-                <X className="w-3.5 h-3.5" />
-              </button>
+                <span className="text-[10px] font-semibold text-[#5A6578] dark:text-slate-400 mr-0.5 shrink-0">
+                  Apply:
+                </span>
+                {availableScopes.map((scope) => {
+                  const active = effectiveScope === scope;
+                  return (
+                    <button
+                      key={scope}
+                      type="button"
+                      data-font-scope={scope}
+                      onClick={() => handleScopeSelect(scope)}
+                      className={`shrink-0 rounded-md border px-1.5 text-[10.5px] font-medium cursor-pointer transition-colors min-h-[30px] xl:min-h-6 ${
+                        active
+                          ? 'border-[#D93025] bg-[#D93025] text-white'
+                          : 'border-[#E2E8F0] dark:border-[#283347] bg-white dark:bg-[#0F141E] text-[#334155] dark:text-slate-300 hover:border-[#94A3B8]'
+                      }`}
+                    >
+                      {SCOPE_LABELS[scope]}
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </div>
-          <input
-            ref={importInputRef}
-            type="file"
-            data-font-import-input="true"
-            accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2"
-            multiple
-            className="hidden"
-            onChange={(e) => void handleImportFontFiles(e)}
-          />
-          <button
-            type="button"
-            data-font-import-btn="true"
-            disabled={importingFont}
-            onClick={() => importInputRef.current?.click()}
-            title="Import .ttf, .otf, .woff, or .woff2 font permanently"
-            className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-[#D93025]/40 bg-[#D93025]/10 hover:bg-[#D93025] text-[#D93025] hover:text-white px-2.5 text-[11px] font-semibold cursor-pointer transition-colors min-h-[44px] xl:min-h-8 disabled:opacity-60"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>{importingFont ? 'Adding…' : 'Import'}</span>
-          </button>
-        </div>
-
-        {importFeedback && (
-          <div
-            data-font-import-feedback="true"
-            className={`rounded-lg border px-2 py-1 text-[10.5px] ${
-              importFeedback.kind === 'error'
-                ? 'border-red-200 dark:border-red-800/60 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300'
-                : 'border-emerald-200 dark:border-emerald-800/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300'
-            }`}
-          >
-            {importFeedback.text}
-          </div>
         )}
-
-        {/* Category Filter Tabs */}
-        <div
-          className="flex items-center gap-1 overflow-x-auto pb-0.5"
-          data-font-category-tabs="true"
-        >
-          {FONT_PICKER_CATEGORIES.map((tab) => {
-            const active = category === tab.id;
-            const customCount =
-              tab.id === 'custom'
-                ? availableFonts.filter((f) => f.isCustom).length
-                : 0;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                data-font-category={tab.id}
-                onClick={() => setCategory(tab.id)}
-                className={`shrink-0 rounded-md border px-1.5 text-[10.5px] font-medium cursor-pointer transition-colors min-h-[34px] xl:min-h-6 ${
-                  active
-                    ? 'border-[#141B29] dark:border-slate-100 bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29]'
-                    : 'border-[#E2E8F0] dark:border-[#283347] bg-white dark:bg-[#0F141E] text-[#475569] dark:text-slate-300 hover:border-[#94A3B8]'
-                }`}
-              >
-                {tab.label}
-                {customCount > 0 ? ` (${customCount})` : ''}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Favourites */}
-        {favouriteEntries.length > 0 && (
-          <div className="space-y-1" data-font-section="favourites">
-            <div className="flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400">
-              <Star className="w-3 h-3 fill-current" />
-              <span>Favourites ({favouriteEntries.length})</span>
-            </div>
-            <div className="space-y-1" role="listbox" aria-label="Favourite fonts">
-              {favouriteEntries.map((entry) => renderFontRow(entry, 'fav'))}
-            </div>
-          </div>
-        )}
-
-        {/* Recently Used */}
-        {recentEntries.length > 0 && (
-          <div className="space-y-1" data-font-section="recent">
-            <div className="flex items-center gap-1 text-[10.5px] font-semibold uppercase tracking-wide text-[#5A6578] dark:text-slate-400">
-              <Clock className="w-3 h-3" />
-              <span>Recently used ({recentEntries.length})</span>
-            </div>
-            <div className="space-y-1" role="listbox" aria-label="Recently used fonts">
-              {recentEntries.map((entry) => renderFontRow(entry, 'recent'))}
-            </div>
-          </div>
-        )}
-
-        {/* Main Font List */}
-        <div className="space-y-1" data-font-section="all">
-          <div className="flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wide text-[#5A6578] dark:text-slate-400">
-            <span>
-              {category === 'all'
-                ? 'All fonts'
-                : FONT_PICKER_CATEGORIES.find((c) => c.id === category)?.label}{' '}
-              ({filteredFonts.length})
-            </span>
-            <span className="font-normal normal-case text-[10px]">
-              Offline · bundled + imported
-            </span>
-          </div>
-          {filteredFonts.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-[#CBD5E1] dark:border-[#334155] py-5 px-3 text-center text-xs text-[#64748B]">
-              {category === 'custom' && !query
-                ? 'No imported fonts yet. Click Import to add .ttf, .otf, .woff, or .woff2 files.'
-                : `No fonts match “${query}”.`}
-            </div>
-          ) : (
-            <div
-              className={`space-y-1 overflow-y-auto pr-0.5 ${
-                compact ? 'max-h-52' : mode === 'inline' ? 'max-h-72' : 'max-h-64'
-              }`}
-              role="listbox"
-              aria-label="Fonts"
-            >
-              {filteredFonts.map((entry) => renderFontRow(entry, 'list'))}
-            </div>
-          )}
-        </div>
       </div>
 
       {/* Footer Action: Set as default for new text */}
@@ -851,7 +1023,7 @@ export const FontPicker: React.FC<FontPickerProps> = ({
             type="button"
             data-font-set-default="true"
             onClick={handleSetDefault}
-            className={`w-full rounded-lg border px-3 text-xs font-medium cursor-pointer transition-colors min-h-[44px] xl:min-h-8 flex items-center justify-center gap-1.5 ${
+            className={`w-full rounded-lg border px-3 text-xs font-medium cursor-pointer transition-colors min-h-[42px] xl:min-h-8 flex items-center justify-center gap-1.5 ${
               defaultSavedFlash
                 ? 'border-emerald-600 bg-emerald-600 text-white'
                 : 'border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#151C28] hover:border-[#D93025] hover:text-[#D93025]'

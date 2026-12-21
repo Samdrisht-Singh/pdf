@@ -86,6 +86,7 @@ export function chartFromTable(
   }
 
   const series: ChartData['series'] = [];
+  let hasAnyNonZeroNumeric = false;
   for (let c = 1; c < colCount; c++) {
     const seriesName =
       table.hasHeaderRow
@@ -94,13 +95,71 @@ export function chartFromTable(
     const values: number[] = [];
     for (let r = startRow; r < rowCount; r++) {
       const ev = evaluateTableCell(table, r, c);
-      values.push(ev.numericValue ?? 0);
+      const n = ev.numericValue ?? 0;
+      if (n !== 0) hasAnyNonZeroNumeric = true;
+      values.push(n);
     }
     series.push({
       name: seriesName,
       values,
       xValues: values.map((_, idx) => idx + 1),
     });
+  }
+
+  // If the table contains text/lists (e.g. "1. list\n2. set\n3. dict") instead of numbers,
+  // plot item counts per column so Bar/Pie/Line charts show meaningful comparisons immediately.
+  if (!hasAnyNonZeroNumeric) {
+    const countItems = (raw: string): number => {
+      const trimmed = raw.trim();
+      if (!trimmed) return 0;
+      const lines = trimmed
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length > 1) return lines.length;
+      if (trimmed.includes(',')) {
+        return trimmed
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean).length;
+      }
+      return 1;
+    };
+
+    const colCategories: string[] = [];
+    const colCounts: number[] = [];
+    for (let c = 0; c < colCount; c++) {
+      const header = table.hasHeaderRow
+        ? evaluateTableCell(table, 0, c).displayValue.trim() || `Column ${c + 1}`
+        : `Column ${c + 1}`;
+      let total = 0;
+      for (let r = startRow; r < rowCount; r++) {
+        total += countItems(evaluateTableCell(table, r, c).displayValue);
+      }
+      colCategories.push(header.slice(0, 28));
+      colCounts.push(total);
+    }
+
+    if (colCounts.some((n) => n > 0)) {
+      return {
+        id: `chart-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type,
+        title: 'Items Count by Column',
+        xAxisLabel: 'Category',
+        yAxisLabel: 'Items',
+        categories: colCategories,
+        series: [
+          {
+            name: 'Item Count',
+            values: colCounts,
+            xValues: colCounts.map((_, idx) => idx + 1),
+          },
+        ],
+        legendPosition: 'bottom',
+        showDataLabels: true,
+        palette: 'academic',
+      };
+    }
   }
 
   const xLabel = table.hasHeaderRow

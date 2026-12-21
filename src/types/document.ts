@@ -44,6 +44,7 @@ export type HandwritingFontId =
   | 'baloo-paaji-2';
 
 export type CustomFontFamilyId = `custom:${string}`;
+export type SystemFontFamilyId = `sys:${string}`;
 
 export type NotebookFontFamily =
   | 'sans'
@@ -53,7 +54,8 @@ export type NotebookFontFamily =
   | 'devanagari'
   | 'gurmukhi'
   | HandwritingFontId
-  | CustomFontFamilyId;
+  | CustomFontFamilyId
+  | SystemFontFamilyId;
 
 export type InkStyleId =
   | 'custom'
@@ -1336,7 +1338,8 @@ export type TextEditFontFamily =
   | 'devanagari'
   | 'gurmukhi'
   | HandwritingFontId
-  | CustomFontFamilyId;
+  | CustomFontFamilyId
+  | SystemFontFamilyId;
 
 export interface TextEditFormatStyle {
   fontFamily: TextEditFontFamily;

@@ -3,8 +3,12 @@ import {registerSW} from 'virtual:pwa-register';
 import 'katex/dist/katex.min.css';
 import App from './App.tsx';
 import {AppErrorBoundary} from './components/AppErrorBoundary';
+import {syncSystemFontsRegistry} from './engines/systemFontsEngine';
 import {installTabletViewportLock} from './utils/tabletViewportLock';
 import './index.css';
+
+// Restore previously loaded laptop fonts before first paint
+syncSystemFontsRegistry();
 
 // Prevent native browser whole-UI pinch-zoom & double-tap zoom on Android/iPadOS tablets
 installTabletViewportLock();

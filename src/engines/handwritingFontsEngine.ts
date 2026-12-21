@@ -7,6 +7,7 @@ import type {
   InkStyleId,
   NotebookCustomTheme,
   NotebookFontFamily,
+  SystemFontFamilyId,
   TemplateWritingStyle,
   TextEditFontFamily,
 } from '../types/document';
@@ -18,7 +19,7 @@ export interface BundledFontCatalogEntry {
   id: NotebookFontFamily | 'devanagari' | 'gurmukhi';
   label: string;
   shortLabel: string;
-  category: 'handwriting' | 'core' | 'custom';
+  category: 'handwriting' | 'core' | 'custom' | 'system';
   cssFamily: string;
   canvasFontName: string;
   previewSample: string;
@@ -29,7 +30,7 @@ export interface BundledFontCatalogEntry {
   recommendedSizeRatio: number;
   packageName: string;
   version: string;
-  license: 'OFL-1.1' | 'Apache-2.0' | 'User-Imported';
+  license: 'OFL-1.1' | 'Apache-2.0' | 'User-Imported' | 'System (Local)';
   attribution: string;
   supportsRealBold: boolean;
   supportsDevanagari: boolean;
@@ -41,6 +42,7 @@ export interface BundledFontCatalogEntry {
   gurmukhiWoff2?: string;
   gurmukhiBoldWoff2?: string;
   isCustom?: boolean;
+  isSystem?: boolean;
   customFontId?: string;
   format?: 'ttf' | 'otf' | 'woff' | 'woff2';
   fileName?: string;
@@ -507,11 +509,17 @@ export const FONT_CATALOG: BundledFontCatalogEntry[] = [
 ];
 
 export const CUSTOM_FONTS_CHANGED_EVENT = 'ff-custom-fonts-changed';
+export const SYSTEM_FONTS_PREFIX = 'sys:';
 
 const CUSTOM_FONT_ID_RE = /^custom:[a-z0-9_-]{3,80}$/i;
+const SYSTEM_FONT_ID_RE = /^sys:[a-z0-9_-]{1,100}$/i;
 
 export function isCustomFontId(val: unknown): val is CustomFontFamilyId {
   return typeof val === 'string' && CUSTOM_FONT_ID_RE.test(val.trim());
+}
+
+export function isSystemFontId(val: unknown): val is SystemFontFamilyId {
+  return typeof val === 'string' && SYSTEM_FONT_ID_RE.test(val.trim());
 }
 
 const FONT_CATALOG_MAP = new Map<string, BundledFontCatalogEntry>(
@@ -520,6 +528,8 @@ const FONT_CATALOG_MAP = new Map<string, BundledFontCatalogEntry>(
 
 let customFontEntries: BundledFontCatalogEntry[] = [];
 const CUSTOM_FONT_CATALOG_MAP = new Map<string, BundledFontCatalogEntry>();
+let systemFontEntries: BundledFontCatalogEntry[] = [];
+const SYSTEM_FONT_CATALOG_MAP = new Map<string, BundledFontCatalogEntry>();
 let customFontBytesLoader:
   | ((customFontId: string) => Promise<Uint8Array | null>)
   | null = null;
@@ -538,9 +548,25 @@ export function getCustomFontCatalogEntries(): BundledFontCatalogEntry[] {
   return customFontEntries;
 }
 
+export function setSystemFontCatalogEntries(
+  entries: BundledFontCatalogEntry[]
+): void {
+  systemFontEntries = [...entries];
+  SYSTEM_FONT_CATALOG_MAP.clear();
+  for (const entry of systemFontEntries) {
+    SYSTEM_FONT_CATALOG_MAP.set(entry.id.toLowerCase(), entry);
+  }
+}
+
+export function getSystemFontCatalogEntries(): BundledFontCatalogEntry[] {
+  return systemFontEntries;
+}
+
 export function getAllAvailableFonts(): BundledFontCatalogEntry[] {
-  if (customFontEntries.length === 0) return FONT_CATALOG;
-  return [...customFontEntries, ...FONT_CATALOG];
+  if (customFontEntries.length === 0 && systemFontEntries.length === 0) {
+    return FONT_CATALOG;
+  }
+  return [...customFontEntries, ...FONT_CATALOG, ...systemFontEntries];
 }
 
 export function setCustomFontBytesLoader(
@@ -565,6 +591,10 @@ export function resolveFontSpec(
   if (customHit) {
     return customHit;
   }
+  const systemHit = SYSTEM_FONT_CATALOG_MAP.get(key);
+  if (systemHit) {
+    return systemHit;
+  }
   return FONT_CATALOG_MAP.get(key) ?? FONT_CATALOG_MAP.get('sans')!;
 }
 
@@ -583,6 +613,7 @@ export function isValidNotebookFontFamily(val: unknown): val is NotebookFontFami
   if (typeof val !== 'string') return false;
   if (val === 'handwriting') return true;
   if (isCustomFontId(val)) return true;
+  if (isSystemFontId(val)) return true;
   return (
     val === 'sans' ||
     val === 'display' ||
@@ -945,6 +976,46 @@ export async function embedPdfFontSet(
         );
       }
     }
+  } else if (spec.isSystem) {
+    const lowerLabel = spec.label.toLowerCase();
+    const isSerifLike =
+      /serif|times|georgia|cambria|garamond|palatino|book|constantia|baskerville/.test(
+        lowerLabel
+      );
+    const isMonoLike = /mono|consolas|courier|menlo|fira code|cascadia/.test(
+      lowerLabel
+    );
+    if (isMonoLike) {
+      latin = await pdfDoc.embedFont(
+        wantBold && wantItalic
+          ? StandardFonts.CourierBoldOblique
+          : wantBold
+            ? StandardFonts.CourierBold
+            : wantItalic
+              ? StandardFonts.CourierOblique
+              : StandardFonts.Courier
+      );
+    } else if (isSerifLike) {
+      latin = await pdfDoc.embedFont(
+        wantBold && wantItalic
+          ? StandardFonts.TimesRomanBoldItalic
+          : wantBold
+            ? StandardFonts.TimesRomanBold
+            : wantItalic
+              ? StandardFonts.TimesRomanItalic
+              : StandardFonts.TimesRoman
+      );
+    } else {
+      latin = await pdfDoc.embedFont(
+        wantBold && wantItalic
+          ? StandardFonts.HelveticaBoldOblique
+          : wantBold
+            ? StandardFonts.HelveticaBold
+            : wantItalic
+              ? StandardFonts.HelveticaOblique
+              : StandardFonts.Helvetica
+      );
+    }
   } else if (spec.id === 'serif') {
     if (wantBold && wantItalic) {
       latin = await pdfDoc.embedFont(StandardFonts.TimesRomanBoldItalic);
@@ -1123,7 +1194,7 @@ export interface FontLicenceReportEntry {
   attribution: string;
   scriptCoverage: string;
   fallbackNote: string;
-  category: 'handwriting' | 'core' | 'custom';
+  category: 'handwriting' | 'core' | 'custom' | 'system';
 }
 
 export function getBundledFontLicencesReport(): FontLicenceReportEntry[] {

@@ -6724,6 +6724,17 @@ export default function App() {
     [preferences.notebookMode]
   );
 
+  const handleCreateDiagramFromTable = useCallback(
+    (diagram: DiagramData, pageNumber: number) => {
+      setDiagramModalState({
+        open: true,
+        editingNotebookPage: preferences.notebookMode ? pageNumber : undefined,
+        initialDiagram: diagram,
+      });
+    },
+    [preferences.notebookMode]
+  );
+
   const handleAddTextAnywhere = useCallback(() => {
     if (!activeTab || isViewingOriginal) return;
     const newId = `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -10788,6 +10799,7 @@ export default function App() {
               })
             }
             onCreateChartFromTable={handleCreateChartFromTable}
+            onCreateDiagramFromTable={handleCreateDiagramFromTable}
             onEditNotebookChart={(pNum, chart) =>
               setChartModalState({
                 open: true,

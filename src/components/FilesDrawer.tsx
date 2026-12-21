@@ -103,6 +103,7 @@ import {PWAInstallButton} from './PWAInstallButton';
 import {FontPicker} from './FontPicker';
 import {HandwritingSettingsPanel} from './HandwritingSettingsPanel';
 import {ImportedFontsManager} from './ImportedFontsManager';
+import {LaptopFontFolderGuide} from './LaptopFontFolderGuide';
 import {DEFAULT_HANDWRITING_SETTINGS} from '../utils/storage';
 import {
   renderDiagnostics,
@@ -1368,6 +1369,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                         onUpdatePreferences({defaultWritingFont: fontFamily});
                       }}
                     />
+                    <LaptopFontFolderGuide />
                     <p className="text-[10.5px] text-[#5A6578] dark:text-slate-400">
                       Used across new text boxes, notebook pages, and templates before per-template style overrides.
                     </p>

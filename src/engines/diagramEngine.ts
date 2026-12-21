@@ -12,12 +12,14 @@
  */
 import {rgb, type PDFFont, type PDFPage} from '@cantoo/pdf-lib';
 import {CHART_PALETTES} from './chartEngine';
+import {evaluateTableCell} from './tableFormulaEngine';
 import type {
   ChartPaletteId,
   DiagramData,
   DiagramEdge,
   DiagramKind,
   DiagramNode,
+  StructuredTableData,
 } from '../types/document';
 
 export const DIAGRAM_KINDS: Array<{
@@ -326,7 +328,8 @@ export function parseDiagramShorthand(
       const slotW = (width - 40) / Math.max(1, items.length);
       items.forEach((item, idx) => {
         const col = getPaletteColor(depth);
-        const w = Math.min(130, Math.max(88, slotW - 16));
+        const desiredW = Math.min(340, Math.max(96, Math.round(item.label.length * 7.2 + 28)));
+        const w = Math.min(desiredW, Math.max(88, slotW - 16));
         nodes.push({
           id: item.id,
           label: item.label,
@@ -1149,4 +1152,168 @@ export function drawVectorDiagramOnPdfPage(
       });
     }
   }
+}
+
+/** Split multi-line, numbered ("1. item"), bulleted ("• item"), or comma-separated table cells into clean labels. */
+function extractTableCellItems(raw: string): string[] {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return [];
+  const stripMarker = (line: string) =>
+    line
+      .trim()
+      .replace(/^(?:\d+[.)]|[a-zA-Z][.)]|[-*•‣◦–])\s+/, '')
+      .trim();
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map(stripMarker)
+    .filter(Boolean);
+  if (lines.length > 1) return lines;
+  if (lines.length === 1) {
+    const only = lines[0];
+    // Split comma lists only when short & likely enumerations (not long prose sentences)
+    if (only.includes(',') && only.length <= 120) {
+      const parts = only
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      if (parts.length >= 2 && parts.every((p) => p.length <= 36)) {
+        return parts;
+      }
+    }
+    return [only];
+  }
+  return [];
+}
+
+/**
+ * Convert any StructuredTableData into an editable DiagramData:
+ *   - 'flowchart': sequential steps (per row, or per column chain for comparison lists)
+ *   - 'tree': top-down hierarchical chart (Root -> Column/Category -> Items)
+ *   - 'mindmap': radial mind map (Root -> Column/Category -> Items)
+ *   - 'cycle': closed process loop
+ *   - 'timeline': chronological events (Col 1 date/step -> Col 2 event)
+ */
+export function diagramFromTable(
+  table: StructuredTableData,
+  kind: DiagramKind,
+  palette: ChartPaletteId = 'academic'
+): DiagramData {
+  const rowCount = table.rows.length;
+  const colCount = table.rows[0]?.length ?? 0;
+  const startRow = table.hasHeaderRow && rowCount > 1 ? 1 : 0;
+
+  const headers: string[] = [];
+  for (let c = 0; c < colCount; c++) {
+    const h = table.hasHeaderRow
+      ? evaluateTableCell(table, 0, c).displayValue.trim()
+      : '';
+    headers.push(h || `Column ${c + 1}`);
+  }
+
+  const colItems: string[][] = Array.from({length: colCount}, () => []);
+  const rowSteps: Array<{lead: string; rest: string[]}> = [];
+
+  for (let r = startRow; r < rowCount; r++) {
+    const rowCells: string[] = [];
+    for (let c = 0; c < colCount; c++) {
+      const raw = evaluateTableCell(table, r, c).displayValue.trim();
+      const items = extractTableCellItems(raw);
+      colItems[c].push(...items);
+      rowCells.push(raw);
+    }
+    const leadItems = extractTableCellItems(rowCells[0] ?? '');
+    const restItems = rowCells.slice(1).flatMap((v) => extractTableCellItems(v));
+    if (leadItems.length > 0 || restItems.length > 0) {
+      rowSteps.push({
+        lead: leadItems[0] || restItems[0] || `Step ${r + 1}`,
+        rest: leadItems.length > 0 ? [...leadItems.slice(1), ...restItems] : restItems.slice(1),
+      });
+    }
+  }
+
+  const nonEmptyHeaders = headers.filter(
+    (h, idx) => (colItems[idx]?.length ?? 0) > 0 || !/^Column \d+$/.test(h)
+  );
+  const rootTitle =
+    nonEmptyHeaders.length === 2
+      ? `${nonEmptyHeaders[0]} vs ${nonEmptyHeaders[1]}`
+      : nonEmptyHeaders.length === 1
+        ? nonEmptyHeaders[0]
+        : 'Table Overview';
+
+  const truncate = (s: string, max = 30) =>
+    s.length > max ? `${s.slice(0, max - 1).trim()}…` : s;
+
+  let shorthand = '';
+  let title = '';
+
+  if (kind === 'tree' || kind === 'mindmap') {
+    title = kind === 'tree' ? `${rootTitle} — Hierarchy` : `${rootTitle} — Mind Map`;
+    const lines: string[] = [truncate(rootTitle, 36)];
+    let addedBranch = false;
+    for (let c = 0; c < colCount; c++) {
+      const items = colItems[c] ?? [];
+      const colHeader = headers[c];
+      if (items.length === 0 && /^Column \d+$/.test(colHeader)) continue;
+      addedBranch = true;
+      lines.push(`  ${truncate(colHeader, 28)}`);
+      for (const item of items.slice(0, 8)) {
+        lines.push(`    ${truncate(item, 28)}`);
+      }
+    }
+    if (!addedBranch) {
+      lines.push('  Item 1', '  Item 2');
+    }
+    shorthand = lines.join('\n');
+  } else if (kind === 'flowchart') {
+    title = `${rootTitle} — Flow Diagram`;
+    const flowLines: string[] = [];
+    const dataRowCount = rowCount - startRow;
+    if (dataRowCount <= 1 || colItems.some((arr) => arr.length >= 3 && dataRowCount <= 2)) {
+      // Comparison / list table: chain each column left-to-right
+      for (let c = 0; c < colCount; c++) {
+        const items = colItems[c] ?? [];
+        if (items.length === 0 && /^Column \d+$/.test(headers[c])) continue;
+        const chain = [truncate(headers[c], 22), ...items.slice(0, 6).map((it) => truncate(it, 22))];
+        flowLines.push(chain.join(' -> '));
+      }
+    } else {
+      // Multi-row process table: connect rows sequentially, tagging with col 2 label if present
+      const chainNodes: string[] = [];
+      for (const st of rowSteps.slice(0, 10)) {
+        const label =
+          st.rest.length > 0 && st.rest[0].length <= 20
+            ? `${truncate(st.lead, 18)}: ${truncate(st.rest[0], 18)}`
+            : truncate(st.lead, 24);
+        chainNodes.push(label);
+      }
+      if (chainNodes.length > 0) {
+        flowLines.push(chainNodes.join(' -> '));
+      }
+    }
+    shorthand = flowLines.length > 0 ? flowLines.join('\n') : 'Start -> Step 1 -> Step 2 -> End';
+  } else if (kind === 'cycle') {
+    title = `${rootTitle} — Cycle`;
+    const allItems =
+      rowSteps.length >= 2
+        ? rowSteps.map((s) => truncate(s.lead, 22))
+        : colItems.flat().map((s) => truncate(s, 22));
+    const unique = Array.from(new Set(allItems)).slice(0, 8);
+    shorthand = unique.length >= 2 ? unique.join(' -> ') : 'Step 1 -> Step 2 -> Step 3 -> Step 4';
+  } else if (kind === 'timeline') {
+    title = `${rootTitle} — Timeline`;
+    const tLines: string[] = [];
+    for (let i = 0; i < rowSteps.length && i < 8; i++) {
+      const s = rowSteps[i];
+      const detail = s.rest.length > 0 ? truncate(s.rest.join(', '), 32) : truncate(s.lead, 32);
+      const marker = s.rest.length > 0 ? truncate(s.lead, 16) : `Step ${i + 1}`;
+      tLines.push(`${marker}: ${detail}`);
+    }
+    shorthand = tLines.length > 0 ? tLines.join('\n') : 'Stage 1: Start\nStage 2: Next';
+  } else {
+    title = `${rootTitle} — Diagram`;
+    shorthand = headers.join(' -> ');
+  }
+
+  return parseDiagramShorthand(kind, shorthand, palette, title);
 }

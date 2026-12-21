@@ -426,6 +426,7 @@ interface PdfReaderProps {
   onEditChartAnnotation?: (ann: PdfAnnotation) => void;
   onEditDiagramAnnotation?: (ann: PdfAnnotation) => void;
   onCreateChartFromTable?: (chart: ChartData, pageNumber: number) => void;
+  onCreateDiagramFromTable?: (diagram: DiagramData, pageNumber: number) => void;
   onEditNotebookChart?: (pageNumber: number, chart: ChartData) => void;
   onEditNotebookDiagram?: (pageNumber: number, diagram: DiagramData) => void;
   onDropOrPasteImage?: (dataUrl: string, aspect: number, pageNumber: number) => void;
@@ -621,6 +622,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onEditChartAnnotation,
   onEditDiagramAnnotation,
   onCreateChartFromTable,
+  onCreateDiagramFromTable,
   onEditNotebookChart,
   onEditNotebookDiagram,
   onDropOrPasteImage,
@@ -4081,6 +4083,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       pagePlacements={pagePlacementsByPage.get(pNum)}
                       hideInk={Boolean(tab.hideInk)}
                       onCreateChartFromTable={onCreateChartFromTable}
+                      onCreateDiagramFromTable={onCreateDiagramFromTable}
                       onEditNotebookChart={onEditNotebookChart}
                       onEditNotebookDiagram={onEditNotebookDiagram}
                       numPages={pdfDoc?.numPages ?? tab.numPages}
@@ -4202,6 +4205,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onEditChartAnnotation={onEditChartAnnotation}
                       onEditDiagramAnnotation={onEditDiagramAnnotation}
                       onCreateChartFromTable={onCreateChartFromTable}
+                      onCreateDiagramFromTable={onCreateDiagramFromTable}
                       onCaptureSnip={onCaptureSnip}
                       onNotify={onNotify}
                       pageTemplateInstance={templateInstanceByPage.get(pNum) ?? null}

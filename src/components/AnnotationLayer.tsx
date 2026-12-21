@@ -64,6 +64,7 @@ import {StickyNoteCard} from './StickyNoteCard';
 import type {
   AnnotationTool,
   ChartData,
+  DiagramData,
   NormalizedPoint,
   OriginalPageReflowShift,
   PdfAnnotation,
@@ -137,6 +138,7 @@ interface AnnotationLayerProps {
   onEditChartAnnotation?: (ann: PdfAnnotation) => void;
   onEditDiagramAnnotation?: (ann: PdfAnnotation) => void;
   onCreateChartFromTable?: (chart: ChartData, pageNumber: number) => void;
+  onCreateDiagramFromTable?: (diagram: DiagramData, pageNumber: number) => void;
   onSendHighlightToNote?: (text: string, pageNumber: number) => void;
   /** Enable drag-to-highlight/underline/strikethrough on notebook/template pages (no PDF text layer) */
   allowFreehandTextMarkup?: boolean;
@@ -237,6 +239,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   onEditChartAnnotation,
   onEditDiagramAnnotation,
   onCreateChartFromTable,
+  onCreateDiagramFromTable,
   onSendHighlightToNote,
   allowFreehandTextMarkup = false,
   highlightOpacity,
@@ -3112,7 +3115,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     readingFilter === 'dark' ? '#18202F' : tableBg,
                   zIndex: isSel ? 16 : 8,
                 }}
-                className={`absolute rounded-md p-1 shadow-xs pointer-events-auto ${
+                className={`absolute rounded-md p-1 shadow-xs pointer-events-auto focus-within:!z-[35] ${
                   isSel
                     ? 'ring-2 ring-[#2563EB]/60'
                     : 'ring-1 ring-slate-300/70 dark:ring-slate-600/70'
@@ -3151,6 +3154,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   onCreateChartFromTable={
                     onCreateChartFromTable
                       ? (chart) => onCreateChartFromTable(chart, pageNumber)
+                      : undefined
+                  }
+                  onCreateDiagramFromTable={
+                    onCreateDiagramFromTable
+                      ? (diagram) => onCreateDiagramFromTable(diagram, pageNumber)
                       : undefined
                   }
                 />

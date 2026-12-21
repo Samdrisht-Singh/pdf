@@ -232,6 +232,7 @@ interface NotebookReflowPageProps {
   }) => void;
   hideInk?: boolean;
   onCreateChartFromTable?: (chart: ChartData, pageNumber: number) => void;
+  onCreateDiagramFromTable?: (diagram: DiagramData, pageNumber: number) => void;
   onEditNotebookChart?: (pageNumber: number, chart: ChartData) => void;
   onEditNotebookDiagram?: (pageNumber: number, diagram: DiagramData) => void;
   numPages?: number;
@@ -423,6 +424,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   onRecordTextEditHistory,
   hideInk = false,
   onCreateChartFromTable,
+  onCreateDiagramFromTable,
   onEditNotebookChart,
   onEditNotebookDiagram,
   numPages,
@@ -2893,6 +2895,11 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                   ? (chart) => onCreateChartFromTable(chart, pageNumber)
                   : undefined
               }
+              onCreateDiagramFromTable={
+                onCreateDiagramFromTable
+                  ? (diagram) => onCreateDiagramFromTable(diagram, pageNumber)
+                  : undefined
+              }
             />
           )}
         </div>
@@ -3941,6 +3948,11 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                               ? (chart) => onCreateChartFromTable(chart, pageNumber)
                               : undefined
                           }
+                          onCreateDiagramFromTable={
+                            onCreateDiagramFromTable
+                              ? (diagram) => onCreateDiagramFromTable(diagram, pageNumber)
+                              : undefined
+                          }
                         />
                       </div>
                     )
@@ -3977,6 +3989,11 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                             onCreateChartFromTable={
                               onCreateChartFromTable
                                 ? (chart) => onCreateChartFromTable(chart, pageNumber)
+                                : undefined
+                            }
+                            onCreateDiagramFromTable={
+                              onCreateDiagramFromTable
+                                ? (diagram) => onCreateDiagramFromTable(diagram, pageNumber)
                                 : undefined
                             }
                           />
@@ -4109,6 +4126,11 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                         ? (chart) => onCreateChartFromTable(chart, pageNumber)
                         : undefined
                     }
+                    onCreateDiagramFromTable={
+                      onCreateDiagramFromTable
+                        ? (diagram) => onCreateDiagramFromTable(diagram, pageNumber)
+                        : undefined
+                    }
                   />
                 </div>
               ))}
@@ -4144,6 +4166,11 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                         onCreateChartFromTable={
                           onCreateChartFromTable
                             ? (chart) => onCreateChartFromTable(chart, pageNumber)
+                            : undefined
+                        }
+                        onCreateDiagramFromTable={
+                          onCreateDiagramFromTable
+                            ? (diagram) => onCreateDiagramFromTable(diagram, pageNumber)
                             : undefined
                         }
                       />

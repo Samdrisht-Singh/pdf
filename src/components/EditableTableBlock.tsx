@@ -6,25 +6,35 @@ import {
   ArrowUpZA,
   BarChart3,
   Bold,
+  ChevronDown,
   ClipboardPaste,
+  Clock,
   Columns3,
   Combine,
   Copy,
   Eraser,
   Filter,
+  GitBranch,
   GripHorizontal,
   GripVertical,
   Italic,
+  List,
+  ListOrdered,
   Minus,
+  Network,
   Paintbrush,
+  PieChart,
   Pin,
   Plus,
   Redo2,
+  RefreshCw,
   Rows3,
   Scissors,
   Sigma,
+  Sparkles,
   Split,
   Trash2,
+  TrendingUp,
   Underline,
   Undo2,
   WrapText,
@@ -32,6 +42,7 @@ import {
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {chartFromTable} from '../engines/chartEngine';
+import {diagramFromTable} from '../engines/diagramEngine';
 import {resolveFontSpec} from '../engines/handwritingFontsEngine';
 import {FontPicker} from './FontPicker';
 import {
@@ -80,6 +91,9 @@ import {
 } from '../engines/tableSelectionEngine';
 import type {
   ChartData,
+  ChartType,
+  DiagramData,
+  DiagramKind,
   StructuredTableData,
   TableNumberFormat,
 } from '../types/document';
@@ -89,6 +103,7 @@ interface EditableTableBlockProps {
   onChange: (next: StructuredTableData) => void;
   onDelete?: () => void;
   onCreateChartFromTable?: (chart: ChartData) => void;
+  onCreateDiagramFromTable?: (diagram: DiagramData) => void;
   readOnly?: boolean;
   isDark?: boolean;
   inkColor?: string;
@@ -125,11 +140,106 @@ function resolveFontFamilyCss(family?: string): string {
   return resolveFontSpec(family).cssFamily;
 }
 
+const NUMBERED_LINE_RE = /^(\s*)(\d+)([.)])\s+(.*)$/;
+const ALPHA_LINE_RE = /^(\s*)([a-zA-Z])([.)])\s+(.*)$/;
+const BULLET_LINE_RE = /^(\s*)([•*\-‣◦])\s+(.*)$/;
+
+function stripListPrefix(line: string): string {
+  return line
+    .replace(/^(\s*)(?:\d+[.)]|[a-zA-Z][.)]|[•*\-‣◦])\s+/, '$1');
+}
+
+function toggleListOnText(raw: string, mode: 'numbered' | 'bullet'): string {
+  const trimmed = raw ?? '';
+  if (!trimmed.trim()) {
+    return mode === 'numbered' ? '1. ' : '• ';
+  }
+  const lines = trimmed.split(/\r?\n/);
+  const nonEmpty = lines.filter((l) => l.trim().length > 0);
+  const allMatchTarget =
+    nonEmpty.length > 0 &&
+    nonEmpty.every((l) =>
+      mode === 'numbered' ? NUMBERED_LINE_RE.test(l) : BULLET_LINE_RE.test(l)
+    );
+  if (allMatchTarget) {
+    return lines.map(stripListPrefix).join('\n');
+  }
+  let seq = 1;
+  return lines
+    .map((line) => {
+      if (!line.trim()) return line;
+      const cleaned = stripListPrefix(line).trimStart();
+      if (mode === 'numbered') {
+        const prefix = `${seq}. `;
+        seq += 1;
+        return `${prefix}${cleaned}`;
+      }
+      return `• ${cleaned}`;
+    })
+    .join('\n');
+}
+
+function getListEnterContinuation(
+  value: string,
+  selStart: number,
+  selEnd: number
+): {nextValue: string; nextCaret: number} | null {
+  const before = value.slice(0, selStart);
+  const after = value.slice(selEnd);
+  const lineStart = before.lastIndexOf('\n') + 1;
+  const curLine = before.slice(lineStart);
+
+  const numMatch = curLine.match(NUMBERED_LINE_RE);
+  if (numMatch) {
+    const [, indent, numStr, delim, body] = numMatch;
+    if (!body.trim() && !after.startsWith(' ')) {
+      // Pressing Enter on an empty numbered line cleanly exits numbering
+      const nextValue = value.slice(0, lineStart) + after;
+      return {nextValue, nextCaret: lineStart};
+    }
+    const insert = `\n${indent}${Number(numStr) + 1}${delim} `;
+    const nextValue = before + insert + after;
+    return {nextValue, nextCaret: selStart + insert.length};
+  }
+
+  const alphaMatch = curLine.match(ALPHA_LINE_RE);
+  if (alphaMatch) {
+    const [, indent, ch, delim, body] = alphaMatch;
+    if (!body.trim()) {
+      const nextValue = value.slice(0, lineStart) + after;
+      return {nextValue, nextCaret: lineStart};
+    }
+    const code = ch.charCodeAt(0);
+    const nextCh =
+      (code >= 97 && code < 122) || (code >= 65 && code < 90)
+        ? String.fromCharCode(code + 1)
+        : ch;
+    const insert = `\n${indent}${nextCh}${delim} `;
+    const nextValue = before + insert + after;
+    return {nextValue, nextCaret: selStart + insert.length};
+  }
+
+  const bulletMatch = curLine.match(BULLET_LINE_RE);
+  if (bulletMatch) {
+    const [, indent, marker, body] = bulletMatch;
+    if (!body.trim()) {
+      const nextValue = value.slice(0, lineStart) + after;
+      return {nextValue, nextCaret: lineStart};
+    }
+    const insert = `\n${indent}${marker} `;
+    const nextValue = before + insert + after;
+    return {nextValue, nextCaret: selStart + insert.length};
+  }
+
+  return null;
+}
+
 export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
   table,
   onChange,
   onDelete,
   onCreateChartFromTable,
+  onCreateDiagramFromTable,
   readOnly = false,
   isDark = false,
   inkColor,
@@ -172,6 +282,8 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
   >(null);
   const [showFilterRow, setShowFilterRow] = useState(false);
   const [fontPickerOpen, setFontPickerOpen] = useState(false);
+  const [visualsMenuOpen, setVisualsMenuOpen] = useState(false);
+  const cellTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [internalClipboard, setInternalClipboard] = useState<{
     tsv: string;
     html: string;
@@ -601,6 +713,68 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
     [commitTable, readOnly, selection, table]
   );
 
+  const handleToggleList = useCallback(
+    (mode: 'numbered' | 'bullet') => {
+      if (readOnly) return;
+      if (editingCell) {
+        const nextDraft = toggleListOnText(editDraft, mode);
+        setEditDraft(nextDraft);
+        requestAnimationFrame(() => {
+          const el = cellTextareaRef.current;
+          if (el) {
+            el.focus();
+            el.setSelectionRange(nextDraft.length, nextDraft.length);
+          }
+        });
+        return;
+      }
+      const targetCoords =
+        selectedCells.length > 0
+          ? selectedCells
+          : activeCoord
+            ? [activeCoord]
+            : [{row: Math.min(rowCount - 1, 1), col: 0}];
+      const only = targetCoords[0];
+      const cellVal = table.rows[only.row]?.[only.col]?.text ?? '';
+      if (targetCoords.length === 1 && !cellVal.trim()) {
+        const starter = mode === 'numbered' ? '1. ' : '• ';
+        commitTable(
+          updateTableCell(table, only.row, only.col, {wrapText: true})
+        );
+        startEditingCell(only, starter);
+        requestAnimationFrame(() => {
+          const el = cellTextareaRef.current;
+          if (el) {
+            el.focus();
+            el.setSelectionRange(starter.length, starter.length);
+          }
+        });
+        return;
+      }
+      let next = table;
+      for (const coord of targetCoords) {
+        const cell = next.rows[coord.row]?.[coord.col];
+        if (!cell || cell.mergedInto) continue;
+        next = updateTableCell(next, coord.row, coord.col, {
+          text: toggleListOnText(cell.text, mode),
+          wrapText: true,
+        });
+      }
+      commitTable(next);
+    },
+    [
+      activeCoord,
+      commitTable,
+      editDraft,
+      editingCell,
+      readOnly,
+      rowCount,
+      selectedCells,
+      startEditingCell,
+      table,
+    ]
+  );
+
   const handleMergeSelection = useCallback(() => {
     if (readOnly || !selectionBox) return;
     if (
@@ -725,12 +899,21 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
               <Eraser className="w-3.5 h-3.5" />
             </button>
 
-            {/* Formula bar input */}
+            {/* Formula bar input (multi-line safe so numbered lists never collapse) */}
             {activeCoord && (
-              <div className="flex items-center gap-1 flex-1 min-w-[140px]">
-                <span className="text-[10px] font-mono text-slate-400">fx</span>
-                <input
-                  type="text"
+              <div className="flex items-start gap-1 flex-1 min-w-[140px]">
+                <span className="text-[10px] font-mono text-slate-400 pt-1">fx</span>
+                <textarea
+                  rows={
+                    (editingCell &&
+                    editingCell.row === activeCoord.row &&
+                    editingCell.col === activeCoord.col
+                      ? editDraft
+                      : activeCell?.text ?? ''
+                    ).includes('\n')
+                      ? 2
+                      : 1
+                  }
                   value={
                     editingCell &&
                     editingCell.row === activeCoord.row &&
@@ -750,11 +933,64 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
                     commitTable(
                       updateTableCell(table, activeCoord.row, activeCoord.col, {
                         text: val,
+                        wrapText: val.includes('\n') ? true : activeCell?.wrapText,
                       })
                     );
                   }}
-                  placeholder="Value or =SUM(B2:B4)"
-                  className={`flex-1 min-w-0 px-1.5 py-0.5 rounded border text-[11px] font-mono outline-none ${
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+                      const el = e.currentTarget;
+                      const cont = getListEnterContinuation(
+                        el.value,
+                        el.selectionStart ?? el.value.length,
+                        el.selectionEnd ?? el.value.length
+                      );
+                      if (cont) {
+                        e.preventDefault();
+                        if (
+                          editingCell &&
+                          editingCell.row === activeCoord.row &&
+                          editingCell.col === activeCoord.col
+                        ) {
+                          setEditDraft(cont.nextValue);
+                        }
+                        commitTable(
+                          updateTableCell(table, activeCoord.row, activeCoord.col, {
+                            text: cont.nextValue,
+                            wrapText: true,
+                          })
+                        );
+                        requestAnimationFrame(() => {
+                          el.setSelectionRange(cont.nextCaret, cont.nextCaret);
+                        });
+                      } else if (e.shiftKey || e.altKey) {
+                        e.preventDefault();
+                        const s = el.selectionStart ?? el.value.length;
+                        const en = el.selectionEnd ?? el.value.length;
+                        const nv = `${el.value.slice(0, s)}\n${el.value.slice(en)}`;
+                        if (
+                          editingCell &&
+                          editingCell.row === activeCoord.row &&
+                          editingCell.col === activeCoord.col
+                        ) {
+                          setEditDraft(nv);
+                        }
+                        commitTable(
+                          updateTableCell(table, activeCoord.row, activeCoord.col, {
+                            text: nv,
+                            wrapText: true,
+                          })
+                        );
+                        requestAnimationFrame(() => {
+                          el.setSelectionRange(s + 1, s + 1);
+                        });
+                      }
+                    }
+                  }}
+                  placeholder="Value, 1. numbered list, or =SUM(B2:B4)"
+                  title="Enter auto-continues numbered/bullet lists · Shift+Enter adds a new line"
+                  className={`flex-1 min-w-0 px-1.5 py-0.5 rounded border text-[11px] font-mono outline-none resize-none leading-snug ${
                     isDark
                       ? 'bg-[#0F141E] border-[#283347] text-slate-100'
                       : 'bg-[#F8FAFC] border-[#DDE2EA] text-[#141B29]'
@@ -763,19 +999,104 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
               </div>
             )}
 
-            {onCreateChartFromTable && (
-              <button
-                type="button"
-                onClick={() => {
-                  const chart = chartFromTable(table);
-                  if (chart) onCreateChartFromTable(chart);
-                }}
-                title="Create chart from table"
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[#DDE2EA] dark:border-[#283347] hover:border-[#2563EB] text-[10px] font-medium cursor-pointer"
-              >
-                <BarChart3 className="w-3 h-3" />
-                <span>Chart</span>
-              </button>
+            {(onCreateChartFromTable || onCreateDiagramFromTable) && (
+              <div className="relative">
+                <button
+                  type="button"
+                  data-table-visuals-btn="true"
+                  onClick={() => setVisualsMenuOpen((v) => !v)}
+                  title="Convert table into charts, flow diagrams, or hierarchical charts"
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-semibold cursor-pointer ${
+                    visualsMenuOpen
+                      ? 'border-[#2563EB] bg-[#2563EB]/10 text-[#2563EB]'
+                      : 'border-[#DDE2EA] dark:border-[#283347] hover:border-[#2563EB]'
+                  }`}
+                >
+                  <Sparkles className="w-3 h-3 text-[#2563EB]" />
+                  <span>Visuals</span>
+                  <ChevronDown className="w-2.5 h-2.5 opacity-70" />
+                </button>
+                {visualsMenuOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-[110]"
+                      onClick={() => setVisualsMenuOpen(false)}
+                    />
+                    <div
+                      data-table-visuals-menu="true"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className={`absolute right-0 top-full mt-1 z-[115] w-56 rounded-xl border p-1.5 shadow-xl text-[11px] ${
+                        isDark
+                          ? 'bg-[#161E2E] border-[#283347] text-slate-100'
+                          : 'bg-white border-[#DDE2EA] text-[#141B29]'
+                      }`}
+                    >
+                      {onCreateChartFromTable && (
+                        <>
+                          <div className="px-2 py-1 text-[9.5px] font-bold uppercase tracking-wider text-slate-400">
+                            Charts
+                          </div>
+                          {(
+                            [
+                              {type: 'column-clustered' as ChartType, label: 'Bar / Column Chart', Icon: BarChart3},
+                              {type: 'line' as ChartType, label: 'Line Chart', Icon: TrendingUp},
+                              {type: 'pie' as ChartType, label: 'Pie Chart', Icon: PieChart},
+                              {type: 'doughnut' as ChartType, label: 'Doughnut Chart', Icon: PieChart},
+                              {type: 'bar-horizontal' as ChartType, label: 'Horizontal Bar', Icon: BarChart3},
+                            ] as const
+                          ).map(({type, label, Icon}) => (
+                            <button
+                              key={type}
+                              type="button"
+                              data-visual-option={`chart-${type}`}
+                              onClick={() => {
+                                setVisualsMenuOpen(false);
+                                const chart = chartFromTable(table, type);
+                                if (chart) onCreateChartFromTable(chart);
+                              }}
+                              className="w-full px-2 py-1.5 rounded-lg flex items-center gap-2 text-left hover:bg-[#2563EB]/10 hover:text-[#2563EB] cursor-pointer"
+                            >
+                              <Icon className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                              <span className="truncate">{label}</span>
+                            </button>
+                          ))}
+                        </>
+                      )}
+                      {onCreateDiagramFromTable && (
+                        <>
+                          <div className="mt-1 pt-1 border-t border-slate-200 dark:border-slate-700 px-2 py-1 text-[9.5px] font-bold uppercase tracking-wider text-slate-400">
+                            Diagrams & Hierarchy
+                          </div>
+                          {(
+                            [
+                              {kind: 'flowchart' as DiagramKind, label: 'Flow Diagram', Icon: GitBranch},
+                              {kind: 'tree' as DiagramKind, label: 'Hierarchical Chart', Icon: Network},
+                              {kind: 'mindmap' as DiagramKind, label: 'Mind Map', Icon: Sparkles},
+                              {kind: 'cycle' as DiagramKind, label: 'Cycle / Process', Icon: RefreshCw},
+                              {kind: 'timeline' as DiagramKind, label: 'Timeline', Icon: Clock},
+                            ] as const
+                          ).map(({kind, label, Icon}) => (
+                            <button
+                              key={kind}
+                              type="button"
+                              data-visual-option={`diagram-${kind}`}
+                              onClick={() => {
+                                setVisualsMenuOpen(false);
+                                const diag = diagramFromTable(table, kind);
+                                onCreateDiagramFromTable(diag);
+                              }}
+                              className="w-full px-2 py-1.5 rounded-lg flex items-center gap-2 text-left hover:bg-[#D93025]/10 hover:text-[#D93025] cursor-pointer"
+                            >
+                              <Icon className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                              <span className="truncate">{label}</span>
+                            </button>
+                          ))}
+                        </>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
             )}
             {onDelete && (
               <button
@@ -930,6 +1251,29 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
               title="Toggle text wrapping"
             >
               <WrapText className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              data-table-numbered-list-btn="true"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleToggleList('numbered')}
+              className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              title="Numbered list inside cell (1. 2. 3.) — press Enter to auto-continue"
+              aria-label="Numbered list inside cell"
+            >
+              <ListOrdered className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              data-table-bullet-list-btn="true"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleToggleList('bullet')}
+              className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              title="Bullet list inside cell (•) — press Enter to auto-continue"
+              aria-label="Bullet list inside cell"
+            >
+              <List className="w-3.5 h-3.5" />
             </button>
 
             <span className="h-3.5 w-px bg-slate-300 dark:bg-slate-700 mx-0.5" />
@@ -1631,15 +1975,56 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
                         }`}
                       >
                         {isEditing ? (
-                          <input
+                          <textarea
+                            ref={cellTextareaRef}
                             autoFocus
-                            type="text"
+                            rows={Math.max(1, editDraft.split('\n').length)}
                             value={editDraft}
-                            onChange={(e) => setEditDraft(e.target.value)}
+                            onChange={(e) => {
+                              setEditDraft(e.target.value);
+                            }}
                             onBlur={() => commitCellEdit({row: r, col: c}, editDraft)}
                             onKeyDown={(e) => {
                               e.stopPropagation();
                               if (e.key === 'Enter') {
+                                const el = e.currentTarget;
+                                const s = el.selectionStart ?? editDraft.length;
+                                const en = el.selectionEnd ?? editDraft.length;
+                                // Ctrl/Cmd+Enter always commits & moves down
+                                if (e.ctrlKey || e.metaKey) {
+                                  e.preventDefault();
+                                  commitCellEdit({row: r, col: c}, editDraft);
+                                  const nextR = Math.min(rowCount - 1, r + 1);
+                                  setSelection(selectCellRange({row: nextR, col: c}));
+                                  containerRef.current?.focus();
+                                  return;
+                                }
+                                // Auto-continue numbered (1. -> 2.) or bullet (• -> •) lists inside cell
+                                const cont = getListEnterContinuation(editDraft, s, en);
+                                if (cont) {
+                                  e.preventDefault();
+                                  setEditDraft(cont.nextValue);
+                                  requestAnimationFrame(() => {
+                                    cellTextareaRef.current?.setSelectionRange(
+                                      cont.nextCaret,
+                                      cont.nextCaret
+                                    );
+                                  });
+                                  return;
+                                }
+                                // Shift+Enter or Alt+Enter inserts a plain new line inside the cell
+                                if (e.shiftKey || e.altKey) {
+                                  e.preventDefault();
+                                  const nv = `${editDraft.slice(0, s)}\n${editDraft.slice(en)}`;
+                                  setEditDraft(nv);
+                                  requestAnimationFrame(() => {
+                                    cellTextareaRef.current?.setSelectionRange(
+                                      s + 1,
+                                      s + 1
+                                    );
+                                  });
+                                  return;
+                                }
                                 e.preventDefault();
                                 commitCellEdit({row: r, col: c}, editDraft);
                                 const nextR = Math.min(rowCount - 1, r + 1);
@@ -1657,10 +2042,14 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
                                 containerRef.current?.focus();
                               }
                             }}
-                            className="w-full bg-transparent outline-none text-inherit font-inherit p-0 m-0"
+                            onFocus={(e) => {
+                              const len = e.currentTarget.value.length;
+                              e.currentTarget.setSelectionRange(len, len);
+                            }}
+                            className="w-full min-h-[1.25em] bg-transparent outline-none text-inherit font-inherit p-0 m-0 resize-none leading-snug block overflow-hidden"
                           />
                         ) : (
-                          <div className="min-h-[1.2em] break-words">
+                          <div className="min-h-[1.2em] break-words whitespace-pre-wrap">
                             {displayStr}
                           </div>
                         )}

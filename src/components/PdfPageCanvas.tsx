@@ -57,6 +57,7 @@ import {
 import type {
   AnnotationTool,
   ChartData,
+  DiagramData,
   NotebookBookmark,
   NotebookFontFamily,
   NotebookPaperStyle,
@@ -275,6 +276,7 @@ interface PdfPageCanvasProps {
   onEditChartAnnotation?: (ann: PdfAnnotation) => void;
   onEditDiagramAnnotation?: (ann: PdfAnnotation) => void;
   onCreateChartFromTable?: (chart: ChartData, pageNumber: number) => void;
+  onCreateDiagramFromTable?: (diagram: DiagramData, pageNumber: number) => void;
   pageTemplateInstance?: TemplatePageInstance | null;
   customTemplates?: TemplateDefinition[];
   notebookTheme?: NotebookCustomTheme;
@@ -404,6 +406,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   onEditChartAnnotation,
   onEditDiagramAnnotation,
   onCreateChartFromTable,
+  onCreateDiagramFromTable,
   pageTemplateInstance = null,
   customTemplates = [],
   notebookTheme,
@@ -2483,6 +2486,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         onEditChartAnnotation={onEditChartAnnotation}
         onEditDiagramAnnotation={onEditDiagramAnnotation}
         onCreateChartFromTable={onCreateChartFromTable}
+        onCreateDiagramFromTable={onCreateDiagramFromTable}
         onSendHighlightToNote={onAddSelectionToNotes}
         allowFreehandTextMarkup={Boolean(pageTemplateInstance)}
         highlightOpacity={highlightOpacity}

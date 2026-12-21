@@ -1,6 +1,7 @@
 import {
   getAllAvailableFonts,
   isCustomFontId,
+  isSystemFontId,
   resolveFontSpec,
   type BundledFontCatalogEntry,
 } from '../engines/handwritingFontsEngine';
@@ -23,6 +24,7 @@ export const FONT_COLOR_PRESETS = [
 
 export type FontPickerCategory =
   | 'all'
+  | 'system'
   | 'custom'
   | 'handwriting'
   | 'sans'
@@ -36,6 +38,7 @@ export const FONT_PICKER_CATEGORIES: Array<{
   label: string;
 }> = [
   {id: 'all', label: 'All'},
+  {id: 'system', label: 'My Laptop'},
   {id: 'custom', label: 'Imported'},
   {id: 'handwriting', label: 'Handwriting'},
   {id: 'sans', label: 'Clean sans'},
@@ -62,7 +65,9 @@ function sanitizeFontIdList(raw: unknown): TextEditFontFamily[] {
     if (typeof item !== 'string') continue;
     const normalized = item === 'handwriting' ? 'kalam' : item;
     if (
-      (validIds.has(normalized) || isCustomFontId(normalized)) &&
+      (validIds.has(normalized) ||
+        isCustomFontId(normalized) ||
+        isSystemFontId(normalized)) &&
       !out.includes(normalized as TextEditFontFamily)
     ) {
       out.push(normalized as TextEditFontFamily);
@@ -126,6 +131,8 @@ export function matchesFontCategory(
   switch (category) {
     case 'all':
       return true;
+    case 'system':
+      return entry.category === 'system' || Boolean(entry.isSystem);
     case 'custom':
       return entry.category === 'custom' || Boolean(entry.isCustom);
     case 'handwriting':
