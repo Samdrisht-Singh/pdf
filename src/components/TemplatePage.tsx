@@ -176,6 +176,121 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
   const imageTargetZoneRef = useRef<string | null>(null);
   const textareaRefs = useRef<Record<string, HTMLTextAreaElement | null>>({});
   const mirrorRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const [draftValues, setDraftValues] = useState<Record<string, string>>(
+    () => ({...instance.zoneValues})
+  );
+  const draftValuesRef = useRef<Record<string, string>>(draftValues);
+  draftValuesRef.current = draftValues;
+  const lastInstanceIdRef = useRef<string>(instance.id);
+  const zoneHistoryRef = useRef<
+    Record<
+      string,
+      {
+        past: Array<{value: string; cursor: number}>;
+        future: Array<{value: string; cursor: number}>;
+        lastEditAt: number;
+        lastOp: 'insert' | 'delete' | 'replace' | 'none';
+      }
+    >
+  >({});
+
+  // Reset local drafts & undo history when switching to a different template instance
+  useEffect(() => {
+    if (lastInstanceIdRef.current !== instance.id) {
+      lastInstanceIdRef.current = instance.id;
+      zoneHistoryRef.current = {};
+      setDraftValues({...instance.zoneValues});
+    }
+  }, [instance.id, instance.zoneValues]);
+
+  // Keep draftValues in sync if an external change updates a zone we aren't actively typing into
+  useEffect(() => {
+    setDraftValues((prev) => {
+      let changed = false;
+      const next = {...prev};
+      const allKeys = new Set([
+        ...Object.keys(prev),
+        ...Object.keys(instance.zoneValues),
+      ]);
+      for (const k of allKeys) {
+        const el = textareaRefs.current[k];
+        const isFocused = typeof document !== 'undefined' && document.activeElement === el;
+        const incoming = instance.zoneValues[k] ?? '';
+        if (!isFocused && (prev[k] ?? '') !== incoming) {
+          next[k] = incoming;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [instance.zoneValues]);
+
+  const getZoneHistory = (zoneId: string) => {
+    if (!zoneHistoryRef.current[zoneId]) {
+      zoneHistoryRef.current[zoneId] = {
+        past: [],
+        future: [],
+        lastEditAt: 0,
+        lastOp: 'none',
+      };
+    }
+    return zoneHistoryRef.current[zoneId];
+  };
+
+  const applyZoneValue = (
+    zoneId: string,
+    val: string,
+    cursorPos?: number
+  ) => {
+    const nextDraft = {...draftValuesRef.current, [zoneId]: val};
+    draftValuesRef.current = nextDraft;
+    setDraftValues(nextDraft);
+    patchInstance((prev) => ({
+      ...prev,
+      zoneValues: {
+        ...prev.zoneValues,
+        ...nextDraft,
+        [zoneId]: val,
+      },
+    }));
+    if (typeof cursorPos === 'number') {
+      requestAnimationFrame(() => {
+        const el = textareaRefs.current[zoneId];
+        if (el) {
+          const safePos = Math.max(0, Math.min(val.length, cursorPos));
+          el.setSelectionRange(safePos, safePos);
+        }
+      });
+    }
+  };
+
+  const handleZoneUndo = (zoneId: string) => {
+    const hist = getZoneHistory(zoneId);
+    if (hist.past.length === 0) return;
+    const currentVal = draftValuesRef.current[zoneId] ?? instance.zoneValues[zoneId] ?? '';
+    const el = textareaRefs.current[zoneId];
+    const currentCursor = el?.selectionStart ?? currentVal.length;
+    const prevEntry = hist.past.pop()!;
+    hist.future.push({value: currentVal, cursor: currentCursor});
+    if (hist.future.length > 100) hist.future.shift();
+    hist.lastEditAt = 0;
+    hist.lastOp = 'none';
+    applyZoneValue(zoneId, prevEntry.value, prevEntry.cursor);
+  };
+
+  const handleZoneRedo = (zoneId: string) => {
+    const hist = getZoneHistory(zoneId);
+    if (hist.future.length === 0) return;
+    const currentVal = draftValuesRef.current[zoneId] ?? instance.zoneValues[zoneId] ?? '';
+    const el = textareaRefs.current[zoneId];
+    const currentCursor = el?.selectionStart ?? currentVal.length;
+    const nextEntry = hist.future.pop()!;
+    hist.past.push({value: currentVal, cursor: currentCursor});
+    if (hist.past.length > 100) hist.past.shift();
+    hist.lastEditAt = 0;
+    hist.lastOp = 'none';
+    applyZoneValue(zoneId, nextEntry.value, nextEntry.cursor);
+  };
 
   const isMindMap = def.id === 'mindmap';
   const darkPaper = isHexDark(theme.paperColor);
@@ -676,7 +791,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
           ? Math.round(z.y * height)
           : Number((z.y * height).toFixed(2));
         const zonePxHeight = Math.round(z.h * height);
-        const rawText = instance.zoneValues[z.id] ?? '';
+        const rawText = draftValues[z.id] ?? instance.zoneValues[z.id] ?? '';
         const textLinesCount = Math.max(1, rawText.split('\n').length);
 
         const zoneGrid = computeTemplateGridMetrics(width, theme.lineHeight || 24, {
@@ -937,7 +1052,25 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                 tabIndex={disableTextInteraction ? -1 : 0}
                 value={rawText}
                 onPointerDown={(e) => e.stopPropagation()}
-                onKeyDown={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                  const mod = e.ctrlKey || e.metaKey;
+                  if (mod && !e.altKey) {
+                    const key = e.key.toLowerCase();
+                    if (key === 'z' && !e.shiftKey) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleZoneUndo(z.id);
+                      return;
+                    }
+                    if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey)) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleZoneRedo(z.id);
+                      return;
+                    }
+                  }
+                  e.stopPropagation();
+                }}
                 onScroll={(e) => {
                   const mirror = mirrorRefs.current[z.id];
                   if (mirror) {
@@ -945,14 +1078,39 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                   }
                 }}
                 onChange={(e) => {
-                  const val = e.target.value;
-                  patchInstance((prev) => ({
-                    ...prev,
-                    zoneValues: {
-                      ...prev.zoneValues,
-                      [z.id]: val,
-                    },
-                  }));
+                  const nextVal = e.target.value;
+                  const prevVal =
+                    draftValuesRef.current[z.id] ?? instance.zoneValues[z.id] ?? '';
+                  const prevCursor = e.target.selectionStart ?? nextVal.length;
+                  const hist = getZoneHistory(z.id);
+                  const now = Date.now();
+                  const delta = nextVal.length - prevVal.length;
+                  const op: 'insert' | 'delete' | 'replace' =
+                    delta > 0 ? 'insert' : delta < 0 ? 'delete' : 'replace';
+                  const lastChar =
+                    delta === 1 && prevCursor > 0
+                      ? nextVal[prevCursor - 1]
+                      : '';
+                  const isBoundary =
+                    Math.abs(delta) > 1 ||
+                    op !== hist.lastOp ||
+                    now - hist.lastEditAt > 450 ||
+                    lastChar === ' ' ||
+                    lastChar === '\n' ||
+                    lastChar === '.' ||
+                    lastChar === ',' ||
+                    hist.past.length === 0;
+                  if (isBoundary && prevVal !== nextVal) {
+                    hist.past.push({
+                      value: prevVal,
+                      cursor: Math.max(0, Math.min(prevVal.length, prevCursor - delta)),
+                    });
+                    if (hist.past.length > 100) hist.past.shift();
+                  }
+                  hist.future = [];
+                  hist.lastEditAt = now;
+                  hist.lastOp = op;
+                  applyZoneValue(z.id, nextVal);
                 }}
                 placeholder={
                   readOnly || drawMode || disableTextInteraction

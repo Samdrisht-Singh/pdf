@@ -6045,10 +6045,25 @@ export default function App() {
   // Step 6: 17 Templates Studio handlers
   const handleSaveTemplateInstance = useCallback(
     async (inst: TemplatePageInstance) => {
+      // Optimistically update React state synchronously so textareas never lag
+      // behind async IndexedDB writes or wipe out native/custom undo history.
+      setDocTemplateInstances((prev) => {
+        const idx = prev.findIndex((i) => i.id === inst.id);
+        if (idx >= 0) {
+          const next = prev.slice();
+          next[idx] = inst;
+          return next;
+        }
+        return [inst, ...prev];
+      });
       const saved = await saveTemplateInstance(inst);
       setDocTemplateInstances((prev) => {
         const idx = prev.findIndex((i) => i.id === saved.id);
         if (idx >= 0) {
+          // Guard against out-of-order IndexedDB responses overwriting newer keystrokes
+          if ((prev[idx].updatedAt ?? 0) > (saved.updatedAt ?? 0)) {
+            return prev;
+          }
           const next = prev.slice();
           next[idx] = saved;
           return next;
