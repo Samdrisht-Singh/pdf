@@ -7,7 +7,7 @@ import {
   Type,
   X,
 } from 'lucide-react';
-import React, {useMemo, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   computeMindMapConnectors,
   computeTemplateGridMetrics,
@@ -60,6 +60,8 @@ export interface TemplatePageProps {
   onRemoveTemplate?: () => void;
   /** Default font preference fallback for newly opened pages/templates */
   defaultWritingFont?: NotebookFontFamily;
+  /** Disable pointer interaction on text fields while markup/draw/shape tools are active */
+  disableTextInteraction?: boolean;
   onChange: (updated: TemplatePageInstance) => void;
 }
 
@@ -158,6 +160,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
   onDismissOverlay,
   onRemoveTemplate,
   defaultWritingFont,
+  disableTextInteraction = false,
   onChange,
 }) => {
   const [localDrawMode, setLocalDrawMode] = useState(false);
@@ -211,13 +214,61 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
     writingStyle.baselineWobble || writingStyle.inkTexture || writingStyle.pencilGrain
   );
 
+  useEffect(() => {
+    if (!disableTextInteraction) return;
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // ignore
+    }
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLTextAreaElement &&
+      Object.values(textareaRefs.current).includes(active)
+    ) {
+      active.blur();
+    }
+  }, [disableTextInteraction]);
+
+  const isBlankSheet = def.id === 'blank';
+
   const zones: TemplateZoneDef[] = useMemo(() => {
     if (liveZones) return liveZones;
     if (instance.customZones && instance.customZones.length > 0) {
       return instance.customZones;
     }
+    // Preserve any legacy saved blank-sheet Title text without showing an empty header strip on new sheets
+    if (
+      def.id === 'blank' &&
+      Boolean(instance.zoneValues.topic?.trim()) &&
+      !def.zones.some((z) => z.id === 'topic')
+    ) {
+      return [
+        {
+          id: 'topic',
+          label: 'Title',
+          placeholder: 'Untitled page...',
+          x: 0.06,
+          y: 0.03,
+          w: 0.88,
+          h: 0.055,
+          accent: true,
+          shape: 'underline',
+        },
+        {
+          id: 'body',
+          label: 'Blank Sheet',
+          placeholder: 'Click anywhere to start typing…',
+          x: 0.06,
+          y: 0.095,
+          w: 0.88,
+          h: 0.855,
+          shape: 'box',
+        },
+      ];
+    }
     return def.zones;
-  }, [liveZones, instance.customZones, def.zones]);
+  }, [liveZones, instance.customZones, instance.zoneValues.topic, def.id, def.zones]);
 
   const connectors = useMemo(() => {
     if (isMindMap) return computeMindMapConnectors(zones);
@@ -683,10 +734,14 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
               backgroundColor: zoneBg,
               zIndex: isSelected ? 12 : 4,
             }}
-            className={`group pointer-events-auto absolute flex flex-col overflow-clip transition-colors ${
+            className={`group absolute flex flex-col overflow-clip transition-colors ${
+              disableTextInteraction ? 'pointer-events-none' : 'pointer-events-auto'
+            } ${
               isMindMap
                 ? 'border rounded-lg shadow-xs'
-                : 'border border-transparent rounded-[2px] group-hover:border group-hover:border-slate-400/40 focus-within:border-[#D93025]/55'
+                : isBlankSheet
+                  ? 'border border-transparent rounded-none'
+                  : 'border border-transparent rounded-[2px] group-hover:border group-hover:border-slate-400/40 focus-within:border-[#D93025]/55'
             }`}
           >
             {/* Paper writing zones hide the header strip completely so row 1 is 100% usable */}
@@ -952,7 +1007,9 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                       ? `translateY(${zoneGrid.textShiftPx}px)`
                       : undefined,
                 }}
-                className="relative z-20 block w-full h-full min-h-0 px-1.5 bg-transparent resize-none overflow-y-auto focus:outline-none placeholder:opacity-40 select-text"
+                className={`relative z-20 block w-full h-full min-h-0 px-1.5 bg-transparent resize-none overflow-y-auto focus:outline-none placeholder:opacity-40 ${
+                  disableTextInteraction ? 'pointer-events-none select-none' : 'select-text'
+                }`}
               />
             </div>
 

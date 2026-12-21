@@ -2308,8 +2308,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           </div>
         )}
 
-        {/* 2. Notebook Marker Highlight Layer — direct sibling of canvas with NO z-index */}
-        {!hideAnnotations && pageHighlights.length > 0 && (
+        {/* 2. Notebook Marker Highlight Layer — direct sibling of canvas with NO z-index on real PDFs */}
+        {!pageTemplateInstance && !hideAnnotations && pageHighlights.length > 0 && (
           <svg
             width={size.w}
             height={displayPageHeight}
@@ -2484,6 +2484,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         onEditDiagramAnnotation={onEditDiagramAnnotation}
         onCreateChartFromTable={onCreateChartFromTable}
         onSendHighlightToNote={onAddSelectionToNotes}
+        allowFreehandTextMarkup={Boolean(pageTemplateInstance)}
+        highlightOpacity={highlightOpacity}
         onNotify={onNotify}
       />
 
@@ -2586,15 +2588,15 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       )}
 
       {/* 4b-tpl. Shared Writable TemplatePage Overlay for Template & Notebook Pages (Original View) */}
+      {/* Kept at z-[4] — strictly BELOW AnnotationLayer (z-10) so tables, text boxes, stickies, images & shapes are always editable! */}
       {pageTemplateInstance && !hideAnnotations && size.w > 0 && displayPageHeight > 0 && (
         <div
           data-pdf-template-overlay="true"
-          className="absolute inset-0 z-[15]"
+          className="absolute inset-0 z-[4]"
           style={{
             width: size.w,
             height: displayPageHeight,
-            pointerEvents:
-              activeTool === 'select' && !stylusActive ? 'auto' : 'none',
+            pointerEvents: 'none',
           }}
         >
           <TemplatePage
@@ -2612,6 +2614,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             defaultWritingFont={defaultWritingFont}
             overlayOnPdf={true}
             drawMode={stylusActive}
+            disableTextInteraction={activeTool !== 'select' || stylusActive}
             showMiniToolbar={!readOnlyOriginal}
             onDismissOverlay={
               onDismissTemplateOverlay && pageTemplateInstance.placement !== 'page'
@@ -2632,6 +2635,52 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             }}
           />
         </div>
+      )}
+
+      {/* 4b-hl. Multiply-blend Highlight Layer ABOVE TemplatePage (z-[8]) so marker highlights visibly tint typed template text */}
+      {pageTemplateInstance && !hideAnnotations && pageHighlights.length > 0 && (
+        <svg
+          data-template-highlight-layer="true"
+          width={size.w}
+          height={displayPageHeight}
+          viewBox={`0 0 ${size.w} ${displayPageHeight}`}
+          className="absolute inset-0 z-[8] pointer-events-none overflow-visible"
+          style={{
+            mixBlendMode: readingFilter === 'dark' ? 'screen' : 'multiply',
+          }}
+        >
+          {pageHighlights.map((ann) => {
+            const quads = getProjectedQuadsForAnnotation(
+              ann,
+              viewport,
+              size.w,
+              size.h
+            );
+            const hlShiftPx =
+              getCumulativeShiftAtY(pageReflowShifts, ann.y, ann.id) * size.h;
+            return (
+              <g
+                key={ann.id}
+                transform={hlShiftPx ? `translate(0, ${hlShiftPx})` : undefined}
+              >
+                {quads.map((q, idx) => (
+                  <path
+                    key={idx}
+                    d={buildSoftQuadSvgPath(q.points, 3.2)}
+                    fill={ann.color}
+                    fillOpacity={
+                      typeof ann.opacity === 'number'
+                        ? Math.max(0.2, Math.min(0.85, ann.opacity))
+                        : readingFilter === 'dark'
+                          ? 0.44
+                          : 0.58
+                    }
+                  />
+                ))}
+              </g>
+            );
+          })}
+        </svg>
       )}
 
       {/* 4c. Image Occlusion Masks Layer (Draw & Quiz diagram labels offline) */}

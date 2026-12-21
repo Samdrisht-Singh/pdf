@@ -3053,13 +3053,31 @@ export default function App() {
 
   const handleCreateBlankPdf = useCallback(
     async (size: Exclude<PageSizeKey, 'Fit'>, pageCount: number) => {
+      const fileName = `Blank-${size}.pdf`;
       const bytes = await createBlankPdf(size, pageCount);
-      await openPdfBytesInTab(`Blank-${size}.pdf`, bytes, true);
+      const newDocKey = docPositionKey(fileName, bytes.byteLength);
+      const initialPageIds = ensureDocumentPageIds(undefined, pageCount);
+      const blankDef = getWritableTemplateDefinition('blank', customTemplates);
+      const createdInstances: TemplatePageInstance[] = [];
+      for (let p = 1; p <= pageCount; p++) {
+        const inst = createTemplateInstanceFromDef(blankDef, newDocKey, p, 'page');
+        inst.pageId = initialPageIds[p - 1];
+        await saveTemplateInstance(inst);
+        createdInstances.push(inst);
+      }
+      await openPdfBytesInTab(fileName, bytes, true, undefined, {
+        isNotebookPdf: true,
+        initialPage: 1,
+        initialScrollTop: 0,
+        initialScrollOffsetRatio: 0,
+        initialPageIds,
+      });
+      setDocTemplateInstances(createdInstances);
       setRibbonTab('home');
-      logHistory('Create Blank PDF', `${size} (${pageCount}p)`, `Blank-${size}.pdf`, 0, bytes.byteLength);
-      notify('success', `Created blank ${size} PDF`, `${pageCount} page(s)`);
+      logHistory('Create Blank PDF', `${size} (${pageCount}p)`, fileName, 0, bytes.byteLength);
+      notify('success', `Created blank ${size} sheet`, `${pageCount} writable page(s) — click anywhere to type`);
     },
-    [openPdfBytesInTab, logHistory, notify]
+    [customTemplates, openPdfBytesInTab, logHistory, notify]
   );
 
   const handleOpenSamplePdf = useCallback(async () => {

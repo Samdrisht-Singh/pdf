@@ -764,10 +764,9 @@ export const PAPER_TEMPLATES: TemplateDefinition[] = [
     id: 'blank',
     name: 'Blank Sheet',
     category: 'visual',
-    tagline: 'Clean unruled canvas with optional header & full freeform area',
+    tagline: 'Clean MS Word-style empty sheet — no lines, margins, or headers',
     zones: [
-      {id: 'topic', label: 'Title', placeholder: 'Untitled page...', x: 0.05, y: 0.015, w: 0.90, h: 0.058, accent: true, shape: 'underline'},
-      {id: 'body', label: 'Freeform Workspace', placeholder: 'Type anywhere, paste images/tables, or sketch with stylus...', x: 0.05, y: 0.088, w: 0.90, h: 0.872, shape: 'box'},
+      {id: 'body', label: 'Blank Sheet', placeholder: 'Click anywhere to start typing…', x: 0.06, y: 0.05, w: 0.88, h: 0.90, shape: 'box'},
     ],
   },
   {

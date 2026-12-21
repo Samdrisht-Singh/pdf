@@ -138,6 +138,10 @@ interface AnnotationLayerProps {
   onEditDiagramAnnotation?: (ann: PdfAnnotation) => void;
   onCreateChartFromTable?: (chart: ChartData, pageNumber: number) => void;
   onSendHighlightToNote?: (text: string, pageNumber: number) => void;
+  /** Enable drag-to-highlight/underline/strikethrough on notebook/template pages (no PDF text layer) */
+  allowFreehandTextMarkup?: boolean;
+  /** Configured highlighter opacity (0.2..0.85) */
+  highlightOpacity?: number;
   onNotify?: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -234,6 +238,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   onEditDiagramAnnotation,
   onCreateChartFromTable,
   onSendHighlightToNote,
+  allowFreehandTextMarkup = false,
+  highlightOpacity,
   onNotify,
 }) => {
   const layerRef = useRef<HTMLDivElement | null>(null);
@@ -920,12 +926,15 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     };
   }, [selectedMarkupId, onSelectMarkup]);
 
-  // Text-markup tools use native text selection on .ff-text-layer — NEVER drag-paint boxes!
+  // Text-markup tools use native text selection on .ff-text-layer on real PDFs,
+  // and direct drag-to-mark strips on notebook/template pages where text lives inside textareas.
   const isTextMarkupTool =
     activeTool === 'highlight' ||
     activeTool === 'underline' ||
     activeTool === 'strikethrough';
-  const isDrawingMode = activeTool !== 'select' && !isTextMarkupTool;
+  const isDrawingMode =
+    activeTool !== 'select' &&
+    (!isTextMarkupTool || allowFreehandTextMarkup);
 
   const toNormalized = (clientX: number, clientY: number): NormalizedPoint => {
     const rect = layerRef.current?.getBoundingClientRect();
@@ -1367,6 +1376,40 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     const y = Math.min(draft.startY, draft.curY);
     const w = Math.abs(draft.curX - draft.startX);
     const h = Math.abs(draft.curY - draft.startY);
+
+    if (isTextMarkupTool && allowFreehandTextMarkup) {
+      if (w * width >= 6) {
+        const minLinePx = Math.max(14, 18 * Math.max(0.75, scale));
+        const safeH =
+          activeTool === 'highlight'
+            ? Math.max(h, minLinePx / Math.max(1, height))
+            : Math.max(h, (12 * Math.max(0.75, scale)) / Math.max(1, height));
+        const midY = (draft.startY + draft.curY) / 2;
+        const normY = Math.max(0, Math.min(1 - safeH, midY - safeH / 2));
+        onAddAnnotation({
+          id: makeId(),
+          pageNumber,
+          tool: activeTool as 'highlight' | 'underline' | 'strikethrough',
+          x,
+          y: normY,
+          w,
+          h: safeH,
+          rects: [{x, y: normY, w, h: safeH}],
+          color: activeColor,
+          opacity:
+            activeTool === 'highlight'
+              ? typeof highlightOpacity === 'number'
+                ? Math.max(0.2, Math.min(0.85, highlightOpacity))
+                : 0.45
+              : undefined,
+          strokeWidth: activeTool === 'highlight' ? 1 : Math.max(2, strokeWidth),
+          createdAt: Date.now(),
+        });
+      }
+      setDraft(null);
+      return;
+    }
+
     if (w * width >= 6 && h * height >= 4) {
       onAddAnnotation({
         id: makeId(),
@@ -2228,6 +2271,47 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               strokeDasharray="4 2"
             />
           )}
+          {draft && isTextMarkupTool && allowFreehandTextMarkup && (() => {
+            const dx = Math.min(draft.startX, draft.curX) * width;
+            const dw = Math.max(2, Math.abs(draft.curX - draft.startX) * width);
+            const rawDh = Math.abs(draft.curY - draft.startY) * height;
+            const minLinePx = Math.max(14, 18 * Math.max(0.75, scale));
+            const dh =
+              activeTool === 'highlight'
+                ? Math.max(rawDh, minLinePx)
+                : Math.max(rawDh, 12 * Math.max(0.75, scale));
+            const midPx = ((draft.startY + draft.curY) / 2) * height;
+            const dy = Math.max(0, Math.min(height - dh, midPx - dh / 2));
+            if (activeTool === 'highlight') {
+              return (
+                <rect
+                  x={dx}
+                  y={dy}
+                  width={dw}
+                  height={dh}
+                  rx={3}
+                  fill={activeColor}
+                  fillOpacity={
+                    typeof highlightOpacity === 'number'
+                      ? Math.max(0.25, Math.min(0.8, highlightOpacity))
+                      : 0.45
+                  }
+                />
+              );
+            }
+            const lineY = activeTool === 'underline' ? dy + dh : dy + dh / 2;
+            return (
+              <line
+                x1={dx}
+                y1={lineY}
+                x2={dx + dw}
+                y2={lineY}
+                stroke={activeColor}
+                strokeWidth={Math.max(2, strokeWidth)}
+                strokeLinecap="round"
+              />
+            );
+          })()}
           {draft &&
             ['area', 'rect', 'oval', 'triangle', 'diamond', 'callout'].includes(
               activeTool

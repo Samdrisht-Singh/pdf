@@ -212,9 +212,18 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
               <div className="inline-flex rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] p-0.5 text-[11px]">
                 {(
                   [
-                    {id: 'paper', label: 'Paper Styles (5)'},
-                    {id: 'featured', label: 'Cornell & Sketch (2)'},
-                    {id: 'templates', label: 'Study Templates (17)'},
+                    {
+                      id: 'paper',
+                      label: `Paper Styles (${NOTEBOOK_TEMPLATE_OPTIONS.filter((o) => o.group === 'paper').length})`,
+                    },
+                    {
+                      id: 'featured',
+                      label: `Cornell & Sketch (${NOTEBOOK_TEMPLATE_OPTIONS.filter((o) => o.group === 'featured').length})`,
+                    },
+                    {
+                      id: 'templates',
+                      label: `Study Templates (${NOTEBOOK_TEMPLATE_OPTIONS.filter((o) => o.group === 'templates').length})`,
+                    },
                   ] as const
                 ).map((tab) => (
                   <button

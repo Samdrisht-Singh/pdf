@@ -45,6 +45,12 @@ export interface NotebookTemplateOption {
 export const NOTEBOOK_TEMPLATE_OPTIONS: NotebookTemplateOption[] = [
   // Paper Styles
   {
+    id: 'blank',
+    name: 'Blank Sheet (MS Word style)',
+    group: 'paper',
+    tagline: 'Clean empty white sheet — no lines or headers. Type, add tables & highlight freely',
+  },
+  {
     id: 'ruled',
     name: 'Single-Line Ruled',
     group: 'paper',
@@ -85,12 +91,6 @@ export const NOTEBOOK_TEMPLATE_OPTIONS: NotebookTemplateOption[] = [
     name: 'Dot Grid',
     group: 'paper',
     tagline: 'Subtle bullet-journal dots for flexible layouts',
-  },
-  {
-    id: 'blank',
-    name: 'Blank Paper',
-    group: 'paper',
-    tagline: 'Clean unlined white sheet for freehand notes & sketches',
   },
   // Featured Visual Study Layouts
   {
