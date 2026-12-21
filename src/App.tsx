@@ -188,6 +188,7 @@ import {DueTodayPanel} from './components/DueTodayPanel';
 import {RegisterDesignerModal} from './components/RegisterDesignerModal';
 import {OrganisePagesModal} from './components/OrganisePagesModal';
 import {KeyboardShortcutsModal} from './components/KeyboardShortcutsModal';
+import {matchesShortcutAction} from './engines/shortcutsEngine';
 import {DictionaryPopup} from './components/DictionaryPopup';
 import {resetAllFloatingPanelPositions} from './components/FloatingPanel';
 import {
@@ -1389,7 +1390,7 @@ export default function App() {
       ]);
       setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, opts?.durationMs ?? 4200);
+      }, opts?.durationMs ?? preferencesRef.current.toastDurationMs ?? 4200);
     },
     []
   );
@@ -1469,6 +1470,9 @@ export default function App() {
 
     applyTheme();
     root.classList.toggle('ff-perf-mode', Boolean(preferences.performanceMode));
+    root.classList.toggle('ff-reduced-motion', Boolean(preferences.reducedMotion));
+    root.dataset.accent = preferences.accentColor ?? 'red';
+    root.dataset.uiScale = String(preferences.uiScale ?? 1);
     media.addEventListener('change', applyTheme);
     if (prefsSaveTimerRef.current !== null) {
       window.clearTimeout(prefsSaveTimerRef.current);
@@ -1543,11 +1547,29 @@ export default function App() {
           restoreOpts?.initialScrollOffsetRatio ??
           recentMatch?.scrollOffsetRatio ??
           0;
-        const startZoom = restoreOpts?.initialZoom ?? recentMatch?.zoom ?? 1.0;
+        const defaultZoomPreset = preferencesRef.current.defaultZoomPreset ?? 'fit-width';
+        const fallbackZoom =
+          defaultZoomPreset === '100'
+            ? 1.0
+            : defaultZoomPreset === '125'
+              ? 1.25
+              : defaultZoomPreset === '150'
+                ? 1.5
+                : 1.0;
+        const fallbackFitMode: 'custom' | 'width' | 'page' =
+          defaultZoomPreset === 'fit-page'
+            ? 'page'
+            : defaultZoomPreset === 'fit-width'
+              ? 'width'
+              : 'custom';
+        const startZoom = restoreOpts?.initialZoom ?? recentMatch?.zoom ?? fallbackZoom;
         const startFitMode =
-          restoreOpts?.initialFitMode ?? recentMatch?.fitMode ?? 'width';
+          restoreOpts?.initialFitMode ?? recentMatch?.fitMode ?? fallbackFitMode;
         const startViewMode =
-          restoreOpts?.initialViewMode ?? recentMatch?.viewMode ?? 'continuous';
+          restoreOpts?.initialViewMode ??
+          recentMatch?.viewMode ??
+          preferencesRef.current.defaultViewMode ??
+          'continuous';
         const startFilter =
           restoreOpts?.initialReadingFilter ??
           recentMatch?.readingFilter ??
@@ -1643,6 +1665,18 @@ export default function App() {
         setShowStartScreen(false);
         setSelectedPages([]);
         setRangeInput('');
+        if (!restoreOpts) {
+          const defTool = preferencesRef.current.defaultToolOnOpen ?? 'select';
+          if (defTool === 'stylus') {
+            setStylusActive(true);
+            setLaserActive(false);
+            setActiveTool('select');
+          } else {
+            setStylusActive(false);
+            setLaserActive(false);
+            setActiveTool(defTool);
+          }
+        }
 
         // Register immediately in vaultDb so Start screen & Files → Library always show this PDF
         let registeredVaultId = vaultFileId;
@@ -2054,7 +2088,7 @@ export default function App() {
             skipNextCopyAutosaveRef.current = true;
             setTabs(restoredTabs);
             setActiveTabId(resolvedActive.id);
-            setShowStartScreen(false);
+            setShowStartScreen(preferencesRef.current.startupBehavior === 'start-screen');
             setWorkingCopies(activeAllCopies);
             setWorkingCopySavedAt(activeUpdatedAt);
             setTextEditHistory(activeTextHistory);
@@ -3220,6 +3254,10 @@ export default function App() {
       const target = tabsRef.current.find((t) => t.id === id);
       if (!target) return;
       const hasUnsaved = Boolean(target.isDirty);
+      if (preferencesRef.current.confirmBeforeCloseUnsaved && hasUnsaved) {
+        setPendingCloseFailTabId(id);
+        return;
+      }
       void (async () => {
         const decision = await decideTabCloseAction(hasUnsaved, async () => {
           if (id === activeTabId) {
@@ -3409,48 +3447,81 @@ export default function App() {
     };
   }, [focusMode]);
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts (fully customizable via Settings -> Keyboard Shortcuts)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // Do not trigger global shortcuts while the Shortcuts modal itself is recording a binding
+      if (
+        document.querySelector('[data-shortcuts-modal="true"]') &&
+        e.key !== 'Escape'
+      ) {
+        return;
+      }
+
       const inInput =
         e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement;
+        e.target instanceof HTMLTextAreaElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable);
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      const customShortcuts = preferencesRef.current.customShortcuts;
+      const disabledShortcuts = preferencesRef.current.disabledShortcuts;
+      const hit = (id: string) =>
+        matchesShortcutAction(e, id, customShortcuts, disabledShortcuts, inInput);
+      const inReaderView =
+        Boolean(activeTab) &&
+        !showStartScreen &&
+        ['home', 'comment', 'edit', 'fillsign'].includes(ribbonTab);
+
+      if (hit('tool-finder')) {
         e.preventDefault();
         setToolFinderOpen((v) => !v);
         return;
       }
 
-      // Close ONLY the current PDF tab: Alt+W, Ctrl+Alt+W, or (when Keyboard Lock is active) Ctrl+W
+      if (hit('open-settings')) {
+        e.preventDefault();
+        setDrawerSectionRequest({nonce: Date.now(), section: 'settings'});
+        setFilesDrawerOpen(true);
+        return;
+      }
+
+      // Close ONLY the current PDF tab: custom binding, Alt+W, Ctrl+Alt+W, or (when Keyboard Lock is active) Ctrl+W
       if (
         activeTab &&
         !showStartScreen &&
-        isTabCloseShortcut(e, ctrlWLockGranted && ctrlWCapability.ctrlWInterceptable)
+        (hit('close-tab') ||
+          (!disabledShortcuts?.includes('close-tab') &&
+            isTabCloseShortcut(e, ctrlWLockGranted && ctrlWCapability.ctrlWInterceptable) &&
+            !customShortcuts?.['close-tab']))
       ) {
         e.preventDefault();
         closeTab(activeTab.id);
         return;
       }
 
-      // Reopen most recently closed PDF tab: Alt+Shift+T
-      if (isReopenClosedTabShortcut(e)) {
+      // Reopen most recently closed PDF tab
+      if (
+        hit('reopen-tab') ||
+        (!disabledShortcuts?.includes('reopen-tab') &&
+          !customShortcuts?.['reopen-tab'] &&
+          isReopenClosedTabShortcut(e))
+      ) {
         e.preventDefault();
         void reopenClosedTab();
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      if (hit('find-text')) {
         if (ribbonTab !== 'page' && ribbonTab !== 'images' && activeTab && !showStartScreen) {
           e.preventDefault();
           setSearchOpen(true);
         }
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      } else if (hit('save-pdf')) {
         if (activeTab) {
           e.preventDefault();
           void handleDownloadActivePdf();
         }
-      } else if ((e.ctrlKey || e.metaKey) && !inInput && e.key.toLowerCase() === 'y') {
+      } else if (hit('redo-alt')) {
         e.preventDefault();
         if (stylusActive) {
           setStylusHistory((prev) => {
@@ -3466,38 +3537,39 @@ export default function App() {
         } else {
           handleRedo();
         }
-      } else if ((e.ctrlKey || e.metaKey) && !inInput && e.key.toLowerCase() === 'z') {
+      } else if (hit('redo')) {
         e.preventDefault();
         if (stylusActive) {
-          if (e.shiftKey) {
-            setStylusHistory((prev) => {
-              const next = redoStylusHistory(prev);
-              if (activeTab) {
-                saveDocumentStylusStrokes(
-                  docPositionKey(activeTab.name, activeTab.bytes.byteLength),
-                  next.strokes
-                );
-              }
-              return next;
-            });
-          } else {
-            setStylusHistory((prev) => {
-              const next = undoStylusHistory(prev);
-              if (activeTab) {
-                saveDocumentStylusStrokes(
-                  docPositionKey(activeTab.name, activeTab.bytes.byteLength),
-                  next.strokes
-                );
-              }
-              return next;
-            });
-          }
-        } else if (e.shiftKey) {
+          setStylusHistory((prev) => {
+            const next = redoStylusHistory(prev);
+            if (activeTab) {
+              saveDocumentStylusStrokes(
+                docPositionKey(activeTab.name, activeTab.bytes.byteLength),
+                next.strokes
+              );
+            }
+            return next;
+          });
+        } else {
           handleRedo();
+        }
+      } else if (hit('undo')) {
+        e.preventDefault();
+        if (stylusActive) {
+          setStylusHistory((prev) => {
+            const next = undoStylusHistory(prev);
+            if (activeTab) {
+              saveDocumentStylusStrokes(
+                docPositionKey(activeTab.name, activeTab.bytes.byteLength),
+                next.strokes
+              );
+            }
+            return next;
+          });
         } else {
           handleUndo();
         }
-      } else if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'f') {
+      } else if (hit('font-picker')) {
         e.preventDefault();
         setInsertMenuOpen(false);
         setMoreMenuOpen(false);
@@ -3507,22 +3579,55 @@ export default function App() {
           left: Math.max(8, Math.min(window.innerWidth - 576, Math.round(window.innerWidth / 2 - 280))),
         });
         setFontPickerOpen((v) => !v);
-      } else if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !inInput && e.key.toLowerCase() === 'f') {
+      } else if (hit('focus-mode')) {
         if (activeTab && !showStartScreen) {
           e.preventDefault();
           setFocusMode((v) => !v);
         }
-      } else if (
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        !e.shiftKey &&
-        !inInput &&
-        activeTab &&
-        !showStartScreen &&
-        ['home', 'comment', 'edit', 'fillsign'].includes(ribbonTab) &&
-        e.key.toLowerCase() === 'l'
-      ) {
+      } else if (hit('toggle-notebook-view') && activeTab && !showStartScreen) {
+        e.preventDefault();
+        setPreferences((p) => ({...p, notebookMode: !p.notebookMode}));
+      } else if (hit('zoom-in') && activeTab && !showStartScreen) {
+        e.preventDefault();
+        updateActiveTab({
+          fitMode: 'custom',
+          zoom: Math.min(4, Math.round(((activeTab.zoom ?? 1) + 0.15) * 100) / 100),
+        });
+      } else if (hit('zoom-out') && activeTab && !showStartScreen) {
+        e.preventDefault();
+        updateActiveTab({
+          fitMode: 'custom',
+          zoom: Math.max(0.25, Math.round(((activeTab.zoom ?? 1) - 0.15) * 100) / 100),
+        });
+      } else if (hit('zoom-reset') && activeTab && !showStartScreen) {
+        e.preventDefault();
+        updateActiveTab({fitMode: 'width', zoom: 1.0});
+      } else if (hit('tool-select') && inReaderView) {
+        e.preventDefault();
+        setStylusActive(false);
+        setLaserActive(false);
+        setActiveTool('select');
+      } else if (hit('tool-highlight') && inReaderView) {
+        e.preventDefault();
+        setStylusActive(false);
+        setLaserActive(false);
+        setActiveTool('highlight');
+      } else if (hit('tool-text') && inReaderView) {
+        e.preventDefault();
+        setStylusActive(false);
+        setLaserActive(false);
+        setActiveTool('text');
+      } else if (hit('tool-stylus') && inReaderView) {
+        e.preventDefault();
+        setLaserActive(false);
+        setStylusActive((v) => !v);
+      } else if (hit('insert-picture') && inReaderView) {
+        e.preventDefault();
+        setInsertImageModalOpen(true);
+      } else if (hit('insert-table') && inReaderView) {
+        e.preventDefault();
+        setTableGridOpen(true);
+      } else if (hit('laser-pointer') && inReaderView) {
         e.preventDefault();
         setLaserActive((prev) => {
           const next = !prev;
@@ -3532,45 +3637,16 @@ export default function App() {
           }
           return next;
         });
-      } else if (
-        e.altKey &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.shiftKey &&
-        e.key.toLowerCase() === 'd'
-      ) {
+      } else if (hit('dictionary-lookup')) {
         e.preventDefault();
         handleToolbarOpenDictionary();
-      } else if (
-        e.altKey &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        activeTab &&
-        !showStartScreen &&
-        e.key.toLowerCase() === 'n'
-      ) {
+      } else if (hit('quick-capture') && activeTab && !showStartScreen) {
         e.preventDefault();
         setQuickCaptureOpen(true);
-      } else if (
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        !e.shiftKey &&
-        !inInput &&
-        activeTab &&
-        !showStartScreen &&
-        ['home', 'comment', 'edit', 'fillsign'].includes(ribbonTab) &&
-        e.key.toLowerCase() === 'd'
-      ) {
+      } else if (hit('park-doubt') && inReaderView) {
         e.preventDefault();
         setDoubtPopoverOpen((v) => !v);
-      } else if (
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey &&
-        !inInput &&
-        e.key === '?'
-      ) {
+      } else if (hit('open-shortcuts')) {
         e.preventDefault();
         setShortcutsOpen((v) => !v);
       } else if (e.key === 'Escape') {
@@ -3602,7 +3678,7 @@ export default function App() {
         activeTab.viewMode !== 'continuous' &&
         !inInput
       ) {
-        if (e.key === 'ArrowRight') {
+        if (hit('next-page')) {
           if (activeTab.viewMode === 'double') {
             const pairStart =
               activeTab.currentPage % 2 === 1
@@ -3618,7 +3694,7 @@ export default function App() {
               currentPage: Math.min(activeTab.numPages, activeTab.currentPage + 1),
             });
           }
-        } else if (e.key === 'ArrowLeft') {
+        } else if (hit('prev-page')) {
           if (activeTab.viewMode === 'double') {
             const pairStart =
               activeTab.currentPage % 2 === 1
@@ -11795,10 +11871,22 @@ export default function App() {
         </div>
       )}
 
-      {/* Run 7C: Keyboard Shortcuts Sheet (?) */}
+      {/* Customizable Keyboard Shortcuts & Keybindings Dialog (?) */}
       <KeyboardShortcutsModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
+        customShortcuts={preferences.customShortcuts}
+        disabledShortcuts={preferences.disabledShortcuts}
+        shortcutPreset={preferences.shortcutPreset ?? 'default'}
+        onChangeShortcuts={(next) => {
+          setPreferences((prev) => ({
+            ...prev,
+            customShortcuts: next.customShortcuts,
+            disabledShortcuts: next.disabledShortcuts,
+            shortcutPreset: next.shortcutPreset ?? prev.shortcutPreset ?? 'default',
+          }));
+        }}
+        onNotify={notify}
       />
 
       {/* Working Copies, Version History & Safety Vault Modal */}
@@ -12003,6 +12091,9 @@ export default function App() {
         onOpenWriteBox={() => {
           setFilesDrawerOpen(false);
           setWriteBoxOpen(true);
+        }}
+        onOpenShortcuts={() => {
+          setShortcutsOpen(true);
         }}
         initialSectionRequest={drawerSectionRequest}
         onNotify={notify}

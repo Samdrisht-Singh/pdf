@@ -1167,6 +1167,30 @@ export interface AppPreferences {
   defaultFontSizePx?: number;
   /** Handwriting-to-text (ink recognition) preferences */
   handwritingSettings?: HandwritingSettings;
+  /** Personalization: UI accent theme color */
+  accentColor?: 'red' | 'blue' | 'emerald' | 'violet' | 'amber' | 'slate';
+  /** Personalization: Interface text & controls scale (0.9..1.2) */
+  uiScale?: 0.9 | 1 | 1.1 | 1.2;
+  /** Accessibility: Minimize animations & transitions across the app */
+  reducedMotion?: boolean;
+  /** Toast notification auto-dismiss duration in ms (2000 | 4200 | 7000) */
+  toastDurationMs?: number;
+  /** Ask for confirmation before closing a tab with unsaved changes */
+  confirmBeforeCloseUnsaved?: boolean;
+  /** Default view layout when opening a PDF */
+  defaultViewMode?: ViewMode;
+  /** Default zoom level when opening a PDF */
+  defaultZoomPreset?: 'fit-width' | 'fit-page' | '100' | '125' | '150';
+  /** Default active tool when opening a PDF */
+  defaultToolOnOpen?: 'select' | 'highlight' | 'text' | 'stylus';
+  /** Startup behavior: restore previous tabs or show Start screen */
+  startupBehavior?: 'restore' | 'start-screen';
+  /** User-customized keyboard shortcut bindings keyed by action ID */
+  customShortcuts?: Record<string, string>;
+  /** Action IDs whose keyboard shortcuts are disabled by the user */
+  disabledShortcuts?: string[];
+  /** Active keyboard shortcut preset */
+  shortcutPreset?: 'default' | 'office' | 'minimal';
 }
 
 export type HandwritingEngineId =

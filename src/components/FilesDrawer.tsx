@@ -16,11 +16,14 @@ import {
   FolderOpen,
   FolderPlus,
   HardDrive,
+  Keyboard,
   Layers,
   Monitor,
   Moon,
+  Palette,
   RotateCcw,
   Save,
+  SlidersHorizontal,
   Shield,
   ShieldCheck,
   Sun,
@@ -39,6 +42,10 @@ import {
   type ToolbarDotCount,
 } from '../engines/highlighterPaletteEngine';
 import {bundleFilesAsZip, detectWebpEncodeSupport} from '../engines/imageEngine';
+import {
+  countShortcutCustomizations,
+  SHORTCUT_PRESETS,
+} from '../engines/shortcutsEngine';
 import {mergePdfs, validatePdfBytes} from '../engines/pdfEngine';
 import {
   clearMirrorDirectoryHandle,
@@ -144,6 +151,7 @@ interface FilesDrawerProps {
   ctrlWCapabilityNotice?: string;
   onOpenDictionarySources?: () => void;
   onOpenWriteBox?: () => void;
+  onOpenShortcuts?: () => void;
   /** Optional one-shot request to jump directly to a drawer section & scroll to an element ID */
   initialSectionRequest?: {
     nonce: number;
@@ -200,6 +208,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   ctrlWCapabilityNotice,
   onOpenDictionarySources,
   onOpenWriteBox,
+  onOpenShortcuts,
   initialSectionRequest,
   onNotify,
 }) => {
@@ -1187,6 +1196,257 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                   </div>
                 </div>
 
+                {/* Personalization: Accent Color, UI Scale, Motion & Notifications */}
+                <div className="rounded-lg border border-[#DDE2EA] dark:border-[#283347] p-3.5 space-y-3 bg-[#F8FAFC] dark:bg-[#111723]">
+                  <div className="text-xs font-semibold flex items-center gap-1.5">
+                    <Palette className="w-3.5 h-3.5 text-[#D93025]" />
+                    <span>Personalization &amp; Interface</span>
+                  </div>
+
+                  <div>
+                    <div className="text-[11px] font-semibold text-[#5A6578] dark:text-slate-400 mb-1.5">
+                      Accent color
+                    </div>
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                      {(
+                        [
+                          {id: 'red', label: 'Red', hex: '#D93025'},
+                          {id: 'blue', label: 'Blue', hex: '#2563EB'},
+                          {id: 'emerald', label: 'Green', hex: '#059669'},
+                          {id: 'violet', label: 'Violet', hex: '#7C3AED'},
+                          {id: 'amber', label: 'Amber', hex: '#D97706'},
+                          {id: 'slate', label: 'Slate', hex: '#334155'},
+                        ] as Array<{
+                          id: NonNullable<AppPreferences['accentColor']>;
+                          label: string;
+                          hex: string;
+                        }>
+                      ).map((sw) => {
+                        const active = (preferences.accentColor ?? 'red') === sw.id;
+                        return (
+                          <button
+                            key={sw.id}
+                            type="button"
+                            onClick={() => onUpdatePreferences({accentColor: sw.id})}
+                            aria-pressed={active}
+                            data-accent-choice={sw.id}
+                            className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border text-[11px] font-medium cursor-pointer transition-colors ${
+                              active
+                                ? 'border-[#141B29] dark:border-white bg-white dark:bg-[#18202F] font-semibold'
+                                : 'border-[#DDE2EA] dark:border-[#283347] bg-white/70 dark:bg-[#151C28] hover:border-[#94A3B8]'
+                            }`}
+                          >
+                            <span
+                              className="w-3 h-3 rounded-full shrink-0 border border-black/10"
+                              style={{backgroundColor: sw.hex}}
+                            />
+                            <span>{sw.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <div className="text-[11px] font-semibold text-[#5A6578] dark:text-slate-400 mb-1.5">
+                        Interface text size
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {([0.9, 1, 1.1, 1.2] as const).map((sc) => {
+                          const active = (preferences.uiScale ?? 1) === sc;
+                          return (
+                            <button
+                              key={sc}
+                              type="button"
+                              onClick={() => onUpdatePreferences({uiScale: sc})}
+                              className={`py-1.5 rounded-md border text-[11px] font-semibold cursor-pointer ${
+                                active
+                                  ? 'bg-[#D93025] border-[#D93025] text-white'
+                                  : 'bg-white dark:bg-[#18202F] border-[#DDE2EA] dark:border-[#283347] hover:border-[#94A3B8]'
+                              }`}
+                            >
+                              {Math.round(sc * 100)}%
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[11px] font-semibold text-[#5A6578] dark:text-slate-400 mb-1.5">
+                        Notification pop-up duration
+                      </div>
+                      <select
+                        aria-label="Notification pop-up duration"
+                        value={preferences.toastDurationMs ?? 4200}
+                        onChange={(e) =>
+                          onUpdatePreferences({
+                            toastDurationMs: Number(e.target.value),
+                          })
+                        }
+                        className="w-full rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#0F141E] px-2.5 py-1.5 text-xs cursor-pointer"
+                      >
+                        <option value={2000}>Short (2 seconds)</option>
+                        <option value={4200}>Normal (4 seconds)</option>
+                        <option value={7000}>Long (7 seconds)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-[#DDE2EA] dark:border-[#283347] space-y-2">
+                    <label className="flex items-center justify-between gap-2 text-xs text-[#141B29] dark:text-slate-200 cursor-pointer">
+                      <span>Reduce animations &amp; transitions (accessibility)</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(preferences.reducedMotion)}
+                        onChange={(e) =>
+                          onUpdatePreferences({reducedMotion: e.target.checked})
+                        }
+                        className="h-4 w-4 accent-[#D93025] cursor-pointer shrink-0"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-2 text-xs text-[#141B29] dark:text-slate-200 cursor-pointer">
+                      <span>Confirm before closing a tab with unsaved changes</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(preferences.confirmBeforeCloseUnsaved)}
+                        onChange={(e) =>
+                          onUpdatePreferences({
+                            confirmBeforeCloseUnsaved: e.target.checked,
+                          })
+                        }
+                        className="h-4 w-4 accent-[#D93025] cursor-pointer shrink-0"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Keyboard Shortcuts Customization Card */}
+                <div
+                  id="settings-shortcuts-card"
+                  className="rounded-lg border border-[#DDE2EA] dark:border-[#283347] p-3.5 bg-[#F8FAFC] dark:bg-[#111723] flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold flex items-center gap-1.5">
+                      <Keyboard className="w-3.5 h-3.5 text-[#D93025]" />
+                      <span>Keyboard Shortcuts</span>
+                    </div>
+                    <p className="text-[11px] text-[#5A6578] dark:text-slate-400 mt-0.5">
+                      Preset:{' '}
+                      <span className="font-semibold text-[#141B29] dark:text-slate-200">
+                        {SHORTCUT_PRESETS[preferences.shortcutPreset ?? 'default'].label}
+                      </span>
+                      {' · '}
+                      {(() => {
+                        const c = countShortcutCustomizations(
+                          preferences.customShortcuts,
+                          preferences.disabledShortcuts
+                        );
+                        return c > 0
+                          ? `${c} custom change${c === 1 ? '' : 's'}`
+                          : 'All defaults active';
+                      })()}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="open-shortcuts-from-settings"
+                    onClick={() => onOpenShortcuts?.()}
+                    className="px-3 py-1.5 rounded-md bg-[#D93025] hover:bg-[#B9261C] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <Keyboard className="w-3.5 h-3.5" />
+                    <span>Customize Shortcuts</span>
+                  </button>
+                </div>
+
+                {/* Workflow Defaults (View, Zoom, Tool & Startup) */}
+                <div className="rounded-lg border border-[#DDE2EA] dark:border-[#283347] p-3.5 space-y-3 bg-[#F8FAFC] dark:bg-[#111723]">
+                  <div className="text-xs font-semibold flex items-center gap-1.5">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-[#D93025]" />
+                    <span>Document &amp; Startup Defaults</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="space-y-1 text-xs">
+                      <span className="text-[11px] font-semibold text-[#5A6578] dark:text-slate-400">
+                        Default page layout
+                      </span>
+                      <select
+                        value={preferences.defaultViewMode ?? 'continuous'}
+                        onChange={(e) =>
+                          onUpdatePreferences({
+                            defaultViewMode: e.target.value as AppPreferences['defaultViewMode'],
+                          })
+                        }
+                        className="w-full rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#0F141E] px-2.5 py-1.5 text-xs cursor-pointer"
+                      >
+                        <option value="continuous">Continuous scroll</option>
+                        <option value="single">Single page</option>
+                        <option value="double">Double-page spread</option>
+                      </select>
+                    </label>
+
+                    <label className="space-y-1 text-xs">
+                      <span className="text-[11px] font-semibold text-[#5A6578] dark:text-slate-400">
+                        Default zoom
+                      </span>
+                      <select
+                        value={preferences.defaultZoomPreset ?? 'fit-width'}
+                        onChange={(e) =>
+                          onUpdatePreferences({
+                            defaultZoomPreset: e.target.value as AppPreferences['defaultZoomPreset'],
+                          })
+                        }
+                        className="w-full rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#0F141E] px-2.5 py-1.5 text-xs cursor-pointer"
+                      >
+                        <option value="fit-width">Fit Width</option>
+                        <option value="fit-page">Fit Page</option>
+                        <option value="100">100%</option>
+                        <option value="125">125%</option>
+                        <option value="150">150%</option>
+                      </select>
+                    </label>
+
+                    <label className="space-y-1 text-xs">
+                      <span className="text-[11px] font-semibold text-[#5A6578] dark:text-slate-400">
+                        Default tool when opening a file
+                      </span>
+                      <select
+                        value={preferences.defaultToolOnOpen ?? 'select'}
+                        onChange={(e) =>
+                          onUpdatePreferences({
+                            defaultToolOnOpen: e.target.value as AppPreferences['defaultToolOnOpen'],
+                          })
+                        }
+                        className="w-full rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#0F141E] px-2.5 py-1.5 text-xs cursor-pointer"
+                      >
+                        <option value="select">Select / Pointer</option>
+                        <option value="highlight">Highlighter</option>
+                        <option value="text">Add / Edit Text</option>
+                        <option value="stylus">Stylus &amp; Pen</option>
+                      </select>
+                    </label>
+
+                    <label className="space-y-1 text-xs">
+                      <span className="text-[11px] font-semibold text-[#5A6578] dark:text-slate-400">
+                        When app opens
+                      </span>
+                      <select
+                        value={preferences.startupBehavior ?? 'restore'}
+                        onChange={(e) =>
+                          onUpdatePreferences({
+                            startupBehavior: e.target.value as AppPreferences['startupBehavior'],
+                          })
+                        }
+                        className="w-full rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#0F141E] px-2.5 py-1.5 text-xs cursor-pointer"
+                      >
+                        <option value="restore">Reopen last session</option>
+                        <option value="start-screen">Show Start screen</option>
+                      </select>
+                    </label>
+                  </div>
+                </div>
+
                 {/* Notebook Theme (View Only) & Study Notes Font */}
                 <div className="rounded-lg border border-[#DDE2EA] dark:border-[#283347] p-3.5 space-y-3 bg-[#F8FAFC] dark:bg-[#111723]">
                   <div className="flex items-center justify-between gap-3">
@@ -2128,21 +2388,83 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                   <PWAInstallButton />
                 </div>
 
-                <div className="border-t border-[#DDE2EA] dark:border-[#283347] pt-4 flex items-center justify-between gap-3">
+                <div className="border-t border-[#DDE2EA] dark:border-[#283347] pt-4 flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <div className="text-xs font-semibold">Reset Preferences</div>
+                    <div className="text-xs font-semibold">Backup, Restore &amp; Reset Preferences</div>
                     <div className="text-[11px] text-[#5A6578] dark:text-slate-400">
-                      Clears theme, defaults, and saved reading positions.
+                      Export all preferences and custom shortcuts as a JSON file, or reset to defaults.
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={onResetPreferences}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[#DDE2EA] dark:border-[#283347] px-3 py-1.5 text-xs font-medium hover:border-[#DC2626] hover:text-[#DC2626] cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Reset</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const payload = {
+                          type: 'folioforge-preferences',
+                          version: 1,
+                          exportedAt: new Date().toISOString(),
+                          preferences,
+                        };
+                        const blob = new Blob([JSON.stringify(payload, null, 2)], {
+                          type: 'application/json',
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = 'folioforge-settings.json';
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        onNotify('success', 'Exported settings JSON');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#DDE2EA] dark:border-[#283347] px-2.5 py-1.5 text-xs font-medium hover:border-[#D93025] hover:text-[#D93025] cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Export</span>
+                    </button>
+                    <label className="inline-flex items-center gap-1.5 rounded-md border border-[#DDE2EA] dark:border-[#283347] px-2.5 py-1.5 text-xs font-medium hover:border-[#D93025] hover:text-[#D93025] cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Import</span>
+                      <input
+                        type="file"
+                        accept="application/json,.json"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          try {
+                            const raw = JSON.parse(await file.text()) as {
+                              preferences?: Partial<AppPreferences>;
+                            };
+                            const patch = raw.preferences ?? (raw as Partial<AppPreferences>);
+                            if (!patch || typeof patch !== 'object') {
+                              throw new Error('Invalid file');
+                            }
+                            onUpdatePreferences(patch);
+                            onNotify(
+                              'success',
+                              'Settings imported',
+                              'Preferences and custom shortcuts have been restored.'
+                            );
+                          } catch {
+                            onNotify(
+                              'error',
+                              'Could not import settings JSON',
+                              'Select a valid FolioForge settings backup file.'
+                            );
+                          }
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={onResetPreferences}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[#DDE2EA] dark:border-[#283347] px-2.5 py-1.5 text-xs font-medium hover:border-[#DC2626] hover:text-[#DC2626] cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Reset</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="border-t border-[#DDE2EA] dark:border-[#283347] pt-4 space-y-2.5">

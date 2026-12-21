@@ -37,6 +37,18 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
     splitJoinEnabled: false,
     displayMode: 'raw',
   },
+  accentColor: 'red',
+  uiScale: 1,
+  reducedMotion: false,
+  toastDurationMs: 4200,
+  confirmBeforeCloseUnsaved: false,
+  defaultViewMode: 'continuous',
+  defaultZoomPreset: 'fit-width',
+  defaultToolOnOpen: 'select',
+  startupBehavior: 'restore',
+  customShortcuts: {},
+  disabledShortcuts: [],
+  shortcutPreset: 'default',
 };
 
 export const DEFAULT_HANDWRITING_SETTINGS: HandwritingSettings = {
@@ -175,6 +187,73 @@ export function loadPreferences(): AppPreferences {
           splitJoinEnabled: Boolean(rawHw.splitJoinEnabled),
         };
       })(),
+      accentColor:
+        parsed.accentColor === 'red' ||
+        parsed.accentColor === 'blue' ||
+        parsed.accentColor === 'emerald' ||
+        parsed.accentColor === 'violet' ||
+        parsed.accentColor === 'amber' ||
+        parsed.accentColor === 'slate'
+          ? parsed.accentColor
+          : 'red',
+      uiScale:
+        parsed.uiScale === 0.9 ||
+        parsed.uiScale === 1 ||
+        parsed.uiScale === 1.1 ||
+        parsed.uiScale === 1.2
+          ? parsed.uiScale
+          : 1,
+      reducedMotion: Boolean(parsed.reducedMotion),
+      toastDurationMs:
+        typeof parsed.toastDurationMs === 'number' &&
+        Number.isFinite(parsed.toastDurationMs)
+          ? Math.max(1500, Math.min(10000, Math.round(parsed.toastDurationMs)))
+          : 4200,
+      confirmBeforeCloseUnsaved: Boolean(parsed.confirmBeforeCloseUnsaved),
+      defaultViewMode:
+        parsed.defaultViewMode === 'single' ||
+        parsed.defaultViewMode === 'double' ||
+        parsed.defaultViewMode === 'continuous'
+          ? parsed.defaultViewMode
+          : 'continuous',
+      defaultZoomPreset:
+        parsed.defaultZoomPreset === 'fit-width' ||
+        parsed.defaultZoomPreset === 'fit-page' ||
+        parsed.defaultZoomPreset === '100' ||
+        parsed.defaultZoomPreset === '125' ||
+        parsed.defaultZoomPreset === '150'
+          ? parsed.defaultZoomPreset
+          : 'fit-width',
+      defaultToolOnOpen:
+        parsed.defaultToolOnOpen === 'select' ||
+        parsed.defaultToolOnOpen === 'highlight' ||
+        parsed.defaultToolOnOpen === 'text' ||
+        parsed.defaultToolOnOpen === 'stylus'
+          ? parsed.defaultToolOnOpen
+          : 'select',
+      startupBehavior:
+        parsed.startupBehavior === 'restore' ||
+        parsed.startupBehavior === 'start-screen'
+          ? parsed.startupBehavior
+          : 'restore',
+      customShortcuts:
+        parsed.customShortcuts && typeof parsed.customShortcuts === 'object'
+          ? Object.fromEntries(
+              Object.entries(parsed.customShortcuts).filter(
+                (entry): entry is [string, string] =>
+                  typeof entry[0] === 'string' && typeof entry[1] === 'string'
+              )
+            )
+          : {},
+      disabledShortcuts: Array.isArray(parsed.disabledShortcuts)
+        ? parsed.disabledShortcuts.filter((x): x is string => typeof x === 'string')
+        : [],
+      shortcutPreset:
+        parsed.shortcutPreset === 'default' ||
+        parsed.shortcutPreset === 'office' ||
+        parsed.shortcutPreset === 'minimal'
+          ? parsed.shortcutPreset
+          : 'default',
     };
   } catch {
     return {...DEFAULT_PREFERENCES};
