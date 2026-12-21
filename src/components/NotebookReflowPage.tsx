@@ -3586,7 +3586,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                 spellCheck={templateSpellcheck}
                 defaultWritingFont={defaultWritingFont}
                 drawMode={stylusActive || notebookDrawMode === 'pen'}
-                showMiniToolbar={!readOnlyOriginal}
+                showMiniToolbar={false}
                 onRemoveTemplate={
                   onRemoveTemplateInstance && !readOnlyOriginal
                     ? () => {

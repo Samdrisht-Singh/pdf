@@ -171,6 +171,10 @@ import {TableGridPickerModal} from './components/TableGridPicker';
 import {ChartStudioModal} from './components/ChartStudioModal';
 import {DiagramStudioModal} from './components/DiagramStudioModal';
 import {
+  InsertImageModal,
+  type InsertImagePayload,
+} from './components/InsertImageModal';
+import {
   InsertExtrasModal,
   type InsertExtrasTab,
 } from './components/InsertExtrasModal';
@@ -666,6 +670,7 @@ export default function App() {
   const [insertExtrasTab, setInsertExtrasTab] = useState<InsertExtrasTab | null>(
     null
   );
+  const [insertImageModalOpen, setInsertImageModalOpen] = useState(false);
   const [docStatsOpen, setDocStatsOpen] = useState(false);
   // Run 6: Quick Capture (Alt+N), Revision Slides, Unified Due Today, Register Designer
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
@@ -8864,7 +8869,7 @@ export default function App() {
                                     active: activeTool === 'image',
                                     onClick: () => {
                                       setInsertMenuOpen(false);
-                                      insertImgInputRef.current?.click();
+                                      setInsertImageModalOpen(true);
                                     },
                                   },
                                   {
@@ -9030,6 +9035,28 @@ export default function App() {
                                       setEditModal('headerfooter');
                                     },
                                   },
+                                  ...(() => {
+                                    if (!activeTab || isReadOnlyCanvas) return [];
+                                    const activePageTpl = docTemplateInstances.find(
+                                      (t) => t.pageNumber === activeTab.currentPage
+                                    );
+                                    if (!activePageTpl) return [];
+                                    return [
+                                      {
+                                        label:
+                                          activePageTpl.templateId === 'blank'
+                                            ? 'Remove Sheet'
+                                            : 'Remove Template',
+                                        icon: Trash2,
+                                        onClick: () => {
+                                          setInsertMenuOpen(false);
+                                          void handleRemoveTemplateFromPage(
+                                            activePageTpl
+                                          );
+                                        },
+                                      },
+                                    ];
+                                  })(),
                                 ],
                               },
                             ]
@@ -12168,6 +12195,93 @@ export default function App() {
         onClose={() => setDiagramModalState({open: false})}
       />
 
+      {/* Insert Picture dialog with legend/caption, 3x3 positioning, wrap & frame options */}
+      <InsertImageModal
+        open={insertImageModalOpen}
+        onClose={() => setInsertImageModalOpen(false)}
+        onInsertDirect={(payload: InsertImagePayload) => {
+          if (!activeTab || isReadOnlyCanvas) {
+            notify(
+              'info',
+              'Copy is read-only',
+              'Unlock or switch to My copy to insert images.'
+            );
+            return;
+          }
+          const pageNumber = activeTab.currentPage;
+          if (preferences.notebookMode && activeDocKey) {
+            const prev =
+              notebookDocStateRef.current ?? loadNotebookDocState(activeDocKey);
+            const pageImgs = prev.notebookPageImages?.[pageNumber] ?? [];
+            const centerX = payload.x + payload.w / 2;
+            const align: 'left' | 'center' | 'right' =
+              centerX < 0.36 ? 'left' : centerX > 0.64 ? 'right' : 'center';
+            const nextState: NotebookDocState = {
+              ...prev,
+              notebookPageImages: {
+                ...(prev.notebookPageImages ?? {}),
+                [pageNumber]: [
+                  ...pageImgs,
+                  {
+                    id: `nbimg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                    dataUrl: payload.dataUrl,
+                    widthPct: Math.round(Math.max(15, Math.min(100, payload.w * 100))),
+                    align,
+                    format: payload.imageFormat,
+                  },
+                ],
+              },
+            };
+            notebookDocStateRef.current = nextState;
+            saveNotebookDocState(activeDocKey, nextState);
+            setNotebookStateRev((r) => r + 1);
+            setNotebookEditSaveTick((t) => t + 1);
+            notify(
+              'success',
+              'Image inserted in Notebook view',
+              payload.imageFormat.caption?.trim()
+                ? `Legend: ${payload.imageFormat.caption.trim()}`
+                : 'Positioned with your selected options.'
+            );
+            return;
+          }
+          const newId = `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          handleAddAnnotation({
+            id: newId,
+            pageNumber,
+            tool: 'image',
+            x: payload.x,
+            y: payload.y,
+            w: payload.w,
+            h: payload.h,
+            color: '#141B29',
+            strokeWidth: 0,
+            coverBgColor: '#FFFFFF',
+            imageDataUrl: payload.dataUrl,
+            originalImageDataUrl: payload.dataUrl,
+            rotation: payload.imageFormat.rotation || 0,
+            imageFormat: payload.imageFormat,
+            zOrder: payload.imageFormat.wrapMode === 'behind' ? -10 : 10,
+            createdAt: Date.now(),
+          });
+          setActiveTool('select');
+          setSelectedImageId(newId);
+          notify(
+            'success',
+            'Image inserted',
+            payload.imageFormat.caption?.trim()
+              ? `Legend: ${payload.imageFormat.caption.trim()}`
+              : 'Click the image anytime to move, resize, or format.'
+          );
+        }}
+        onPlaceManually={(dataUrl: string, aspect: number) => {
+          setPendingImageDataUrl(dataUrl);
+          setPendingImageAspect(aspect);
+          setActiveTool('image');
+          notify('info', 'Click anywhere on a page to place the image.');
+        }}
+      />
+
       {/* Run 3C: Insert Extras (24 Local Icons, Equations, Symbols, Hyperlinks) */}
       <InsertExtrasModal
         open={insertExtrasTab !== null}
@@ -12489,7 +12603,7 @@ export default function App() {
                 ensureReader();
                 setStylusActive(false);
                 setLaserActive(false);
-                setActiveTool('image');
+                setInsertImageModalOpen(true);
               }
               break;
             case 'tool-insert-table':

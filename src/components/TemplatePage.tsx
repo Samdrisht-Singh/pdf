@@ -1,6 +1,5 @@
 import {
   GripHorizontal,
-  ImagePlus,
   PenLine,
   Plus,
   Trash2,
@@ -744,28 +743,9 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                   : 'border border-transparent rounded-[2px] group-hover:border group-hover:border-slate-400/40 focus-within:border-[#D93025]/55'
             }`}
           >
-            {/* Paper writing zones hide the header strip completely so row 1 is 100% usable */}
-            {hideHeaderBand ? (
-              !readOnly &&
-              !drawMode && (
-                <div className="absolute top-0.5 right-1 z-20 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
-                  <button
-                    type="button"
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      imageTargetZoneRef.current = z.id;
-                      imageInputRef.current?.click();
-                    }}
-                    className="p-0.5 rounded bg-white/80 dark:bg-slate-800/80 hover:bg-black/10 dark:hover:bg-white/10 opacity-75 hover:opacity-100 cursor-pointer shadow-2xs"
-                    title={`Add image to ${z.label}`}
-                    aria-label={`Add image to ${z.label}`}
-                  >
-                    <ImagePlus className="w-2.5 h-2.5" />
-                  </button>
-                </div>
-              )
-            ) : (
+            {/* Paper writing zones hide the header strip completely so row 1 is 100% usable.
+                Images are inserted exclusively via the top Insert menu (no floating icons on the sheet). */}
+            {hideHeaderBand ? null : (
               /* Dedicated Label Band (exact 1 × lineUnitPx tall for structured blocks & header strip) */
               <div
                 data-template-zone-label="true"
@@ -807,37 +787,21 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                   </span>
                 </div>
 
-                {!readOnly && !drawMode && (isMindMap || !isCompactHeader) && (
+                {!readOnly && !drawMode && isMindMap && z.id !== 'center' && (
                   <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
                     <button
                       type="button"
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
-                        imageTargetZoneRef.current = z.id;
-                        imageInputRef.current?.click();
+                        handleRemoveMindMapBranch(z.id);
                       }}
-                      className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 opacity-70 hover:opacity-100 cursor-pointer"
-                      title={`Add image to ${z.label}`}
-                      aria-label={`Add image to ${z.label}`}
+                      className="p-0.5 rounded hover:bg-red-500/15 hover:text-[#DC2626] opacity-70 hover:opacity-100 cursor-pointer"
+                      title="Remove branch"
+                      aria-label={`Remove ${z.label}`}
                     >
-                      <ImagePlus className="w-2.5 h-2.5" />
+                      <Trash2 className="w-2.5 h-2.5" />
                     </button>
-                    {isMindMap && z.id !== 'center' && (
-                      <button
-                        type="button"
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleRemoveMindMapBranch(z.id);
-                        }}
-                        className="p-0.5 rounded hover:bg-red-500/15 hover:text-[#DC2626] opacity-70 hover:opacity-100 cursor-pointer"
-                        title="Remove branch"
-                        aria-label={`Remove ${z.label}`}
-                      >
-                        <Trash2 className="w-2.5 h-2.5" />
-                      </button>
-                    )}
                   </div>
                 )}
               </div>
@@ -969,6 +933,8 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                 data-baseline-shift={zoneGrid.textShiftPx}
                 spellCheck={spellCheck}
                 disabled={readOnly || drawMode}
+                readOnly={disableTextInteraction}
+                tabIndex={disableTextInteraction ? -1 : 0}
                 value={rawText}
                 onPointerDown={(e) => e.stopPropagation()}
                 onKeyDown={(e) => e.stopPropagation()}
@@ -988,13 +954,19 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                     },
                   }));
                 }}
-                placeholder={z.placeholder}
+                placeholder={
+                  readOnly || drawMode || disableTextInteraction
+                    ? ''
+                    : z.placeholder
+                }
                 style={{
                   color:
                     hasPaperFeelEffects && rawText.length > 0
                       ? 'transparent'
                       : resolvedInkColor,
-                  caretColor: resolvedInkColor,
+                  caretColor: disableTextInteraction
+                    ? 'transparent'
+                    : resolvedInkColor,
                   fontFamily: notebookFontFamilyCss(writingStyle.fontFamily),
                   fontSize: `${zoneGrid.fontSizePx}px`,
                   lineHeight: `${zoneGrid.lineUnitPx}px`,
@@ -1008,7 +980,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                       : undefined,
                 }}
                 className={`relative z-20 block w-full h-full min-h-0 px-1.5 bg-transparent resize-none overflow-y-auto focus:outline-none placeholder:opacity-40 ${
-                  disableTextInteraction ? 'pointer-events-none select-none' : 'select-text'
+                  disableTextInteraction ? 'pointer-events-none select-none caret-transparent' : 'select-text'
                 }`}
               />
             </div>

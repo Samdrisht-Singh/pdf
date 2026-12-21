@@ -2619,7 +2619,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             overlayOnPdf={true}
             drawMode={stylusActive}
             disableTextInteraction={activeTool !== 'select' || stylusActive}
-            showMiniToolbar={!readOnlyOriginal}
+            showMiniToolbar={false}
             onDismissOverlay={
               onDismissTemplateOverlay && pageTemplateInstance.placement !== 'page'
                 ? () => {
