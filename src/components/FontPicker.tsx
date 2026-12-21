@@ -4,6 +4,7 @@ import {
   Check,
   Clock,
   FolderOpen,
+  FolderPlus,
   Italic,
   Laptop,
   RefreshCw,
@@ -17,8 +18,10 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   deleteCustomFont,
   importCustomFontFile,
+  importCustomFontFilesBulk,
   loadAndRegisterAllCustomFonts,
   subscribeCustomFonts,
+  type BulkFontImportProgress,
 } from '../engines/customFontsDb';
 import {
   getAllAvailableFonts,
@@ -140,6 +143,9 @@ export const FontPicker: React.FC<FontPickerProps> = ({
   const [defaultSavedFlash, setDefaultSavedFlash] = useState(false);
   const [customFontsTick, setCustomFontsTick] = useState(0);
   const [importingFont, setImportingFont] = useState(false);
+  const [bulkProgress, setBulkProgress] =
+    useState<BulkFontImportProgress | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(60);
   const [loadingSystemFonts, setLoadingSystemFonts] = useState(false);
   const [showFolderGuide, setShowFolderGuide] = useState(false);
   const [importFeedback, setImportFeedback] = useState<{
@@ -148,6 +154,25 @@ export const FontPicker: React.FC<FontPickerProps> = ({
   } | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const importFolderInputRef = useRef<HTMLInputElement | null>(null);
+  const bulkAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    setVisibleLimit(60);
+  }, [query, category]);
+
+  useEffect(() => {
+    if (importFolderInputRef.current) {
+      importFolderInputRef.current.setAttribute('webkitdirectory', '');
+      importFolderInputRef.current.setAttribute('directory', '');
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      bulkAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     syncSystemFontsRegistry();
@@ -320,40 +345,85 @@ export const FontPicker: React.FC<FontPickerProps> = ({
 
     setImportingFont(true);
     setImportFeedback(null);
-    let lastImportedId: TextEditFontFamily | null = null;
-    let lastImportedName = '';
-    let errorMsg: string | null = null;
-    let count = 0;
 
-    for (const file of files) {
+    if (files.length === 1) {
+      setBulkProgress(null);
       try {
-        const saved = await importCustomFontFile(file);
-        lastImportedId = saved.fontFamilyId;
-        lastImportedName = saved.name;
-        count += 1;
+        const saved = await importCustomFontFile(files[0]);
+        setRecents(recordRecentFont(saved.fontFamilyId));
+        onChange({fontFamily: saved.fontFamilyId}, effectiveScope);
+        setImportFeedback({
+          kind: 'success',
+          text: `Imported "${saved.name}" permanently & applied.`,
+        });
       } catch (err) {
-        errorMsg =
-          err instanceof Error
-            ? err.message
-            : `Could not import "${file.name}".`;
+        setImportFeedback({
+          kind: 'error',
+          text:
+            err instanceof Error
+              ? err.message
+              : `Could not import "${files[0].name}".`,
+        });
+      } finally {
+        setImportingFont(false);
       }
+      return;
     }
 
-    setImportingFont(false);
+    const controller = new AbortController();
+    bulkAbortRef.current = controller;
+    setBulkProgress({
+      processed: 0,
+      total: files.length,
+      imported: 0,
+      skippedDuplicate: 0,
+      failed: 0,
+      currentFile: '',
+    });
 
-    if (lastImportedId) {
-      setRecents(recordRecentFont(lastImportedId));
-      onChange({fontFamily: lastImportedId}, effectiveScope);
-      setImportFeedback({
-        kind: errorMsg ? 'error' : 'success',
-        text: errorMsg
-          ? `Imported ${count}, one failed: ${errorMsg}`
-          : count === 1
-            ? `Imported "${lastImportedName}" permanently & applied.`
-            : `Imported ${count} fonts permanently.`,
+    try {
+      const result = await importCustomFontFilesBulk(files, {
+        signal: controller.signal,
+        onProgress: (p) => setBulkProgress(p),
       });
-    } else if (errorMsg) {
-      setImportFeedback({kind: 'error', text: errorMsg});
+      const parts: string[] = [];
+      parts.push(`Added ${result.imported.length}`);
+      if (result.skippedDuplicate > 0) {
+        parts.push(`${result.skippedDuplicate} already saved`);
+      }
+      if (result.skippedUnsupported > 0) {
+        parts.push(`${result.skippedUnsupported} non-font ignored`);
+      }
+      if (result.failed > 0) {
+        parts.push(`${result.failed} failed`);
+      }
+      if (result.cancelled) {
+        parts.push('cancelled');
+      }
+      if (result.imported.length > 0) {
+        setCategory('custom');
+        const first = result.imported[0];
+        setRecents(recordRecentFont(first.fontFamilyId));
+      }
+      setImportFeedback({
+        kind:
+          result.imported.length === 0 && result.failed > 0
+            ? 'error'
+            : 'success',
+        text: `${parts.join(' · ')}.${result.lastError && result.imported.length === 0 ? ` (${result.lastError})` : ''}`,
+      });
+    } catch (err) {
+      setImportFeedback({
+        kind: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Bulk font import failed.',
+      });
+    } finally {
+      bulkAbortRef.current = null;
+      setBulkProgress(null);
+      setImportingFont(false);
     }
   };
 
@@ -437,7 +507,7 @@ export const FontPicker: React.FC<FontPickerProps> = ({
         onClick={() => handleSelectFont(entry)}
         role="option"
         aria-selected={isSelected}
-        className={`group flex items-center gap-2 rounded-lg border px-2.5 transition-colors cursor-pointer select-none min-h-[44px] xl:min-h-9 ${
+        className={`group flex items-center gap-2 rounded-lg border px-2.5 transition-colors cursor-pointer select-none min-h-[44px] xl:min-h-9 [content-visibility:auto] [contain-intrinsic-size:auto_46px] ${
           isSelected
             ? 'border-[#D93025] bg-[#D93025]/8 text-[#D93025]'
             : 'border-[#E2E8F0] dark:border-[#283347] bg-white/90 dark:bg-[#0F141E]/75 hover:border-[#94A3B8] text-[#141B29] dark:text-slate-100'
@@ -618,18 +688,69 @@ export const FontPicker: React.FC<FontPickerProps> = ({
             className="hidden"
             onChange={(e) => void handleImportFontFiles(e)}
           />
+          <input
+            ref={importFolderInputRef}
+            type="file"
+            data-font-import-folder-input="true"
+            multiple
+            className="hidden"
+            onChange={(e) => void handleImportFontFiles(e)}
+          />
           <button
             type="button"
             data-font-import-btn="true"
             disabled={importingFont}
             onClick={() => importInputRef.current?.click()}
-            title="Import .ttf, .otf, .woff, or .woff2 font permanently"
+            title="Import one or hundreds of .ttf, .otf, .woff, or .woff2 font files permanently"
             className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-[#D93025]/40 bg-[#D93025]/10 hover:bg-[#D93025] text-[#D93025] hover:text-white px-2 text-[11px] font-semibold cursor-pointer transition-colors min-h-[42px] xl:min-h-8 disabled:opacity-60"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>{importingFont ? 'Adding…' : 'Import'}</span>
           </button>
+          <button
+            type="button"
+            data-font-import-folder-btn="true"
+            disabled={importingFont}
+            onClick={() => importFolderInputRef.current?.click()}
+            title="Import an entire folder of fonts at once (e.g. 550 font files)"
+            aria-label="Import font folder"
+            className="shrink-0 inline-flex items-center justify-center rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0F141E] hover:border-[#D93025] text-[#334155] dark:text-slate-200 hover:text-[#D93025] px-2 cursor-pointer transition-colors min-h-[42px] min-w-[40px] xl:min-h-8 xl:min-w-8 disabled:opacity-60"
+          >
+            <FolderPlus className="w-3.5 h-3.5" />
+          </button>
         </div>
+
+        {bulkProgress && (
+          <div
+            data-font-bulk-progress="true"
+            className="rounded-lg border border-sky-200 dark:border-sky-800/60 bg-sky-50 dark:bg-sky-950/40 px-2.5 py-1.5 space-y-1"
+          >
+            <div className="flex items-center justify-between gap-2 text-[10.5px] font-medium text-sky-900 dark:text-sky-200">
+              <span className="truncate">
+                Importing {bulkProgress.processed} / {bulkProgress.total} ({bulkProgress.imported} added
+                {bulkProgress.skippedDuplicate > 0
+                  ? `, ${bulkProgress.skippedDuplicate} dup`
+                  : ''}
+                )
+              </span>
+              <button
+                type="button"
+                onClick={() => bulkAbortRef.current?.abort()}
+                className="shrink-0 text-[10px] font-semibold text-[#D93025] hover:underline cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-sky-200/80 dark:bg-sky-900/60 overflow-hidden">
+              <div
+                className="h-full bg-sky-600 transition-all duration-150"
+                style={{
+                  width: `${bulkProgress.total > 0 ? Math.min(100, Math.round((bulkProgress.processed / bulkProgress.total) * 100)) : 0}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
 
         {importFeedback && (
           <div
@@ -816,21 +937,84 @@ export const FontPicker: React.FC<FontPickerProps> = ({
                 <LaptopFontFolderGuide compact={true} />
               </div>
             ) : (
-              <div className="rounded-lg border border-dashed border-[#CBD5E1] dark:border-[#334155] py-5 px-3 text-center text-xs text-[#64748B]">
-                {category === 'custom' && !query
-                  ? 'No imported fonts yet. Click Import to add .ttf, .otf, .woff, or .woff2 files.'
-                  : `No fonts match “${query}”.`}
+              <div className="rounded-lg border border-dashed border-[#CBD5E1] dark:border-[#334155] py-4 px-3 text-center text-xs text-[#64748B] space-y-2">
+                <div>
+                  {category === 'custom' && !query
+                    ? 'No imported fonts yet. Import individual font files or a whole folder of fonts (even 500+).'
+                    : `No fonts match “${query}”.`}
+                </div>
+                {category === 'custom' && !query && (
+                  <div className="flex items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => importInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#D93025]/40 bg-[#D93025]/10 text-[#D93025] px-2.5 text-[11px] font-semibold min-h-[34px] xl:min-h-7 cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Select files</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => importFolderInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0F141E] text-[#141B29] dark:text-slate-100 px-2.5 text-[11px] font-semibold min-h-[34px] xl:min-h-7 cursor-pointer"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                      <span>Select folder</span>
+                    </button>
+                  </div>
+                )}
               </div>
             )
           ) : (
             <div
+              onScroll={(e) => {
+                if (visibleLimit >= filteredFonts.length) return;
+                const el = e.currentTarget;
+                if (el.scrollHeight - el.scrollTop - el.clientHeight < 180) {
+                  setVisibleLimit((prev) =>
+                    Math.min(filteredFonts.length, prev + 60)
+                  );
+                }
+              }}
               className={`space-y-1 overflow-y-auto pr-0.5 ${
                 compact ? 'max-h-52' : mode === 'inline' ? 'max-h-64' : 'max-h-60'
               }`}
               role="listbox"
               aria-label="Fonts"
             >
-              {filteredFonts.map((entry) => renderFontRow(entry, 'list'))}
+              {filteredFonts
+                .slice(0, visibleLimit)
+                .map((entry) => renderFontRow(entry, 'list'))}
+              {filteredFonts.length > visibleLimit && (
+                <div
+                  data-font-list-more="true"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-[#CBD5E1] dark:border-[#334155] bg-[#F8FAFC] dark:bg-[#0F141E] px-2.5 py-1.5 text-[10.5px] text-[#5A6578] dark:text-slate-400"
+                >
+                  <span>
+                    Showing {visibleLimit} of {filteredFonts.length}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setVisibleLimit((prev) =>
+                          Math.min(filteredFonts.length, prev + 60)
+                        )
+                      }
+                      className="font-semibold text-[#D93025] hover:underline cursor-pointer"
+                    >
+                      Load more
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisibleLimit(filteredFonts.length)}
+                      className="font-medium text-[#334155] dark:text-slate-200 hover:underline cursor-pointer"
+                    >
+                      Show all
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

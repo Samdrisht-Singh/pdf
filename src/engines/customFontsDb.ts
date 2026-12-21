@@ -42,6 +42,24 @@ export interface StoredCustomFontSummary {
   createdAt: number;
 }
 
+export interface BulkFontImportProgress {
+  processed: number;
+  total: number;
+  imported: number;
+  skippedDuplicate: number;
+  failed: number;
+  currentFile: string;
+}
+
+export interface BulkFontImportResult {
+  imported: StoredCustomFontSummary[];
+  skippedDuplicate: number;
+  skippedUnsupported: number;
+  failed: number;
+  cancelled: boolean;
+  lastError: string | null;
+}
+
 interface CustomFontsDBSchema extends DBSchema {
   fonts: {
     key: string;
@@ -61,6 +79,7 @@ const hasIndexedDb = (): boolean =>
 
 let dbPromise: Promise<IDBPDatabase<CustomFontsDBSchema>> | null = null;
 const registeredFaces = new Map<string, FontFace>();
+let cachedSummaries: StoredCustomFontSummary[] | null = null;
 let bootPromise: Promise<StoredCustomFontSummary[]> | null = null;
 let loaderWired = false;
 
@@ -156,6 +175,22 @@ function emitCustomFontsChanged(): void {
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(new CustomEvent(CUSTOM_FONTS_CHANGED_EVENT));
   }
+}
+
+function publishSummaries(
+  summaries: StoredCustomFontSummary[],
+  emit = true
+): void {
+  cachedSummaries = summaries;
+  setCustomFontCatalogEntries(summaries.map(toCatalogEntry));
+  if (emit) {
+    emitCustomFontsChanged();
+  }
+}
+
+export function isSupportedFontFileName(fileName: string): boolean {
+  const ext = fileName.split('.').pop()?.trim().toLowerCase();
+  return ext === 'ttf' || ext === 'otf' || ext === 'woff' || ext === 'woff2';
 }
 
 export function detectFontFormat(
@@ -269,23 +304,37 @@ function inspectFontMetadata(bytes: Uint8Array): ParsedFontMetadata {
   }
 }
 
+/**
+ * Adds a FontFace to document.fonts. When `eagerLoad` is false (used on startup
+ * when hundreds of fonts are stored), the browser lazily decodes each font only
+ * when text actually uses it — keeping startup instant even with 550+ fonts.
+ */
 async function registerFontFaceInBrowser(
   cssFamily: string,
-  bytes: ArrayBuffer
+  bytes: ArrayBuffer,
+  eagerLoad = true
 ): Promise<FontFace> {
   if (typeof FontFace === 'undefined' || typeof document === 'undefined') {
     throw new Error('Browser FontFace API is unavailable.');
   }
   const existing = registeredFaces.get(cssFamily);
   if (existing) {
+    if (eagerLoad && existing.status !== 'loaded') {
+      await existing.load();
+    }
     return existing;
   }
   // Pass a slice copy so IndexedDB / caller retains detached-safe bytes
   const face = new FontFace(cssFamily, bytes.slice(0));
-  const loaded = await face.load();
-  document.fonts.add(loaded);
-  registeredFaces.set(cssFamily, loaded);
-  return loaded;
+  if (eagerLoad) {
+    const loaded = await face.load();
+    document.fonts.add(loaded);
+    registeredFaces.set(cssFamily, loaded);
+    return loaded;
+  }
+  document.fonts.add(face);
+  registeredFaces.set(cssFamily, face);
+  return face;
 }
 
 function unregisterFontFaceFromBrowser(cssFamily: string): void {
@@ -313,21 +362,27 @@ async function syncRegistryFromDb(): Promise<StoredCustomFontSummary[]> {
   if (!hasIndexedDb()) return [];
   ensureBytesLoaderWired();
   const db = await getDb();
-  const records = await db.getAllFromIndex('fonts', 'by-created');
-  records.sort((a, b) => b.createdAt - a.createdAt);
-
   const summaries: StoredCustomFontSummary[] = [];
-  for (const rec of records) {
+
+  // Stream records via cursor so we don't hold 550+ giant ArrayBuffers in RAM simultaneously
+  const tx = db.transaction('fonts', 'readonly');
+  let cursor = await tx.store.index('by-created').openCursor(null, 'prev');
+  while (cursor) {
+    const rec = cursor.value;
     try {
-      await registerFontFaceInBrowser(rec.cssFamily, rec.bytes);
-      summaries.push(toSummary(rec));
+      if (rec.bytes && !registeredFaces.has(rec.cssFamily)) {
+        // Lazy registration keeps app boot instantaneous even with 550+ fonts
+        await registerFontFaceInBrowser(rec.cssFamily, rec.bytes, false);
+      }
     } catch {
       // Skip registering a corrupted record without crashing app boot
-      summaries.push(toSummary(rec));
     }
+    summaries.push(toSummary(rec));
+    cursor = await cursor.continue();
   }
-  setCustomFontCatalogEntries(summaries.map(toCatalogEntry));
-  emitCustomFontsChanged();
+  await tx.done;
+
+  publishSummaries(summaries, true);
   return summaries;
 }
 
@@ -343,10 +398,10 @@ export function loadAndRegisterAllCustomFonts(): Promise<StoredCustomFontSummary
 
 export async function listCustomFonts(): Promise<StoredCustomFontSummary[]> {
   if (!hasIndexedDb()) return [];
-  const db = await getDb();
-  const records = await db.getAllFromIndex('fonts', 'by-created');
-  records.sort((a, b) => b.createdAt - a.createdAt);
-  return records.map(toSummary);
+  if (cachedSummaries) {
+    return [...cachedSummaries];
+  }
+  return loadAndRegisterAllCustomFonts();
 }
 
 export async function getCustomFontBytes(
@@ -361,23 +416,21 @@ export async function getCustomFontBytes(
 }
 
 function generateCustomFontId(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 28) || 'font';
+  const slug =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 28) || 'font';
   const rand = Math.random().toString(36).slice(2, 8);
   const ts = Date.now().toString(36).slice(-4);
   return `${slug}-${ts}${rand}`;
 }
 
-export async function importCustomFontFile(
+async function prepareAndSaveSingleFont(
   file: File,
-  opts?: {displayName?: string}
+  opts?: {displayName?: string; eagerValidate?: boolean}
 ): Promise<StoredCustomFontSummary> {
-  if (!hasIndexedDb()) {
-    throw new Error('Offline storage (IndexedDB) is not available in this browser.');
-  }
   if (!file || file.size === 0) {
     throw new Error('The selected font file is empty.');
   }
@@ -405,9 +458,10 @@ export async function importCustomFontFile(
   const fontFamilyId: CustomFontFamilyId = `custom:${id}`;
   const cssFamily = `ff-custom-${id}`;
 
-  // Verify the browser can actually parse and render this font before saving permanently
+  // Single imports validate eagerly; bulk imports register lazily so 550 files import fast
+  const eager = opts?.eagerValidate !== false;
   try {
-    await registerFontFaceInBrowser(cssFamily, rawBuffer);
+    await registerFontFaceInBrowser(cssFamily, rawBuffer, eager);
   } catch (err) {
     unregisterFontFaceFromBrowser(cssFamily);
     throw new Error(
@@ -435,8 +489,6 @@ export async function importCustomFontFile(
     ensureBytesLoaderWired();
     const db = await getDb();
     await db.put('fonts', record);
-    bootPromise = syncRegistryFromDb();
-    await bootPromise;
   } catch (err) {
     unregisterFontFaceFromBrowser(cssFamily);
     throw new Error(
@@ -445,6 +497,119 @@ export async function importCustomFontFile(
   }
 
   return toSummary(record);
+}
+
+export async function importCustomFontFile(
+  file: File,
+  opts?: {displayName?: string}
+): Promise<StoredCustomFontSummary> {
+  if (!hasIndexedDb()) {
+    throw new Error('Offline storage (IndexedDB) is not available in this browser.');
+  }
+  const summary = await prepareAndSaveSingleFont(file, {
+    ...opts,
+    eagerValidate: true,
+  });
+
+  // Incremental O(1) cache update — never rescans all stored fonts
+  const base = cachedSummaries ? [...cachedSummaries] : await loadAndRegisterAllCustomFonts();
+  const next = [summary, ...base.filter((item) => item.id !== summary.id)];
+  bootPromise = Promise.resolve(next);
+  publishSummaries(next, true);
+  return summary;
+}
+
+/**
+ * Bulk imports hundreds of font files (e.g. 550 files or an entire Fonts folder)
+ * with duplicate skipping, lazy FontFace registration, UI-yielding batches, and
+ * a single batched registry refresh instead of O(N^2) IndexedDB rescans.
+ */
+export async function importCustomFontFilesBulk(
+  files: File[],
+  opts?: {
+    signal?: AbortSignal;
+    onProgress?: (progress: BulkFontImportProgress) => void;
+  }
+): Promise<BulkFontImportResult> {
+  if (!hasIndexedDb()) {
+    throw new Error('Offline storage (IndexedDB) is not available in this browser.');
+  }
+
+  const fontFiles = files.filter((f) => isSupportedFontFileName(f.name));
+  const skippedUnsupported = files.length - fontFiles.length;
+
+  const existing = cachedSummaries
+    ? [...cachedSummaries]
+    : await loadAndRegisterAllCustomFonts();
+  const seenKey = new Set<string>(
+    existing.map((f) => `${f.fileName.toLowerCase()}::${f.sizeBytes}`)
+  );
+
+  const imported: StoredCustomFontSummary[] = [];
+  let skippedDuplicate = 0;
+  let failed = 0;
+  let lastError: string | null = null;
+  let cancelled = false;
+
+  const workingList = [...existing];
+  const EMIT_EVERY = 25;
+
+  for (let i = 0; i < fontFiles.length; i += 1) {
+    if (opts?.signal?.aborted) {
+      cancelled = true;
+      break;
+    }
+
+    const file = fontFiles[i];
+    const dedupeKey = `${file.name.toLowerCase()}::${file.size}`;
+    if (seenKey.has(dedupeKey)) {
+      skippedDuplicate += 1;
+    } else {
+      try {
+        const saved = await prepareAndSaveSingleFont(file, {
+          eagerValidate: false,
+        });
+        seenKey.add(dedupeKey);
+        imported.push(saved);
+        workingList.unshift(saved);
+      } catch (err) {
+        failed += 1;
+        lastError =
+          err instanceof Error
+            ? err.message
+            : `Could not import "${file.name}".`;
+      }
+    }
+
+    opts?.onProgress?.({
+      processed: i + 1,
+      total: fontFiles.length,
+      imported: imported.length,
+      skippedDuplicate,
+      failed,
+      currentFile: file.name,
+    });
+
+    if ((i + 1) % EMIT_EVERY === 0) {
+      bootPromise = Promise.resolve([...workingList]);
+      publishSummaries([...workingList], true);
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+    } else if ((i + 1) % 5 === 0) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+    }
+  }
+
+  bootPromise = Promise.resolve([...workingList]);
+  publishSummaries([...workingList], true);
+
+  return {
+    imported,
+    skippedDuplicate,
+    skippedUnsupported,
+    failed,
+    cancelled,
+    lastError,
+  };
 }
 
 export async function deleteCustomFont(idOrFamilyId: string): Promise<void> {
@@ -456,8 +621,24 @@ export async function deleteCustomFont(idOrFamilyId: string): Promise<void> {
   if (existing) {
     unregisterFontFaceFromBrowser(existing.cssFamily);
   }
-  bootPromise = syncRegistryFromDb();
-  await bootPromise;
+  const base = cachedSummaries ?? (await loadAndRegisterAllCustomFonts());
+  const next = base.filter((item) => item.id !== id);
+  bootPromise = Promise.resolve(next);
+  publishSummaries(next, true);
+}
+
+export async function clearAllCustomFonts(): Promise<void> {
+  if (!hasIndexedDb()) return;
+  const db = await getDb();
+  if (cachedSummaries) {
+    for (const item of cachedSummaries) {
+      unregisterFontFaceFromBrowser(item.cssFamily);
+    }
+  }
+  await db.clear('fonts');
+  registeredFaces.clear();
+  bootPromise = Promise.resolve([]);
+  publishSummaries([], true);
 }
 
 export function subscribeCustomFonts(listener: () => void): () => void {

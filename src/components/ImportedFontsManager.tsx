@@ -1,11 +1,14 @@
-import {AlertCircle, Check, Trash2, Upload} from 'lucide-react';
-import React, {useEffect, useRef, useState} from 'react';
+import {AlertCircle, Check, FolderPlus, Search, Trash2, Upload} from 'lucide-react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
+  clearAllCustomFonts,
   deleteCustomFont,
   importCustomFontFile,
+  importCustomFontFilesBulk,
   listCustomFonts,
   loadAndRegisterAllCustomFonts,
   subscribeCustomFonts,
+  type BulkFontImportProgress,
   type StoredCustomFontSummary,
 } from '../engines/customFontsDb';
 import type {NotebookFontFamily} from '../types/document';
@@ -22,11 +25,32 @@ export const ImportedFontsManager: React.FC<ImportedFontsManagerProps> = ({
 }) => {
   const [fonts, setFonts] = useState<StoredCustomFontSummary[]>([]);
   const [busy, setBusy] = useState(false);
+  const [bulkProgress, setBulkProgress] =
+    useState<BulkFontImportProgress | null>(null);
+  const [filterQuery, setFilterQuery] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(40);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [status, setStatus] = useState<{
     kind: 'success' | 'error';
     text: string;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const bulkAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (folderInputRef.current) {
+      folderInputRef.current.setAttribute('webkitdirectory', '');
+      folderInputRef.current.setAttribute('directory', '');
+    }
+    return () => {
+      bulkAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    setVisibleLimit(40);
+  }, [filterQuery]);
 
   useEffect(() => {
     let active = true;
@@ -49,6 +73,17 @@ export const ImportedFontsManager: React.FC<ImportedFontsManagerProps> = ({
     };
   }, []);
 
+  const filteredFonts = useMemo(() => {
+    const q = filterQuery.trim().toLowerCase();
+    if (!q) return fonts;
+    return fonts.filter(
+      (f) =>
+        f.name.toLowerCase().includes(q) ||
+        f.fileName.toLowerCase().includes(q) ||
+        f.format.toLowerCase().includes(q)
+    );
+  }, [fonts, filterQuery]);
+
   const handleImportFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
     if (!fileList || fileList.length === 0) return;
@@ -57,38 +92,75 @@ export const ImportedFontsManager: React.FC<ImportedFontsManagerProps> = ({
 
     setBusy(true);
     setStatus(null);
-    const imported: StoredCustomFontSummary[] = [];
-    const errors: string[] = [];
+    setConfirmClearAll(false);
 
-    for (const file of files) {
+    if (files.length === 1) {
+      setBulkProgress(null);
       try {
-        const saved = await importCustomFontFile(file);
-        imported.push(saved);
+        const saved = await importCustomFontFile(files[0]);
+        setStatus({
+          kind: 'success',
+          text: `Imported "${saved.name}" permanently inside the app.`,
+        });
       } catch (err) {
-        errors.push(
-          err instanceof Error ? err.message : `Failed to import ${file.name}`
-        );
+        setStatus({
+          kind: 'error',
+          text:
+            err instanceof Error
+              ? err.message
+              : `Failed to import ${files[0].name}`,
+        });
+      } finally {
+        setBusy(false);
       }
+      return;
     }
 
-    setBusy(false);
+    const controller = new AbortController();
+    bulkAbortRef.current = controller;
+    setBulkProgress({
+      processed: 0,
+      total: files.length,
+      imported: 0,
+      skippedDuplicate: 0,
+      failed: 0,
+      currentFile: '',
+    });
 
-    if (imported.length > 0 && errors.length === 0) {
-      setStatus({
-        kind: 'success',
-        text:
-          imported.length === 1
-            ? `Imported "${imported[0].name}" permanently inside the app.`
-            : `Imported ${imported.length} fonts permanently inside the app.`,
+    try {
+      const result = await importCustomFontFilesBulk(files, {
+        signal: controller.signal,
+        onProgress: (p) => setBulkProgress(p),
       });
-    } else if (errors.length > 0) {
+      const parts: string[] = [`Imported ${result.imported.length} fonts`];
+      if (result.skippedDuplicate > 0) {
+        parts.push(`${result.skippedDuplicate} already saved`);
+      }
+      if (result.skippedUnsupported > 0) {
+        parts.push(`${result.skippedUnsupported} non-font ignored`);
+      }
+      if (result.failed > 0) {
+        parts.push(`${result.failed} failed`);
+      }
+      if (result.cancelled) {
+        parts.push('cancelled');
+      }
+      setStatus({
+        kind:
+          result.imported.length === 0 && result.failed > 0
+            ? 'error'
+            : 'success',
+        text: `${parts.join(' · ')}.${result.lastError && result.imported.length === 0 ? ` (${result.lastError})` : ''}`,
+      });
+    } catch (err) {
       setStatus({
         kind: 'error',
-        text:
-          imported.length > 0
-            ? `Imported ${imported.length}, but ${errors.length} failed: ${errors[0]}`
-            : errors[0],
+        text: err instanceof Error ? err.message : 'Bulk font import failed.',
       });
+    } finally {
+      bulkAbortRef.current = null;
+      setBulkProgress(null);
+      setBusy(false);
     }
   };
 
@@ -117,6 +189,30 @@ export const ImportedFontsManager: React.FC<ImportedFontsManagerProps> = ({
     }
   };
 
+  const handleClearAll = async () => {
+    setBusy(true);
+    setStatus(null);
+    try {
+      await clearAllCustomFonts();
+      if (activeDefaultFont?.startsWith('custom:')) {
+        onUseAsDefault('kalam');
+      }
+      setConfirmClearAll(false);
+      setStatus({
+        kind: 'success',
+        text: 'Removed all imported fonts from device storage.',
+      });
+    } catch (err) {
+      setStatus({
+        kind: 'error',
+        text:
+          err instanceof Error ? err.message : 'Could not clear imported fonts.',
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div
       data-testid="imported-fonts-manager"
@@ -128,10 +224,10 @@ export const ImportedFontsManager: React.FC<ImportedFontsManagerProps> = ({
             Imported Fonts ({fonts.length})
           </div>
           <p className="text-[10px] text-[#5A6578] dark:text-slate-400">
-            Import any .ttf, .otf, .woff, or .woff2 font. Stored permanently offline inside this app.
+            Import single files or an entire folder of 500+ fonts (.ttf, .otf, .woff, .woff2). Stored permanently offline.
           </p>
         </div>
-        <div>
+        <div className="flex items-center gap-1.5 flex-wrap">
           <input
             ref={fileInputRef}
             type="file"
@@ -141,6 +237,24 @@ export const ImportedFontsManager: React.FC<ImportedFontsManagerProps> = ({
             className="hidden"
             onChange={(e) => void handleImportFiles(e)}
           />
+          <input
+            ref={folderInputRef}
+            type="file"
+            data-testid="settings-import-folder-input"
+            multiple
+            className="hidden"
+            onChange={(e) => void handleImportFiles(e)}
+          />
+          <button
+            type="button"
+            data-testid="settings-import-folder-btn"
+            disabled={busy}
+            onClick={() => folderInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#151C28] hover:border-[#D93025] hover:text-[#D93025] disabled:opacity-60 text-[#141B29] dark:text-slate-100 text-[11px] font-semibold px-2.5 min-h-[38px] xl:min-h-8 cursor-pointer transition-colors"
+          >
+            <FolderPlus className="w-3.5 h-3.5" />
+            <span>Import folder</span>
+          </button>
           <button
             type="button"
             data-testid="settings-import-font-btn"
@@ -149,10 +263,47 @@ export const ImportedFontsManager: React.FC<ImportedFontsManagerProps> = ({
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#D93025] hover:bg-[#B91C1C] disabled:opacity-60 text-white text-[11px] font-semibold px-3 min-h-[38px] xl:min-h-8 cursor-pointer transition-colors"
           >
             <Upload className="w-3.5 h-3.5" />
-            <span>{busy ? 'Importing…' : 'Import font'}</span>
+            <span>{busy ? 'Importing…' : 'Import files'}</span>
           </button>
         </div>
       </div>
+
+      {bulkProgress && (
+        <div
+          data-testid="settings-bulk-font-progress"
+          className="rounded-lg border border-sky-200 dark:border-sky-800/60 bg-sky-50 dark:bg-sky-950/40 px-2.5 py-2 space-y-1.5"
+        >
+          <div className="flex items-center justify-between gap-2 text-[10.5px] font-medium text-sky-900 dark:text-sky-200">
+            <span className="truncate">
+              Importing {bulkProgress.processed} / {bulkProgress.total} ({bulkProgress.imported} added
+              {bulkProgress.skippedDuplicate > 0
+                ? `, ${bulkProgress.skippedDuplicate} duplicate`
+                : ''}
+              )
+            </span>
+            <button
+              type="button"
+              onClick={() => bulkAbortRef.current?.abort()}
+              className="shrink-0 text-[10.5px] font-semibold text-[#D93025] hover:underline cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-sky-200/80 dark:bg-sky-900/60 overflow-hidden">
+            <div
+              className="h-full bg-sky-600 transition-all duration-150"
+              style={{
+                width: `${bulkProgress.total > 0 ? Math.min(100, Math.round((bulkProgress.processed / bulkProgress.total) * 100)) : 0}%`,
+              }}
+            />
+          </div>
+          {bulkProgress.currentFile && (
+            <div className="text-[9.5px] text-sky-800/80 dark:text-sky-300/80 truncate">
+              {bulkProgress.currentFile}
+            </div>
+          )}
+        </div>
+      )}
 
       {status && (
         <div
@@ -172,19 +323,76 @@ export const ImportedFontsManager: React.FC<ImportedFontsManagerProps> = ({
         </div>
       )}
 
+      {fonts.length > 0 && (
+        <div className="flex items-center gap-2">
+          {fonts.length > 10 && (
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                placeholder={`Filter ${fonts.length} imported fonts…`}
+                className="w-full rounded-md border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#151C28] pl-7 pr-2 text-[11px] min-h-[32px] xl:min-h-7 focus:outline-none focus:ring-2 focus:ring-[#D93025]/30"
+              />
+            </div>
+          )}
+          {!confirmClearAll ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirmClearAll(true)}
+              className="ml-auto shrink-0 text-[10.5px] font-medium text-[#64748B] hover:text-[#D93025] cursor-pointer"
+            >
+              Remove all
+            </button>
+          ) : (
+            <div className="ml-auto flex items-center gap-1.5 text-[10.5px]">
+              <span className="text-[#D93025] font-medium">Delete all {fonts.length}?</span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleClearAll()}
+                className="px-2 py-0.5 rounded bg-[#D93025] text-white font-semibold cursor-pointer"
+              >
+                Yes
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmClearAll(false)}
+                className="px-2 py-0.5 rounded border border-[#CBD5E1] dark:border-[#334155] cursor-pointer"
+              >
+                No
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {fonts.length === 0 ? (
         <div className="rounded-lg border border-dashed border-[#CBD5E1] dark:border-[#334155] py-3 px-2 text-center text-[10.5px] text-[#64748B] dark:text-slate-400">
-          No custom fonts imported yet. Import a font to use it across Notebook pages, templates, text boxes, notes, tables, and stickers.
+          No custom fonts imported yet. Use <strong>Import folder</strong> or <strong>Import files</strong> to add hundreds of fonts at once.
         </div>
       ) : (
-        <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
-          {fonts.map((font) => {
+        <div
+          onScroll={(e) => {
+            if (visibleLimit >= filteredFonts.length) return;
+            const el = e.currentTarget;
+            if (el.scrollHeight - el.scrollTop - el.clientHeight < 180) {
+              setVisibleLimit((prev) =>
+                Math.min(filteredFonts.length, prev + 40)
+              );
+            }
+          }}
+          className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5"
+        >
+          {filteredFonts.slice(0, visibleLimit).map((font) => {
             const isDefault = activeDefaultFont === font.fontFamilyId;
             return (
               <div
                 key={font.id}
                 data-imported-font-row={font.fontFamilyId}
-                className={`rounded-lg border px-2.5 py-2 flex items-center gap-2 bg-white dark:bg-[#151C28] ${
+                className={`rounded-lg border px-2.5 py-2 flex items-center gap-2 bg-white dark:bg-[#151C28] [content-visibility:auto] [contain-intrinsic-size:auto_52px] ${
                   isDefault
                     ? 'border-[#D93025]'
                     : 'border-[#E2E8F0] dark:border-[#283347]'
@@ -250,6 +458,33 @@ export const ImportedFontsManager: React.FC<ImportedFontsManagerProps> = ({
               </div>
             );
           })}
+          {filteredFonts.length > visibleLimit && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-[#CBD5E1] dark:border-[#334155] px-2.5 py-1.5 text-[10.5px] text-[#5A6578] dark:text-slate-400">
+              <span>
+                Showing {visibleLimit} of {filteredFonts.length}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setVisibleLimit((prev) =>
+                      Math.min(filteredFonts.length, prev + 40)
+                    )
+                  }
+                  className="font-semibold text-[#D93025] hover:underline cursor-pointer"
+                >
+                  Load more
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit(filteredFonts.length)}
+                  className="font-medium text-[#334155] dark:text-slate-200 hover:underline cursor-pointer"
+                >
+                  Show all
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
