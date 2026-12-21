@@ -2583,17 +2583,42 @@ export default function App() {
       const cur = tabsRef.current.find((t) => t.id === activeTabId);
       if (cur?.copyViewMode === 'original') return;
       setTabs((prev) =>
-        prev.map((t) =>
-          t.id === activeTabId
-            ? {
-                ...t,
-                annotations: t.annotations.map((a) =>
-                  a.id === id ? {...a, ...patch} : a
-                ),
-                isDirty: true,
-              }
-            : t
-        )
+        prev.map((t) => {
+          if (t.id !== activeTabId) return t;
+          const prevAnn = t.annotations.find((a) => a.id === id);
+          let shouldPushUndo = false;
+          if (patch.tableData && prevAnn?.tableData && patch.tableData !== prevAnn.tableData) {
+            const pT = prevAnn.tableData;
+            const nT = patch.tableData;
+            // Record discrete table edits (cells, formats, rows/cols, numbering, sort/filter)
+            // while skipping live column-width-only pointer drags.
+            shouldPushUndo =
+              pT.rows !== nT.rows ||
+              pT.hasHeaderRow !== nT.hasHeaderRow ||
+              pT.bandedRows !== nT.bandedRows ||
+              pT.tableStyleId !== nT.tableStyleId ||
+              pT.borderColor !== nT.borderColor ||
+              pT.borderStyle !== nT.borderStyle ||
+              pT.headerBgColor !== nT.headerBgColor ||
+              pT.headerTextColor !== nT.headerTextColor ||
+              pT.cellPaddingPx !== nT.cellPaddingPx ||
+              pT.freezeHeaderRow !== nT.freezeHeaderRow ||
+              pT.showFormulas !== nT.showFormulas ||
+              pT.filterCol !== nT.filterCol ||
+              pT.filterQuery !== nT.filterQuery;
+          }
+          return {
+            ...t,
+            annotations: t.annotations.map((a) =>
+              a.id === id ? {...a, ...patch} : a
+            ),
+            undoStack: shouldPushUndo
+              ? [...t.undoStack.slice(-59), t.annotations]
+              : t.undoStack,
+            redoStack: shouldPushUndo ? [] : t.redoStack,
+            isDirty: true,
+          };
+        })
       );
     },
     [activeTabId]
@@ -2793,6 +2818,24 @@ export default function App() {
       undoStack: [...activeTab.undoStack, activeTab.annotations],
     });
   }, [activeTab, updateActiveTab]);
+
+  // Unified Undo/Redo bridge for EditableTableBlock toolbar buttons
+  useEffect(() => {
+    const onReqUndo = (e: Event) => {
+      e.preventDefault();
+      handleUndo();
+    };
+    const onReqRedo = (e: Event) => {
+      e.preventDefault();
+      handleRedo();
+    };
+    window.addEventListener('ff-request-undo', onReqUndo);
+    window.addEventListener('ff-request-redo', onReqRedo);
+    return () => {
+      window.removeEventListener('ff-request-undo', onReqUndo);
+      window.removeEventListener('ff-request-redo', onReqRedo);
+    };
+  }, [handleUndo, handleRedo]);
 
   const handlePageReflowShiftsChange = useCallback(
     (pageNumber: number, shifts: OriginalPageReflowShift[]) => {
@@ -3402,6 +3445,22 @@ export default function App() {
           e.preventDefault();
           void handleDownloadActivePdf();
         }
+      } else if ((e.ctrlKey || e.metaKey) && !inInput && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        if (stylusActive) {
+          setStylusHistory((prev) => {
+            const next = redoStylusHistory(prev);
+            if (activeTab) {
+              saveDocumentStylusStrokes(
+                docPositionKey(activeTab.name, activeTab.bytes.byteLength),
+                next.strokes
+              );
+            }
+            return next;
+          });
+        } else {
+          handleRedo();
+        }
       } else if ((e.ctrlKey || e.metaKey) && !inInput && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (stylusActive) {
@@ -3440,7 +3499,7 @@ export default function App() {
         setSignFormsMenuOpen(false);
         setFontPickerPos({
           top: 90,
-          left: Math.max(8, Math.min(window.innerWidth - 432, Math.round(window.innerWidth / 2 - 210))),
+          left: Math.max(8, Math.min(window.innerWidth - 576, Math.round(window.innerWidth / 2 - 280))),
         });
         setFontPickerOpen((v) => !v);
       } else if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && !inInput && e.key.toLowerCase() === 'f') {

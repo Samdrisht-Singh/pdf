@@ -292,7 +292,7 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
   const rowCount = table.rows.length;
   const colCount = table.rows[0]?.length ?? 0;
 
-  // Keep undo history current synced when external updates arrive
+  // Keep undo history synced whenever table prop changes externally (e.g. App Undo/Redo)
   useEffect(() => {
     if (historyRef.current.getCurrent() !== table) {
       historyRef.current = new TableUndoHistory(table);
@@ -311,6 +311,11 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
   );
 
   const handleUndo = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      const ev = new CustomEvent('ff-request-undo', {cancelable: true});
+      const notCancelled = window.dispatchEvent(ev);
+      if (!notCancelled) return;
+    }
     const prev = historyRef.current.undo();
     if (prev) {
       setHistoryTick((t) => t + 1);
@@ -319,6 +324,11 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
   }, [onChange]);
 
   const handleRedo = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      const ev = new CustomEvent('ff-request-redo', {cancelable: true});
+      const notCancelled = window.dispatchEvent(ev);
+      if (!notCancelled) return;
+    }
     const next = historyRef.current.redo();
     if (next) {
       setHistoryTick((t) => t + 1);
@@ -387,9 +397,19 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
     return Array.from({length: colCount}, () => 1 / Math.max(1, colCount));
   }, [table.colWidths, colCount]);
 
-  // Commit active inline cell text edit
+  const editingCommittedRef = useRef(false);
+
+  useEffect(() => {
+    if (editingCell) {
+      editingCommittedRef.current = false;
+    }
+  }, [editingCell]);
+
+  // Commit active inline cell text edit (guarded against Enter + onBlur double-commit)
   const commitCellEdit = useCallback(
     (coord: TableCellCoord, value: string) => {
+      if (editingCommittedRef.current) return;
+      editingCommittedRef.current = true;
       const currentVal = table.rows[coord.row]?.[coord.col]?.text ?? '';
       if (currentVal !== value) {
         commitTable(updateTableCell(table, coord.row, coord.col, {text: value}));
@@ -550,17 +570,9 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
         setSelection(selectAllTableCells(table));
         return;
       }
-      if (mod && keyLower === 'z') {
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-        return;
-      }
-      if (mod && keyLower === 'y') {
-        e.preventDefault();
-        e.stopPropagation();
-        handleRedo();
+      if (mod && (keyLower === 'z' || keyLower === 'y')) {
+        // Delegate to App's unified Undo/Redo stack so Ctrl+Z undoes table edits
+        // step-by-step and never falls through to delete the whole table.
         return;
       }
       if (mod && keyLower === 'c') {
