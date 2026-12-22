@@ -2535,7 +2535,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             handwritingSettings?.enabled &&
               handwritingSettings?.mode === 'auto'
           )}
-          autoConvertAllowWeak={hasStrongHwEngine}
+          autoConvertAllowWeak={true}
           autoConvertPauseMs={handwritingSettings?.autoPauseMs ?? 1100}
           inkDisplayMode={handwritingSettings?.displayMode ?? 'raw'}
           ruledLineHeightPx={ruledLineHeightPx}

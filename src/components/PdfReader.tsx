@@ -255,6 +255,7 @@ interface PdfReaderProps {
   hasStrongHwEngine?: boolean;
   hwStatusNote?: string | null;
   hwWriteTooLarge?: boolean;
+  hwRecognizing?: boolean;
   quietInkMarkers?: QuietInkMarker[];
   onQuietMarkerAction?: (
     action: 'retry' | 'neaten' | 'dismiss' | 'accept' | 'set-language',
@@ -533,6 +534,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   hasStrongHwEngine = false,
   hwStatusNote = null,
   hwWriteTooLarge = false,
+  hwRecognizing = false,
   quietInkMarkers = [],
   onQuietMarkerAction,
   onInkSizeHint,
@@ -4305,6 +4307,17 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               hasStrongHwEngine={hasStrongHwEngine}
               hwStatusNote={hwStatusNote}
               hwWriteTooLarge={hwWriteTooLarge}
+              hwRecognizing={hwRecognizing}
+              onConvertPageInk={() => {
+                window.dispatchEvent(
+                  new CustomEvent('ff-convert-page-ink', {
+                    detail: {
+                      pageNumber: tab.currentPage,
+                      surface: notebookMode ? 'notebook' : 'pdf',
+                    },
+                  })
+                );
+              }}
               onClose={() => onSetStylusActive?.(false)}
             />
           )}

@@ -9,6 +9,7 @@ import {
   Hand,
   Highlighter,
   Lasso,
+  Loader2,
   Pencil,
   PenLine,
   PenTool,
@@ -48,6 +49,8 @@ interface StylusToolbarProps {
   hasStrongHwEngine?: boolean;
   hwStatusNote?: string | null;
   hwWriteTooLarge?: boolean;
+  hwRecognizing?: boolean;
+  onConvertPageInk?: () => void;
   onClose: () => void;
 }
 
@@ -102,6 +105,8 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
   hasStrongHwEngine = false,
   hwStatusNote = null,
   hwWriteTooLarge = false,
+  hwRecognizing = false,
+  onConvertPageInk,
   onClose,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
@@ -183,8 +188,8 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
     <FloatingPanel
       panelId="stylus-options"
       title="Stylus & Pen"
-      defaultWidth={340}
-      minWidth={300}
+      defaultWidth={404}
+      minWidth={340}
       resizable={false}
       defaultPosition={{x: 24, y: 140}}
       onClose={onClose}
@@ -195,8 +200,8 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
       role="toolbar"
       aria-label="Stylus Doodle tools"
     >
-      {/* Row 1: Brush / Eraser / Lasso tools + Undo/Redo + Close */}
-      <div className="flex flex-wrap items-center gap-1">
+      {/* Row 1: Brush / Eraser / Lasso tools + Undo/Redo + Blank Page */}
+      <div className="flex items-center justify-between gap-1">
         <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#E2E8F0] dark:border-[#283347]">
           {TOOL_ITEMS.map(({id, label, icon: Icon, title}) => {
             const isActive = settings.tool === id;
@@ -205,7 +210,7 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
                 key={id}
                 type="button"
                 onClick={() => onPatchSettings({tool: id})}
-                className={`min-h-[40px] sm:min-h-[34px] px-2 sm:px-2.5 rounded-lg inline-flex items-center gap-1 text-[11.5px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`min-h-[38px] sm:min-h-[34px] px-2 sm:px-2.5 rounded-lg inline-flex items-center gap-1 text-[11.5px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   isActive
                     ? 'bg-[#D93025] text-white'
                     : 'text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -226,7 +231,7 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
             type="button"
             onClick={onUndo}
             disabled={!canUndo}
-            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer shrink-0"
+            className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer shrink-0"
             title="Undo ink stroke (Ctrl+Z)"
             aria-label="Undo ink stroke"
           >
@@ -236,7 +241,7 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
             type="button"
             onClick={onRedo}
             disabled={!canRedo}
-            className="w-10 h-10 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer shrink-0"
+            className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer shrink-0"
             title="Redo ink stroke (Ctrl+Shift+Z)"
             aria-label="Redo ink stroke"
           >
@@ -249,8 +254,9 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
           <button
             type="button"
             onClick={onInsertBlankPage}
-            className="min-h-[40px] sm:min-h-[34px] px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
+            className="min-h-[38px] sm:min-h-[34px] px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium text-[#141B29] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap shrink-0"
             title="Insert a blank page after the current page to sketch freely"
+            aria-label="Insert blank page"
           >
             <FilePlus2 className="w-4 h-4 text-[#D93025]" />
           </button>
@@ -259,21 +265,11 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
         <button
           type="button"
           onClick={() => setCollapsed(true)}
-          className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center text-[#5A6578] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-          title="Minimise Stylus bar"
-          aria-label="Minimise Stylus bar"
+          className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#5A6578] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0 ml-auto"
+          title="Compact Stylus bar"
+          aria-label="Compact Stylus bar"
         >
           <ChevronDown className="w-4 h-4" />
-        </button>
-
-        <button
-          type="button"
-          onClick={onClose}
-          className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg inline-flex items-center justify-center text-[#5A6578] hover:text-[#D93025] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-          title="Done drawing (Esc)"
-          aria-label="Done drawing"
-        >
-          <X className="w-4 h-4" />
         </button>
       </div>
 
@@ -411,8 +407,9 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
       {handwritingSettings && onUpdateHandwritingSettings && (
         <div
           data-stylus-ink-to-text-bar="true"
-          className="flex items-center justify-between gap-1.5 flex-wrap pt-1.5 border-t border-[#ECEFF4] dark:border-[#243044]"
+          className="flex flex-col gap-1.5 pt-1.5 border-t border-[#ECEFF4] dark:border-[#243044]"
         >
+          <div className="flex items-center justify-between gap-1.5">
           <button
             type="button"
             onClick={() =>
@@ -437,16 +434,29 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
               const active =
                 handwritingSettings.enabled && handwritingSettings.mode === m;
               const label =
-                m === 'manual' ? 'Manual' : m === 'auto' ? 'Auto' : 'Write box';
+                m === 'manual' ? 'Lasso' : m === 'auto' ? 'Auto' : 'Write box';
               return (
                 <button
                   key={m}
                   type="button"
                   onClick={() => {
                     onUpdateHandwritingSettings({enabled: true, mode: m});
-                    if (m === 'write-box') onOpenWriteBox?.();
+                    if (m === 'manual') {
+                      onPatchSettings({tool: 'lasso'});
+                    } else if (m === 'auto' && settings.tool === 'lasso') {
+                      onPatchSettings({tool: 'pen'});
+                    } else if (m === 'write-box') {
+                      onOpenWriteBox?.();
+                    }
                   }}
-                  className={`px-1.5 py-0.5 rounded-md font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                  title={
+                    m === 'manual'
+                      ? 'Select Lasso to circle ink strokes and convert them to text'
+                      : m === 'auto'
+                        ? 'Automatically convert neat handwriting after a short pause'
+                        : 'Open floating Write box pad'
+                  }
+                  className={`px-2 py-0.5 rounded-md font-medium cursor-pointer transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-[#D93025] text-white'
                       : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -458,117 +468,150 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
             })}
           </div>
 
-          <div className="flex items-center gap-0.5 rounded-lg border border-[#E2E8F0] dark:border-[#2A364B] p-0.5 text-[10px]">
-            {(
-              [
-                {id: 'eng', label: 'EN', title: 'English block print'},
-                {id: 'hin', label: 'हि', title: 'Hindi (Devanagari)'},
-                {id: 'auto', label: 'Auto', title: 'English + Hindi'},
-              ] as const
-            ).map((lang) => {
-              const active = handwritingSettings.language === lang.id;
-              return (
-                <button
-                  key={lang.id}
-                  type="button"
-                  onClick={() =>
-                    onUpdateHandwritingSettings({
-                      enabled: true,
-                      language: lang.id,
-                    })
-                  }
-                  title={`Recognition language: ${lang.title}`}
-                  className={`px-1.5 py-0.5 rounded-md font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                    active
-                      ? 'bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29]'
-                      : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {lang.label}
-                </button>
-              );
-            })}
           </div>
-
-          <div className="flex items-center gap-1 ml-auto">
-            {/* Non-destructive Raw | Neat toggle (always works offline, even without recognition) */}
-            <div
-              data-stylus-raw-neat-toggle="true"
-              className="flex items-center gap-0.5 rounded-lg border border-[#E2E8F0] dark:border-[#2A364B] p-0.5 text-[10px]"
-              title="Toggle between raw original strokes and neatened ink (straightened baseline, de-slanted, smoothed, snapped to ruled lines — lossless)"
-            >
-              {(['raw', 'neat'] as const).map((dm) => {
-                const isActive = (handwritingSettings.displayMode ?? 'raw') === dm;
-                return (
-                  <button
-                    key={dm}
-                    type="button"
-                    onClick={() =>
-                      onUpdateHandwritingSettings({displayMode: dm})
-                    }
-                    aria-pressed={isActive}
-                    className={`px-1.5 py-0.5 rounded-md font-semibold cursor-pointer transition-colors whitespace-nowrap ${
-                      isActive
-                        ? 'bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29]'
-                        : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    {dm === 'raw' ? 'Raw' : 'Neat'}
-                  </button>
-                );
-              })}
-            </div>
-
-            {onOpenWriteBox && (
+          <div className="flex items-center justify-between gap-1.5">
+            {strokeCountOnPage > 0 && onConvertPageInk ? (
               <button
                 type="button"
-                onClick={onOpenWriteBox}
-                className="w-7 h-7 rounded-lg border border-[#E2E8F0] dark:border-[#2A364B] inline-flex items-center justify-center text-[#141B29] dark:text-slate-200 hover:border-[#D93025] cursor-pointer"
-                title="Open floating Write box pad (inserts into any focused field or Dictionary)"
-                aria-label="Open Write box"
+                onClick={onConvertPageInk}
+                disabled={hwRecognizing}
+                className="h-7 px-2.5 rounded-lg bg-[#D93025] hover:bg-[#B9261C] disabled:opacity-50 text-white text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                title="Convert all unconverted ink on this page to editable text"
               >
-                <PenTool className="w-3.5 h-3.5" />
+                {hwRecognizing ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3 h-3" />
+                )}
+                <span>{hwRecognizing ? 'Reading…' : 'Convert page'}</span>
               </button>
+            ) : (
+              <span className="text-[10px] text-[#64748B] dark:text-slate-400">
+                Display &amp; language
+              </span>
             )}
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateHandwritingSettings({
-                  keepOriginalInkVisible:
-                    !handwritingSettings.keepOriginalInkVisible,
-                })
-              }
-              className="w-7 h-7 rounded-lg border border-[#E2E8F0] dark:border-[#2A364B] inline-flex items-center justify-center text-[#5A6578] dark:text-slate-300 hover:border-[#D93025] cursor-pointer"
-              title={
-                handwritingSettings.keepOriginalInkVisible
-                  ? 'Original ink stays visible after conversion (tap to hide converted ink)'
-                  : 'Converted ink is hidden (never deleted — tap to show original ink)'
-              }
-              aria-label="Toggle converted ink visibility"
-              aria-pressed={handwritingSettings.keepOriginalInkVisible}
-            >
-              {handwritingSettings.keepOriginalInkVisible ? (
-                <Eye className="w-3.5 h-3.5" />
-              ) : (
-                <EyeOff className="w-3.5 h-3.5" />
+            <div className="flex items-center gap-1 ml-auto">
+              <div className="flex items-center gap-0.5 rounded-lg border border-[#E2E8F0] dark:border-[#2A364B] p-0.5 text-[10px]">
+                {(
+                  [
+                    {id: 'eng', label: 'EN', title: 'English block print'},
+                    {id: 'hin', label: 'हि', title: 'Hindi (Devanagari)'},
+                    {id: 'auto', label: 'Auto', title: 'English + Hindi'},
+                  ] as const
+                ).map((lang) => {
+                  const active = handwritingSettings.language === lang.id;
+                  return (
+                    <button
+                      key={lang.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdateHandwritingSettings({
+                          enabled: true,
+                          language: lang.id,
+                        })
+                      }
+                      title={`Recognition language: ${lang.title}`}
+                      className={`px-1.5 py-0.5 rounded-md font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29]'
+                          : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {lang.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                data-stylus-raw-neat-toggle="true"
+                className="flex items-center gap-0.5 rounded-lg border border-[#E2E8F0] dark:border-[#2A364B] p-0.5 text-[10px]"
+                title="Toggle between raw original strokes and neatened ink (straightened baseline, de-slanted, smoothed, snapped to ruled lines — lossless)"
+              >
+                {(['raw', 'neat'] as const).map((dm) => {
+                  const isActive = (handwritingSettings.displayMode ?? 'raw') === dm;
+                  return (
+                    <button
+                      key={dm}
+                      type="button"
+                      onClick={() =>
+                        onUpdateHandwritingSettings({displayMode: dm})
+                      }
+                      aria-pressed={isActive}
+                      className={`px-1.5 py-0.5 rounded-md font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                        isActive
+                          ? 'bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29]'
+                          : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {dm === 'raw' ? 'Raw' : 'Neat'}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {onOpenWriteBox && (
+                <button
+                  type="button"
+                  onClick={onOpenWriteBox}
+                  className="w-7 h-7 rounded-lg border border-[#E2E8F0] dark:border-[#2A364B] inline-flex items-center justify-center text-[#141B29] dark:text-slate-200 hover:border-[#D93025] cursor-pointer"
+                  title="Open floating Write box pad (inserts into any focused field or Dictionary)"
+                  aria-label="Open Write box"
+                >
+                  <PenTool className="w-3.5 h-3.5" />
+                </button>
               )}
-            </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateHandwritingSettings({
+                    keepOriginalInkVisible:
+                      !handwritingSettings.keepOriginalInkVisible,
+                  })
+                }
+                className="w-7 h-7 rounded-lg border border-[#E2E8F0] dark:border-[#2A364B] inline-flex items-center justify-center text-[#5A6578] dark:text-slate-300 hover:border-[#D93025] cursor-pointer"
+                title={
+                  handwritingSettings.keepOriginalInkVisible
+                    ? 'Original ink stays visible after conversion (tap to hide converted ink)'
+                    : 'Converted ink is hidden (never deleted — tap to show original ink)'
+                }
+                aria-label="Toggle converted ink visibility"
+                aria-pressed={handwritingSettings.keepOriginalInkVisible}
+              >
+                {handwritingSettings.keepOriginalInkVisible ? (
+                  <Eye className="w-3.5 h-3.5" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
           </div>
 
-          {/* Single quiet status line (active engine + problem once — never repeated toasts) */}
+          {/* Single quiet status line (active engine + helpful next step) */}
           <div
             data-stylus-hw-status-line="true"
             className="w-full flex items-center justify-between gap-2 pt-1 text-[10px] leading-tight text-[#5A6578] dark:text-slate-400"
           >
             <span className="truncate">
-              {hwWriteTooLarge ? (
+              {hwRecognizing ? (
+                <span className="text-[#D93025] font-medium inline-flex items-center gap-1">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Converting ink offline…
+                </span>
+              ) : hwWriteTooLarge ? (
                 <span className="text-amber-700 dark:text-amber-300 font-medium">
                   Write smaller (fit ~1 ruled line)
                 </span>
               ) : hwStatusNote ? (
                 <span>{hwStatusNote}</span>
+              ) : handwritingSettings.enabled && handwritingSettings.mode === 'auto' ? (
+                <span>
+                  Auto active · pause {(handwritingSettings.autoPauseMs / 1000).toFixed(1)}s after writing
+                </span>
+              ) : handwritingSettings.enabled && handwritingSettings.mode === 'manual' ? (
+                <span>Circle ink with Lasso, or click Convert page</span>
               ) : !hasStrongHwEngine ? (
-                <span>Tesseract print-only · Auto paused</span>
+                <span>Offline EN/HI print · use neat block letters</span>
               ) : (
                 <span>{activeHwEngineLabel ?? 'Handwriting API ready'}</span>
               )}

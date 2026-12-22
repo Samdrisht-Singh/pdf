@@ -353,7 +353,14 @@ export function neatenStrokes(
   opts: NeatenOptions
 ): NeatenResult {
   const pointsById = new Map<string, StylusPoint[]>();
-  const valid = strokes.filter((s) => s.points && s.points.length > 0 && !s.shapeKind);
+  const valid = strokes.filter(
+    (s) =>
+      s.points &&
+      s.points.length > 0 &&
+      s.shapeKind !== 'rect' &&
+      s.shapeKind !== 'triangle' &&
+      s.shapeKind !== 'arrow'
+  );
   if (valid.length === 0) {
     return {
       pointsById,
@@ -484,7 +491,14 @@ export function checkInkTooLargeForLine(
   ruledLineHeightPx?: number
 ): InkSizeCheck {
   const target = ruledLineHeightPx && ruledLineHeightPx >= 16 ? ruledLineHeightPx : 32;
-  const valid = strokes.filter((s) => s.points && s.points.length >= 2 && !s.shapeKind);
+  const valid = strokes.filter(
+    (s) =>
+      s.points &&
+      s.points.length >= 2 &&
+      s.shapeKind !== 'rect' &&
+      s.shapeKind !== 'triangle' &&
+      s.shapeKind !== 'arrow'
+  );
   if (valid.length === 0) {
     return {tooLarge: false, ratio: 0, glyphHeightPx: 0, targetLineHeightPx: target};
   }

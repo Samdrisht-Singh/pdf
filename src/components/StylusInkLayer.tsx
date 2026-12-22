@@ -255,6 +255,34 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (!active || !onConvertStrokesToText) return;
+    const onConvertPage = (e: Event) => {
+      const detail = (e as CustomEvent<{pageNumber?: number; surface?: StylusSurface}>).detail;
+      if (detail?.pageNumber !== undefined && detail.pageNumber !== pageNumber) return;
+      if (detail?.surface !== undefined && detail.surface !== surface) return;
+      const unconverted = strokesRef.current.filter(
+        (s) =>
+          !s.hiddenByConversionId &&
+          s.tool !== 'highlighter' &&
+          s.points &&
+          s.points.length >= 2
+      );
+      if (unconverted.length === 0) {
+        onHint?.('No unconverted ink strokes on this page.');
+        return;
+      }
+      onConvertStrokesToText({
+        pageNumber,
+        surface,
+        strokes: unconverted,
+        source: 'manual',
+      });
+    };
+    window.addEventListener('ff-convert-page-ink', onConvertPage);
+    return () => window.removeEventListener('ff-convert-page-ink', onConvertPage);
+  }, [active, onConvertStrokesToText, pageNumber, surface]);
+
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   // Keep latest strokes in a ref for smooth event handlers
@@ -1056,13 +1084,17 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       }
 
       // Optional Auto Ink-to-text conversion after pause (never blocks drawing;
-      // skipped automatically when no strong recognizer exists on this device!)
+      // include line/ellipse strokes because letters like H, I, T, E, O snap to those!)
+      const isNonLetterShape =
+        shapeKind === 'rect' ||
+        shapeKind === 'triangle' ||
+        shapeKind === 'arrow';
       if (
         autoConvertEnabled &&
         autoConvertAllowWeak &&
         onConvertStrokesToText &&
         !isHl &&
-        !shapeKind &&
+        !isNonLetterShape &&
         newStroke.points.length >= 2
       ) {
         pendingAutoIdsRef.current.add(newStroke.id);

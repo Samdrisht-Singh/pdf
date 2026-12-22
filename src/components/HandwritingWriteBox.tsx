@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
   AlertTriangle,
+  Copy,
   CornerDownLeft,
   Eraser,
   Loader2,
@@ -26,6 +27,7 @@ export interface HandwritingWriteBoxProps {
   targetFieldLabel?: string;
   onChangeLanguage: (lang: HandwritingLanguage) => void;
   onInsertText: (text: string) => boolean;
+  onAddTextToPage?: (text: string) => boolean;
   onClose: () => void;
 }
 
@@ -40,12 +42,14 @@ export const HandwritingWriteBox: React.FC<HandwritingWriteBoxProps> = ({
   targetFieldLabel,
   onChangeLanguage,
   onInsertText,
+  onAddTextToPage,
   onClose,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const strokesRef = useRef<StylusStroke[]>([]);
   const activeStrokeRef = useRef<StylusStroke | null>(null);
   const autoTimerRef = useRef<number | null>(null);
+  const requestSeqRef = useRef(0);
 
   const [strokeCount, setStrokeCount] = useState(0);
   const [recognizing, setRecognizing] = useState(false);
@@ -136,9 +140,22 @@ export const HandwritingWriteBox: React.FC<HandwritingWriteBoxProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, onClose]);
+
   const runRecognize = useCallback(async () => {
     const strokes = strokesRef.current;
     if (strokes.length === 0) return;
+    const mySeq = ++requestSeqRef.current;
     setRecognizing(true);
     setError(null);
     setStatusNotice(null);
@@ -147,16 +164,22 @@ export const HandwritingWriteBox: React.FC<HandwritingWriteBoxProps> = ({
         language,
         surfaceWidth: PAD_WIDTH,
         surfaceHeight: PAD_HEIGHT,
-        ruledLineHeightPx: 24,
       });
+      if (mySeq !== requestSeqRef.current) return;
       setResult(res);
       setDraftText(res.text);
+      if (!res.text.trim()) {
+        setStatusNotice('Could not read clearly — try larger block letters.');
+      }
     } catch (err) {
+      if (mySeq !== requestSeqRef.current) return;
       setError(
         err instanceof Error ? err.message : 'Recognition failed offline.'
       );
     } finally {
-      setRecognizing(false);
+      if (mySeq === requestSeqRef.current) {
+        setRecognizing(false);
+      }
     }
   }, [language]);
 
@@ -241,9 +264,33 @@ export const HandwritingWriteBox: React.FC<HandwritingWriteBoxProps> = ({
 
   const handleUndoStroke = () => {
     if (strokesRef.current.length === 0) return;
+    if (autoTimerRef.current !== null) {
+      window.clearTimeout(autoTimerRef.current);
+    }
+    requestSeqRef.current += 1;
     strokesRef.current = strokesRef.current.slice(0, -1);
     setStrokeCount(strokesRef.current.length);
+    setRecognizing(false);
     redraw();
+    if (strokesRef.current.length === 0) {
+      setResult(null);
+      setDraftText('');
+      setError(null);
+      setStatusNotice(null);
+    } else {
+      scheduleAutoRecognize();
+    }
+  };
+
+  const handleCopy = async () => {
+    const clean = draftText.trim();
+    if (!clean) return;
+    try {
+      await navigator.clipboard.writeText(clean);
+      setStatusNotice('Copied text to clipboard.');
+    } catch {
+      setStatusNotice('Could not copy — select and press Ctrl+C.');
+    }
   };
 
   const handleInsert = () => {
@@ -253,11 +300,16 @@ export const HandwritingWriteBox: React.FC<HandwritingWriteBoxProps> = ({
     if (inserted) {
       setStatusNotice(`Inserted "${clean.slice(0, 28)}"`);
       handleClear();
-    } else {
-      setStatusNotice(
-        'Tap a text field, sticky note, table cell, or Dictionary box first.'
-      );
+      return;
     }
+    if (onAddTextToPage && onAddTextToPage(clean)) {
+      setStatusNotice(`Added "${clean.slice(0, 28)}" onto page.`);
+      handleClear();
+      return;
+    }
+    setStatusNotice(
+      'Click a text field first, or open a PDF page to add it directly.'
+    );
   };
 
   if (!open) return null;
@@ -301,8 +353,7 @@ export const HandwritingWriteBox: React.FC<HandwritingWriteBoxProps> = ({
           >
             <option value="eng">English</option>
             <option value="hin">Hindi (देवनागरी)</option>
-            <option value="pan">Punjabi (no offline pack)</option>
-            <option value="auto">Auto-detect</option>
+            <option value="auto">Auto (EN / HI)</option>
           </select>
         </div>
 
@@ -335,10 +386,26 @@ export const HandwritingWriteBox: React.FC<HandwritingWriteBoxProps> = ({
             type="text"
             value={draftText}
             onChange={(e) => setDraftText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && draftText.trim()) {
+                e.preventDefault();
+                handleInsert();
+              }
+            }}
             placeholder="Recognized text appears here…"
             className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-[#DCE1EA] dark:border-[#2A364B] bg-white dark:bg-[#101826] text-[12.5px] focus:outline-none focus:ring-2 focus:ring-[#D93025]/40"
             aria-label="Recognized handwriting text"
           />
+          <button
+            type="button"
+            onClick={() => void handleCopy()}
+            disabled={!draftText.trim()}
+            className="h-8 w-8 rounded-lg border border-[#DCE1EA] dark:border-[#2A364B] inline-flex items-center justify-center hover:border-[#D93025] disabled:opacity-40 cursor-pointer shrink-0"
+            title="Copy recognized text"
+            aria-label="Copy recognized text"
+          >
+            <Copy className="w-3.5 h-3.5" />
+          </button>
           <button
             type="button"
             onClick={() => void runRecognize()}
@@ -352,10 +419,14 @@ export const HandwritingWriteBox: React.FC<HandwritingWriteBoxProps> = ({
             onClick={handleInsert}
             disabled={!draftText.trim()}
             className="h-8 px-2.5 rounded-lg bg-[#D93025] hover:bg-[#B9261C] disabled:opacity-40 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            title="Insert recognized text into the focused field"
+            title={
+              targetFieldLabel
+                ? `Insert into ${targetFieldLabel}`
+                : 'Add text onto current page (or click a field first)'
+            }
           >
             <CornerDownLeft className="w-3.5 h-3.5" />
-            <span>Insert</span>
+            <span>{targetFieldLabel ? 'Insert' : 'Add'}</span>
           </button>
         </div>
 
@@ -363,16 +434,24 @@ export const HandwritingWriteBox: React.FC<HandwritingWriteBoxProps> = ({
         {result && result.words.some((w) => w.alternatives.length > 1) && (
           <div className="flex flex-wrap gap-1">
             {result.words
-              .filter((w) => w.alternatives.length > 1)
+              .map((w, wordIdx) => ({w, wordIdx}))
+              .filter(({w}) => w.alternatives.length > 1)
               .slice(0, 6)
-              .map((w) => (
+              .map(({w, wordIdx}) => (
                 <div key={w.id} className="inline-flex items-center gap-0.5">
                   {w.alternatives.slice(0, 3).map((alt) => (
                     <button
                       key={alt.text}
                       type="button"
                       onClick={() =>
-                        setDraftText((prev) => prev.replace(w.text, alt.text))
+                        setDraftText((prev) => {
+                          const parts = prev.trim().split(/\s+/);
+                          if (wordIdx < parts.length) {
+                            parts[wordIdx] = alt.text;
+                            return parts.join(' ');
+                          }
+                          return prev.replace(w.text, alt.text);
+                        })
                       }
                       className={`px-1.5 py-0.5 rounded text-[10.5px] border cursor-pointer ${
                         alt.text === w.text

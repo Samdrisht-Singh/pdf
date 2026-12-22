@@ -181,6 +181,7 @@ const DEVANAGARI_RE = /[\u0900-\u097F]/;
 
 let hwWorkerInstance: Worker | null = null;
 let hwWorkerFailed = false;
+let hwWorkerQueue: Promise<unknown> = Promise.resolve();
 let fallbackTessWorkerPromise: Map<string, Promise<TesseractWorker>> = new Map();
 let reqCounter = 0;
 
@@ -699,7 +700,7 @@ export async function detectHandwritingEngines(): Promise<HandwritingEngineRepor
       available: true,
       languages: ['eng', 'hin'],
       statusMessage:
-        'Bundled offline in public/tesseract/ (English 2.9 MB + Hindi 1.4 MB). Punjabi is not bundled offline.',
+        'Bundled offline in public/tesseract/ (English 2.9 MB + Hindi 1.4 MB).',
       accuracySummary:
         'Best for neat block capitals & digits. Low accuracy for joined cursive.',
       isOffline: true,
@@ -895,48 +896,69 @@ function runTesseractInWorker(
   lang: 'eng' | 'hin' | 'eng+hin',
   psm: number
 ): Promise<WorkerRawResult> {
-  const paths = getLocalOcrAssetPaths();
-  const worker = getOrCreateHandwritingWorker();
-  if (!worker) {
-    return runTesseractDirectFallback(imageBytes, lang, psm);
-  }
+  const exec = () =>
+    new Promise<WorkerRawResult>((resolve) => {
+      const paths = getLocalOcrAssetPaths();
+      const worker = getOrCreateHandwritingWorker();
+      if (!worker) {
+        void runTesseractDirectFallback(imageBytes, lang, psm).then(resolve);
+        return;
+      }
 
-  const requestId = `hw-req-${++reqCounter}`;
-  return new Promise<WorkerRawResult>((resolve) => {
-    const onMessage = (ev: MessageEvent) => {
-      const data = ev.data;
-      if (!data || data.type !== 'result' || data.requestId !== requestId) return;
-      worker.removeEventListener('message', onMessage);
-      worker.removeEventListener('error', onError);
-      resolve({
-        ok: Boolean(data.ok),
-        text: data.text,
-        confidence: data.confidence,
-        words: data.words,
-        error: data.error,
-        latencyMs: data.latencyMs ?? 0,
+      const requestId = `hw-req-${++reqCounter}`;
+      const onMessage = (ev: MessageEvent) => {
+        const data = ev.data;
+        if (!data || data.type !== 'result' || data.requestId !== requestId) return;
+        window.clearTimeout(timeoutId);
+        worker.removeEventListener('message', onMessage);
+        worker.removeEventListener('error', onError);
+        resolve({
+          ok: Boolean(data.ok),
+          text: data.text,
+          confidence: data.confidence,
+          words: data.words,
+          error: data.error,
+          latencyMs: data.latencyMs ?? 0,
+        });
+      };
+      const onError = () => {
+        window.clearTimeout(timeoutId);
+        worker.removeEventListener('message', onMessage);
+        worker.removeEventListener('error', onError);
+        hwWorkerFailed = true;
+        void runTesseractDirectFallback(imageBytes, lang, psm).then(resolve);
+      };
+      const timeoutId = window.setTimeout(() => {
+        worker.removeEventListener('message', onMessage);
+        worker.removeEventListener('error', onError);
+        resolve({
+          ok: false,
+          error: 'Recognition timed out.',
+          latencyMs: 12000,
+        });
+      }, 12000);
+      worker.addEventListener('message', onMessage);
+      worker.addEventListener('error', onError);
+      worker.postMessage({
+        type: 'recognize',
+        requestId,
+        imageBytes,
+        imageMime: 'image/png',
+        lang,
+        workerPath: paths.workerPath,
+        corePath: paths.corePath,
+        langPath: paths.langPath,
+        psm,
       });
-    };
-    const onError = () => {
-      worker.removeEventListener('message', onMessage);
-      worker.removeEventListener('error', onError);
-      hwWorkerFailed = true;
-      resolve(runTesseractDirectFallback(imageBytes, lang, psm));
-    };
-    worker.addEventListener('message', onMessage);
-    worker.addEventListener('error', onError);
-    worker.postMessage({
-      type: 'recognize',
-      requestId,
-      imageBytes,
-      imageMime: 'image/png',
-      lang,
-      workerPath: paths.workerPath,
-      corePath: paths.corePath,
-      langPath: paths.langPath,
-      psm,
     });
-  });
+
+  // Serialize calls so setParameters(psm) never races with another recognize() call
+  const queued = hwWorkerQueue.then(exec, exec);
+  hwWorkerQueue = queued.then(
+    () => undefined,
+    () => undefined
+  );
+  return queued;
 }
 
 function extractFallbackWords(blocks: Block[] | null | undefined) {
@@ -1073,30 +1095,32 @@ export async function recognizeStrokes(
     }
   }
 
-  // 2) Resolve offline Tesseract language (Punjabi not bundled offline)
-  let tessLang: 'eng' | 'hin' | 'eng+hin' = 'eng';
-  let panFallbackNote = '';
-  if (opts.language === 'hin') {
-    tessLang = 'hin';
-  } else if (opts.language === 'auto') {
-    tessLang = 'eng+hin';
-  } else if (opts.language === 'pan') {
-    tessLang = 'eng';
-    panFallbackNote =
-      ' Punjabi offline pack is not bundled in this build; fell back to English.';
-  }
+  // 2) Resolve offline Tesseract language.
+  // For 'auto', try 'eng' first (avoids eng+hin turning English 'l'/'O' into Devanagari marks),
+  // then check 'hin' only if the English score is weak.
+  const isAutoLang = opts.language === 'auto';
+  const tessLang: 'eng' | 'hin' =
+    opts.language === 'hin' ? 'hin' : 'eng';
+
+  const cleanEdgeNoise = (raw: string): string =>
+    raw
+      .replace(/\s+/g, ' ')
+      .replace(/^[\s|¦_~`^]+|[\s|¦_~`^]+$/g, '')
+      .trim();
 
   const hasMeaningfulGlyph = (txt: string): boolean =>
     /[A-Za-z0-9\u0900-\u097F]/.test(txt);
 
   const scoreCandidate = (res: WorkerRawResult): number => {
-    const txt = (res.text || '').trim();
+    const txt = cleanEdgeNoise(res.text || '');
     if (!txt) return -1;
     const meaningful = hasMeaningfulGlyph(txt);
+    const alnumRatio =
+      (txt.match(/[A-Za-z0-9\u0900-\u097F]/g)?.length ?? 0) / Math.max(1, txt.replace(/\s+/g, '').length);
     const conf = res.words?.length
       ? res.words.reduce((acc, wd) => acc + wd.confidence, 0) / res.words.length
       : (res.confidence ?? 0);
-    return (meaningful ? 1 : 0) + conf;
+    return (meaningful ? 1 : 0) + conf + alnumRatio * 0.25;
   };
 
   const recognizeLineGroup = async (
@@ -1118,10 +1142,10 @@ export async function recognizeStrokes(
       rendered: NonNullable<ReturnType<typeof renderStrokesToImageCanvas>> | null;
     }> => {
       const rendered = renderStrokesToImageCanvas(targetStrokes, w, h, {
-        paddingPx: 36,
-        targetGlyphHeightPx: 92,
-        maxWidthPx: 1600,
-        maxHeightPx: 460,
+        paddingPx: 40,
+        targetGlyphHeightPx: 96,
+        maxWidthPx: 2000,
+        maxHeightPx: 480,
       });
       if (!rendered) return {best: null, bestScore: -1, rendered: null};
 
@@ -1140,10 +1164,15 @@ export async function recognizeStrokes(
         if (b.maxY > lMaxY) lMaxY = b.maxY;
       }
       const aspect = Math.max(1, lMaxX - lMinX) / Math.max(1, lMaxY - lMinY);
+      const isSingleWord = wordGroups.length <= 1;
       const isLikelySingleGlyph =
-        wordGroups.length <= 1 && aspect <= 1.25 && targetStrokes.length <= 5;
+        isSingleWord && aspect <= 0.85 && targetStrokes.length <= 4;
 
-      const psmSequence = isLikelySingleGlyph ? [10, 8, 7, 11] : [7, 8, 11];
+      const psmSequence = isLikelySingleGlyph
+        ? [10, 8, 13, 7]
+        : isSingleWord
+          ? [8, 13, 7, 11]
+          : [7, 13, 6, 11];
       let best: WorkerRawResult | null = null;
       let bestScore = -1;
 
@@ -1158,9 +1187,24 @@ export async function recognizeStrokes(
           best = candidate;
           bestScore = sc;
         }
-        // Stop early once we have a strong meaningful match
-        if (sc >= 1.68) break;
+        // Only stop early on a very high-confidence match (~92%+) so weak guesses never hide better PSMs
+        if (sc >= 2.17) break;
       }
+
+      // If 'auto' language mode got a weak English result, test Hindi (Devanagari) too
+      if (isAutoLang && bestScore < 1.95) {
+        for (const psm of isSingleWord ? [8, 7] : [7, 6]) {
+          const hinCandidate = await runTesseractInWorker(pngBytes, 'hin', psm);
+          if (!hinCandidate.ok) continue;
+          const sc = scoreCandidate(hinCandidate);
+          if (sc > bestScore + 0.08) {
+            best = hinCandidate;
+            bestScore = sc;
+          }
+          if (sc >= 2.17) break;
+        }
+      }
+
       return {best, bestScore, rendered};
     };
 
@@ -1168,7 +1212,7 @@ export async function recognizeStrokes(
     let chosen = await runOnStrokes(deskewedLineStrokes);
     if (
       deskewedLineStrokes !== lineStrokes &&
-      chosen.bestScore < 1.72
+      chosen.bestScore < 1.95
     ) {
       const rawAttempt = await runOnStrokes(lineStrokes);
       if (rawAttempt.bestScore > chosen.bestScore) {
@@ -1183,9 +1227,12 @@ export async function recognizeStrokes(
       throw new Error(best?.error || 'Offline ink recognition failed.');
     }
 
-    const lineText = (best.text || '').replace(/\s+/g, ' ').trim();
+    const lineText = cleanEdgeNoise(best.text || '');
     const {cropBoxPx, scale} = rendered;
-    const lineWords: HandwritingWordResult[] = (best.words ?? []).map((rw, idx) => {
+    const lineWords: HandwritingWordResult[] = (best.words ?? [])
+      .map((rw) => ({...rw, text: cleanEdgeNoise(rw.text || '')}))
+      .filter((rw) => rw.text.length > 0)
+      .map((rw, idx) => {
       const xPx = cropBoxPx.x + rw.bbox.x0 / scale;
       const yPx = cropBoxPx.y + rw.bbox.y0 / scale;
       const bwPx = Math.max(4, (rw.bbox.x1 - rw.bbox.x0) / scale);
@@ -1281,7 +1328,7 @@ export async function recognizeStrokes(
     words: allWords,
     engineUsed: 'tesseract-fallback',
     engineLabel: 'Local Tesseract Block-Print Fallback',
-    engineNote: `Offline Tesseract fallback (best for neat block capitals & digits; low accuracy for joined cursive).${panFallbackNote}`,
+    engineNote: `Offline Tesseract fallback (best for neat block capitals & digits; low accuracy for joined cursive).`,
     languageUsed: effectiveLang,
     latencyMs: Math.round(performance.now() - start),
     baselineY,

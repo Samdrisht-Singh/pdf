@@ -891,6 +891,8 @@ export default function App() {
   const [hasStrongHwEngine, setHasStrongHwEngine] = useState(false);
   const [hwStatusNote, setHwStatusNote] = useState<string | null>(null);
   const [hwWriteTooLarge, setHwWriteTooLarge] = useState(false);
+  const [hwRecognizing, setHwRecognizing] = useState(false);
+  const lastAddedTextAnnIdRef = useRef<string | null>(null);
   const [quietInkMarkers, setQuietInkMarkers] = useState<
     import('./types/document').QuietInkMarker[]
   >([]);
@@ -905,6 +907,7 @@ export default function App() {
     result: import('./types/document').HandwritingRecognitionResult;
     anchorRect: {left: number; top: number};
     conversionId: string;
+    annotationId: string | null;
     strokeIds: string[];
     pageNumber: number;
     surface: 'pdf' | 'notebook';
@@ -1069,6 +1072,7 @@ export default function App() {
         );
       };
 
+      setHwRecognizing(true);
       try {
         const res = await recognizeStrokes(payload.strokes, {
           language: payload.languageOverride ?? handwritingSettings.language,
@@ -1082,7 +1086,6 @@ export default function App() {
         });
         const clean = res.text.trim();
         if (!clean) {
-          // Zero pop-ups! Keep original ink untouched & drop a tiny quiet marker beside it.
           upsertQuietMarker({
             id: `hw-m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             pageNumber: payload.pageNumber,
@@ -1094,12 +1097,13 @@ export default function App() {
             suggestedFontSizePx: res.suggestedFontSizePx,
             bbox: normRect,
           });
-          setHwStatusNote('Kept unreadable ink — tap ? beside ink for options.');
+          setHwStatusNote('Kept unreadable ink — tap ? beside ink or write larger.');
           return;
         }
 
-        // Low-confidence words STAY AS INK with a small amber dot (never replaced with garbage!)
-        if (res.overallConfidence < LOW_CONFIDENCE_THRESHOLD) {
+        // In Auto mode, keep low-confidence strokes as ink with an amber dot.
+        // In Manual/Lasso/Convert page mode, always show the editable result popup immediately.
+        if (payload.source === 'auto' && res.overallConfidence < LOW_CONFIDENCE_THRESHOLD) {
           const firstWordAlts = res.words[0]?.alternatives ?? [];
           upsertQuietMarker({
             id: `hw-m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1121,33 +1125,61 @@ export default function App() {
           return;
         }
 
-        // High-confidence conversion: place editable text box in chosen font, keep ink non-destructively for undo
+        // Place editable text box in chosen font, keep ink non-destructively for undo
         clearQuietMarkers();
-        setHwStatusNote(null);
+        setHwStatusNote(`Converted (${Math.round(res.overallConfidence * 100)}%)`);
         const conversionId = `hw-conv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        lastAddedTextAnnIdRef.current = null;
         payload.onAddTextBox(clean, normRect, res.suggestedFontSizePx);
+        const createdAnnId = lastAddedTextAnnIdRef.current;
         payload.onMarkConverted(conversionId, strokeIds);
         if (payload.source === 'manual') {
+          const layerSel = `[data-stylus-layer="${payload.surface}-${payload.pageNumber}"]`;
+          const layerRect =
+            typeof document !== 'undefined'
+              ? document.querySelector(layerSel)?.getBoundingClientRect()
+              : null;
+          const inkRightPx = layerRect
+            ? layerRect.left + maxX * layerRect.width
+            : maxX * window.innerWidth;
+          const inkTopPx = layerRect
+            ? layerRect.top + minY * layerRect.height
+            : minY * window.innerHeight;
+          const inkBottomPx = layerRect
+            ? layerRect.top + maxY * layerRect.height
+            : maxY * window.innerHeight;
+          const stylusPanelRect =
+            typeof document !== 'undefined'
+              ? Array.from(document.querySelectorAll('[role="dialog"], div'))
+                  .find((el) => el.textContent?.startsWith('Stylus & Pen') && el.getBoundingClientRect().width >= 300)
+                  ?.getBoundingClientRect()
+              : null;
+          const popupW = Math.min(340, window.innerWidth - 24);
+          let left = inkRightPx + 18;
+          if (left + popupW > window.innerWidth - 12) {
+            left = Math.max(16, (layerRect ? layerRect.left + minX * layerRect.width : minX * window.innerWidth) - popupW - 18);
+          }
+          if (stylusPanelRect && left < stylusPanelRect.right + 12 && stylusPanelRect.right + 12 + popupW <= window.innerWidth - 12) {
+            left = stylusPanelRect.right + 12;
+          }
+          const top = Math.min(
+            window.innerHeight - 280,
+            Math.max(76, inkTopPx > 76 ? inkTopPx : inkBottomPx + 12)
+          );
           setHwAltPopup({
             result: {...res, conversionId},
             anchorRect: {
-              left: Math.min(
-                window.innerWidth - 360,
-                Math.max(16, minX * window.innerWidth)
-              ),
-              top: Math.min(
-                window.innerHeight - 280,
-                Math.max(72, minY * window.innerHeight)
-              ),
+              left: Math.max(12, Math.min(window.innerWidth - popupW - 12, left)),
+              top,
             },
             conversionId,
+            annotationId: createdAnnId,
             strokeIds,
             pageNumber: payload.pageNumber,
             surface: payload.surface,
           });
         }
       } catch (err) {
-        // Zero error pop-ups! Keep ink untouched and update the single status line quietly.
         upsertQuietMarker({
           id: `hw-m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           pageNumber: payload.pageNumber,
@@ -1163,6 +1195,8 @@ export default function App() {
             ? `Recognition issue: ${err.message.slice(0, 48)}`
             : 'Recognition unavailable — kept as ink.'
         );
+      } finally {
+        setHwRecognizing(false);
       }
     },
     [
@@ -2629,6 +2663,9 @@ export default function App() {
         return;
       }
       lastEditSourceRef.current = 'canvas';
+      if (ann.tool === 'text') {
+        lastAddedTextAnnIdRef.current = ann.id;
+      }
       setTabs((prev) =>
         prev.map((t) => {
           if (t.id !== activeTabId) return t;
@@ -10990,6 +11027,7 @@ export default function App() {
             hasStrongHwEngine={hasStrongHwEngine}
             hwStatusNote={hwStatusNote}
             hwWriteTooLarge={hwWriteTooLarge}
+            hwRecognizing={hwRecognizing}
             quietInkMarkers={quietInkMarkers}
             onQuietMarkerAction={handleQuietMarkerAction}
             onInkSizeHint={(tooLarge) => setHwWriteTooLarge(tooLarge)}
@@ -12195,6 +12233,27 @@ export default function App() {
           handleUpdateHandwritingSettings({language: lang})
         }
         onInsertText={handleInsertFromWriteBox}
+        onAddTextToPage={(text) => {
+          if (!activeTab) return false;
+          const chosenFont = (preferences.defaultWritingFont ?? 'kalam') as import('./types/document').TextEditFontFamily;
+          handleAddAnnotation({
+            id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            pageNumber: activeTab.currentPage,
+            tool: 'text',
+            x: 0.12,
+            y: 0.2,
+            w: 0.45,
+            h: 0.08,
+            text,
+            fontFamily: chosenFont,
+            fontSize: 18,
+            color: '#141B29',
+            coverBgColor: '#FFFFFF',
+            strokeWidth: 1,
+            createdAt: Date.now(),
+          });
+          return true;
+        }}
         onClose={() => setWriteBoxOpen(false)}
       />
 
@@ -12210,17 +12269,28 @@ export default function App() {
               const nextWords = prev.result.words.map((w) =>
                 w.id === wordId ? {...w, text: nextText, lowConfidence: false} : w
               );
+              const joined = nextWords.map((w) => w.text).join(' ');
+              if (prev.annotationId) {
+                handleUpdateAnnotation(prev.annotationId, {text: joined});
+              }
               return {
                 ...prev,
                 result: {
                   ...prev.result,
                   words: nextWords,
-                  text: nextWords.map((w) => w.text).join(' '),
+                  text: joined,
                 },
               };
             });
           }}
-          onApplyAllText={() => setHwAltPopup(null)}
+          onApplyAllText={(finalText) => {
+            if (hwAltPopup.annotationId && finalText.trim()) {
+              handleUpdateAnnotation(hwAltPopup.annotationId, {
+                text: finalText.trim(),
+              });
+            }
+            setHwAltPopup(null);
+          }}
           onToggleOriginalInk={() =>
             handleUpdateHandwritingSettings({
               keepOriginalInkVisible:
@@ -12228,7 +12298,11 @@ export default function App() {
             })
           }
           onUndoConversion={() => {
+            if (hwAltPopup.annotationId) {
+              handleDeleteAnnotation(hwAltPopup.annotationId);
+            }
             handleUndoStylus();
+            setHwStatusNote('Conversion undone — original ink restored.');
             setHwAltPopup(null);
           }}
           onClose={() => setHwAltPopup(null)}
