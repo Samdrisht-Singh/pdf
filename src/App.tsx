@@ -1276,6 +1276,40 @@ export default function App() {
     copyId: string;
     payload: WorkingCopySnapshotPayload;
   } | null>(null);
+  const lastEditSourceRef = useRef<'canvas' | 'template'>('canvas');
+  const [templateHistoryState, setTemplateHistoryState] = useState<{
+    instanceId: string;
+    canUndo: boolean;
+    canRedo: boolean;
+  }>({instanceId: '', canUndo: false, canRedo: false});
+
+  useEffect(() => {
+    const onTemplateEdited = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{
+          instanceId: string;
+          canUndo: boolean;
+          canRedo: boolean;
+        }>
+      ).detail;
+      if (!detail) return;
+      lastEditSourceRef.current = 'template';
+      setTemplateHistoryState({
+        instanceId: detail.instanceId,
+        canUndo: Boolean(detail.canUndo),
+        canRedo: Boolean(detail.canRedo),
+      });
+    };
+    window.addEventListener('ff-template-edited', onTemplateEdited);
+    return () => {
+      window.removeEventListener('ff-template-edited', onTemplateEdited);
+    };
+  }, []);
+
+  useEffect(() => {
+    lastEditSourceRef.current = 'canvas';
+    setTemplateHistoryState({instanceId: '', canUndo: false, canRedo: false});
+  }, [activeTabId]);
   const [vaultLibraryFiles, setVaultLibraryFiles] = useState<VaultFile[]>([]);
   const [vaultLibraryFolders, setVaultLibraryFolders] = useState<VaultFolder[]>([]);
   const [syncSettings, setSyncSettings] = useState<SyncSettingsState>(() =>
@@ -2594,6 +2628,7 @@ export default function App() {
         notify('info', 'Viewing read-only Original', 'Switch to "My copy" to save edits.');
         return;
       }
+      lastEditSourceRef.current = 'canvas';
       setTabs((prev) =>
         prev.map((t) => {
           if (t.id !== activeTabId) return t;
@@ -2646,6 +2681,9 @@ export default function App() {
               pT.filterCol !== nT.filterCol ||
               pT.filterQuery !== nT.filterQuery;
           }
+          if (shouldPushUndo) {
+            lastEditSourceRef.current = 'canvas';
+          }
           return {
             ...t,
             annotations: t.annotations.map((a) =>
@@ -2668,6 +2706,7 @@ export default function App() {
       if (!activeTabId) return;
       const cur = tabsRef.current.find((t) => t.id === activeTabId);
       if (cur?.copyViewMode === 'original') return;
+      lastEditSourceRef.current = 'canvas';
       setTabs((prev) =>
         prev.map((t) => {
           if (t.id !== activeTabId) return t;
@@ -2839,6 +2878,18 @@ export default function App() {
       );
       return;
     }
+    if (
+      templateHistoryState.canUndo &&
+      (lastEditSourceRef.current === 'template' || activeTab.undoStack.length === 0)
+    ) {
+      const evt = new CustomEvent('ff-template-undo', {
+        cancelable: true,
+        detail: {instanceId: templateHistoryState.instanceId},
+      });
+      if (!window.dispatchEvent(evt)) {
+        return;
+      }
+    }
     if (activeTab.undoStack.length === 0) return;
     const prevAnns = activeTab.undoStack[activeTab.undoStack.length - 1];
     updateActiveTab({
@@ -2846,17 +2897,30 @@ export default function App() {
       undoStack: activeTab.undoStack.slice(0, -1),
       redoStack: [...activeTab.redoStack, activeTab.annotations],
     });
-  }, [activeTab, updateActiveTab]);
+  }, [activeTab, updateActiveTab, templateHistoryState]);
 
   const handleRedo = useCallback(() => {
-    if (!activeTab || activeTab.redoStack.length === 0) return;
+    if (!activeTab) return;
+    if (
+      templateHistoryState.canRedo &&
+      (lastEditSourceRef.current === 'template' || activeTab.redoStack.length === 0)
+    ) {
+      const evt = new CustomEvent('ff-template-redo', {
+        cancelable: true,
+        detail: {instanceId: templateHistoryState.instanceId},
+      });
+      if (!window.dispatchEvent(evt)) {
+        return;
+      }
+    }
+    if (activeTab.redoStack.length === 0) return;
     const nextAnns = activeTab.redoStack[activeTab.redoStack.length - 1];
     updateActiveTab({
       annotations: nextAnns,
       redoStack: activeTab.redoStack.slice(0, -1),
       undoStack: [...activeTab.undoStack, activeTab.annotations],
     });
-  }, [activeTab, updateActiveTab]);
+  }, [activeTab, updateActiveTab, templateHistoryState]);
 
   // Unified Undo/Redo bridge for EditableTableBlock toolbar buttons
   useEffect(() => {
@@ -8527,7 +8591,7 @@ export default function App() {
                   <WifiOff className="w-4 h-4" />
                 </span>
               )}
-              {activeTab && activeTab.undoStack.length > 0 && (
+              {activeTab && (activeTab.undoStack.length > 0 || templateHistoryState.canUndo) && (
                 <button
                   type="button"
                   onClick={handleUndo}
@@ -8647,7 +8711,10 @@ export default function App() {
                 <ToolbarIconBtn
                   icon={Undo2}
                   title="Undo (Ctrl+Z)"
-                  disabled={!activeTab || activeTab.undoStack.length === 0}
+                  disabled={
+                    !activeTab ||
+                    (activeTab.undoStack.length === 0 && !templateHistoryState.canUndo)
+                  }
                   onClick={handleUndo}
                 />
               )}
@@ -8655,7 +8722,10 @@ export default function App() {
                 <ToolbarIconBtn
                   icon={Redo2}
                   title="Redo (Ctrl+Shift+Z)"
-                  disabled={!activeTab || activeTab.redoStack.length === 0}
+                  disabled={
+                    !activeTab ||
+                    (activeTab.redoStack.length === 0 && !templateHistoryState.canRedo)
+                  }
                   onClick={handleRedo}
                 />
               )}

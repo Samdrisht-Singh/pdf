@@ -295,7 +295,6 @@ export const HandwritingSettingsPanel: React.FC<
           >
             <option value="eng">English (bundled)</option>
             <option value="hin">Hindi / Devanagari (bundled)</option>
-            <option value="pan">Punjabi (not bundled offline)</option>
             <option value="auto">Auto-detect (EN + HI)</option>
           </select>
         </label>

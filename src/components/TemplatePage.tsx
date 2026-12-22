@@ -182,6 +182,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
   const draftValuesRef = useRef<Record<string, string>>(draftValues);
   draftValuesRef.current = draftValues;
   const lastInstanceIdRef = useRef<string>(instance.id);
+  const lastActiveZoneRef = useRef<string | null>(null);
   const zoneHistoryRef = useRef<
     Record<
       string,
@@ -193,6 +194,20 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
       }
     >
   >({});
+
+  const emitTemplateHistory = (zoneId: string) => {
+    const hist = zoneHistoryRef.current[zoneId];
+    window.dispatchEvent(
+      new CustomEvent('ff-template-edited', {
+        detail: {
+          instanceId: instance.id,
+          zoneId,
+          canUndo: Boolean(hist && hist.past.length > 0),
+          canRedo: Boolean(hist && hist.future.length > 0),
+        },
+      })
+    );
+  };
 
   // Reset local drafts & undo history when switching to a different template instance
   useEffect(() => {
@@ -264,9 +279,9 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
     }
   };
 
-  const handleZoneUndo = (zoneId: string) => {
+  const handleZoneUndo = (zoneId: string): boolean => {
     const hist = getZoneHistory(zoneId);
-    if (hist.past.length === 0) return;
+    if (hist.past.length === 0) return false;
     const currentVal = draftValuesRef.current[zoneId] ?? instance.zoneValues[zoneId] ?? '';
     const el = textareaRefs.current[zoneId];
     const currentCursor = el?.selectionStart ?? currentVal.length;
@@ -275,12 +290,15 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
     if (hist.future.length > 100) hist.future.shift();
     hist.lastEditAt = 0;
     hist.lastOp = 'none';
+    lastActiveZoneRef.current = zoneId;
     applyZoneValue(zoneId, prevEntry.value, prevEntry.cursor);
+    emitTemplateHistory(zoneId);
+    return true;
   };
 
-  const handleZoneRedo = (zoneId: string) => {
+  const handleZoneRedo = (zoneId: string): boolean => {
     const hist = getZoneHistory(zoneId);
-    if (hist.future.length === 0) return;
+    if (hist.future.length === 0) return false;
     const currentVal = draftValuesRef.current[zoneId] ?? instance.zoneValues[zoneId] ?? '';
     const el = textareaRefs.current[zoneId];
     const currentCursor = el?.selectionStart ?? currentVal.length;
@@ -289,8 +307,43 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
     if (hist.past.length > 100) hist.past.shift();
     hist.lastEditAt = 0;
     hist.lastOp = 'none';
+    lastActiveZoneRef.current = zoneId;
     applyZoneValue(zoneId, nextEntry.value, nextEntry.cursor);
+    emitTemplateHistory(zoneId);
+    return true;
   };
+
+  const handleZoneUndoRef = useRef(handleZoneUndo);
+  handleZoneUndoRef.current = handleZoneUndo;
+  const handleZoneRedoRef = useRef(handleZoneRedo);
+  handleZoneRedoRef.current = handleZoneRedo;
+
+  useEffect(() => {
+    const onUndoEvt = (e: Event) => {
+      const detail = (e as CustomEvent<{instanceId?: string}>).detail;
+      if (detail?.instanceId && detail.instanceId !== instance.id) return;
+      const zoneId = lastActiveZoneRef.current;
+      if (!zoneId) return;
+      if (handleZoneUndoRef.current(zoneId)) {
+        e.preventDefault();
+      }
+    };
+    const onRedoEvt = (e: Event) => {
+      const detail = (e as CustomEvent<{instanceId?: string}>).detail;
+      if (detail?.instanceId && detail.instanceId !== instance.id) return;
+      const zoneId = lastActiveZoneRef.current;
+      if (!zoneId) return;
+      if (handleZoneRedoRef.current(zoneId)) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('ff-template-undo', onUndoEvt);
+    window.addEventListener('ff-template-redo', onRedoEvt);
+    return () => {
+      window.removeEventListener('ff-template-undo', onUndoEvt);
+      window.removeEventListener('ff-template-redo', onRedoEvt);
+    };
+  }, [instance.id]);
 
   const isMindMap = def.id === 'mindmap';
   const darkPaper = isHexDark(theme.paperColor);
@@ -1052,6 +1105,13 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                 tabIndex={disableTextInteraction ? -1 : 0}
                 value={rawText}
                 onPointerDown={(e) => e.stopPropagation()}
+                onFocus={() => {
+                  lastActiveZoneRef.current = z.id;
+                  const hist = zoneHistoryRef.current[z.id];
+                  if (hist && (hist.past.length > 0 || hist.future.length > 0)) {
+                    emitTemplateHistory(z.id);
+                  }
+                }}
                 onKeyDown={(e) => {
                   const mod = e.ctrlKey || e.metaKey;
                   if (mod && !e.altKey) {
@@ -1110,7 +1170,9 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                   hist.future = [];
                   hist.lastEditAt = now;
                   hist.lastOp = op;
+                  lastActiveZoneRef.current = z.id;
                   applyZoneValue(z.id, nextVal);
+                  emitTemplateHistory(z.id);
                 }}
                 placeholder={
                   readOnly || drawMode || disableTextInteraction

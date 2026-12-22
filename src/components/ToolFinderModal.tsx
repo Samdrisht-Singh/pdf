@@ -73,23 +73,22 @@ export const ToolFinderModal: React.FC<ToolFinderModalProps> = ({
       .slice(0, 6);
   }, [matches, query, recentMatches, usage.counts, activeCategory]);
 
-  // Grouped display list for results
+  const isSearching = query.trim().length > 0;
+
+  // Grouped display list for browse view (empty query)
   const groupedByCategory = useMemo(() => {
-    if (!query.trim() && activeCategory === 'All') {
-      // Show remaining tools grouped cleanly by category below Recent & Popular
-      return TOOL_CATEGORIES.map((cat) => ({
-        category: cat,
-        items: matches.filter((m) => m.tool.category === cat),
-      })).filter((g) => g.items.length > 0);
-    }
+    if (isSearching) return [];
     return TOOL_CATEGORIES.map((cat) => ({
       category: cat,
       items: matches.filter((m) => m.tool.category === cat),
     })).filter((g) => g.items.length > 0);
-  }, [matches, query, activeCategory]);
+  }, [matches, isSearching]);
 
-  // Flat keyboard navigation list
+  // Flat keyboard navigation list matching the exact rendered order
   const flatItems = useMemo(() => {
+    if (isSearching) {
+      return matches;
+    }
     const seen = new Set<string>();
     const out: ToolSearchMatch[] = [];
     const push = (m: ToolSearchMatch) => {
@@ -101,7 +100,7 @@ export const ToolFinderModal: React.FC<ToolFinderModalProps> = ({
     popularMatches.forEach(push);
     groupedByCategory.forEach((g) => g.items.forEach(push));
     return out;
-  }, [recentMatches, popularMatches, groupedByCategory]);
+  }, [isSearching, matches, recentMatches, popularMatches, groupedByCategory]);
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -289,37 +288,44 @@ export const ToolFinderModal: React.FC<ToolFinderModalProps> = ({
               <strong>notes</strong>, <strong>dark</strong>, or{' '}
               <strong>rang</strong>.
             </div>
-          ) : (
-            <>
-              {recentMatches.length > 0 && (
+          ) : isSearching ? (
                 <div className="space-y-1">
-                  <div className="px-2 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#5A6578] dark:text-slate-400">
-                    <Clock className="w-3 h-3" />
-                    <span>Recent tools</span>
-                  </div>
-                  {recentMatches.map((m) => renderRow(m, 'rec'))}
-                </div>
-              )}
-
-              {popularMatches.length > 0 && (
-                <div className="space-y-1">
-                  <div className="px-2 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#5A6578] dark:text-slate-400">
-                    <Sparkles className="w-3 h-3 text-[#D93025]" />
-                    <span>Popular for you</span>
-                  </div>
-                  {popularMatches.map((m) => renderRow(m, 'pop'))}
-                </div>
-              )}
-
-              {groupedByCategory.map(({category, items}) => (
-                <div key={category} className="space-y-1">
                   <div className="px-2 text-[10px] font-bold uppercase tracking-wider text-[#5A6578] dark:text-slate-400">
-                    {category} ({items.length})
+                    Best matches ({matches.length})
                   </div>
-                  {items.map((m) => renderRow(m, `cat-${category}`))}
+                  {matches.map((m) => renderRow(m, 'best'))}
                 </div>
-              ))}
-            </>
+              ) : (
+                <>
+                  {recentMatches.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="px-2 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#5A6578] dark:text-slate-400">
+                        <Clock className="w-3 h-3" />
+                        <span>Recent tools</span>
+                      </div>
+                      {recentMatches.map((m) => renderRow(m, 'rec'))}
+                    </div>
+                  )}
+
+                  {popularMatches.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="px-2 flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#5A6578] dark:text-slate-400">
+                        <Sparkles className="w-3 h-3 text-[#D93025]" />
+                        <span>Popular for you</span>
+                      </div>
+                      {popularMatches.map((m) => renderRow(m, 'pop'))}
+                    </div>
+                  )}
+
+                  {groupedByCategory.map(({category, items}) => (
+                    <div key={category} className="space-y-1">
+                      <div className="px-2 text-[10px] font-bold uppercase tracking-wider text-[#5A6578] dark:text-slate-400">
+                        {category} ({items.length})
+                      </div>
+                      {items.map((m) => renderRow(m, `cat-${category}`))}
+                    </div>
+                  ))}
+                </>
           )}
         </div>
 

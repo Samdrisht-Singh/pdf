@@ -16,13 +16,29 @@ export const TableGridPickerModal: React.FC<TableGridPickerModalProps> = ({
   const [hoverC, setHoverC] = useState(4);
   const [hasHeader, setHasHeader] = useState(true);
 
+  React.useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px] flex items-center justify-center p-4">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px] flex items-center justify-center p-4"
+    >
       <div
         role="dialog"
         aria-label="Insert Table"
+        onClick={(e) => e.stopPropagation()}
         className="w-full max-w-xs rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl p-4 space-y-3 text-xs text-[#141B29] dark:text-slate-100"
       >
         <div className="flex items-center justify-between">

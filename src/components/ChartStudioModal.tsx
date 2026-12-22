@@ -54,6 +54,18 @@ export const ChartStudioModal: React.FC<ChartStudioModalProps> = ({
     [draft, isDark]
   );
 
+  React.useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const updateCategory = (idx: number, val: string) => {
@@ -125,10 +137,14 @@ export const ChartStudioModal: React.FC<ChartStudioModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5"
+    >
       <div
         role="dialog"
         aria-label="Chart Studio"
+        onClick={(e) => e.stopPropagation()}
         className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden text-xs text-[#141B29] dark:text-slate-100"
       >
         <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between">

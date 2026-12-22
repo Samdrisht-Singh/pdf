@@ -580,7 +580,7 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
                 onClick={onOpenHandwritingSettings}
                 className="shrink-0 font-semibold text-[#D93025] hover:underline cursor-pointer whitespace-nowrap"
               >
-                Install handwriting pack
+                Handwriting settings
               </button>
             )}
           </div>
