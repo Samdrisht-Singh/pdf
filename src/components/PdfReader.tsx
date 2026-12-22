@@ -1440,6 +1440,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           if (widthDiff < 6 && heightDiff < 24) return prev;
           const vpEl = viewportRef.current;
           const stEl = pagesStageRef.current;
+          if (stEl && stEl.style.transform && !gpuPinchStateRef.current.active) {
+            stEl.style.transform = '';
+            stEl.style.willChange = 'auto';
+          }
           if (vpEl && stEl && !pendingGpuCommitAnchorRef.current) {
             pendingGpuCommitAnchorRef.current = {
               expectedScale: effectiveScaleRef.current,
@@ -2808,63 +2812,19 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       commitGpuPinch();
     };
 
-    let singleTouchPanId: number | null = null;
-    let panLastX = 0;
-    let panLastY = 0;
-    let lastTouchTapMs = 0;
-
-    const shouldSkipSingleTouchPan = (target: EventTarget | null): boolean => {
-      if (laserActive) return true;
-      if (stylusActive && stylusSettings?.fingerDraws) return true;
-      if (
-        activeTool === 'ink' ||
-        activeTool === 'area' ||
-        activeTool === 'highlight' ||
-        activeTool === 'underline' ||
-        activeTool === 'strikethrough'
-      ) {
-        return true;
-      }
-      if (!(target instanceof HTMLElement)) return false;
-      if (
-        target.closest(
-          'input, textarea, select, button, a, [contenteditable="true"], [role="slider"], [data-drag-handle="true"]'
-        )
-      ) {
-        return true;
-      }
-      return false;
+    const restoreTouchAction = () => {
+      el.style.touchAction = pinchZoomTarget === 'page' ? 'pan-x pan-y' : 'auto';
     };
 
     const onPointerDown = (e: PointerEvent) => {
       if (pinchZoomTarget !== 'page') return;
       if (e.pointerType === 'pen') return;
 
-      // Suppress browser double-tap zoom on touch
-      if (e.pointerType === 'touch') {
-        const now = Date.now();
-        if (tracker.getTouchCount() === 0 && now - lastTouchTapMs < 280) {
-          e.preventDefault();
-        }
-        lastTouchTapMs = now;
-      }
-
       const state = gpuPinchStateRef.current;
       const base = state.active ? state.targetScale : effectiveScaleRef.current;
       const beganPinch = tracker.onPointerDown(e, base);
-      if (beganPinch) {
-        singleTouchPanId = null;
-        return;
-      }
-
-      if (
-        e.pointerType === 'touch' &&
-        tracker.getTouchCount() === 1 &&
-        !shouldSkipSingleTouchPan(e.target)
-      ) {
-        singleTouchPanId = e.pointerId;
-        panLastX = e.clientX;
-        panLastY = e.clientY;
+      if (beganPinch || tracker.getTouchCount() >= 2) {
+        el.style.touchAction = 'none';
       }
     };
 
@@ -2874,36 +2834,27 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
       const snap = tracker.onPointerMove(e);
       if (snap) {
-        singleTouchPanId = null;
         scheduleGpuPinchZoom(snap.targetScale, snap.midX, snap.midY, {
           allowPan: true,
         });
-        return;
-      }
-
-      if (
-        e.pointerType === 'touch' &&
-        singleTouchPanId === e.pointerId &&
-        tracker.getTouchCount() === 1
-      ) {
-        const dx = e.clientX - panLastX;
-        const dy = e.clientY - panLastY;
-        panLastX = e.clientX;
-        panLastY = e.clientY;
-        if (Math.abs(dx) > 0.1 || Math.abs(dy) > 0.1) {
-          el.scrollLeft -= dx;
-          el.scrollTop -= dy;
-        }
       }
     };
 
     const onPointerUpOrCancel = (e: PointerEvent) => {
-      if (singleTouchPanId === e.pointerId) {
-        singleTouchPanId = null;
-      }
       const wasTracked = tracker.onPointerUpOrCancel(e.pointerId);
-      if (wasTracked && tracker.getTouchCount() < 2 && gpuPinchStateRef.current.active) {
-        commitGpuPinch();
+      if (wasTracked && tracker.getTouchCount() < 2) {
+        restoreTouchAction();
+        if (gpuPinchStateRef.current.active) {
+          commitGpuPinch();
+        }
+      }
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (pinchZoomTarget !== 'page') return;
+      if (e.touches.length >= 2) {
+        el.style.touchAction = 'none';
+        e.preventDefault();
       }
     };
 
@@ -2914,16 +2865,25 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       }
     };
 
+    const onTouchEndOrCancel = (e: TouchEvent) => {
+      if (e.touches.length < 2) {
+        restoreTouchAction();
+      }
+    };
+
     const onVisibilityOrBlur = () => {
-      singleTouchPanId = null;
       tracker.reset();
+      restoreTouchAction();
       if (gpuPinchStateRef.current.active) {
         commitGpuPinch();
       }
     };
 
     el.addEventListener('wheel', onWheel, {passive: false});
+    el.addEventListener('touchstart', onTouchStart, {passive: false});
     el.addEventListener('touchmove', onTouchMove, {passive: false});
+    el.addEventListener('touchend', onTouchEndOrCancel, {passive: true});
+    el.addEventListener('touchcancel', onTouchEndOrCancel, {passive: true});
     el.addEventListener('gesturestart', onGestureStart, {passive: false});
     el.addEventListener('gesturechange', onGestureChange, {passive: false});
     el.addEventListener('gestureend', onGestureEnd, {passive: false});
@@ -2945,8 +2905,12 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       }
       gpuPinchStateRef.current.active = false;
       tracker.reset();
+      restoreTouchAction();
       el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEndOrCancel);
+      el.removeEventListener('touchcancel', onTouchEndOrCancel);
       el.removeEventListener('gesturestart', onGestureStart);
       el.removeEventListener('gesturechange', onGestureChange);
       el.removeEventListener('gestureend', onGestureEnd);
@@ -3913,7 +3877,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             ref={viewportRef}
             data-pdf-viewport="true"
             data-page-pinch-only={pinchZoomTarget === 'page' ? 'true' : 'false'}
-            style={{touchAction: pinchZoomTarget === 'page' ? 'none' : 'auto'}}
+            style={{touchAction: pinchZoomTarget === 'page' ? 'pan-x pan-y' : 'auto'}}
             onDragOver={(e) => {
               if (readOnlyOriginal || !onDropOrPasteImage) return;
               if (
@@ -4466,7 +4430,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             type="button"
             onClick={() => goToPage(1)}
             disabled={!canGoPrevPage}
-            className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer"
+            className="hidden lg:inline-flex p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer"
             title="First Page"
             aria-label="First Page"
           >
@@ -4499,7 +4463,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             className="flex items-center gap-1 mx-0.5 whitespace-nowrap shrink-0"
           >
             {notebookMode && (
-              <span className="hidden lg:inline text-[11px] font-medium text-[#475569] dark:text-slate-300 mr-0.5 whitespace-nowrap">
+              <span className="hidden xl:inline text-[11px] font-medium text-[#475569] dark:text-slate-300 mr-0.5 whitespace-nowrap">
                 Notebook page
               </span>
             )}
@@ -4542,24 +4506,24 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             type="button"
             onClick={() => goToPage(tab.numPages)}
             disabled={!canGoNextPage}
-            className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer"
+            className="hidden lg:inline-flex p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 cursor-pointer"
             title="Last Page"
             aria-label="Last Page"
           >
             <ChevronsRight className="w-3.5 h-3.5" />
           </button>
 
-          <span className="hidden lg:inline-block mx-1.5 text-[#DDE2EA] dark:text-[#283347]">
+          <span className="hidden xl:inline-block mx-1.5 text-[#DDE2EA] dark:text-[#283347]">
             |
           </span>
-          <span className="hidden md:inline-flex items-center gap-1 font-mono tabular-nums text-[11px] whitespace-nowrap shrink-0">
-            <span className="hidden lg:inline">{formatBytes(tab.bytes.byteLength)}</span>
+          <span className="hidden xl:inline-flex items-center gap-1 font-mono tabular-nums text-[11px] whitespace-nowrap shrink-0">
+            <span>{formatBytes(tab.bytes.byteLength)}</span>
             {tab.annotations.length > 0 && (
-              <span className="hidden xl:inline">
+              <span>
                 · {tab.annotations.length} annotation{tab.annotations.length === 1 ? '' : 's'}
               </span>
             )}
-            <span className="hidden lg:inline">·</span>
+            <span>·</span>
             {readOnlyOriginal ? (
               <span className="text-[#64748B] dark:text-slate-400">Read-only</span>
             ) : autosaveStatus === 'saving' ? (
@@ -4578,7 +4542,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0 whitespace-nowrap">
+        <div className="flex items-center gap-1.5 xl:gap-2 shrink-0 whitespace-nowrap">
           {/* Original PDF <-> Notebook Reflow View Toggle + Paper & Line-Height (20–32px) */}
           <div className="hidden sm:flex items-center gap-1.5 shrink-0 whitespace-nowrap">
             <div
@@ -4599,7 +4563,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 title="Page view (original PDF layout)"
                 aria-pressed={!notebookMode}
               >
-                Page view
+                Page<span className="hidden xl:inline"> view</span>
               </button>
               <button
                 type="button"
@@ -4615,7 +4579,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 aria-pressed={notebookMode}
               >
                 <BookOpen className="w-3 h-3" />
-                <span>Notebook view</span>
+                <span>Notebook<span className="hidden xl:inline"> view</span></span>
               </button>
             </div>
             {notebookMode && (
@@ -4666,7 +4630,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             title="Switch page reading contrast (Paper / Sepia / Dark)"
           >
             <SunMoon className="w-3.5 h-3.5" />
-            <span className="capitalize">{tab.readingFilter}</span>
+            <span className="hidden xl:inline capitalize">{tab.readingFilter}</span>
           </button>
 
           <div className="hidden sm:flex items-center border border-[#DDE2EA] dark:border-[#283347] rounded overflow-hidden">
@@ -4728,15 +4692,15 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               )}
           </select>
 
-          <div className="hidden lg:flex items-center gap-1.5">
+          <div className="flex items-center gap-0.5 lg:gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setZoomCustom(effectiveScale - 0.15)}
-              className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="p-1.5 lg:p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               title="Zoom Out"
               aria-label="Zoom Out"
             >
-              <Minus className="w-3 h-3" />
+              <Minus className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
             </button>
             <input
               type="range"
@@ -4745,17 +4709,17 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               step={5}
               value={Math.round(effectiveScale * 100)}
               onChange={(e) => setZoomCustom(Number(e.target.value) / 100)}
-              className="w-20 accent-[#D93025] cursor-pointer"
+              className="hidden xl:block w-20 accent-[#D93025] cursor-pointer"
               aria-label="Zoom Slider"
             />
             <button
               type="button"
               onClick={() => setZoomCustom(effectiveScale + 0.15)}
-              className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="p-1.5 lg:p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               title="Zoom In"
               aria-label="Zoom In"
             >
-              <Plus className="w-3 h-3" />
+              <Plus className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
             </button>
           </div>
 

@@ -598,7 +598,7 @@ export default function App() {
   const [imagesSubMode, setImagesSubMode] =
     useState<ImagesStudioSubMode>('convert');
   const [leftPanel, setLeftPanelState] = useState<LeftPanelMode>(() =>
-    typeof window !== 'undefined' && window.innerWidth < 768
+    typeof window !== 'undefined' && window.innerWidth < 1024
       ? 'none'
       : loadLeftPanelMode()
   );

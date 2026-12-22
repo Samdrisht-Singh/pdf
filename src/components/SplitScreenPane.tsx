@@ -193,10 +193,15 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
 
     const onPointerDown = (e: PointerEvent) => {
       if (pinchZoomTarget !== 'page') return;
+      if (e.pointerType === 'pen') return;
       tracker.onPointerDown(e, scaleRef.current);
+      if (tracker.getTouchCount() >= 2) {
+        el.style.touchAction = 'none';
+      }
     };
     const onPointerMove = (e: PointerEvent) => {
       if (pinchZoomTarget !== 'page') return;
+      if (e.pointerType === 'pen') return;
       const snap = tracker.onPointerMove(e);
       if (snap && Math.abs(snap.targetScale - scaleRef.current) >= 0.01) {
         setScale(snap.targetScale);
@@ -204,6 +209,17 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
     };
     const onPointerUp = (e: PointerEvent) => {
       tracker.onPointerUpOrCancel(e.pointerId);
+      if (tracker.getTouchCount() < 2) {
+        el.style.touchAction = pinchZoomTarget === 'page' ? 'pan-x pan-y' : 'auto';
+      }
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (pinchZoomTarget !== 'page') return;
+      if (e.touches.length >= 2) {
+        el.style.touchAction = 'none';
+        e.preventDefault();
+      }
     };
 
     const onTouchMove = (e: TouchEvent) => {
@@ -214,6 +230,7 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
     };
 
     el.addEventListener('wheel', onWheel, {passive: false});
+    el.addEventListener('touchstart', onTouchStart, {passive: false});
     el.addEventListener('touchmove', onTouchMove, {passive: false});
     el.addEventListener('gesturestart', onGestureStart, {passive: false});
     el.addEventListener('gesturechange', onGestureChange, {passive: false});
@@ -223,6 +240,7 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
     el.addEventListener('pointercancel', onPointerUp);
     return () => {
       el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('gesturestart', onGestureStart);
       el.removeEventListener('gesturechange', onGestureChange);
@@ -450,7 +468,7 @@ export const SplitScreenPane: React.FC<SplitScreenPaneProps> = ({
       {/* Canvas Viewport */}
       <div
         ref={viewportRef}
-        style={{touchAction: pinchZoomTarget === 'page' ? 'none' : 'auto'}}
+        style={{touchAction: pinchZoomTarget === 'page' ? 'pan-x pan-y' : 'auto'}}
         onScroll={(e) => {
           if (!syncScroll || suppressSyncRef.current || !onSecondaryScrollRatio) {
             return;

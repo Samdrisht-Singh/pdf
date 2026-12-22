@@ -638,9 +638,17 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     if (e.pointerType === 'touch') {
       activeTouchIdsRef.current.add(e.pointerId);
       if (activeTouchIdsRef.current.size >= 2) {
-        // Cancel any in-progress touch stroke immediately to allow smooth pinch-zoom
+        // Cancel any in-progress touch stroke immediately and release capture so pinch-zoom gets both fingers
         if (drawingRef.current?.pointerType === 'touch') {
+          const prevTouchId = drawingRef.current.pointerId;
           clearHoldTimer();
+          try {
+            if (e.currentTarget.hasPointerCapture(prevTouchId)) {
+              e.currentTarget.releasePointerCapture(prevTouchId);
+            }
+          } catch {
+            // ignore
+          }
           drawingRef.current = null;
           activeHostRectRef.current = null;
           liveDrawnCountRef.current = 0;
@@ -664,7 +672,10 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     }
 
     e.preventDefault();
-    e.stopPropagation();
+    // Let touch pointerdown bubble so the viewport's two-finger pinch-zoom tracker sees finger #1
+    if (e.pointerType !== 'touch') {
+      e.stopPropagation();
+    }
 
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -1129,7 +1140,9 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   const touchActionClass =
     !active
       ? 'pointer-events-none'
-      : 'pointer-events-auto touch-none';
+      : settings.fingerDraws
+        ? 'pointer-events-auto touch-none'
+        : 'pointer-events-auto touch-pan-x touch-pan-y';
 
   const cursorClass = !active
     ? ''

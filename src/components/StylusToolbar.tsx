@@ -191,7 +191,7 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
       defaultWidth={404}
       minWidth={340}
       resizable={false}
-      defaultPosition={{x: 24, y: 140}}
+      defaultPosition={{x: 56, y: 132}}
       onClose={onClose}
     >
     <div
