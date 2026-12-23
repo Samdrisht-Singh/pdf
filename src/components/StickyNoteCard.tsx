@@ -39,7 +39,10 @@ import {
   resolveFontSpec,
 } from '../engines/handwritingFontsEngine';
 import {subscribeCustomFonts} from '../engines/customFontsDb';
-import {extractWordsFromText} from '../engines/handwritingLexiconEngine';
+import {
+  extractWordsFromText,
+  learnFromTextEdit,
+} from '../engines/handwritingLexiconEngine';
 import {recognizeStrokes} from '../engines/handwritingRecognitionEngine';
 import {loadPreferences} from '../utils/storage';
 import {FontPicker} from './FontPicker';
@@ -189,6 +192,8 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
   const [showFontPicker, setShowFontPicker] = useState(false);
   const [showInkPad, setShowInkPad] = useState(false);
   const [inkConverting, setInkConverting] = useState(false);
+  const [inkStatus, setInkStatus] = useState<string | null>(null);
+  const lastConvertedTextRef = useRef<string | null>(null);
   const [inkUndoSnapshot, setInkUndoSnapshot] = useState<{
     prevText: string;
     prevStrokes: StickyInkStroke[];
@@ -1435,6 +1440,13 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                 data-sticky-body-input="true"
                 value={note.text}
                 onFocus={pushUndo}
+                onBlur={() => {
+                  const before = lastConvertedTextRef.current;
+                  if (before && before !== (note.text ?? '')) {
+                    learnFromTextEdit(before, note.text ?? '');
+                    lastConvertedTextRef.current = null;
+                  }
+                }}
                 onSelect={updateTextareaSelection}
                 onKeyUp={updateTextareaSelection}
                 onMouseUp={updateTextareaSelection}
@@ -1553,7 +1565,7 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                   }}
                 />
                 {note.inkStrokes && note.inkStrokes.length > 0 && (
-                  <div className="absolute top-1 right-1 flex items-center gap-1">
+                  <div className="flex items-center justify-end gap-1 px-1.5 py-1 border-t border-black/10 bg-black/[0.04]">
                     <button
                       type="button"
                       disabled={inkConverting}
@@ -1589,11 +1601,18 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                             surfaceHeight: 76,
                           });
                           const recognized = res.text.trim();
-                          if (!recognized) return;
+                          if (!recognized) {
+                            setInkStatus('Could not read ink — try writing clearer or pick a different engine in Settings.');
+                            window.setTimeout(() => setInkStatus(null), 5000);
+                            return;
+                          }
                           const prevText = note.text ?? '';
                           const nextText = prevText.trim()
                             ? `${prevText.trimEnd()}\n${recognized}`
                             : recognized;
+                          lastConvertedTextRef.current = nextText;
+                          setInkStatus(`Recognized with ${res.engineLabel}`);
+                          window.setTimeout(() => setInkStatus(null), 5000);
                           setInkUndoSnapshot({
                             prevText,
                             prevStrokes: rawStrokes,
@@ -1604,6 +1623,9 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                             updatedAt: Date.now(),
                           });
                           window.setTimeout(() => setInkUndoSnapshot(null), 6500);
+                        } catch {
+                          setInkStatus('Recognition failed — strokes kept safely.');
+                          window.setTimeout(() => setInkStatus(null), 5000);
                         } finally {
                           setInkConverting(false);
                         }
@@ -1632,6 +1654,15 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
               </div>
             )}
 
+            {inkStatus && (
+              <div
+                data-sticky-ink-status="true"
+                className="px-2 py-0.5 rounded bg-black/10 text-[9.5px] opacity-85"
+              >
+                {inkStatus}
+              </div>
+            )}
+
             {inkUndoSnapshot && (
               <div
                 data-sticky-ink-undo="true"
@@ -1641,6 +1672,7 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    lastConvertedTextRef.current = null;
                     onUpdate({
                       text: inkUndoSnapshot.prevText,
                       inkStrokes: inkUndoSnapshot.prevStrokes,

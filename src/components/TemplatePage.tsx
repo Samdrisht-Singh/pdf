@@ -34,7 +34,10 @@ import {
   resolveEffectiveInkColor,
   splitWordsPreservingWhitespace,
 } from '../engines/handwritingFontsEngine';
-import {extractWordsFromText} from '../engines/handwritingLexiconEngine';
+import {
+  extractWordsFromText,
+  learnFromTextEdit,
+} from '../engines/handwritingLexiconEngine';
 import {recognizeStrokes} from '../engines/handwritingRecognitionEngine';
 import {loadPreferences} from '../utils/storage';
 import {StylusInkLayer} from './StylusInkLayer';
@@ -243,17 +246,26 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
     });
   }, [instance.zoneValues]);
 
+  const lastConvertedByZoneRef = useRef<Record<string, string>>({});
   const [tplUndoChip, setTplUndoChip] = useState<{
     conversionId: string;
     zoneId: string;
     prevZoneValue: string;
+    engineLabel?: string;
   } | null>(null);
+  const [tplHwNotice, setTplHwNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!tplUndoChip) return;
     const t = window.setTimeout(() => setTplUndoChip(null), 6500);
     return () => window.clearTimeout(t);
   }, [tplUndoChip]);
+
+  useEffect(() => {
+    if (!tplHwNotice) return;
+    const t = window.setTimeout(() => setTplHwNotice(null), 4500);
+    return () => window.clearTimeout(t);
+  }, [tplHwNotice]);
 
   const getZoneHistory = (zoneId: string) => {
     if (!zoneHistoryRef.current[zoneId]) {
@@ -1127,6 +1139,14 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                     emitTemplateHistory(z.id);
                   }
                 }}
+                onBlur={() => {
+                  const before = lastConvertedByZoneRef.current[z.id];
+                  const after = draftValuesRef.current[z.id] ?? instance.zoneValues[z.id] ?? '';
+                  if (before && before !== after) {
+                    learnFromTextEdit(before, after);
+                    delete lastConvertedByZoneRef.current[z.id];
+                  }
+                }}
                 onKeyDown={(e) => {
                   const mod = e.ctrlKey || e.metaKey;
                   if (mod && !e.altKey) {
@@ -1246,6 +1266,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
         isDarkSurface={darkPaper}
         showConvertedInk={false}
         settings={stylusSettings}
+        handwritingCaseMode={loadPreferences().handwritingSettings?.caseMode ?? 'preserve'}
         strokes={instance.stylusStrokes}
         layoutRevision={`${instance.id}-${zones.length}`}
         onCommitPageStrokes={(nextStrokes: StylusStroke[]) => {
@@ -1262,46 +1283,55 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                 void (async () => {
                   const hwPrefs = loadPreferences().handwritingSettings;
                   const zoneTextSample = Object.values(draftValuesRef.current).join(' ');
-                  const res = await recognizeStrokes(payload.strokes, {
-                    language: hwPrefs?.language ?? 'eng',
-                    preferredEngine: hwPrefs?.preferredEngine ?? 'auto',
-                    caseMode: payload.caseModeOverride ?? hwPrefs?.caseMode ?? 'preserve',
-                    pageWords: extractWordsFromText(zoneTextSample),
-                    surfaceWidth: width,
-                    surfaceHeight: height,
-                  });
-                  const clean = res.text.trim();
-                  if (!clean) return;
-                  let avgY = 0;
-                  let count = 0;
-                  for (const s of payload.strokes) {
-                    for (const pt of s.points) {
-                      avgY += pt.y;
-                      count++;
+                  try {
+                    const res = await recognizeStrokes(payload.strokes, {
+                      language: hwPrefs?.language ?? 'eng',
+                      preferredEngine: hwPrefs?.preferredEngine ?? 'auto',
+                      caseMode: payload.caseModeOverride ?? hwPrefs?.caseMode ?? 'preserve',
+                      pageWords: extractWordsFromText(zoneTextSample),
+                      surfaceWidth: width,
+                      surfaceHeight: height,
+                    });
+                    const clean = res.text.trim();
+                    if (!clean) {
+                      setTplHwNotice('Could not read ink — try clearer strokes or check Settings → Handwriting.');
+                      return;
                     }
+                    let avgY = 0;
+                    let count = 0;
+                    for (const s of payload.strokes) {
+                      for (const pt of s.points) {
+                        avgY += pt.y;
+                        count++;
+                      }
+                    }
+                    const cy = count > 0 ? avgY / count : 0.3;
+                    const targetZone =
+                      zones.find((z) => cy >= z.y && cy <= z.y + z.h) ??
+                      zones.find((z) => z.id === 'notes' || z.id === 'body') ??
+                      zones[0];
+                    if (!targetZone) return;
+                    const conversionId = `tpl-conv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                    const idSet = new Set(payload.strokes.map((s) => s.id));
+                    const prevVal = draftValuesRef.current[targetZone.id] ?? instance.zoneValues[targetZone.id] ?? '';
+                    const nextVal = prevVal.trim() ? `${prevVal.trimEnd()}\n${clean}` : clean;
+                    lastConvertedByZoneRef.current[targetZone.id] = nextVal;
+                    setTplUndoChip({
+                      conversionId,
+                      zoneId: targetZone.id,
+                      prevZoneValue: prevVal,
+                      engineLabel: res.engineLabel,
+                    });
+                    applyZoneValue(targetZone.id, nextVal);
+                    patchInstance((prev) => ({
+                      ...prev,
+                      stylusStrokes: prev.stylusStrokes.map((s) =>
+                        idSet.has(s.id) ? {...s, hiddenByConversionId: conversionId} : s
+                      ),
+                    }));
+                  } catch {
+                    setTplHwNotice('Recognition failed — strokes kept safely.');
                   }
-                  const cy = count > 0 ? avgY / count : 0.3;
-                  const targetZone =
-                    zones.find((z) => cy >= z.y && cy <= z.y + z.h) ??
-                    zones.find((z) => z.id === 'notes' || z.id === 'body') ??
-                    zones[0];
-                  if (!targetZone) return;
-                  const conversionId = `tpl-conv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-                  const idSet = new Set(payload.strokes.map((s) => s.id));
-                  const prevVal = draftValuesRef.current[targetZone.id] ?? instance.zoneValues[targetZone.id] ?? '';
-                  const nextVal = prevVal.trim() ? `${prevVal.trimEnd()}\n${clean}` : clean;
-                  setTplUndoChip({
-                    conversionId,
-                    zoneId: targetZone.id,
-                    prevZoneValue: prevVal,
-                  });
-                  applyZoneValue(targetZone.id, nextVal);
-                  patchInstance((prev) => ({
-                    ...prev,
-                    stylusStrokes: prev.stylusStrokes.map((s) =>
-                      idSet.has(s.id) ? {...s, hiddenByConversionId: conversionId} : s
-                    ),
-                  }));
                 })();
               }
         }
@@ -1310,17 +1340,30 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
         }}
       />
 
+      {tplHwNotice && !tplUndoChip && (
+        <div
+          data-template-hw-notice="true"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[95] rounded-full bg-[#141B29] text-white px-3.5 py-2 shadow-xl text-xs font-medium"
+        >
+          {tplHwNotice}
+        </div>
+      )}
+
       {tplUndoChip && (
         <div
           data-template-hw-undo="true"
           className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[95] flex items-center gap-2 rounded-full bg-[#141B29] text-white px-3.5 py-2 shadow-xl text-xs font-medium"
         >
-          <span>Converted to text</span>
+          <span>
+            Converted to text
+            {tplUndoChip.engineLabel ? ` · ${tplUndoChip.engineLabel}` : ''}
+          </span>
           <button
             type="button"
             onClick={() => {
               const chip = tplUndoChip;
               setTplUndoChip(null);
+              delete lastConvertedByZoneRef.current[chip.zoneId];
               applyZoneValue(chip.zoneId, chip.prevZoneValue);
               patchInstance((prev) => ({
                 ...prev,
