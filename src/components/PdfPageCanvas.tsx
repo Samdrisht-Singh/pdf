@@ -70,6 +70,7 @@ import type {
   StylusStroke,
   HandwritingLanguage,
   HandwritingSettings,
+  HandwritingWordResult,
   NormalizedRect,
   QuietInkMarker,
   TextEditFormatStyle,
@@ -93,6 +94,7 @@ import {
   cropNormalizedRectFromCanvas,
   runLassoOfflineOcr,
 } from '../engines/lassoOcrEngine';
+import {matchPageTypography} from '../engines/handwritingRecognitionEngine';
 import {
   TextSelectionPopup,
   type TextSelectionPopupAnchor,
@@ -212,7 +214,16 @@ interface PdfPageCanvasProps {
     source: 'manual' | 'auto';
     surfaceWidth: number;
     surfaceHeight: number;
-    onAddTextBox: (text: string, normRect: NormalizedRect, fontSizePx: number) => void;
+    onAddTextBox: (
+      text: string,
+      normRect: NormalizedRect,
+      fontSizePx: number,
+      meta?: {
+        handwritingWords?: HandwritingWordResult[];
+        sourceConversionId?: string;
+        baselineY?: number;
+      }
+    ) => void;
     onMarkConverted: (conversionId: string, strokeIds: string[]) => void;
   }) => void;
   selectedTextAnnotationId?: string | null;
@@ -2530,7 +2541,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           onAutoActivateStylus={onAutoActivateStylus}
           onHint={handleStylusHint}
           onLassoOcrRequest={handleLassoOcrRequest}
-          showConvertedInk={handwritingSettings?.keepOriginalInkVisible ?? true}
+          showConvertedInk={handwritingSettings?.keepOriginalInkVisible ?? false}
           autoConvertEnabled={Boolean(
             handwritingSettings?.enabled &&
               handwritingSettings?.mode === 'auto'
@@ -2550,26 +2561,65 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
                     ...payload,
                     surfaceWidth: size.w,
                     surfaceHeight: displayPageHeight,
-                    onAddTextBox: (text, normRect, fontSizePx) => {
+                    onAddTextBox: (text, normRect, fontSizePx, meta) => {
                       const newId = `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
                       const chosenFont = (defaultWritingFont ?? 'kalam') as import('../types/document').TextEditFontFamily;
-                      const snappedSize = ruledLineHeightPx && ruledLineHeightPx >= 16
-                        ? Math.max(11, Math.min(Math.round(ruledLineHeightPx * 0.85), Math.round(fontSizePx)))
-                        : Math.max(10, Math.min(36, fontSizePx));
+                      const typoCandidates: Array<{
+                        fontFamily?: string;
+                        fontSize?: number;
+                        color?: string;
+                        lineHeight?: number;
+                        y?: number;
+                      }> = [];
+                      for (const a of annotations) {
+                        if (a.pageNumber === pageNumber && (a.tool === 'text' || a.tool === 'textEdit')) {
+                          typoCandidates.push({
+                            fontFamily: a.fontFamily,
+                            fontSize: a.fontSize,
+                            color: a.color,
+                            lineHeight: a.lineHeight,
+                            y: a.y,
+                          });
+                        }
+                      }
+                      if (typoCandidates.length === 0 && groupedLines.length > 0 && size.h > 0) {
+                        for (const gl of groupedLines) {
+                          typoCandidates.push({
+                            fontFamily: gl.fontFamily,
+                            fontSize: gl.fontSize,
+                            color: gl.color,
+                            lineHeight: 1.25,
+                            y: gl.normBox.y,
+                          });
+                        }
+                      }
+                      const matched = matchPageTypography({
+                        normY: normRect.y,
+                        suggestedFontSizePx: fontSizePx / Math.max(0.45, scale),
+                        fallbackFontFamily: chosenFont,
+                        fallbackColor: readingFilter === 'dark' ? '#E8EDF5' : '#141B29',
+                        ruledLineHeightPx,
+                        surfaceHeight: displayPageHeight,
+                        candidates: typoCandidates,
+                      });
                       onAddAnnotation({
                         id: newId,
                         pageNumber,
                         tool: 'text',
                         x: normRect.x,
-                        y: normRect.y,
-                        w: Math.max(0.16, Math.min(0.92, normRect.w)),
-                        h: Math.max(0.045, Math.min(0.5, normRect.h)),
+                        y: matched.snappedY,
+                        w: Math.max(0.14, Math.min(0.92, normRect.w)),
+                        h: Math.max(0.04, Math.min(0.55, normRect.h)),
                         text,
-                        fontFamily: chosenFont,
-                        fontSize: snappedSize,
-                        color: '#141B29',
+                        fontFamily: matched.fontFamily as import('../types/document').TextEditFontFamily,
+                        fontSize: matched.fontSize,
+                        color: matched.color,
+                        lineHeight: matched.lineHeight,
+                        highlightBgColor: 'transparent',
                         coverBgColor: '#FFFFFF',
                         strokeWidth: 1,
+                        handwritingWords: meta?.handwritingWords,
+                        sourceConversionId: meta?.sourceConversionId,
                         createdAt: Date.now(),
                       });
                       onSelectTextAnnotation?.(newId);

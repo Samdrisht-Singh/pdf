@@ -1465,6 +1465,98 @@ export function translateSelectedStrokes(
   });
 }
 
+/**
+ * Selects all strokes that lie inside or overlap significantly with a rectangle selection box.
+ */
+export function selectStrokesInRect(
+  strokes: StylusStroke[],
+  rect: {x: number; y: number; w: number; h: number},
+  surfaceW: number,
+  surfaceH: number,
+  blockRectMap?: Map<string, BlockRect>
+): string[] {
+  const rx1 = Math.min(rect.x, rect.x + rect.w);
+  const ry1 = Math.min(rect.y, rect.y + rect.h);
+  const rx2 = Math.max(rect.x, rect.x + rect.w);
+  const ry2 = Math.max(rect.y, rect.y + rect.h);
+  if (rx2 - rx1 < 4 || ry2 - ry1 < 4) return [];
+
+  const selected: string[] = [];
+  for (const stroke of strokes) {
+    const pts = projectStrokeToCanvas(stroke, surfaceW, surfaceH, blockRectMap);
+    if (!pts || pts.length === 0) continue;
+    let insideCount = 0;
+    let cx = 0;
+    let cy = 0;
+    for (const pt of pts) {
+      cx += pt.x;
+      cy += pt.y;
+      if (pt.x >= rx1 && pt.x <= rx2 && pt.y >= ry1 && pt.y <= ry2) {
+        insideCount++;
+      }
+    }
+    cx /= pts.length;
+    cy /= pts.length;
+    if (
+      insideCount / pts.length >= 0.35 ||
+      (cx >= rx1 && cx <= rx2 && cy >= ry1 && cy <= ry2)
+    ) {
+      selected.push(stroke.id);
+    }
+  }
+  return selected;
+}
+
+/**
+ * Scales selected strokes smoothly from anchorBounds into nextBounds (4-corner resize handles).
+ */
+export function scaleSelectedStrokes(
+  strokes: StylusStroke[],
+  selectedIds: Set<string>,
+  anchorBounds: {x: number; y: number; w: number; h: number},
+  nextBounds: {x: number; y: number; w: number; h: number},
+  surfaceW: number,
+  surfaceH: number,
+  blockRects?: BlockRect[]
+): StylusStroke[] {
+  const blockMap =
+    blockRects && blockRects.length > 0
+      ? new Map(blockRects.map((b) => [b.id, b]))
+      : undefined;
+
+  const aw = Math.max(8, anchorBounds.w);
+  const ah = Math.max(8, anchorBounds.h);
+  const sx = Math.max(0.15, Math.min(6, nextBounds.w / aw));
+  const sy = Math.max(0.15, Math.min(6, nextBounds.h / ah));
+  const widthScale = Math.sqrt(sx * sy);
+
+  return strokes.map((stroke) => {
+    if (!selectedIds.has(stroke.id)) return stroke;
+    const pts = projectStrokeToCanvas(stroke, surfaceW, surfaceH, blockMap);
+    if (!pts) return stroke;
+
+    const scaled: CanvasPoint[] = pts.map((pt) => ({
+      x: Math.max(2, Math.min(surfaceW - 2, nextBounds.x + (pt.x - anchorBounds.x) * sx)),
+      y: Math.max(2, Math.min(surfaceH - 2, nextBounds.y + (pt.y - anchorBounds.y) * sy)),
+      p: pt.p,
+    }));
+
+    const encoded = encodeCanvasPointsToStroke(
+      scaled,
+      surfaceW,
+      surfaceH,
+      blockRects
+    );
+
+    return {
+      ...stroke,
+      width: Math.max(0.8, Math.min(28, Math.round(stroke.width * widthScale * 10) / 10)),
+      points: encoded.points,
+      anchor: encoded.anchor,
+    };
+  });
+}
+
 // ============================================================================
 // LOW-LAG CANVAS 2D RENDERER (Pen, Graphite Pencil, Multiply Highlighter)
 // ============================================================================

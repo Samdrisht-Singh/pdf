@@ -1,10 +1,11 @@
-import {BookPlus, Move, ScanText, Sparkles, Trash2, X} from 'lucide-react';
+import {BookPlus, Check, Copy, Palette, ScanText, Sparkles, Trash2, Wand2, X} from 'lucide-react';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {computeNormalizedRectFromLassoPoints} from '../engines/lassoOcrEngine';
 import {
   checkInkTooLargeForLine,
   neatenStrokes,
 } from '../engines/handwritingNeatenEngine';
+import {recognizeStrokes} from '../engines/handwritingRecognitionEngine';
 import {computeSafeCanvasDimensions} from '../engines/pdfViewportLayout';
 import {
   applyAreaEraseToStrokes,
@@ -16,8 +17,10 @@ import {
   normalizePressure,
   projectStrokeToCanvas,
   recognizeAndStraightenShape,
+  scaleSelectedStrokes,
   scaleStrokeWidthForSurface,
   selectStrokesInLasso,
+  selectStrokesInRect,
   shouldRejectPalmPointer,
   STYLUS_PEN_COLORS,
   translateSelectedStrokes,
@@ -174,7 +177,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   onAutoActivateStylus,
   onHint,
   onLassoOcrRequest,
-  showConvertedInk = true,
+  showConvertedInk = false,
   onConvertStrokesToText,
   autoConvertEnabled = false,
   autoConvertAllowWeak = true,
@@ -215,7 +218,8 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       | 'eraser-stroke'
       | 'eraser-area'
       | 'lasso'
-      | 'lasso-drag';
+      | 'lasso-drag'
+      | 'lasso-resize';
     points: CanvasPoint[];
     lastTime: number;
     lastX: number;
@@ -231,6 +235,9 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     lassoDragBaseStrokes: StylusStroke[] | null;
     lassoDragDx: number;
     lassoDragDy: number;
+    resizeHandle?: 'nw' | 'ne' | 'sw' | 'se' | null;
+    resizeAnchorBounds?: {x: number; y: number; w: number; h: number} | null;
+    resizeNextBounds?: {x: number; y: number; w: number; h: number} | null;
   } | null>(null);
 
   const rafPendingRef = useRef(false);
@@ -244,6 +251,8 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   const [lassoOcrRect, setLassoOcrRect] = useState<NormalizedRect | null>(null);
   const [snappedBadge, setSnappedBadge] = useState<string | null>(null);
   const [openMarkerId, setOpenMarkerId] = useState<string | null>(null);
+  const [showColorMenu, setShowColorMenu] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied'>('idle');
   const autoConvertTimerRef = useRef<number | null>(null);
   const pendingAutoIdsRef = useRef<Set<string>>(new Set());
 
@@ -254,6 +263,32 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       }
     };
   }, []);
+
+  const projectStrokesToSurfaceNorm = useCallback(
+    (items: StylusStroke[]): StylusStroke[] => {
+      if (width < 4 || height < 4) return items;
+      const list = getBlockRects ? getBlockRects() : [];
+      if (list.length === 0) return items;
+      const map = new Map<string, BlockRect>();
+      for (const b of list) map.set(b.id, b);
+      return items.map((s) => {
+        if (!s.anchor) return s;
+        const projected = projectStrokeToCanvas(s, width, height, map);
+        if (!projected || projected.length === 0) return s;
+        return {
+          ...s,
+          anchor: undefined,
+          points: projected.map((pt, idx) => ({
+            x: Math.max(0, Math.min(1, pt.x / width)),
+            y: Math.max(0, Math.min(1, pt.y / height)),
+            p: pt.p,
+            t: s.points[idx]?.t,
+          })),
+        };
+      });
+    },
+    [width, height, getBlockRects]
+  );
 
   useEffect(() => {
     if (!active || !onConvertStrokesToText) return;
@@ -275,13 +310,13 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       onConvertStrokesToText({
         pageNumber,
         surface,
-        strokes: unconverted,
+        strokes: projectStrokesToSurfaceNorm(unconverted),
         source: 'manual',
       });
     };
     window.addEventListener('ff-convert-page-ink', onConvertPage);
     return () => window.removeEventListener('ff-convert-page-ink', onConvertPage);
-  }, [active, onConvertStrokesToText, pageNumber, surface]);
+  }, [active, onConvertStrokesToText, pageNumber, surface, projectStrokesToSurfaceNorm]);
 
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
@@ -351,6 +386,10 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     const dragDx = draggingLasso ? drawingRef.current!.lassoDragDx : 0;
     const dragDy = draggingLasso ? drawingRef.current!.lassoDragDy : 0;
 
+    const resizingLasso = drawingRef.current?.mode === 'lasso-resize';
+    const resizeAnchor = resizingLasso ? drawingRef.current!.resizeAnchorBounds : null;
+    const resizeNext = resizingLasso ? drawingRef.current!.resizeNextBounds : null;
+
     const neatPointsMap =
       inkDisplayMode === 'neat'
         ? neatenStrokes(strokes, {
@@ -371,15 +410,25 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       if (!projected || projected.length === 0) continue;
 
       const isSelected = selectedIdSet.has(stroke.id);
-      const pts =
-        isSelected && (dragDx !== 0 || dragDy !== 0)
-          ? projected.map((p) => ({x: p.x + dragDx, y: p.y + dragDy, p: p.p}))
-          : projected;
+      let pts = projected;
+      let strokeWidthPx = scaleStrokeWidthForSurface(stroke.width, width);
+      if (isSelected && resizingLasso && resizeAnchor && resizeNext) {
+        const sx = resizeNext.w / Math.max(8, resizeAnchor.w);
+        const sy = resizeNext.h / Math.max(8, resizeAnchor.h);
+        pts = projected.map((p) => ({
+          x: resizeNext.x + (p.x - resizeAnchor.x) * sx,
+          y: resizeNext.y + (p.y - resizeAnchor.y) * sy,
+          p: p.p,
+        }));
+        strokeWidthPx = Math.max(0.8, strokeWidthPx * Math.sqrt(Math.max(0.15, sx * sy)));
+      } else if (isSelected && (dragDx !== 0 || dragDy !== 0)) {
+        pts = projected.map((p) => ({x: p.x + dragDx, y: p.y + dragDy, p: p.p}));
+      }
 
       drawStylusStrokeOnCanvas(ctx, pts, {
         tool: stroke.tool,
         color: stroke.color,
-        baseWidthPx: scaleStrokeWidthForSurface(stroke.width, width),
+        baseWidthPx: strokeWidthPx,
         opacity: stroke.opacity,
         isDarkSurface,
         seed: hashStrokeSeed(stroke.id),
@@ -389,21 +438,18 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
 
     // Draw dashed bounding box around lasso-selected strokes
     if (selectedIdSet.size > 0) {
-      const bounds = computeStrokesBounds(
-        strokes,
-        selectedIdSet,
-        width,
-        height,
-        map
-      );
+      const bounds =
+        resizingLasso && resizeNext
+          ? resizeNext
+          : computeStrokesBounds(strokes, selectedIdSet, width, height, map);
       if (bounds) {
         ctx.save();
         ctx.strokeStyle = '#d93025';
         ctx.lineWidth = 1.4;
         ctx.setLineDash([5, 4]);
-        ctx.fillStyle = 'rgba(217, 48, 37, 0.05)';
-        const bx = bounds.x + dragDx;
-        const by = bounds.y + dragDy;
+        ctx.fillStyle = 'rgba(217, 48, 37, 0.04)';
+        const bx = resizingLasso ? bounds.x : bounds.x + dragDx;
+        const by = resizingLasso ? bounds.y : bounds.y + dragDy;
         ctx.fillRect(bx, by, bounds.w, bounds.h);
         ctx.strokeRect(bx, by, bounds.w, bounds.h);
         ctx.restore();
@@ -543,17 +589,28 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         liveDrawnCountRef.current = 0;
         ctx.save();
         ctx.strokeStyle = '#d93025';
-        ctx.fillStyle = 'rgba(217, 48, 37, 0.08)';
+        ctx.fillStyle = 'rgba(217, 48, 37, 0.07)';
         ctx.lineWidth = 1.5;
         ctx.setLineDash([5, 4]);
-        ctx.beginPath();
-        ctx.moveTo(draw.points[0].x, draw.points[0].y);
-        for (let i = 1; i < draw.points.length; i++) {
-          ctx.lineTo(draw.points[i].x, draw.points[i].y);
+        if (settings.selectionMode === 'rect') {
+          const p0 = draw.points[0];
+          const p1 = draw.points[draw.points.length - 1];
+          const rx = Math.min(p0.x, p1.x);
+          const ry = Math.min(p0.y, p1.y);
+          const rw = Math.abs(p1.x - p0.x);
+          const rh = Math.abs(p1.y - p0.y);
+          ctx.fillRect(rx, ry, rw, rh);
+          ctx.strokeRect(rx, ry, rw, rh);
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(draw.points[0].x, draw.points[0].y);
+          for (let i = 1; i < draw.points.length; i++) {
+            ctx.lineTo(draw.points[i].x, draw.points[i].y);
+          }
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
         }
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
         ctx.restore();
       } else {
         liveDrawnCountRef.current = 0;
@@ -694,26 +751,49 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       | 'eraser-stroke'
       | 'eraser-area'
       | 'lasso'
-      | 'lasso-drag' = barrelEraser
+      | 'lasso-drag'
+      | 'lasso-resize' = barrelEraser
       ? settings.tool === 'eraser-area'
         ? 'eraser-area'
         : 'eraser-stroke'
       : settings.tool;
 
-    // If Lasso is active and user presses inside the current selection bounding box -> drag-move!
-    if (
-      mode === 'lasso' &&
-      selectedIdSet.size > 0 &&
-      selectionBounds &&
-      pt.x >= selectionBounds.x &&
-      pt.x <= selectionBounds.x + selectionBounds.w &&
-      pt.y >= selectionBounds.y &&
-      pt.y <= selectionBounds.y + selectionBounds.h
-    ) {
-      mode = 'lasso-drag';
+    // If Lasso is active and user presses on a corner handle -> resize! Inside box -> drag-move!
+    let resizeHandle: 'nw' | 'ne' | 'sw' | 'se' | null = null;
+    if (mode === 'lasso' && selectedIdSet.size > 0 && selectionBounds) {
+      const handleHit = 16;
+      const corners: Array<{id: 'nw' | 'ne' | 'sw' | 'se'; x: number; y: number}> = [
+        {id: 'nw', x: selectionBounds.x, y: selectionBounds.y},
+        {id: 'ne', x: selectionBounds.x + selectionBounds.w, y: selectionBounds.y},
+        {id: 'sw', x: selectionBounds.x, y: selectionBounds.y + selectionBounds.h},
+        {id: 'se', x: selectionBounds.x + selectionBounds.w, y: selectionBounds.y + selectionBounds.h},
+      ];
+      for (const c of corners) {
+        if (Math.hypot(pt.x - c.x, pt.y - c.y) <= handleHit) {
+          resizeHandle = c.id;
+          break;
+        }
+      }
+      if (resizeHandle) {
+        mode = 'lasso-resize';
+      } else if (
+        pt.x >= selectionBounds.x &&
+        pt.x <= selectionBounds.x + selectionBounds.w &&
+        pt.y >= selectionBounds.y &&
+        pt.y <= selectionBounds.y + selectionBounds.h
+      ) {
+        mode = 'lasso-drag';
+      } else {
+        setSelectedIds([]);
+        setLassoOcrRect(null);
+        setShowColorMenu(false);
+        setCopyState('idle');
+      }
     } else if (mode === 'lasso') {
       setSelectedIds([]);
       setLassoOcrRect(null);
+      setShowColorMenu(false);
+      setCopyState('idle');
     }
 
     liveDrawnCountRef.current = 0;
@@ -734,9 +814,15 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       areaWorkingStrokes: mode === 'eraser-area' ? strokesRef.current.slice() : null,
       areaChanged: false,
       lassoDragStart: mode === 'lasso-drag' ? {x: pt.x, y: pt.y} : null,
-      lassoDragBaseStrokes: mode === 'lasso-drag' ? strokesRef.current.slice() : null,
+      lassoDragBaseStrokes:
+        mode === 'lasso-drag' || mode === 'lasso-resize'
+          ? strokesRef.current.slice()
+          : null,
       lassoDragDx: 0,
       lassoDragDy: 0,
+      resizeHandle,
+      resizeAnchorBounds: mode === 'lasso-resize' && selectionBounds ? {...selectionBounds} : null,
+      resizeNextBounds: mode === 'lasso-resize' && selectionBounds ? {...selectionBounds} : null,
     };
 
     if (mode === 'eraser-stroke' || mode === 'eraser-area') {
@@ -850,6 +936,41 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       const ptNow = toLocalPoint(e.clientX, e.clientY, cachedRect);
       draw.lassoDragDx = ptNow.x - draw.lassoDragStart.x;
       draw.lassoDragDy = ptNow.y - draw.lassoDragStart.y;
+      paintCommittedCanvas();
+      return;
+    }
+
+    // Resizing lasso-selected strokes with corner handles
+    if (draw.mode === 'lasso-resize' && draw.resizeAnchorBounds && draw.resizeHandle) {
+      const ptNow = toLocalPoint(e.clientX, e.clientY, cachedRect);
+      const ab = draw.resizeAnchorBounds;
+      const minSize = 18;
+      let nx = ab.x;
+      let ny = ab.y;
+      let nw = ab.w;
+      let nh = ab.h;
+      if (draw.resizeHandle === 'se') {
+        nw = Math.max(minSize, ptNow.x - ab.x);
+        nh = Math.max(minSize, ptNow.y - ab.y);
+      } else if (draw.resizeHandle === 'ne') {
+        nw = Math.max(minSize, ptNow.x - ab.x);
+        const bottom = ab.y + ab.h;
+        ny = Math.min(bottom - minSize, ptNow.y);
+        nh = bottom - ny;
+      } else if (draw.resizeHandle === 'sw') {
+        const right = ab.x + ab.w;
+        nx = Math.min(right - minSize, ptNow.x);
+        nw = right - nx;
+        nh = Math.max(minSize, ptNow.y - ab.y);
+      } else if (draw.resizeHandle === 'nw') {
+        const right = ab.x + ab.w;
+        const bottom = ab.y + ab.h;
+        nx = Math.min(right - minSize, ptNow.x);
+        ny = Math.min(bottom - minSize, ptNow.y);
+        nw = right - nx;
+        nh = bottom - ny;
+      }
+      draw.resizeNextBounds = {x: nx, y: ny, w: nw, h: nh};
       paintCommittedCanvas();
       return;
     }
@@ -985,10 +1106,37 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     }
 
     if (draw.mode === 'lasso') {
-      if (draw.points.length >= 4) {
+      const visibleStrokes = strokesRef.current.filter(
+        (s) => !s.hiddenByConversionId
+      );
+      if (settings.selectionMode === 'rect' && draw.points.length >= 2) {
+        const p0 = draw.points[0];
+        const p1 = draw.points[draw.points.length - 1];
+        const rx = Math.min(p0.x, p1.x);
+        const ry = Math.min(p0.y, p1.y);
+        const rw = Math.abs(p1.x - p0.x);
+        const rh = Math.abs(p1.y - p0.y);
+        if (rw >= 6 && rh >= 6) {
+          const {map} = readBlockRects();
+          const found = selectStrokesInRect(
+            visibleStrokes,
+            {x: rx, y: ry, w: rw, h: rh},
+            width,
+            height,
+            map
+          );
+          setSelectedIds(found);
+          setLassoOcrRect({
+            x: Math.max(0, rx / Math.max(1, width)),
+            y: Math.max(0, ry / Math.max(1, height)),
+            w: Math.min(1, rw / Math.max(1, width)),
+            h: Math.min(1, rh / Math.max(1, height)),
+          });
+        }
+      } else if (draw.points.length >= 4) {
         const {map} = readBlockRects();
         const found = selectStrokesInLasso(
-          strokesRef.current,
+          visibleStrokes,
           draw.points,
           width,
           height,
@@ -1022,6 +1170,29 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
           list
         );
         onCommitPageStrokes(moved);
+      }
+      scheduleLivePaint();
+      paintCommittedCanvas();
+      return;
+    }
+
+    if (draw.mode === 'lasso-resize') {
+      if (
+        draw.lassoDragBaseStrokes &&
+        draw.resizeAnchorBounds &&
+        draw.resizeNextBounds
+      ) {
+        const {list} = readBlockRects();
+        const scaled = scaleSelectedStrokes(
+          draw.lassoDragBaseStrokes,
+          selectedIdSet,
+          draw.resizeAnchorBounds,
+          draw.resizeNextBounds,
+          width,
+          height,
+          list
+        );
+        onCommitPageStrokes(scaled);
       }
       scheduleLivePaint();
       paintCommittedCanvas();
@@ -1122,7 +1293,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
             onConvertStrokesToText({
               pageNumber,
               surface,
-              strokes: batch,
+              strokes: projectStrokesToSurfaceNorm(batch),
               source: 'auto',
             });
           }
@@ -1271,121 +1442,210 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
           </>
         )}
 
-      {/* Lasso Selection Action Bar (drag inside box to move, recolor, OCR, or delete) */}
+      {/* Selection corner resize handles (visible & tappable on tablet!) */}
       {active &&
         settings.tool === 'lasso' &&
         selectedIds.length > 0 &&
         selectionBounds && (
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            style={{
-              left: Math.max(8, Math.min(width - 320, selectionBounds.x)),
-              top: Math.max(
-                8,
-                selectionBounds.y > 46
-                  ? selectionBounds.y - 42
-                  : Math.min(height - 44, selectionBounds.y + selectionBounds.h + 8)
-              ),
-            }}
-            className="absolute z-40 pointer-events-auto h-9 px-2 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-md flex items-center gap-1.5 ff-popup-enter"
-          >
-            <span className="inline-flex items-center gap-1 text-[11px] text-[#5A6578] dark:text-slate-300 pr-1.5 border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
-              <Move className="w-3 h-3 text-[#D93025]" />
-              <span>Drag ({selectedIds.length})</span>
-            </span>
-
-            {STYLUS_PEN_COLORS.slice(0, 4).map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => {
-                  const next = strokesRef.current.map((s) =>
-                    selectedIdSet.has(s.id) ? {...s, color: c.hex} : s
-                  );
-                  onCommitPageStrokes(next);
+          <>
+            {(
+              [
+                {id: 'nw', left: selectionBounds.x, top: selectionBounds.y, cursor: 'nwse-resize'},
+                {id: 'ne', left: selectionBounds.x + selectionBounds.w, top: selectionBounds.y, cursor: 'nesw-resize'},
+                {id: 'sw', left: selectionBounds.x, top: selectionBounds.y + selectionBounds.h, cursor: 'nesw-resize'},
+                {id: 'se', left: selectionBounds.x + selectionBounds.w, top: selectionBounds.y + selectionBounds.h, cursor: 'nwse-resize'},
+              ] as const
+            ).map((h) => (
+              <div
+                key={h.id}
+                data-selection-handle={h.id}
+                style={{
+                  left: h.left - 5,
+                  top: h.top - 5,
+                  cursor: h.cursor,
                 }}
-                style={{backgroundColor: c.hex}}
-                className="w-4 h-4 rounded-full border border-black/20 hover:scale-110 transition-transform cursor-pointer"
-                title={`Recolor selection ${c.label}`}
-                aria-label={`Recolor selection ${c.label}`}
+                className="absolute z-35 w-2.5 h-2.5 rounded-[2px] bg-white border-2 border-[#D93025] shadow-sm pointer-events-none"
               />
             ))}
 
-            {onConvertStrokesToText && (
+            {/* Small Floating Menu above selection: Convert to text, Neaten, Copy as text, Colour, Delete */}
+            <div
+              data-ink-selection-menu="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{
+                left: Math.max(8, Math.min(width - 375, selectionBounds.x)),
+                top: Math.max(
+                  8,
+                  selectionBounds.y > 48
+                    ? selectionBounds.y - 44
+                    : Math.min(height - 46, selectionBounds.y + selectionBounds.h + 10)
+                ),
+              }}
+              className="absolute z-40 pointer-events-auto h-9 px-1.5 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-lg flex items-center gap-1 ff-popup-enter text-[11px]"
+            >
+              {onConvertStrokesToText && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const chosen = strokesRef.current.filter(
+                      (s) => selectedIdSet.has(s.id) && !s.hiddenByConversionId
+                    );
+                    if (chosen.length > 0) {
+                      onConvertStrokesToText({
+                        pageNumber,
+                        surface,
+                        strokes: projectStrokesToSurfaceNorm(chosen),
+                        source: 'manual',
+                      });
+                    }
+                    setSelectedIds([]);
+                    setLassoOcrRect(null);
+                    setShowColorMenu(false);
+                  }}
+                  className="h-7 px-2.5 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  title="Replace selected ink with editable typed text"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>Convert to text</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
-                  const chosen = strokesRef.current.filter((s) =>
-                    selectedIdSet.has(s.id)
+                  const chosen = strokesRef.current.filter(
+                    (s) => selectedIdSet.has(s.id) && !s.hiddenByConversionId
                   );
-                  if (chosen.length > 0) {
-                    onConvertStrokesToText({
-                      pageNumber,
-                      surface,
-                      strokes: chosen,
-                      source: 'manual',
-                    });
-                  }
-                  setSelectedIds([]);
-                  setLassoOcrRect(null);
+                  if (chosen.length === 0) return;
+                  const res = neatenStrokes(chosen, {
+                    surfaceWidth: width,
+                    surfaceHeight: height,
+                    ruledLineHeightPx,
+                    snapToGrid: Boolean(ruledLineHeightPx && ruledLineHeightPx >= 16),
+                  });
+                  if (res.pointsById.size === 0) return;
+                  const next = strokesRef.current.map((s) =>
+                    res.pointsById.has(s.id)
+                      ? {...s, points: res.pointsById.get(s.id)!}
+                      : s
+                  );
+                  onCommitPageStrokes(next);
+                  onHint?.('Neatened selected ink.');
                 }}
-                className="h-7 px-2 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                title="Convert selected ink strokes to editable text (original ink kept for undo)"
+                className="h-7 px-2 rounded-lg text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                title="Neaten selected handwriting alignment and slant"
               >
-                <Sparkles className="w-3 h-3" />
-                <span>Convert to text</span>
+                <Wand2 className="w-3 h-3 text-[#5A6578] dark:text-slate-300" />
+                <span>Neaten</span>
               </button>
-            )}
 
-            {onLassoOcrRequest && lassoOcrRect && (
               <button
                 type="button"
                 onClick={() => {
-                  onLassoOcrRequest({
-                    pageNumber,
-                    rect: lassoOcrRect,
-                    target: 'note',
-                  });
+                  const chosen = strokesRef.current.filter(
+                    (s) => selectedIdSet.has(s.id) && !s.hiddenByConversionId
+                  );
+                  if (chosen.length === 0 || copyState === 'copying') return;
+                  setCopyState('copying');
+                  void recognizeStrokes(projectStrokesToSurfaceNorm(chosen), {
+                    language: handwritingLanguage,
+                    surfaceWidth: width,
+                    surfaceHeight: height,
+                    ruledLineHeightPx,
+                  })
+                    .then(async (res) => {
+                      const txt = res.text.trim();
+                      if (!txt) {
+                        onHint?.('No readable text found in selection.');
+                        setCopyState('idle');
+                        return;
+                      }
+                      try {
+                        await navigator.clipboard.writeText(txt);
+                        setCopyState('copied');
+                        onHint?.(`Copied "${txt.slice(0, 32)}"`);
+                        window.setTimeout(() => setCopyState('idle'), 1600);
+                      } catch {
+                        onHint?.(txt.slice(0, 48));
+                        setCopyState('idle');
+                      }
+                    })
+                    .catch(() => {
+                      onHint?.('Could not copy text offline.');
+                      setCopyState('idle');
+                    });
+                }}
+                className="h-7 px-2 rounded-lg text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                title="Recognize and copy selected ink as text"
+              >
+                {copyState === 'copied' ? (
+                  <Check className="w-3 h-3 text-emerald-600" />
+                ) : (
+                  <Copy className="w-3 h-3 text-[#5A6578] dark:text-slate-300" />
+                )}
+                <span>
+                  {copyState === 'copying'
+                    ? 'Copying…'
+                    : copyState === 'copied'
+                      ? 'Copied'
+                      : 'Copy as text'}
+                </span>
+              </button>
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowColorMenu((v) => !v)}
+                  className="h-7 px-2 rounded-lg text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  title="Change ink colour"
+                  aria-label="Colour"
+                >
+                  <Palette className="w-3 h-3 text-[#5A6578] dark:text-slate-300" />
+                  <span>Colour</span>
+                </button>
+                {showColorMenu && (
+                  <div className="absolute left-0 top-9 z-50 flex items-center gap-1.5 px-2 py-1.5 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-lg">
+                    {STYLUS_PEN_COLORS.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          const next = strokesRef.current.map((s) =>
+                            selectedIdSet.has(s.id) ? {...s, color: c.hex} : s
+                          );
+                          onCommitPageStrokes(next);
+                          setShowColorMenu(false);
+                        }}
+                        style={{backgroundColor: c.hex}}
+                        className="w-5 h-5 rounded-full border border-black/20 hover:scale-110 transition-transform cursor-pointer"
+                        title={`Colour ${c.label}`}
+                        aria-label={`Colour ${c.label}`}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const next = strokesRef.current.filter(
+                    (s) => !selectedIdSet.has(s.id)
+                  );
+                  onCommitPageStrokes(next);
                   setSelectedIds([]);
                   setLassoOcrRect(null);
+                  setShowColorMenu(false);
                 }}
-                className="h-7 px-1.5 rounded-lg border border-[#DCE1EA] dark:border-[#2A364B] text-[10.5px] font-semibold text-[#141B29] dark:text-slate-100 hover:border-[#D93025] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                title="Run offline EN + Hindi OCR on lassoed region"
+                className="h-7 px-2 rounded-lg text-slate-600 dark:text-slate-300 hover:text-[#DC2626] hover:bg-red-500/10 inline-flex items-center gap-1 font-medium cursor-pointer whitespace-nowrap"
+                title="Delete selected strokes"
+                aria-label="Delete"
               >
-                <ScanText className="w-3 h-3 text-[#D93025]" />
-                <span>OCR</span>
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete</span>
               </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                const next = strokesRef.current.filter(
-                  (s) => !selectedIdSet.has(s.id)
-                );
-                onCommitPageStrokes(next);
-                setSelectedIds([]);
-              }}
-              className="p-1.5 rounded-lg text-slate-500 hover:text-[#DC2626] hover:bg-red-500/10 cursor-pointer"
-              title="Delete selected strokes"
-              aria-label="Delete selected strokes"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedIds([]);
-                setLassoOcrRect(null);
-              }}
-              className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
-              title="Clear selection"
-              aria-label="Clear selection"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
+            </div>
+          </>
         )}
 
       {/* Quiet clickable markers next to failed or low-confidence ink (zero pop-ups / toasts) */}

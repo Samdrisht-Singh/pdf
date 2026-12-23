@@ -18,6 +18,7 @@ export type SafetyVaultReason =
   | 'before-repair-layout'
   | 'before-remove-template'
   | 'before-tab-close'
+  | 'before-update'
   | 'pagehide'
   | 'manual';
 
@@ -137,6 +138,8 @@ export function formatSafetyReasonLabel(reason: SafetyVaultReason): string {
       return 'Before Remove Template';
     case 'before-tab-close':
       return 'Before Tab Close';
+    case 'before-update':
+      return 'Before App Update';
     case 'pagehide':
       return 'Before Page Hide';
     case 'manual':

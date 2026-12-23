@@ -3,11 +3,17 @@ import type {
   HandwritingSettings,
   LeftPanelMode,
 } from '../types/document';
+import {
+  backupRawBeforeMigration,
+  CURRENT_PREFS_SCHEMA_VERSION,
+  migratePreferencesData,
+} from './storageMigrations';
 
 const PREFS_KEY = 'folioforge_prefs_v1';
 const LEFT_PANEL_KEY = 'folioforge_left_panel_v1';
 
 export const DEFAULT_PREFERENCES: AppPreferences = {
+  schemaVersion: CURRENT_PREFS_SCHEMA_VERSION,
   theme: 'light',
   notebookMode: false,
   notebookPaper: 'ruled',
@@ -31,7 +37,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
     mode: 'manual',
     language: 'eng',
     autoPauseMs: 1100,
-    keepOriginalInkVisible: true,
+    keepOriginalInkVisible: false,
     preferredEngine: 'auto',
     autoDetectScribbleErase: true,
     splitJoinEnabled: false,
@@ -56,7 +62,7 @@ export const DEFAULT_HANDWRITING_SETTINGS: HandwritingSettings = {
   mode: 'manual',
   language: 'eng',
   autoPauseMs: 1100,
-  keepOriginalInkVisible: true,
+  keepOriginalInkVisible: false,
   preferredEngine: 'auto',
   autoDetectScribbleErase: true,
   splitJoinEnabled: false,
@@ -72,8 +78,19 @@ export function loadPreferences(): AppPreferences {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return {...DEFAULT_PREFERENCES};
-    const parsed = JSON.parse(raw) as Partial<AppPreferences>;
+    const rawParsed = JSON.parse(raw) as unknown;
+    const mig = migratePreferencesData(rawParsed);
+    if (mig.migrated) {
+      backupRawBeforeMigration(localStorage, mig.fromVersion, raw);
+      try {
+        localStorage.setItem(PREFS_KEY, JSON.stringify(mig.data));
+      } catch {
+        // ignore quota errors
+      }
+    }
+    const parsed = mig.data as Partial<AppPreferences>;
     return {
+      schemaVersion: CURRENT_PREFS_SCHEMA_VERSION,
       theme:
         parsed.theme === 'dark' ||
         parsed.theme === 'light' ||
@@ -171,7 +188,7 @@ export function loadPreferences(): AppPreferences {
               : 1100,
           keepOriginalInkVisible:
             rawHw.keepOriginalInkVisible === undefined
-              ? true
+              ? false
               : Boolean(rawHw.keepOriginalInkVisible),
           preferredEngine:
             rawHw.preferredEngine === 'auto' ||
@@ -262,7 +279,10 @@ export function loadPreferences(): AppPreferences {
 
 export function savePreferences(prefs: AppPreferences): void {
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({...prefs, schemaVersion: CURRENT_PREFS_SCHEMA_VERSION})
+    );
   } catch {
     // Ignore storage quota errors silently
   }

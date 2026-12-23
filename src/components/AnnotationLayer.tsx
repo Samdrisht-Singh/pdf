@@ -262,6 +262,15 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   const [commentDraft, setCommentDraft] = useState('');
   const [inlineEditId, setInlineEditId] = useState<string | null>(null);
   const [inlineEditDraft, setInlineEditDraft] = useState('');
+  const [wordAltMenu, setWordAltMenu] = useState<{
+    annId: string;
+    wordId: string;
+    wordText: string;
+    alternatives: Array<{text: string; confidence: number}>;
+    left: number;
+    top: number;
+  } | null>(null);
+  const wordLongPressTimerRef = useRef<number | null>(null);
   const [selectedParagraphBlockIds, setSelectedParagraphBlockIds] = useState<
     string[]
   >([]);
@@ -3011,7 +3020,149 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       minHeight: minBoxH,
                     }}
                   >
-                    {ann.text}
+                    {ann.handwritingWords && ann.handwritingWords.length > 0 && ann.text
+                      ? (() => {
+                          const raw = ann.text;
+                          const tokens = raw.split(/(\s+)/);
+                          let hwCursor = 0;
+                          return tokens.map((tok, tIdx) => {
+                            if (!tok || /^\s+$/.test(tok) || tok === '•' || tok === '-') {
+                              return <React.Fragment key={tIdx}>{tok}</React.Fragment>;
+                            }
+                            const matchedWord =
+                              ann.handwritingWords?.find(
+                                (w, wi) => wi >= hwCursor && w.text === tok
+                              ) ?? ann.handwritingWords?.[hwCursor];
+                            if (matchedWord) {
+                              hwCursor = Math.min(
+                                (ann.handwritingWords?.length ?? 1) - 1,
+                                hwCursor + 1
+                              );
+                            }
+                            const hasAlts =
+                              matchedWord &&
+                              matchedWord.alternatives &&
+                              matchedWord.alternatives.length > 1;
+                            const openWordMenu = (clientX: number, clientY: number) => {
+                              if (!matchedWord || !hasAlts) return;
+                              setWordAltMenu({
+                                annId: ann.id,
+                                wordId: matchedWord.id,
+                                wordText: tok,
+                                alternatives: matchedWord.alternatives,
+                                left: Math.max(8, Math.min(window.innerWidth - 180, clientX)),
+                                top: Math.max(8, Math.min(window.innerHeight - 180, clientY + 8)),
+                              });
+                            };
+                            return (
+                              <span
+                                key={tIdx}
+                                data-hw-word={matchedWord?.id}
+                                title={hasAlts ? 'Long-press or right-click for alternatives' : undefined}
+                                onContextMenu={(e) => {
+                                  if (!hasAlts) return;
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  openWordMenu(e.clientX, e.clientY);
+                                }}
+                                onPointerDown={(e) => {
+                                  if (!hasAlts) return;
+                                  const cx = e.clientX;
+                                  const cy = e.clientY;
+                                  if (wordLongPressTimerRef.current !== null) {
+                                    window.clearTimeout(wordLongPressTimerRef.current);
+                                  }
+                                  wordLongPressTimerRef.current = window.setTimeout(() => {
+                                    wordLongPressTimerRef.current = null;
+                                    openWordMenu(cx, cy);
+                                  }, 450);
+                                }}
+                                onPointerUp={() => {
+                                  if (wordLongPressTimerRef.current !== null) {
+                                    window.clearTimeout(wordLongPressTimerRef.current);
+                                    wordLongPressTimerRef.current = null;
+                                  }
+                                }}
+                                onPointerLeave={() => {
+                                  if (wordLongPressTimerRef.current !== null) {
+                                    window.clearTimeout(wordLongPressTimerRef.current);
+                                    wordLongPressTimerRef.current = null;
+                                  }
+                                }}
+                                onPointerCancel={() => {
+                                  if (wordLongPressTimerRef.current !== null) {
+                                    window.clearTimeout(wordLongPressTimerRef.current);
+                                    wordLongPressTimerRef.current = null;
+                                  }
+                                }}
+                                className={
+                                  matchedWord?.lowConfidence
+                                    ? 'underline decoration-dotted decoration-amber-500/80 underline-offset-2'
+                                    : undefined
+                                }
+                              >
+                                {tok}
+                              </span>
+                            );
+                          });
+                        })()
+                      : ann.text}
+                  </div>
+                )}
+
+                {wordAltMenu && wordAltMenu.annId === ann.id && (
+                  <div
+                    data-hw-word-alt-menu="true"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    style={{
+                      position: 'fixed',
+                      left: wordAltMenu.left,
+                      top: wordAltMenu.top,
+                      zIndex: 9999,
+                    }}
+                    className="min-w-[140px] max-w-[220px] rounded-xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-xl p-1 text-xs font-sans text-[#141B29] dark:text-slate-100"
+                  >
+                    <div className="px-2 py-1 text-[10px] font-semibold text-[#5A6578] dark:text-slate-400 flex items-center justify-between gap-2">
+                      <span>Alternatives</span>
+                      <button
+                        type="button"
+                        onClick={() => setWordAltMenu(null)}
+                        className="hover:text-[#D93025] cursor-pointer"
+                        aria-label="Close alternatives"
+                      >
+                        ×
+                      </button>
+                    </div>
+                    {wordAltMenu.alternatives.map((alt) => (
+                      <button
+                        key={alt.text}
+                        type="button"
+                        onClick={() => {
+                          const nextWords = (ann.handwritingWords ?? []).map((w) =>
+                            w.id === wordAltMenu.wordId
+                              ? {...w, text: alt.text, lowConfidence: false}
+                              : w
+                          );
+                          const nextText = (ann.text ?? '').replace(
+                            wordAltMenu.wordText,
+                            alt.text
+                          );
+                          onUpdateAnnotation(ann.id, {
+                            text: nextText,
+                            handwritingWords: nextWords,
+                          });
+                          setWordAltMenu(null);
+                        }}
+                        className={`w-full text-left px-2 py-1 rounded-lg flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800 ${
+                          alt.text === wordAltMenu.wordText ? 'font-semibold text-[#D93025]' : ''
+                        }`}
+                      >
+                        <span className="truncate">{alt.text}</span>
+                        <span className="text-[10px] font-mono opacity-60">
+                          {Math.round(alt.confidence * 100)}%
+                        </span>
+                      </button>
+                    ))}
                   </div>
                 )}
 

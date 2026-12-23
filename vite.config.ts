@@ -34,7 +34,6 @@ function resolveBasePath(): string {
 
 export default defineConfig(() => {
   const base = resolveBasePath();
-  const pwaAssetPrefix = base === './' ? '' : base;
   let appVersion = '1.0.0';
   try {
     const pkg = JSON.parse(
@@ -56,7 +55,7 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'prompt',
+        registerType: 'autoUpdate',
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -64,8 +63,11 @@ export default defineConfig(() => {
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
         ],
+        // PERMANENT APP IDENTITY — DO NOT CHANGE without a migration note in PROGRESS.md.
+        // Keeping id, start_url, scope, name, short_name, and icons fixed guarantees
+        // installed tablets always update in-place instead of treating deploys as a new app.
         manifest: {
-          id: base,
+          id: '/',
           name: 'FolioForge — Offline PDF Studio',
           short_name: 'FolioForge',
           description:
@@ -73,12 +75,12 @@ export default defineConfig(() => {
           theme_color: '#162032',
           background_color: '#ECEEF2',
           display: 'standalone',
-          start_url: base,
-          scope: base,
+          start_url: '/',
+          scope: '/',
           categories: ['education', 'productivity', 'utilities'],
           file_handlers: [
             {
-              action: base,
+              action: '/',
               accept: {
                 'application/pdf': ['.pdf'],
                 'application/x-folioforge-studypack': ['.folio'],
@@ -87,19 +89,19 @@ export default defineConfig(() => {
           ],
           icons: [
             {
-              src: `${pwaAssetPrefix}pwa-192x192.png`,
+              src: '/pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${pwaAssetPrefix}pwa-512x512.png`,
+              src: '/pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: `${pwaAssetPrefix}pwa-maskable-512x512.png`,
+              src: '/pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -107,22 +109,81 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
           // Precache every app asset, self-hosted font (incl. Devanagari & Gurmukhi),
           // PDF.js worker/cMaps, Tesseract OCR models, and offline dictionary packs/manifest.
+          // index.html is handled via NetworkFirst below so online reloads pick up updates immediately.
           globPatterns: [
             '**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,bcmap,pfb,ttf,otf,wasm,gz,json}',
           ],
           globIgnores: ['assets/aistudio/**', '404.html'],
-          navigateFallback: base === './' ? 'index.html' : `${base}index.html`,
+          navigateFallback: 'index.html',
+          navigateFallbackDenylist: [/^\/sw\.js$/, /^\/registerSW\.js$/, /^\/workbox-/],
           // Raise cache ceiling to 12 MiB so large worker/WASM/model files are never skipped.
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           cleanupOutdatedCaches: true,
+          runtimeCaching: [
+            {
+              urlPattern: ({request}) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'folioforge-html-nav',
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 8,
+                  maxAgeSeconds: 60 * 60 * 24,
+                },
+              },
+            },
+            {
+              urlPattern: /\/(sw\.js|registerSW\.js|workbox-[^/]+\.js|manifest\.webmanifest)$/i,
+              handler: 'NetworkOnly',
+            },
+          ],
         },
         devOptions: {
           enabled: false,
           type: 'module',
         },
       }),
+      {
+        name: 'pwa-cache-control-headers',
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const url = (req.url || '').split('?')[0];
+            if (
+              url === '/' ||
+              url === '/index.html' ||
+              url === '/sw.js' ||
+              url === '/registerSW.js' ||
+              url === '/manifest.webmanifest'
+            ) {
+              res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            } else if (/^\/assets\/.+-[a-zA-Z0-9_-]{6,}\.(js|css|woff2?|png|svg)$/i.test(url)) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            }
+            next();
+          });
+        },
+        configurePreviewServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const url = (req.url || '').split('?')[0];
+            if (
+              url === '/' ||
+              url === '/index.html' ||
+              url === '/sw.js' ||
+              url === '/registerSW.js' ||
+              url === '/manifest.webmanifest'
+            ) {
+              res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            } else if (/^\/assets\/.+-[a-zA-Z0-9_-]{6,}\.(js|css|woff2?|png|svg)$/i.test(url)) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            }
+            next();
+          });
+        },
+      },
       {
         name: 'strip-tesseract-cdn-fallbacks',
         enforce: 'pre',

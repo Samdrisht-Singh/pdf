@@ -34,6 +34,7 @@ import {
   resolveEffectiveInkColor,
   splitWordsPreservingWhitespace,
 } from '../engines/handwritingFontsEngine';
+import {recognizeStrokes} from '../engines/handwritingRecognitionEngine';
 import {StylusInkLayer} from './StylusInkLayer';
 
 export interface TemplatePageProps {
@@ -239,6 +240,18 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
       return changed ? next : prev;
     });
   }, [instance.zoneValues]);
+
+  const [tplUndoChip, setTplUndoChip] = useState<{
+    conversionId: string;
+    zoneId: string;
+    prevZoneValue: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!tplUndoChip) return;
+    const t = window.setTimeout(() => setTplUndoChip(null), 6500);
+    return () => window.clearTimeout(t);
+  }, [tplUndoChip]);
 
   const getZoneHistory = (zoneId: string) => {
     if (!zoneHistoryRef.current[zoneId]) {
@@ -1229,6 +1242,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
         active={drawMode && !readOnly}
         hidden={false}
         isDarkSurface={darkPaper}
+        showConvertedInk={false}
         settings={stylusSettings}
         strokes={instance.stylusStrokes}
         layoutRevision={`${instance.id}-${zones.length}`}
@@ -1238,10 +1252,85 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
             stylusStrokes: nextStrokes,
           }));
         }}
+        onConvertStrokesToText={
+          readOnly
+            ? undefined
+            : (payload) => {
+                if (payload.strokes.length === 0) return;
+                void (async () => {
+                  const res = await recognizeStrokes(payload.strokes, {
+                    language: 'eng',
+                    preferredEngine: 'auto',
+                    surfaceWidth: width,
+                    surfaceHeight: height,
+                  });
+                  const clean = res.text.trim();
+                  if (!clean) return;
+                  let avgY = 0;
+                  let count = 0;
+                  for (const s of payload.strokes) {
+                    for (const pt of s.points) {
+                      avgY += pt.y;
+                      count++;
+                    }
+                  }
+                  const cy = count > 0 ? avgY / count : 0.3;
+                  const targetZone =
+                    zones.find((z) => cy >= z.y && cy <= z.y + z.h) ??
+                    zones.find((z) => z.id === 'notes' || z.id === 'body') ??
+                    zones[0];
+                  if (!targetZone) return;
+                  const conversionId = `tpl-conv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                  const idSet = new Set(payload.strokes.map((s) => s.id));
+                  const prevVal = draftValuesRef.current[targetZone.id] ?? instance.zoneValues[targetZone.id] ?? '';
+                  const nextVal = prevVal.trim() ? `${prevVal.trimEnd()}\n${clean}` : clean;
+                  setTplUndoChip({
+                    conversionId,
+                    zoneId: targetZone.id,
+                    prevZoneValue: prevVal,
+                  });
+                  applyZoneValue(targetZone.id, nextVal);
+                  patchInstance((prev) => ({
+                    ...prev,
+                    stylusStrokes: prev.stylusStrokes.map((s) =>
+                      idSet.has(s.id) ? {...s, hiddenByConversionId: conversionId} : s
+                    ),
+                  }));
+                })();
+              }
+        }
         onAutoActivateStylus={() => {
           if (!readOnly) setDrawMode(true);
         }}
       />
+
+      {tplUndoChip && (
+        <div
+          data-template-hw-undo="true"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[95] flex items-center gap-2 rounded-full bg-[#141B29] text-white px-3.5 py-2 shadow-xl text-xs font-medium"
+        >
+          <span>Converted to text</span>
+          <button
+            type="button"
+            onClick={() => {
+              const chip = tplUndoChip;
+              setTplUndoChip(null);
+              applyZoneValue(chip.zoneId, chip.prevZoneValue);
+              patchInstance((prev) => ({
+                ...prev,
+                stylusStrokes: prev.stylusStrokes.map((s) =>
+                  s.hiddenByConversionId === chip.conversionId
+                    ? {...s, hiddenByConversionId: undefined}
+                    : s
+                ),
+              }));
+            }}
+            className="px-2 py-0.5 rounded-full bg-[#D93025] text-white font-semibold cursor-pointer"
+          >
+            Undo
+          </button>
+        </div>
+      )}
     </div>
   );
 };

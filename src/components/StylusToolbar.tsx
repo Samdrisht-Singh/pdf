@@ -1,5 +1,6 @@
 import {FloatingPanel} from './FloatingPanel';
 import {
+  BoxSelect,
   ChevronDown,
   ChevronUp,
   Eraser,
@@ -327,6 +328,43 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
                 className="w-3.5 h-3.5 rounded-full"
               />
             </label>
+          </div>
+        )}
+
+        {/* Lasso selection mode toggle: Freehand loop or Rectangle box */}
+        {settings.tool === 'lasso' && (
+          <div
+            data-stylus-selection-mode-toggle="true"
+            className="flex items-center gap-0.5 rounded-lg border border-[#E2E8F0] dark:border-[#2A364B] p-0.5 text-[11px]"
+          >
+            <button
+              type="button"
+              onClick={() => onPatchSettings({selectionMode: 'lasso'})}
+              aria-pressed={(settings.selectionMode ?? 'lasso') === 'lasso'}
+              className={`min-h-[28px] px-2 rounded-md inline-flex items-center gap-1 font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                (settings.selectionMode ?? 'lasso') === 'lasso'
+                  ? 'bg-[#D93025] text-white'
+                  : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              title="Freehand lasso selection"
+            >
+              <Lasso className="w-3.5 h-3.5" />
+              <span>Freehand</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onPatchSettings({selectionMode: 'rect'})}
+              aria-pressed={settings.selectionMode === 'rect'}
+              className={`min-h-[28px] px-2 rounded-md inline-flex items-center gap-1 font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                settings.selectionMode === 'rect'
+                  ? 'bg-[#D93025] text-white'
+                  : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+              title="Rectangle box selection"
+            >
+              <BoxSelect className="w-3.5 h-3.5" />
+              <span>Box</span>
+            </button>
           </div>
         )}
 

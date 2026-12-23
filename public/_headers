@@ -1,0 +1,18 @@
+# Static host cache policy for FolioForge automatic PWA updates
+# Never cache index.html, service worker scripts, or the web app manifest for long.
+/
+  Cache-Control: no-cache, no-store, must-revalidate
+/index.html
+  Cache-Control: no-cache, no-store, must-revalidate
+/sw.js
+  Cache-Control: no-cache, no-store, must-revalidate
+/registerSW.js
+  Cache-Control: no-cache, no-store, must-revalidate
+/manifest.webmanifest
+  Cache-Control: no-cache, must-revalidate
+/workbox-*.js
+  Cache-Control: no-cache, must-revalidate
+
+# Content-hashed Vite build assets can be cached forever.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

@@ -18,9 +18,11 @@ import {
   HardDrive,
   Keyboard,
   Layers,
+  Loader2,
   Monitor,
   Moon,
   Palette,
+  RefreshCw,
   RotateCcw,
   Save,
   SlidersHorizontal,
@@ -123,6 +125,15 @@ import {
   type DictionaryPackId,
   type DictionaryPackStatus,
 } from '../engines/dictionaryEngine';
+import {
+  checkForAppUpdate,
+  forceRefreshKeepData,
+  formatUpdateStatusLine,
+  getAppUpdateState,
+  subscribeAppUpdateState,
+  type AppUpdateState,
+} from '../engines/appUpdateEngine';
+import {requestPersistentStorage} from '../engines/workingCopyDb';
 
 interface FilesDrawerProps {
   open: boolean;
@@ -273,7 +284,30 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   );
   const [dictPacks, setDictPacks] = useState<DictionaryPackStatus[]>([]);
   const [dictBusyId, setDictBusyId] = useState<DictionaryPackId | null>(null);
+  const [updateState, setUpdateState] = useState<AppUpdateState>(() =>
+    getAppUpdateState()
+  );
+  const [storagePersisted, setStoragePersisted] = useState<boolean | null>(null);
+  const [forceRefreshing, setForceRefreshing] = useState(false);
   const vaultRefreshSeqRef = useRef(0);
+
+  useEffect(() => {
+    return subscribeAppUpdateState(setUpdateState);
+  }, []);
+
+  useEffect(() => {
+    if (!open || section !== 'status') return;
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.storage &&
+      typeof navigator.storage.persisted === 'function'
+    ) {
+      void navigator.storage
+        .persisted()
+        .then(setStoragePersisted)
+        .catch(() => setStoragePersisted(null));
+    }
+  }, [open, section]);
 
   useEffect(() => {
     if (!open || section !== 'settings') return;
@@ -557,7 +591,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
             </div>
             <p>Stored strictly on this device. Zero cloud accounts or uploads.</p>
             <div className="pt-1 font-mono text-[10.5px] text-slate-300">
-              FolioForge v1.0
+              FolioForge v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0'}
             </div>
           </div>
         </nav>
@@ -2581,7 +2615,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                     className="text-base font-semibold mb-1"
                     style={{fontFamily: 'var(--font-display)'}}
                   >
-                    FolioForge v1.0 · Scope &amp; Licenses
+                    FolioForge v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0'} · Scope &amp; Licenses
                   </h2>
                   <p className="text-xs text-[#5A6578] dark:text-slate-400">
                     100% static ₹0 PWA · Zero external CDNs · Runtime WEBP encoding:{' '}
@@ -2591,7 +2625,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                   </p>
                 </div>
                 <span className="px-2.5 py-1 rounded-md bg-[#D93025]/10 text-[#D93025] font-mono text-xs font-semibold shrink-0">
-                  v1.0.0
+                  v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0'}
                 </span>
               </div>
 
@@ -2601,31 +2635,147 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                   className="border border-[#DDE2EA] dark:border-[#283347] rounded-md divide-y divide-[#DDE2EA] dark:divide-[#283347]"
                 >
                   <div className="px-3 py-2 font-semibold bg-[#F7F8FA] dark:bg-[#0F141E] flex items-center justify-between gap-2">
-                    <span>Version &amp; Last Update</span>
+                    <span>Version &amp; Automatic Updates</span>
                     <span className="font-mono text-[11px] text-[#5A6578] dark:text-slate-400 font-normal">
                       {formatAppBuildDate()}
                     </span>
                   </div>
-                  <div className="px-3 py-2.5 space-y-1.5 text-[#5A6578] dark:text-slate-300">
+                  <div className="px-3 py-2.5 space-y-2.5 text-[#5A6578] dark:text-slate-300">
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px]">
                       <span>
                         Version:{' '}
-                        <strong className="font-mono text-[#141B29] dark:text-slate-100">
+                        <strong
+                          data-testid="about-app-version"
+                          className="font-mono text-[#141B29] dark:text-slate-100"
+                        >
                           v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0'}
                         </strong>
                       </span>
                       <span>
                         Build date:{' '}
-                        <strong className="font-mono text-[#141B29] dark:text-slate-100">
+                        <strong
+                          data-testid="about-build-date"
+                          className="font-mono text-[#141B29] dark:text-slate-100"
+                        >
                           {formatAppBuildDate()}
                         </strong>
                       </span>
                     </div>
-                    <p className="text-[11px] pt-0.5">
-                      <span className="font-semibold text-[#141B29] dark:text-slate-100">
-                        Latest update:
-                      </span>{' '}
-                      Import any custom font (.ttf, .otf, .woff, .woff2) permanently offline for use everywhere in the app, mobile layout &amp; thumb-zone navigation, offline handwriting-to-text, and unified Font picker.
+
+                    <div
+                      data-testid="about-update-status"
+                      className={`text-[11.5px] font-medium flex items-center gap-1.5 ${
+                        updateState.status === 'update-ready'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : updateState.status === 'error'
+                            ? 'text-[#D93025]'
+                            : 'text-[#141B29] dark:text-slate-200'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          updateState.status === 'update-ready'
+                            ? 'bg-emerald-500'
+                            : updateState.status === 'checking'
+                              ? 'bg-amber-500 animate-pulse'
+                              : updateState.status === 'error'
+                                ? 'bg-[#D93025]'
+                                : 'bg-slate-400'
+                        }`}
+                      />
+                      <span>Update status: {formatUpdateStatusLine(updateState)}</span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        data-testid="about-check-updates-btn"
+                        disabled={updateState.status === 'checking' || forceRefreshing}
+                        onClick={() => {
+                          void checkForAppUpdate().then((st) => {
+                            if (st.status === 'update-ready') {
+                              onNotify('success', 'Update ready — tap Reload in the banner to apply.');
+                            } else if (st.status === 'up-to-date') {
+                              onNotify('info', 'You are on the latest version.');
+                            } else if (st.status === 'offline') {
+                              onNotify('info', 'You are offline — using cached version.');
+                            }
+                          });
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] hover:border-[#D93025] text-[#141B29] dark:text-slate-100 font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        {updateState.status === 'checking' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        )}
+                        <span>Check for updates</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="about-force-refresh-btn"
+                        disabled={forceRefreshing}
+                        onClick={() => {
+                          setForceRefreshing(true);
+                          onNotify(
+                            'info',
+                            'Refreshing app code caches… Your IndexedDB notes, PDFs, and settings stay untouched.'
+                          );
+                          void forceRefreshKeepData();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] hover:border-[#D93025] text-[#141B29] dark:text-slate-100 font-medium cursor-pointer disabled:opacity-50"
+                        title="Unregisters the service worker and clears only app code caches (never IndexedDB or localStorage)"
+                      >
+                        {forceRefreshing ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        )}
+                        <span>Force refresh (keep my data)</span>
+                      </button>
+                    </div>
+
+                    <div className="pt-2 mt-1 border-t border-[#DDE2EA]/70 dark:border-[#283347]/70 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] flex items-center gap-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>
+                          Persistent storage:{' '}
+                          <strong
+                            data-testid="about-persistent-storage-status"
+                            className="text-[#141B29] dark:text-slate-100"
+                          >
+                            {storagePersisted === true
+                              ? 'Protected'
+                              : storagePersisted === false
+                                ? 'Not yet granted'
+                                : 'Browser-managed'}
+                          </strong>
+                        </span>
+                      </div>
+                      {storagePersisted !== true && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await requestPersistentStorage();
+                            setStoragePersisted(ok);
+                            onNotify(
+                              ok ? 'success' : 'info',
+                              ok
+                                ? 'Browser granted persistent storage for your local notes and PDFs.'
+                                : 'Browser did not grant persistent storage yet; keep periodic .folio backups.'
+                            );
+                          }}
+                          className="px-2 py-1 rounded border border-[#DDE2EA] dark:border-[#283347] hover:border-[#D93025] text-[10.5px] font-medium text-[#141B29] dark:text-slate-100 cursor-pointer"
+                        >
+                          Request persistent storage
+                        </button>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/40 rounded px-2.5 py-1.5">
+                      Updates download automatically and keep all notes, copies, and IndexedDB data intact.
+                      <strong> Always export a .folio or JSON backup before uninstalling the app</strong> — uninstalling can clear local browser storage.
                     </p>
                   </div>
                 </div>

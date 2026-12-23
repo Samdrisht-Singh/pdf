@@ -270,7 +270,16 @@ interface PdfReaderProps {
     source: 'manual' | 'auto';
     surfaceWidth: number;
     surfaceHeight: number;
-    onAddTextBox: (text: string, normRect: {x: number; y: number; w: number; h: number}, fontSizePx: number) => void;
+    onAddTextBox: (
+      text: string,
+      normRect: {x: number; y: number; w: number; h: number},
+      fontSizePx: number,
+      meta?: {
+        handwritingWords?: import('../types/document').HandwritingWordResult[];
+        sourceConversionId?: string;
+        baselineY?: number;
+      }
+    ) => void;
     onMarkConverted: (conversionId: string, strokeIds: string[]) => void;
   }) => void;
   /** Optional contextual strip above the reading desk (e.g. Working Copy bar) */
@@ -4032,6 +4041,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onCommitStylusStrokes={onCommitStylusStrokes}
                       onPreviewStylusStrokes={onPreviewStylusStrokes}
                       onAutoActivateStylus={handleAutoActivateStylus}
+                      handwritingSettings={handwritingSettings}
+                      quietInkMarkers={quietInkMarkers.filter(
+                        (m) => m.pageNumber === pNum && m.surface === 'notebook'
+                      )}
+                      onQuietMarkerAction={onQuietMarkerAction}
+                      onInkSizeHint={onInkSizeHint}
+                      onConvertStrokesToText={onConvertStrokesToText}
                       readOnlyOriginal={readOnlyOriginal}
                       onRecordTextEditHistory={onRecordTextEditHistory}
                       performanceMode={performanceMode}

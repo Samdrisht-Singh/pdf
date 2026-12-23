@@ -74,6 +74,9 @@ import {DEFAULT_STYLUS_SETTINGS} from '../utils/stylusStorage';
 import {TemplatePage} from './TemplatePage';
 import type {
   AnnotationTool,
+  HandwritingLanguage,
+  HandwritingSettings,
+  HandwritingWordResult,
   NotebookBookmark,
   NotebookCustomTheme,
   NotebookDocState,
@@ -85,6 +88,7 @@ import type {
   NotebookPaperStyle,
   NotebookStickyNote,
   PdfAnnotation,
+  QuietInkMarker,
   ReadingFilter,
   SelectionMode,
   StampKind,
@@ -111,6 +115,7 @@ import {
 import {EditableTableBlock} from './EditableTableBlock';
 import {CustomSelectionOverlay} from './CustomSelectionOverlay';
 import {PdfPageCanvas} from './PdfPageCanvas';
+import {matchPageTypography} from '../engines/handwritingRecognitionEngine';
 import {StylusInkLayer} from './StylusInkLayer';
 import {
   TextSelectionPopup,
@@ -200,6 +205,33 @@ interface NotebookReflowPageProps {
     nextPageStrokes: StylusStroke[]
   ) => void;
   onAutoActivateStylus?: () => void;
+  handwritingSettings?: HandwritingSettings;
+  quietInkMarkers?: QuietInkMarker[];
+  onQuietMarkerAction?: (
+    action: 'retry' | 'neaten' | 'dismiss' | 'accept' | 'set-language',
+    marker: QuietInkMarker,
+    language?: HandwritingLanguage
+  ) => void;
+  onInkSizeHint?: (tooLarge: boolean) => void;
+  onConvertStrokesToText?: (payload: {
+    pageNumber: number;
+    surface: 'pdf' | 'notebook';
+    strokes: StylusStroke[];
+    source: 'manual' | 'auto';
+    surfaceWidth: number;
+    surfaceHeight: number;
+    onAddTextBox: (
+      text: string,
+      normRect: {x: number; y: number; w: number; h: number},
+      fontSizePx: number,
+      meta?: {
+        handwritingWords?: HandwritingWordResult[];
+        sourceConversionId?: string;
+        baselineY?: number;
+      }
+    ) => void;
+    onMarkConverted: (conversionId: string, strokeIds: string[]) => void;
+  }) => void;
   readOnlyOriginal?: boolean;
   performanceMode?: boolean;
   selectionMode?: SelectionMode;
@@ -407,6 +439,11 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   onCommitStylusStrokes,
   onPreviewStylusStrokes,
   onAutoActivateStylus,
+  handwritingSettings,
+  quietInkMarkers = [],
+  onQuietMarkerAction,
+  onInkSizeHint,
+  onConvertStrokesToText,
   readOnlyOriginal = false,
   performanceMode = false,
   selectionMode = 'auto',
@@ -4570,6 +4607,83 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             }
             onAutoActivateStylus={onAutoActivateStylus}
             onHint={handleNotebookStylusHint}
+            showConvertedInk={handwritingSettings?.keepOriginalInkVisible ?? false}
+            autoConvertEnabled={Boolean(
+              handwritingSettings?.enabled &&
+                handwritingSettings?.mode === 'auto'
+            )}
+            autoConvertAllowWeak={true}
+            autoConvertPauseMs={handwritingSettings?.autoPauseMs ?? 1100}
+            inkDisplayMode={handwritingSettings?.displayMode ?? 'raw'}
+            ruledLineHeightPx={unit}
+            handwritingLanguage={handwritingSettings?.language ?? 'eng'}
+            quietInkMarkers={quietInkMarkers}
+            onQuietMarkerAction={onQuietMarkerAction}
+            onInkSizeHint={onInkSizeHint}
+            onConvertStrokesToText={
+              onConvertStrokesToText
+                ? (payload) => {
+                    const sheetW = sheetSize.w || sheetRef.current?.clientWidth || 720;
+                    const sheetH = sheetSize.h || sheetRef.current?.clientHeight || 960;
+                    onConvertStrokesToText({
+                      ...payload,
+                      surfaceWidth: sheetW,
+                      surfaceHeight: sheetH,
+                      onAddTextBox: (text, normRect, fontSizePx, meta) => {
+                        const newId = `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+                        const chosenFont = (defaultWritingFont ?? effectiveTheme.fontFamily ?? 'kalam') as import('../types/document').TextEditFontFamily;
+                        const matched = matchPageTypography({
+                          normY: normRect.y,
+                          suggestedFontSizePx: fontSizePx,
+                          fallbackFontFamily: chosenFont,
+                          fallbackColor: resolvedInkColor,
+                          ruledLineHeightPx: unit,
+                          surfaceHeight: sheetH,
+                          candidates: [
+                            {
+                              fontFamily: effectiveTheme.fontFamily,
+                              fontSize: typo.body.fontSizePx,
+                              color: resolvedInkColor,
+                              lineHeight: unit / Math.max(10, typo.body.fontSizePx),
+                              y: normRect.y,
+                            },
+                          ],
+                        });
+                        onAddAnnotation({
+                          id: newId,
+                          pageNumber,
+                          tool: 'text',
+                          x: normRect.x,
+                          y: matched.snappedY,
+                          w: Math.max(0.14, Math.min(0.92, normRect.w)),
+                          h: Math.max(0.04, Math.min(0.55, normRect.h)),
+                          text,
+                          fontFamily: matched.fontFamily as import('../types/document').TextEditFontFamily,
+                          fontSize: matched.fontSize,
+                          color: matched.color,
+                          lineHeight: matched.lineHeight,
+                          highlightBgColor: 'transparent',
+                          coverBgColor: 'transparent',
+                          strokeWidth: 1,
+                          handwritingWords: meta?.handwritingWords,
+                          sourceConversionId: meta?.sourceConversionId,
+                          createdAt: Date.now(),
+                        });
+                      },
+                      onMarkConverted: (conversionId, strokeIds) => {
+                        const idSet = new Set(strokeIds);
+                        handleCommitNotebookStylus(
+                          stylusStrokes.map((s) =>
+                            idSet.has(s.id)
+                              ? {...s, hiddenByConversionId: conversionId}
+                              : s
+                          )
+                        );
+                      },
+                    });
+                  }
+                : undefined
+            }
           />
         ) : (
           !hideInk &&
@@ -4627,6 +4741,61 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             </svg>
           )
         )}
+
+        {/* Editable Converted Text Boxes on Notebook Sheet */}
+        {!hideAnnotations &&
+          annotations
+            .filter((a) => a.pageNumber === pageNumber && a.tool === 'text')
+            .map((ann) => {
+              const sW = sheetSize.w || sheetRef.current?.clientWidth || 720;
+              const sH = sheetSize.h || sheetRef.current?.clientHeight || 960;
+              return (
+                <div
+                  key={ann.id}
+                  data-nb-text-annotation-id={ann.id}
+                  style={{
+                    left: `${Math.max(0, Math.min(96, ann.x * 100))}%`,
+                    top: `${Math.max(0, Math.min(96, ann.y * 100))}%`,
+                    width: `${Math.max(12, Math.min(92, ann.w * 100))}%`,
+                    minHeight: `${Math.max(24, ann.h * sH)}px`,
+                    zIndex: 24,
+                  }}
+                  className="absolute group/nbtxt"
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <textarea
+                    value={ann.text ?? ''}
+                    rows={Math.max(1, (ann.text ?? '').split('\n').length)}
+                    onChange={(e) =>
+                      onUpdateAnnotation(ann.id, {text: e.target.value})
+                    }
+                    style={{
+                      fontFamily: notebookFontFamilyCss(
+                        (ann.fontFamily as NotebookFontFamily) ?? effectiveTheme.fontFamily
+                      ),
+                      fontSize: `${ann.fontSize ?? typo.body.fontSizePx}px`,
+                      color: ann.color || resolvedInkColor,
+                      lineHeight: ann.lineHeight ?? unit / Math.max(10, ann.fontSize ?? typo.body.fontSizePx),
+                      width: '100%',
+                    }}
+                    className="block w-full bg-transparent hover:outline hover:outline-1 hover:outline-[#2563EB]/40 focus:outline focus:outline-1 focus:outline-[#2563EB]/80 focus:bg-white/75 dark:focus:bg-[#141B29]/75 rounded-xs px-1 py-0.5 resize-none focus:resize"
+                    aria-label="Converted text"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onDeleteAnnotation(ann.id)}
+                    className="absolute -top-2.5 -right-2.5 w-5 h-5 rounded-full bg-[#D93025] text-white opacity-0 group-hover/nbtxt:opacity-100 focus:opacity-100 flex items-center justify-center text-[10px] shadow cursor-pointer"
+                    title="Delete text box"
+                    aria-label="Delete text box"
+                  >
+                    ×
+                  </button>
+                  <span className="sr-only">
+                    {sW}×{sH}
+                  </span>
+                </div>
+              );
+            })}
 
         {/* Movable, Resizable, Collapsible Sticky Notes Layer */}
         {pageStickies.map((sticky) => (

@@ -729,6 +729,8 @@ export interface StylusSettings {
   fingerDraws: boolean;
   /** Auto-straighten lines, circles, rectangles & triangles */
   shapeStraighten: boolean;
+  /** Selection gesture used when tool === 'lasso' (freehand loop vs box rectangle) */
+  selectionMode?: 'lasso' | 'rect';
 }
 
 export type LaserPointerMode = 'dot' | 'trail' | 'reading-line';
@@ -1026,6 +1028,10 @@ export interface PdfAnnotation {
   commentBox?: {x: number; y: number; w: number; h: number; collapsed?: boolean; pinnedOpen?: boolean};
   /** Structured editable table payload (for tool === 'table' or pasted tables) */
   tableData?: StructuredTableData;
+  /** Optional handwriting word results with alternatives for long-press word menu */
+  handwritingWords?: HandwritingWordResult[];
+  /** Optional conversion batch ID tying this typed text box back to hidden original ink for Undo */
+  sourceConversionId?: string;
   /** Run 3A: Picture Format adjustments, crop, frame, wrap, caption, alt text */
   imageFormat?: ImageFormatOptions;
   /** Original unmodified data URL preserved for "Reset picture" */
@@ -1127,6 +1133,8 @@ export type ReadingWidthMode = 'narrow' | 'comfortable' | 'wide';
 export type PinchZoomTarget = 'page' | 'app';
 
 export interface AppPreferences {
+  /** Stored preferences schema version for safe, non-destructive upgrade migrations */
+  schemaVersion?: number;
   theme: ThemeMode;
   notebookMode: boolean;
   notebookPaper: NotebookPaperStyle;

@@ -16,6 +16,7 @@ import {
   Layers,
   Link2,
   List,
+  Loader2,
   Mic,
   Minimize2,
   Palette,
@@ -23,6 +24,7 @@ import {
   Pin,
   PinOff,
   RotateCcw,
+  Sparkles,
   Square,
   StickyNote,
   Tag,
@@ -37,6 +39,7 @@ import {
   resolveFontSpec,
 } from '../engines/handwritingFontsEngine';
 import {subscribeCustomFonts} from '../engines/customFontsDb';
+import {recognizeStrokes} from '../engines/handwritingRecognitionEngine';
 import {FontPicker} from './FontPicker';
 import {
   applyPatchToStickySegments,
@@ -183,6 +186,11 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
   const [showStyleMenu, setShowStyleMenu] = useState(false);
   const [showFontPicker, setShowFontPicker] = useState(false);
   const [showInkPad, setShowInkPad] = useState(false);
+  const [inkConverting, setInkConverting] = useState(false);
+  const [inkUndoSnapshot, setInkUndoSnapshot] = useState<{
+    prevText: string;
+    prevStrokes: StickyInkStroke[];
+  } | null>(null);
   const [isRecording, setIsRecording] = useState(false);
   const [tagInput, setTagInput] = useState('');
   const [pageLinkInput, setPageLinkInput] = useState('');
@@ -1543,16 +1551,102 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                   }}
                 />
                 {note.inkStrokes && note.inkStrokes.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdate({inkStrokes: [], updatedAt: Date.now()})
-                    }
-                    className="absolute top-1 right-1 px-1 py-0.5 rounded bg-black/50 text-white text-[9px] cursor-pointer"
-                  >
-                    Clear ink
-                  </button>
+                  <div className="absolute top-1 right-1 flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={inkConverting}
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        const rawStrokes = note.inkStrokes ?? [];
+                        if (rawStrokes.length === 0) return;
+                        setInkConverting(true);
+                        try {
+                          const stylusStrokes = rawStrokes.map((rs, idx) => ({
+                            id: `sn-ink-${idx}-${Date.now()}`,
+                            pageNumber: note.pageNumber,
+                            surface: 'pdf' as const,
+                            tool: 'pen' as const,
+                            color: rs.color || '#141B29',
+                            width: Math.max(2, rs.width || 2),
+                            opacity: 1,
+                            createdAt: Date.now(),
+                            points: rs.points.map((pt, pIdx) => ({
+                              x: pt.x,
+                              y: pt.y,
+                              p: 0.5,
+                              t: pIdx * 12,
+                            })),
+                          }));
+                          const res = await recognizeStrokes(stylusStrokes, {
+                            language: 'eng',
+                            preferredEngine: 'auto',
+                            surfaceWidth: 220,
+                            surfaceHeight: 76,
+                          });
+                          const recognized = res.text.trim();
+                          if (!recognized) return;
+                          const prevText = note.text ?? '';
+                          const nextText = prevText.trim()
+                            ? `${prevText.trimEnd()}\n${recognized}`
+                            : recognized;
+                          setInkUndoSnapshot({
+                            prevText,
+                            prevStrokes: rawStrokes,
+                          });
+                          onUpdate({
+                            text: nextText,
+                            inkStrokes: [],
+                            updatedAt: Date.now(),
+                          });
+                          window.setTimeout(() => setInkUndoSnapshot(null), 6500);
+                        } finally {
+                          setInkConverting(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#D93025] hover:bg-[#B9261C] disabled:opacity-50 text-white text-[9px] font-semibold cursor-pointer"
+                      title="Convert sticky note ink to text"
+                    >
+                      {inkConverting ? (
+                        <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-2.5 h-2.5" />
+                      )}
+                      <span>{inkConverting ? 'Reading…' : 'To text'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdate({inkStrokes: [], updatedAt: Date.now()})
+                      }
+                      className="px-1 py-0.5 rounded bg-black/50 text-white text-[9px] cursor-pointer"
+                    >
+                      Clear ink
+                    </button>
+                  </div>
                 )}
+              </div>
+            )}
+
+            {inkUndoSnapshot && (
+              <div
+                data-sticky-ink-undo="true"
+                className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-[#141B29] text-white text-[10px]"
+              >
+                <span>Converted to text</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdate({
+                      text: inkUndoSnapshot.prevText,
+                      inkStrokes: inkUndoSnapshot.prevStrokes,
+                      updatedAt: Date.now(),
+                    });
+                    setInkUndoSnapshot(null);
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-[#D93025] text-white font-semibold cursor-pointer"
+                >
+                  Undo
+                </button>
               </div>
             )}
 

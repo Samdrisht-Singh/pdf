@@ -1,4 +1,11 @@
 import {
+  applyPendingUpdateAndReload,
+  getAppUpdateState,
+  subscribeAppUpdateState,
+  type AppUpdateState,
+} from './engines/appUpdateEngine';
+import {UpdateReadyBanner} from './components/UpdateReadyBanner';
+import {
   AlertCircle,
   ArrowRight,
   ArrowRightLeft,
@@ -912,6 +919,22 @@ export default function App() {
     pageNumber: number;
     surface: 'pdf' | 'notebook';
   } | null>(null);
+  const [hwUndoChip, setHwUndoChip] = useState<{
+    conversionId: string;
+    annotationId: string | null;
+    pageNumber: number;
+    surface: 'pdf' | 'notebook';
+    strokeIds: string[];
+    text: string;
+  } | null>(null);
+  const hwUndoChipRef = useRef<typeof hwUndoChip>(null);
+  hwUndoChipRef.current = hwUndoChip;
+
+  useEffect(() => {
+    if (!hwUndoChip) return;
+    const t = window.setTimeout(() => setHwUndoChip(null), 6500);
+    return () => window.clearTimeout(t);
+  }, [hwUndoChip]);
 
   const handwritingSettings =
     preferences.handwritingSettings ?? DEFAULT_HANDWRITING_SETTINGS;
@@ -1014,7 +1037,12 @@ export default function App() {
       onAddTextBox: (
         text: string,
         normRect: {x: number; y: number; w: number; h: number},
-        fontSizePx: number
+        fontSizePx: number,
+        meta?: {
+          handwritingWords?: import('./types/document').HandwritingWordResult[];
+          sourceConversionId?: string;
+          baselineY?: number;
+        }
       ) => void;
       onMarkConverted: (conversionId: string, strokeIds: string[]) => void;
     }) => {
@@ -1125,60 +1153,28 @@ export default function App() {
           return;
         }
 
-        // Place editable text box in chosen font, keep ink non-destructively for undo
+        // Replace ink cleanly in place with editable typed text matching page typography.
+        // Keep ink hidden non-destructively so Undo chip / Ctrl+Z restores it atomically.
         clearQuietMarkers();
         setHwStatusNote(`Converted (${Math.round(res.overallConfidence * 100)}%)`);
         const conversionId = `hw-conv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         lastAddedTextAnnIdRef.current = null;
-        payload.onAddTextBox(clean, normRect, res.suggestedFontSizePx);
+        payload.onAddTextBox(clean, normRect, res.suggestedFontSizePx, {
+          handwritingWords: res.words,
+          sourceConversionId: conversionId,
+          baselineY: res.baselineY,
+        });
         const createdAnnId = lastAddedTextAnnIdRef.current;
         payload.onMarkConverted(conversionId, strokeIds);
-        if (payload.source === 'manual') {
-          const layerSel = `[data-stylus-layer="${payload.surface}-${payload.pageNumber}"]`;
-          const layerRect =
-            typeof document !== 'undefined'
-              ? document.querySelector(layerSel)?.getBoundingClientRect()
-              : null;
-          const inkRightPx = layerRect
-            ? layerRect.left + maxX * layerRect.width
-            : maxX * window.innerWidth;
-          const inkTopPx = layerRect
-            ? layerRect.top + minY * layerRect.height
-            : minY * window.innerHeight;
-          const inkBottomPx = layerRect
-            ? layerRect.top + maxY * layerRect.height
-            : maxY * window.innerHeight;
-          const stylusPanelRect =
-            typeof document !== 'undefined'
-              ? Array.from(document.querySelectorAll('[role="dialog"], div'))
-                  .find((el) => el.textContent?.startsWith('Stylus & Pen') && el.getBoundingClientRect().width >= 300)
-                  ?.getBoundingClientRect()
-              : null;
-          const popupW = Math.min(340, window.innerWidth - 24);
-          let left = inkRightPx + 18;
-          if (left + popupW > window.innerWidth - 12) {
-            left = Math.max(16, (layerRect ? layerRect.left + minX * layerRect.width : minX * window.innerWidth) - popupW - 18);
-          }
-          if (stylusPanelRect && left < stylusPanelRect.right + 12 && stylusPanelRect.right + 12 + popupW <= window.innerWidth - 12) {
-            left = stylusPanelRect.right + 12;
-          }
-          const top = Math.min(
-            window.innerHeight - 280,
-            Math.max(76, inkTopPx > 76 ? inkTopPx : inkBottomPx + 12)
-          );
-          setHwAltPopup({
-            result: {...res, conversionId},
-            anchorRect: {
-              left: Math.max(12, Math.min(window.innerWidth - popupW - 12, left)),
-              top,
-            },
-            conversionId,
-            annotationId: createdAnnId,
-            strokeIds,
-            pageNumber: payload.pageNumber,
-            surface: payload.surface,
-          });
-        }
+        setHwAltPopup(null);
+        setHwUndoChip({
+          conversionId,
+          annotationId: createdAnnId,
+          pageNumber: payload.pageNumber,
+          surface: payload.surface,
+          strokeIds,
+          text: clean,
+        });
       } catch (err) {
         upsertQuietMarker({
           id: `hw-m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1316,6 +1312,31 @@ export default function App() {
     canUndo: boolean;
     canRedo: boolean;
   }>({instanceId: '', canUndo: false, canRedo: false});
+
+  // Automatic PWA updates (non-interrupting banner + safe flush & vault checkpoint before reload)
+  const [appUpdateState, setAppUpdateState] = useState<AppUpdateState>(() =>
+    getAppUpdateState()
+  );
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+
+  useEffect(() => {
+    return subscribeAppUpdateState((next) => {
+      setAppUpdateState(next);
+      if (next.status === 'update-ready') {
+        setUpdateBannerDismissed(false);
+      }
+    });
+  }, []);
+
+  const handleReloadForUpdate = useCallback(async () => {
+    try {
+      flushAutosaveRef.current?.();
+      await captureSafetyVaultRef.current?.('before-update', 'Before App Update');
+    } catch {
+      // Never block update reload if checkpoint fails
+    }
+    await applyPendingUpdateAndReload();
+  }, []);
 
   useEffect(() => {
     const onTemplateEdited = (e: Event) => {
@@ -3656,6 +3677,29 @@ export default function App() {
         }
       } else if (hit('undo')) {
         e.preventDefault();
+        if (hwUndoChipRef.current) {
+          const chip = hwUndoChipRef.current;
+          setHwUndoChip(null);
+          if (chip.annotationId) {
+            handleDeleteAnnotation(chip.annotationId);
+          }
+          setStylusHistory((prev) => {
+            const restored = prev.strokes.map((s) =>
+              s.hiddenByConversionId === chip.conversionId
+                ? {...s, hiddenByConversionId: undefined}
+                : s
+            );
+            if (activeTab) {
+              saveDocumentStylusStrokes(
+                docPositionKey(activeTab.name, activeTab.bytes.byteLength),
+                restored
+              );
+            }
+            return {...prev, strokes: restored};
+          });
+          setHwStatusNote('Conversion undone — ink restored.');
+          return;
+        }
         if (stylusActive) {
           setStylusHistory((prev) => {
             const next = undoStylusHistory(prev);
@@ -12301,13 +12345,72 @@ export default function App() {
             if (hwAltPopup.annotationId) {
               handleDeleteAnnotation(hwAltPopup.annotationId);
             }
-            handleUndoStylus();
+            setStylusHistory((prev) => {
+              const restored = prev.strokes.map((s) =>
+                s.hiddenByConversionId === hwAltPopup.conversionId
+                  ? {...s, hiddenByConversionId: undefined}
+                  : s
+              );
+              if (activeDocKey) saveDocumentStylusStrokes(activeDocKey, restored);
+              return {...prev, strokes: restored};
+            });
             setHwStatusNote('Conversion undone — original ink restored.');
             setHwAltPopup(null);
           }}
           onClose={() => setHwAltPopup(null)}
         />
       )}
+
+      {/* Quiet Undo chip shown briefly after converting ink to text */}
+      {hwUndoChip && (
+        <div
+          data-hw-undo-chip="true"
+          role="status"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[95] flex items-center gap-2.5 rounded-full bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29] px-3.5 py-2 shadow-xl text-xs font-medium ff-popup-enter"
+        >
+          <span className="truncate max-w-[200px]">Converted to text</span>
+          <button
+            type="button"
+            onClick={() => {
+              const chip = hwUndoChip;
+              setHwUndoChip(null);
+              if (chip.annotationId) {
+                handleDeleteAnnotation(chip.annotationId);
+              }
+              setStylusHistory((prev) => {
+                const restored = prev.strokes.map((s) =>
+                  s.hiddenByConversionId === chip.conversionId
+                    ? {...s, hiddenByConversionId: undefined}
+                    : s
+                );
+                if (activeDocKey) saveDocumentStylusStrokes(activeDocKey, restored);
+                return {...prev, strokes: restored};
+              });
+              setHwStatusNote('Conversion undone — ink restored.');
+            }}
+            className="px-2 py-0.5 rounded-full bg-[#D93025] hover:bg-[#B9261C] text-white font-semibold cursor-pointer"
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            onClick={() => setHwUndoChip(null)}
+            className="opacity-70 hover:opacity-100 cursor-pointer text-[11px] leading-none"
+            aria-label="Dismiss undo chip"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {/* Unobtrusive automatic update banner — never interrupts active writing or ink */}
+      <UpdateReadyBanner
+        visible={appUpdateState.status === 'update-ready' && !updateBannerDismissed}
+        allSaved={autosaveStatus !== 'saving' && autosaveStatus !== 'error'}
+        isBusyWritingOrInking={hwRecognizing}
+        onReloadWithSafety={handleReloadForUpdate}
+        onDismiss={() => setUpdateBannerDismissed(true)}
+      />
 
       {/* Fallback Save / Don't Save prompt shown ONLY if autosave flush fails on tab close */}
       {pendingCloseFailTabId && (

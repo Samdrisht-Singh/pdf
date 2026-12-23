@@ -1302,14 +1302,34 @@ export async function recognizeStrokes(
   const lineTexts: string[] = [];
   for (const lg of lineGroups) {
     if (lg.strokes.length === 0) continue;
-    const res = await recognizeLineGroup(lg.strokes, lg.lineIndex, lg.wordGroups);
+    const hasBulletStroke = lineStartsWithBulletOrDash(lg.strokes, w, h);
+    let targetStrokes = lg.strokes;
+    let targetWords = lg.wordGroups;
+    if (hasBulletStroke && lg.strokes.length >= 3) {
+      const sorted = [...lg.strokes].sort(
+        (a, b) => getStrokeBoundsPx(a, w, h).minX - getStrokeBoundsPx(b, w, h).minX
+      );
+      const bulletId = sorted[0].id;
+      targetStrokes = lg.strokes.filter((s) => s.id !== bulletId);
+      targetWords = lg.wordGroups
+        .map((wg) => ({
+          ...wg,
+          strokeIds: wg.strokeIds.filter((id) => id !== bulletId),
+          strokes: wg.strokes.filter((s) => s.id !== bulletId),
+        }))
+        .filter((wg) => wg.strokes.length > 0);
+    }
+    const res = await recognizeLineGroup(targetStrokes, lg.lineIndex, targetWords);
     if (res.text) {
-      lineTexts.push(res.text);
+      const formattedLine = hasBulletStroke
+        ? formatRecognizedLinesWithBullets(`- ${res.text.replace(/^[-–—•*·]\s*/, '')}`)
+        : formatRecognizedLinesWithBullets(res.text);
+      lineTexts.push(formattedLine);
       allWords.push(...res.words);
     }
   }
 
-  const cleanText = lineTexts.join('\n').trim();
+  const cleanText = formatRecognizedLinesWithBullets(lineTexts.join('\n'));
   const detectedHindi = DEVANAGARI_RE.test(cleanText);
   const effectiveLang: Exclude<HandwritingLanguage, 'auto'> | 'eng+hin' =
     opts.language === 'auto'
@@ -1360,3 +1380,135 @@ export function computeCharacterErrorRate(expected: string, actual: string): num
   }
   return dp[a.length][b.length] / a.length;
 }
+
+/**
+ * Formats multi-line recognized handwriting while preserving line breaks and converting
+ * leading bullet/dash markers ("- Plants take...", "* ...", "• ...") into clean list items.
+ */
+export function formatRecognizedLinesWithBullets(rawText: string): string {
+  const lines = rawText.replace(/\r\n/g, '\n').split('\n');
+  return lines
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return '';
+      // Convert leading dash / en-dash / em-dash / asterisk / middle-dot bullet into consistent bullet item
+      if (/^[-–—•*·]\s+/.test(trimmed)) {
+        return trimmed.replace(/^[-–—•*·]\s+/, '• ');
+      }
+      // Handle compact OCR output like "-Plants" when followed by uppercase letter
+      if (/^[-–—•*]\s*[A-Z]/.test(trimmed) && !/^-[0-9]/.test(trimmed)) {
+        return trimmed.replace(/^[-–—•*]\s*/, '• ');
+      }
+      return trimmed;
+    })
+    .filter((line, idx, arr) => line.length > 0 || (idx > 0 && idx < arr.length - 1))
+    .join('\n')
+    .trim();
+}
+
+export interface PageTypographyCandidate {
+  fontFamily?: string;
+  fontSize?: number;
+  color?: string;
+  lineHeight?: number;
+  y?: number; // normalized 0..1 vertical position
+}
+
+export interface MatchedPageTypography {
+  fontFamily: string;
+  fontSize: number;
+  color: string;
+  lineHeight: number;
+  snappedY: number;
+}
+
+/**
+ * Matches converted ink text to the nearest typed text on the page (same typeface,
+ * size, colour, and line spacing), falling back to the user's chosen handwriting font.
+ * Also snaps vertical placement cleanly to ruled/grid/dot baselines when provided.
+ */
+export function matchPageTypography(params: {
+  normY: number;
+  suggestedFontSizePx: number;
+  fallbackFontFamily: string;
+  fallbackColor?: string;
+  ruledLineHeightPx?: number;
+  surfaceHeight?: number;
+  candidates: PageTypographyCandidate[];
+}): MatchedPageTypography {
+  const {
+    normY,
+    suggestedFontSizePx,
+    fallbackFontFamily,
+    fallbackColor = '#141B29',
+    ruledLineHeightPx,
+    surfaceHeight = 1000,
+    candidates,
+  } = params;
+
+  let nearest: PageTypographyCandidate | null = null;
+  let bestDist = Infinity;
+  for (const c of candidates) {
+    if (!c.fontFamily && !c.fontSize && !c.color) continue;
+    const dist = typeof c.y === 'number' ? Math.abs(c.y - normY) : 0.5;
+    if (dist < bestDist) {
+      bestDist = dist;
+      nearest = c;
+    }
+  }
+
+  const fontFamily = nearest?.fontFamily || fallbackFontFamily;
+  const color = nearest?.color || fallbackColor;
+  let fontSize =
+    nearest?.fontSize && Number.isFinite(nearest.fontSize) && nearest.fontSize >= 9 && nearest.fontSize <= 42
+      ? Math.round(nearest.fontSize)
+      : Math.max(11, Math.min(36, Math.round(suggestedFontSizePx)));
+
+  let lineHeight =
+    nearest?.lineHeight && nearest.lineHeight >= 1.0 && nearest.lineHeight <= 2.4
+      ? Math.round(nearest.lineHeight * 100) / 100
+      : 1.38;
+
+  let snappedY = normY;
+  if (ruledLineHeightPx && ruledLineHeightPx >= 16 && surfaceHeight > 100) {
+    fontSize = Math.max(11, Math.min(Math.round(ruledLineHeightPx * 0.82), fontSize));
+    lineHeight = Math.max(1.15, Math.min(2.2, Math.round((ruledLineHeightPx / Math.max(10, fontSize)) * 100) / 100));
+    const yPx = normY * surfaceHeight;
+    const snappedPx = Math.round(yPx / ruledLineHeightPx) * ruledLineHeightPx;
+    snappedY = Math.max(0.01, Math.min(0.95, snappedPx / surfaceHeight));
+  }
+
+  return {fontFamily, fontSize, color, lineHeight, snappedY};
+}
+
+/**
+ * Checks whether the leftmost stroke in a line looks like a leading bullet dot or dash
+ * ("- Plants take..." or "• Item") so multi-line recognition never loses list markers.
+ */
+export function lineStartsWithBulletOrDash(
+  lineStrokes: StylusStroke[],
+  surfaceWidth: number,
+  surfaceHeight: number
+): boolean {
+  if (lineStrokes.length < 2) return false;
+  const items = lineStrokes
+    .map((s) => {
+      const b = getStrokeBoundsPx(s, surfaceWidth, surfaceHeight);
+      return {
+        minX: b.minX,
+        maxX: b.maxX,
+        bw: Math.max(1, b.maxX - b.minX),
+        bh: Math.max(1, b.maxY - b.minY),
+        centerY: (b.minY + b.maxY) / 2,
+      };
+    })
+    .sort((a, b) => a.minX - b.minX);
+  const first = items[0];
+  const rest = items.slice(1);
+  const medianH = median(rest.map((r) => r.bh)) || 24;
+  const gapAfterFirst = rest[0].minX - first.maxX;
+  const isShortDash = first.bw >= 5 && first.bw <= medianH * 0.9 && first.bh <= medianH * 0.35;
+  const isBulletDot = first.bw <= medianH * 0.38 && first.bh <= medianH * 0.38;
+  return (isShortDash || isBulletDot) && gapAfterFirst >= Math.max(3, medianH * 0.12);
+}
+
