@@ -374,6 +374,18 @@ export async function cacheHandwritingPackOffline(
     let loadedBytes = 0;
     const cachedUrls: string[] = [];
 
+    if (!tfCache && !cache) {
+      return {
+        id: packId,
+        cached: false,
+        availableOnServer: true,
+        error: 'Offline cache storage is unavailable in this browser.',
+      };
+    }
+
+    // Store TrOCR files once inside transformers-cache (which transformers.js reads directly)
+    // instead of duplicating ~92 MB across two separate Cache API buckets.
+    const targetCache = tfCache ?? cache!;
     for (const file of manifest.files) {
       const fullUrl = resolveAppAssetUrl(`handwriting/${file.path}`);
       const resp = await fetchWithProgress(
@@ -390,21 +402,21 @@ export async function cacheHandwritingPackOffline(
         },
         options?.signal
       );
-      if (cache) {
-        try {
-          await cache.put(fullUrl, resp.clone());
-        } catch {
-          // ignore storage pressure
+      try {
+        await targetCache.put(fullUrl, resp);
+        cachedUrls.push(fullUrl);
+      } catch {
+        // Roll back partial downloads instead of falsely claiming the pack is cached offline.
+        for (const u of cachedUrls) {
+          await targetCache.delete(u).catch(() => false);
         }
+        return {
+          id: packId,
+          cached: false,
+          availableOnServer: true,
+          error: 'Not enough offline storage to save the handwriting pack on this device.',
+        };
       }
-      if (tfCache) {
-        try {
-          await tfCache.put(fullUrl, resp.clone());
-        } catch {
-          // ignore storage pressure
-        }
-      }
-      cachedUrls.push(fullUrl);
     }
 
     const meta = readMetaMap();

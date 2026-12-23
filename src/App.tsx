@@ -126,6 +126,7 @@ import {
   LOW_CONFIDENCE_THRESHOLD,
   recognizeStrokes,
 } from './engines/handwritingRecognitionEngine';
+import {extractWordsFromText} from './engines/handwritingLexiconEngine';
 import {DEFAULT_HANDWRITING_SETTINGS} from './utils/storage';
 import {
   loadAndRegisterAllCustomFonts,
@@ -1103,10 +1104,20 @@ export default function App() {
 
       setHwRecognizing(true);
       try {
+        const curTab = tabsRef.current.find((t) => t.id === activeTabId);
+        const pageContextText = (curTab?.annotations ?? [])
+          .filter(
+            (a) =>
+              a.pageNumber === payload.pageNumber &&
+              (a.text || a.title)
+          )
+          .map((a) => `${a.title ?? ''} ${a.text ?? ''}`)
+          .join(' ');
         const res = await recognizeStrokes(payload.strokes, {
           language: payload.languageOverride ?? handwritingSettings.language,
           preferredEngine: handwritingSettings.preferredEngine,
           caseMode: payload.caseModeOverride ?? handwritingSettings.caseMode ?? 'preserve',
+          pageWords: extractWordsFromText(pageContextText),
           surfaceWidth: payload.surfaceWidth,
           surfaceHeight: payload.surfaceHeight,
           ruledLineHeightPx:
@@ -2688,6 +2699,9 @@ export default function App() {
       lastEditSourceRef.current = 'canvas';
       if (ann.tool === 'text') {
         lastAddedTextAnnIdRef.current = ann.id;
+      }
+      if (ann.tool === 'note') {
+        setActiveTool('select');
       }
       setTabs((prev) =>
         prev.map((t) => {

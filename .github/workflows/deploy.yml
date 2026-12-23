@@ -18,6 +18,15 @@ jobs:
       - name: Bundle optional self-hosted handwriting pack
         continue-on-error: true
         run: node scripts/fetch-handwriting-pack.mjs --out dist/handwriting
+      - name: Verify handwriting pack status
+        run: |
+          if [ -f dist/handwriting/manifest.json ]; then
+            echo "TrOCR pack bundled successfully in dist/handwriting/."
+          else
+            echo "::warning::Optional TrOCR handwriting pack was not bundled (app will deploy with local Tesseract fallback)."
+            echo "### Notice: Optional TrOCR Pack Missing" >> "$GITHUB_STEP_SUMMARY"
+            echo "The deploy-time download from Hugging Face failed or timed out. The app deployed safely with local Tesseract block-print fallback. Re-run the workflow to retry bundling TrOCR." >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

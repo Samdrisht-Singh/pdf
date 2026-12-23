@@ -123,7 +123,7 @@ export default defineConfig(() => {
           globPatterns: [
             '**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,bcmap,pfb,ttf,otf,wasm,gz,json}',
           ],
-          globIgnores: ['assets/aistudio/**', '404.html', 'handwriting/**'],
+          globIgnores: ['assets/aistudio/**', '404.html', 'handwriting/**', 'assets/*.woff'],
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [/\/sw\.js$/, /\/registerSW\.js$/, /\/workbox-/],
           // Raise cache ceiling to 12 MiB so large worker/WASM/model files are never skipped.

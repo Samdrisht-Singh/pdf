@@ -242,8 +242,19 @@ export async function forceRefreshKeepData(): Promise<void> {
       await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
     }
     if ('caches' in window) {
+      const preserved = new Set([
+        'folioforge-handwriting-packs-v1',
+        'transformers-cache',
+      ]);
       const cacheNames = await caches.keys();
-      await Promise.all(cacheNames.map((name) => caches.delete(name).catch(() => false)));
+      await Promise.all(
+        cacheNames
+          .filter(
+            (name) =>
+              !preserved.has(name) && !name.startsWith('folioforge-dict-')
+          )
+          .map((name) => caches.delete(name).catch(() => false))
+      );
     }
   } finally {
     window.location.reload();

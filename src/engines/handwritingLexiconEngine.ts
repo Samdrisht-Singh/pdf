@@ -154,7 +154,7 @@ export function recordUserCorrection(
 ): void {
   const {core: orig} = stripEdgePunct(originalRaw.trim());
   const {core: corr} = stripEdgePunct(correctedRaw.trim());
-  if (!corr || corr.length < 2 || /\s/.test(corr)) return;
+  if (!corr || corr.length < 2 || /[\r\n]/.test(corr) || corr.split(/\s+/).length > 2) return;
   if (orig && orig === corr) return;
 
   const map = readVocabMap();
@@ -182,14 +182,64 @@ export function recordUserCorrection(
 export function learnFromTextEdit(beforeText: string, afterText: string): number {
   const a = beforeText.trim().split(/\s+/).filter(Boolean);
   const b = afterText.trim().split(/\s+/).filter(Boolean);
-  if (a.length === 0 || a.length !== b.length) return 0;
+  if (a.length === 0 || b.length === 0) return 0;
   let learned = 0;
-  for (let i = 0; i < a.length; i++) {
-    const o = stripEdgePunct(a[i]).core;
-    const c = stripEdgePunct(b[i]).core;
-    if (o && c && o !== c && c.length >= 2 && levenshteinDistance(o.toLowerCase(), c.toLowerCase()) <= 3) {
-      recordUserCorrection(o, c);
-      learned++;
+
+  if (a.length === b.length) {
+    for (let i = 0; i < a.length; i++) {
+      const o = stripEdgePunct(a[i]).core;
+      const c = stripEdgePunct(b[i]).core;
+      if (o && c && o !== c && c.length >= 2 && levenshteinDistance(o.toLowerCase(), c.toLowerCase()) <= 3) {
+        recordUserCorrection(o, c);
+        learned++;
+      }
+    }
+    return learned;
+  }
+
+  // Handle single 2->1 merge (e.g. "photo synthesis" -> "photosynthesis")
+  if (a.length === b.length + 1) {
+    let prefix = 0;
+    while (prefix < b.length && a[prefix] === b[prefix]) prefix++;
+    let suffix = 0;
+    while (
+      suffix < b.length - prefix &&
+      a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+    ) {
+      suffix++;
+    }
+    if (prefix + suffix === b.length - 1) {
+      const mergedOrig = stripEdgePunct(`${a[prefix]} ${a[prefix + 1]}`).core;
+      const corr = stripEdgePunct(b[prefix]).core;
+      if (mergedOrig && corr && corr.length >= 3) {
+        recordUserCorrection(mergedOrig, corr);
+        learned++;
+      }
+    }
+    return learned;
+  }
+
+  // Handle single 1->2 split (e.g. "plantstake" -> "plants take")
+  if (b.length === a.length + 1) {
+    let prefix = 0;
+    while (prefix < a.length && a[prefix] === b[prefix]) prefix++;
+    let suffix = 0;
+    while (
+      suffix < a.length - prefix &&
+      a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+    ) {
+      suffix++;
+    }
+    if (prefix + suffix === a.length - 1) {
+      const orig = stripEdgePunct(a[prefix]).core;
+      const corr1 = stripEdgePunct(b[prefix]).core;
+      const corr2 = stripEdgePunct(b[prefix + 1]).core;
+      const compactOrig = orig.toLowerCase().replace(/\s+/g, '');
+      const compactCorr = `${corr1}${corr2}`.toLowerCase();
+      if (orig && corr1 && corr2 && levenshteinDistance(compactOrig, compactCorr) <= 2) {
+        recordUserCorrection(orig, `${corr1} ${corr2}`);
+        learned++;
+      }
     }
   }
   return learned;

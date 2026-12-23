@@ -967,6 +967,14 @@ function runTrocrInWorker(
         window.clearTimeout(timeoutId);
         worker.removeEventListener('message', onMessage);
         worker.removeEventListener('error', onError);
+        try {
+          worker.terminate();
+        } catch {
+          // ignore
+        }
+        if (trocrWorkerInstance === worker) {
+          trocrWorkerInstance = null;
+        }
         resolve({
           ok: false,
           error: err?.message || 'TrOCR worker error.',
@@ -977,6 +985,14 @@ function runTrocrInWorker(
       const timeoutId = window.setTimeout(() => {
         worker.removeEventListener('message', onMessage);
         worker.removeEventListener('error', onError);
+        try {
+          worker.terminate();
+        } catch {
+          // ignore
+        }
+        if (trocrWorkerInstance === worker) {
+          trocrWorkerInstance = null;
+        }
         resolve({
           ok: false,
           error: 'TrOCR recognition timed out.',
