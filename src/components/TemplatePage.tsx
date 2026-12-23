@@ -34,7 +34,9 @@ import {
   resolveEffectiveInkColor,
   splitWordsPreservingWhitespace,
 } from '../engines/handwritingFontsEngine';
+import {extractWordsFromText} from '../engines/handwritingLexiconEngine';
 import {recognizeStrokes} from '../engines/handwritingRecognitionEngine';
+import {loadPreferences} from '../utils/storage';
 import {StylusInkLayer} from './StylusInkLayer';
 
 export interface TemplatePageProps {
@@ -1258,9 +1260,13 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
             : (payload) => {
                 if (payload.strokes.length === 0) return;
                 void (async () => {
+                  const hwPrefs = loadPreferences().handwritingSettings;
+                  const zoneTextSample = Object.values(draftValuesRef.current).join(' ');
                   const res = await recognizeStrokes(payload.strokes, {
-                    language: 'eng',
-                    preferredEngine: 'auto',
+                    language: hwPrefs?.language ?? 'eng',
+                    preferredEngine: hwPrefs?.preferredEngine ?? 'auto',
+                    caseMode: payload.caseModeOverride ?? hwPrefs?.caseMode ?? 'preserve',
+                    pageWords: extractWordsFromText(zoneTextSample),
                     surfaceWidth: width,
                     surfaceHeight: height,
                   });

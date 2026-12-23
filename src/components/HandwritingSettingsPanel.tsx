@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
   Download,
   Eraser,
@@ -15,16 +16,25 @@ import {
   removeHandwritingPack,
   SELF_HOSTED_HANDWRITING_PACKS,
   type HandwritingPackStatus,
+  type PackDownloadProgress,
 } from '../engines/handwritingPackEngine';
 import {
   detectHandwritingEngines,
   hasStrongRecognizer,
   recognizeStrokes,
-  TESSERACT_BENCHMARK_ROWS,
   type HandwritingEngineReport,
 } from '../engines/handwritingRecognitionEngine';
+import {
+  clearPersonalVocab,
+  listPersonalVocab,
+  removePersonalVocabEntry,
+  type PersonalVocabEntry,
+} from '../engines/handwritingLexiconEngine';
 import {neatenStrokes} from '../engines/handwritingNeatenEngine';
+import {HandwritingTestPage} from './HandwritingTestPage';
 import type {
+  HandwritingCaseMode,
+  HandwritingEngineId,
   HandwritingLanguage,
   HandwritingMode,
   HandwritingRecognitionResult,
@@ -50,9 +60,13 @@ export const HandwritingSettingsPanel: React.FC<
     Record<string, HandwritingPackStatus>
   >({});
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
+  const [packProgress, setPackProgress] = useState<PackDownloadProgress | null>(null);
   const [packFeedback, setPackFeedback] = useState<string | null>(null);
+  const [vocabList, setVocabList] = useState<PersonalVocabEntry[]>([]);
+  const [showVocab, setShowVocab] = useState(false);
+  const [testPageOpen, setTestPageOpen] = useState(false);
 
-  // Embedded Handwriting Test Canvas state
+  // Embedded quick scratchpad state
   const testCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const testStrokesRef = useRef<StylusStroke[]>([]);
   const activeStrokeRef = useRef<StylusStroke | null>(null);
@@ -63,18 +77,19 @@ export const HandwritingSettingsPanel: React.FC<
     useState<HandwritingRecognitionResult | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let alive = true;
-    void detectHandwritingEngines().then((r) => {
-      if (alive) setReport(r);
-    });
-    void getHandwritingPackStatuses().then((s) => {
-      if (alive) setPackStatuses(s);
-    });
-    return () => {
-      alive = false;
-    };
+  const refreshEngineAndPacks = useCallback(async () => {
+    const [r, s] = await Promise.all([
+      detectHandwritingEngines(),
+      getHandwritingPackStatuses(),
+    ]);
+    setReport(r);
+    setPackStatuses(s);
+    setVocabList(listPersonalVocab());
   }, []);
+
+  useEffect(() => {
+    void refreshEngineAndPacks();
+  }, [refreshEngineAndPacks]);
 
   const redrawTestCanvas = useCallback(() => {
     const canvas = testCanvasRef.current;
@@ -134,17 +149,24 @@ export const HandwritingSettingsPanel: React.FC<
 
   const handleInstallPack = async (id: string) => {
     setBusyPackId(id);
+    setPackProgress({loadedBytes: 0, totalBytes: 1, percent: 0, currentFile: 'Starting…'});
     setPackFeedback(null);
     try {
-      const next = await cacheHandwritingPackOffline(id);
+      const next = await cacheHandwritingPackOffline(id, {
+        onProgress: (p) => setPackProgress(p),
+      });
       setPackStatuses((prev) => ({...prev, [id]: next}));
       if (next.error) {
         setPackFeedback(next.error);
       } else {
         setPackFeedback('Pack cached locally for offline use.');
       }
+      await refreshEngineAndPacks();
+    } catch (err) {
+      setPackFeedback(err instanceof Error ? err.message : 'Download failed.');
     } finally {
       setBusyPackId(null);
+      setPackProgress(null);
     }
   };
 
@@ -153,8 +175,7 @@ export const HandwritingSettingsPanel: React.FC<
     setPackFeedback(null);
     try {
       await removeHandwritingPack(id);
-      const refreshed = await getHandwritingPackStatuses();
-      setPackStatuses(refreshed);
+      await refreshEngineAndPacks();
       setPackFeedback('Cached pack copy removed.');
     } finally {
       setBusyPackId(null);
@@ -179,6 +200,7 @@ export const HandwritingSettingsPanel: React.FC<
       const res = await recognizeStrokes(testStrokesRef.current, {
         language: settings.language,
         preferredEngine: settings.preferredEngine,
+        caseMode: settings.caseMode ?? 'preserve',
         surfaceWidth: TEST_W,
         surfaceHeight: TEST_H,
       });
@@ -229,7 +251,10 @@ export const HandwritingSettingsPanel: React.FC<
           <span className="font-semibold text-[#141B29] dark:text-slate-100">
             Active engine
           </span>
-          <span className="px-1.5 py-0.5 rounded bg-[#D93025]/10 text-[#D93025] font-semibold text-[10px]">
+          <span
+            data-testid="hw-active-engine-badge"
+            className="px-1.5 py-0.5 rounded bg-[#D93025]/10 text-[#D93025] font-semibold text-[10px]"
+          >
             {report ? report.activeEngineLabel : 'Detecting…'}
           </span>
         </div>
@@ -256,7 +281,7 @@ export const HandwritingSettingsPanel: React.FC<
 
         {report && !hasStrongRecognizer(report) && (
           <div className="pt-1 border-t border-[#E2E8F0] dark:border-[#243044] text-[10px] text-amber-700 dark:text-amber-300 leading-snug">
-            No cursive recogniser is active on this device. Auto mode stays paused to avoid repeated fallback guesses — use <strong>Manual (lasso → Convert)</strong>, <strong>Write box</strong>, or <strong>Neat</strong> ink mode anytime.
+            No neural or browser cursive engine is active yet. Download the self-hosted <strong>TrOCR Small Handwritten (MIT, 92 MB)</strong> pack below for real cursive &amp; print English recognition offline.
           </div>
         )}
       </div>
@@ -282,6 +307,26 @@ export const HandwritingSettingsPanel: React.FC<
 
         <label className="space-y-1">
           <span className="text-[#5A6578] dark:text-slate-400 block">
+            Letter case
+          </span>
+          <select
+            data-testid="hw-case-mode-select"
+            value={settings.caseMode ?? 'preserve'}
+            onChange={(e) =>
+              onUpdateSettings({
+                caseMode: e.target.value as HandwritingCaseMode,
+              })
+            }
+            className="w-full h-7 px-2 rounded-md border border-[#DCE1EA] dark:border-[#2A364B] bg-white dark:bg-[#101826] cursor-pointer"
+          >
+            <option value="preserve">Keep as written</option>
+            <option value="sentence">Sentence case</option>
+            <option value="upper">UPPERCASE</option>
+          </select>
+        </label>
+
+        <label className="space-y-1">
+          <span className="text-[#5A6578] dark:text-slate-400 block">
             Language
           </span>
           <select
@@ -293,11 +338,38 @@ export const HandwritingSettingsPanel: React.FC<
             }
             className="w-full h-7 px-2 rounded-md border border-[#DCE1EA] dark:border-[#2A364B] bg-white dark:bg-[#101826] cursor-pointer"
           >
-            <option value="eng">English (bundled)</option>
-            <option value="hin">Hindi / Devanagari (bundled)</option>
+            <option value="eng">English (supported)</option>
+            <option value="hin">Hindi / Devanagari (limited · print only)</option>
+            <option value="pan">Punjabi / Gurmukhi (limited · device API only)</option>
             <option value="auto">Auto-detect (EN + HI)</option>
           </select>
         </label>
+
+        <label className="space-y-1">
+          <span className="text-[#5A6578] dark:text-slate-400 block">
+            Preferred engine
+          </span>
+          <select
+            data-testid="hw-engine-select"
+            value={settings.preferredEngine}
+            onChange={(e) =>
+              onUpdateSettings({
+                preferredEngine: e.target.value as 'auto' | HandwritingEngineId,
+              })
+            }
+            className="w-full h-7 px-2 rounded-md border border-[#DCE1EA] dark:border-[#2A364B] bg-white dark:bg-[#101826] cursor-pointer"
+          >
+            <option value="auto">Auto (best available)</option>
+            <option value="browser-api">Browser Handwriting API</option>
+            <option value="onnx-pack">TrOCR Small INT8 (ONNX)</option>
+            <option value="tesseract-fallback">Tesseract (block capitals)</option>
+          </select>
+        </label>
+      </div>
+
+      {/* Honest Language Support Note */}
+      <div className="rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F172A] px-2.5 py-1.5 text-[10px] text-[#5A6578] dark:text-slate-400 leading-snug">
+        <strong>Language support:</strong> English is fully supported (Browser API, TrOCR neural pack, or Tesseract). Hindi handwriting is <strong>limited</strong> (Tesseract print-only, no neural model bundled). Punjabi handwriting is <strong>limited</strong> (only via device Browser API if supported).
       </div>
 
       {/* Auto pause slider + switches */}
@@ -366,11 +438,70 @@ export const HandwritingSettingsPanel: React.FC<
         </label>
       </div>
 
+      {/* Personal Vocabulary */}
+      <div className="rounded-lg border border-[#DCE1EA] dark:border-[#2A364B] p-2.5 text-[10.5px] space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-semibold text-[#141B29] dark:text-slate-100">
+            <BookOpen className="w-3.5 h-3.5 text-[#5A6578]" />
+            <span>Personal vocabulary ({vocabList.length})</span>
+          </div>
+          <div className="flex items-center gap-1">
+            {vocabList.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowVocab((v) => !v)}
+                  className="px-1.5 py-0.5 rounded border border-[#DCE1EA] dark:border-[#2A364B] text-[10px] cursor-pointer"
+                >
+                  {showVocab ? 'Hide' : 'View'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearPersonalVocab();
+                    setVocabList([]);
+                  }}
+                  className="px-1.5 py-0.5 rounded border border-[#DCE1EA] dark:border-[#2A364B] hover:border-[#DC2626] text-[10px] cursor-pointer"
+                >
+                  Clear
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+        <p className="text-[10px] text-[#5A6578] dark:text-slate-400 leading-snug">
+          Fixes you make to recognized words are remembered locally and reused alongside the bundled English dictionary, saved words, and page text.
+        </p>
+        {showVocab && vocabList.length > 0 && (
+          <div className="flex flex-wrap gap-1 pt-1">
+            {vocabList.slice(0, 30).map((item) => (
+              <span
+                key={item.key}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px]"
+              >
+                <span>{item.word}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    removePersonalVocabEntry(item.key);
+                    setVocabList(listPersonalVocab());
+                  }}
+                  className="opacity-60 hover:opacity-100 cursor-pointer"
+                  aria-label={`Remove ${item.word}`}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Optional Self-Hosted Offline Handwriting Packs */}
       <div className="space-y-1.5">
         <div className="flex items-center justify-between text-[11px]">
           <span className="font-semibold text-[#5A6578] dark:text-slate-400">
-            Optional offline packs (same-origin only)
+            Self-hosted offline packs (same-origin only)
           </span>
           <span className="font-mono text-[10px] text-[#5A6578] dark:text-slate-400">
             Cached: {cachedMb} MB
@@ -385,6 +516,7 @@ export const HandwritingSettingsPanel: React.FC<
             return (
               <div
                 key={pack.id}
+                data-hw-pack-id={pack.id}
                 className="rounded-lg border border-[#DCE1EA] dark:border-[#2A364B] p-2 text-[10.5px] space-y-1"
               >
                 <div className="flex items-start justify-between gap-2">
@@ -400,6 +532,7 @@ export const HandwritingSettingsPanel: React.FC<
                     isCached ? (
                       <button
                         type="button"
+                        data-testid={`hw-pack-remove-${pack.id}`}
                         disabled={busy}
                         onClick={() => void handleRemovePack(pack.id)}
                         className="h-6 px-2 rounded border border-[#DCE1EA] dark:border-[#2A364B] hover:border-[#DC2626] text-[10px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
@@ -410,6 +543,7 @@ export const HandwritingSettingsPanel: React.FC<
                     ) : (
                       <button
                         type="button"
+                        data-testid={`hw-pack-download-${pack.id}`}
                         disabled={busy}
                         onClick={() => void handleInstallPack(pack.id)}
                         className="h-6 px-2 rounded bg-[#141B29] dark:bg-slate-200 text-white dark:text-[#141B29] text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
@@ -419,7 +553,7 @@ export const HandwritingSettingsPanel: React.FC<
                         ) : (
                           <Download className="w-3 h-3" />
                         )}
-                        <span>Cache</span>
+                        <span>{pack.kind === 'onnx-neural' ? 'Download' : 'Cache'}</span>
                       </button>
                     )
                   ) : (
@@ -428,6 +562,25 @@ export const HandwritingSettingsPanel: React.FC<
                     </span>
                   )}
                 </div>
+
+                {busy && packProgress && (
+                  <div className="space-y-1 pt-0.5">
+                    <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                      <div
+                        className="h-full bg-[#D93025] transition-all duration-150"
+                        style={{width: `${packProgress.percent}%`}}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[9.5px] font-mono text-[#5A6578] dark:text-slate-400">
+                      <span className="truncate">{packProgress.currentFile}</span>
+                      <span>
+                        {packProgress.percent}% (
+                        {(packProgress.loadedBytes / (1024 * 1024)).toFixed(1)} MB)
+                      </span>
+                    </div>
+                  </div>
+                )}
+
                 <div className="text-[10px] text-[#5A6578] dark:text-slate-400 leading-snug">
                   {pack.accuracyNote}
                 </div>
@@ -442,30 +595,40 @@ export const HandwritingSettingsPanel: React.FC<
         )}
       </div>
 
-      {/* Live Handwriting Test Page */}
+      {/* Quick Scratchpad + Launch Full Handwriting Test Page */}
       <div
         data-handwriting-test-pad="true"
         className="rounded-lg border border-[#DCE1EA] dark:border-[#2A364B] p-2.5 space-y-2 bg-white dark:bg-[#131B2B]"
       >
         <div className="flex items-center justify-between gap-2 text-[11px]">
           <span className="font-semibold text-[#141B29] dark:text-slate-100">
-            Handwriting test pad
+            Quick test pad
           </span>
-          <div className="flex items-center gap-0.5 rounded border border-[#DCE1EA] dark:border-[#2A364B] p-0.5 text-[10px]">
-            {(['raw', 'neat'] as const).map((dm) => (
-              <button
-                key={dm}
-                type="button"
-                onClick={() => setTestPreviewMode(dm)}
-                className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer ${
-                  testPreviewMode === dm
-                    ? 'bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29]'
-                    : 'text-[#5A6578] dark:text-slate-400'
-                }`}
-              >
-                {dm === 'raw' ? 'Raw' : 'Neat'}
-              </button>
-            ))}
+          <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-0.5 rounded border border-[#DCE1EA] dark:border-[#2A364B] p-0.5 text-[10px]">
+              {(['raw', 'neat'] as const).map((dm) => (
+                <button
+                  key={dm}
+                  type="button"
+                  onClick={() => setTestPreviewMode(dm)}
+                  className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer ${
+                    testPreviewMode === dm
+                      ? 'bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29]'
+                      : 'text-[#5A6578] dark:text-slate-400'
+                  }`}
+                >
+                  {dm === 'raw' ? 'Raw' : 'Neat'}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              data-testid="open-hw-test-page-btn"
+              onClick={() => setTestPageOpen(true)}
+              className="h-6 px-2 rounded border border-[#D93025]/40 text-[#D93025] text-[10px] font-semibold hover:bg-[#D93025]/10 cursor-pointer whitespace-nowrap"
+            >
+              Open test page
+            </button>
           </div>
         </div>
 
@@ -515,7 +678,7 @@ export const HandwritingSettingsPanel: React.FC<
           />
           {testStrokeCount === 0 && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-[11px] text-slate-400">
-              Try block capitals like &quot;HELLO&quot; or digits &quot;2026&quot;
+              Write a word to test active engine
             </div>
           )}
         </div>
@@ -578,48 +741,16 @@ export const HandwritingSettingsPanel: React.FC<
           </div>
         )}
 
-        {/* Measured 20-sample accuracy summary */}
-        <div
-          data-handwriting-benchmark="true"
-          className="pt-2 border-t border-[#E2E8F0] dark:border-[#243044] space-y-1"
-        >
-          <div className="text-[10.5px] font-semibold text-[#141B29] dark:text-slate-200">
-            Measured offline accuracy (20 stroke samples · Tesseract fallback)
-          </div>
-          <div className="rounded border border-[#E2E8F0] dark:border-[#283347] overflow-hidden">
-            <table className="w-full text-[9.5px] leading-tight">
-              <thead className="bg-[#F8FAFC] dark:bg-[#101826] text-[#5A6578] dark:text-slate-400">
-                <tr>
-                  <th className="text-left px-1.5 py-1 font-medium">Category</th>
-                  <th className="text-right px-1.5 py-1 font-medium">Exact</th>
-                  <th className="text-right px-1.5 py-1 font-medium">CER</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#ECEFF4] dark:divide-[#243044] text-[#141B29] dark:text-slate-200">
-                {TESSERACT_BENCHMARK_ROWS.map((row) => (
-                  <tr key={row.category}>
-                    <td className="px-1.5 py-1">
-                      <div>{row.category}</div>
-                      <div className="text-[8.5px] text-[#5A6578] dark:text-slate-400">
-                        n={row.sampleCount} · {row.note}
-                      </div>
-                    </td>
-                    <td className="px-1.5 py-1 text-right font-mono tabular-nums whitespace-nowrap">
-                      {row.exactMatchPct}%
-                    </td>
-                    <td className="px-1.5 py-1 text-right font-mono tabular-nums whitespace-nowrap">
-                      {row.avgCerPct}%
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="text-[9.5px] text-[#5A6578] dark:text-slate-400 leading-snug">
-            Browser Handwriting API: unavailable in headless test browser. ONNX cursive pack: not bundled in this build (0 MB).
-          </div>
+        <div className="text-[9.5px] text-[#5A6578] dark:text-slate-400 leading-snug pt-1 border-t border-[#E2E8F0] dark:border-[#243044]">
+          Accuracy is measured strictly from your own written samples in the <strong>Handwriting test page</strong> (zero synthetic samples).
         </div>
       </div>
+
+      <HandwritingTestPage
+        open={testPageOpen}
+        caseMode={settings.caseMode ?? 'preserve'}
+        onClose={() => setTestPageOpen(false)}
+      />
     </div>
   );
 };

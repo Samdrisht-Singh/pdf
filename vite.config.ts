@@ -34,6 +34,11 @@ function resolveBasePath(): string {
 
 export default defineConfig(() => {
   const base = resolveBasePath();
+  // Resolve manifest paths relative to the deployed base (e.g. '/pdf/' on GitHub Pages,
+  // './' on generic static deploys, '/' on root domains) so start_url, scope, and icons
+  // always stay inside the Service Worker's scope and never 404 on subpaths.
+  const manifestBase = base === './' ? './' : base;
+  const iconPrefix = manifestBase === './' ? '' : manifestBase;
   let appVersion = '1.0.0';
   try {
     const pkg = JSON.parse(
@@ -64,10 +69,11 @@ export default defineConfig(() => {
           'pwa-maskable-512x512.png',
         ],
         // PERMANENT APP IDENTITY — DO NOT CHANGE without a migration note in PROGRESS.md.
-        // Keeping id, start_url, scope, name, short_name, and icons fixed guarantees
-        // installed tablets always update in-place instead of treating deploys as a new app.
+        // Uses the deployed base ('./' on generic deploys, '/pdf/' on GitHub Pages) so
+        // id, start_url, scope, and icons always match the Service Worker scope and remain
+        // installable on both root domains and subpaths without treating updates as a new app.
         manifest: {
-          id: '/',
+          id: manifestBase,
           name: 'FolioForge — Offline PDF Studio',
           short_name: 'FolioForge',
           description:
@@ -75,12 +81,12 @@ export default defineConfig(() => {
           theme_color: '#162032',
           background_color: '#ECEEF2',
           display: 'standalone',
-          start_url: '/',
-          scope: '/',
+          start_url: manifestBase,
+          scope: manifestBase,
           categories: ['education', 'productivity', 'utilities'],
           file_handlers: [
             {
-              action: '/',
+              action: manifestBase,
               accept: {
                 'application/pdf': ['.pdf'],
                 'application/x-folioforge-studypack': ['.folio'],
@@ -89,19 +95,19 @@ export default defineConfig(() => {
           ],
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: `${iconPrefix}pwa-192x192.png`,
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: `${iconPrefix}pwa-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: `${iconPrefix}pwa-maskable-512x512.png`,
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -117,9 +123,9 @@ export default defineConfig(() => {
           globPatterns: [
             '**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,bcmap,pfb,ttf,otf,wasm,gz,json}',
           ],
-          globIgnores: ['assets/aistudio/**', '404.html'],
+          globIgnores: ['assets/aistudio/**', '404.html', 'handwriting/**'],
           navigateFallback: 'index.html',
-          navigateFallbackDenylist: [/^\/sw\.js$/, /^\/registerSW\.js$/, /^\/workbox-/],
+          navigateFallbackDenylist: [/\/sw\.js$/, /\/registerSW\.js$/, /\/workbox-/],
           // Raise cache ceiling to 12 MiB so large worker/WASM/model files are never skipped.
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           cleanupOutdatedCaches: true,

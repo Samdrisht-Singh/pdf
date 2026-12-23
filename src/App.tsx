@@ -1034,6 +1034,7 @@ export default function App() {
       surfaceWidth: number;
       surfaceHeight: number;
       languageOverride?: import('./types/document').HandwritingLanguage;
+      caseModeOverride?: import('./types/document').HandwritingCaseMode;
       onAddTextBox: (
         text: string,
         normRect: {x: number; y: number; w: number; h: number},
@@ -1105,6 +1106,7 @@ export default function App() {
         const res = await recognizeStrokes(payload.strokes, {
           language: payload.languageOverride ?? handwritingSettings.language,
           preferredEngine: handwritingSettings.preferredEngine,
+          caseMode: payload.caseModeOverride ?? handwritingSettings.caseMode ?? 'preserve',
           surfaceWidth: payload.surfaceWidth,
           surfaceHeight: payload.surfaceHeight,
           ruledLineHeightPx:

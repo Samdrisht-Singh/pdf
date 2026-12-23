@@ -2551,6 +2551,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           inkDisplayMode={handwritingSettings?.displayMode ?? 'raw'}
           ruledLineHeightPx={ruledLineHeightPx}
           handwritingLanguage={handwritingSettings?.language ?? 'eng'}
+          handwritingCaseMode={handwritingSettings?.caseMode ?? 'preserve'}
           quietInkMarkers={quietInkMarkers}
           onQuietMarkerAction={onQuietMarkerAction}
           onInkSizeHint={onInkSizeHint}

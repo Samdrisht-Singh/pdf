@@ -4617,6 +4617,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             inkDisplayMode={handwritingSettings?.displayMode ?? 'raw'}
             ruledLineHeightPx={unit}
             handwritingLanguage={handwritingSettings?.language ?? 'eng'}
+            handwritingCaseMode={handwritingSettings?.caseMode ?? 'preserve'}
             quietInkMarkers={quietInkMarkers}
             onQuietMarkerAction={onQuietMarkerAction}
             onInkSizeHint={onInkSizeHint}

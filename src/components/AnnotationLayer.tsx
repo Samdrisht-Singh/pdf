@@ -17,6 +17,7 @@ import {
 import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {renderChartToSvg} from '../engines/chartEngine';
 import {renderDiagramToSvg} from '../engines/diagramEngine';
+import {recordUserCorrection} from '../engines/handwritingLexiconEngine';
 import {
   DEFAULT_IMAGE_FORMAT,
   buildImageCssFilter,
@@ -3147,6 +3148,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                             wordAltMenu.wordText,
                             alt.text
                           );
+                          recordUserCorrection(wordAltMenu.wordText, alt.text);
                           onUpdateAnnotation(ann.id, {
                             text: nextText,
                             handwritingWords: nextWords,

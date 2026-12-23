@@ -1,4 +1,6 @@
 @import "tailwindcss";
+@source not "../public";
+@source not "../dist";
 @custom-variant dark (&:where(.dark, .dark *));
 
 @import "@fontsource/plus-jakarta-sans/500.css";

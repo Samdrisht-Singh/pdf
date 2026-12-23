@@ -1,9 +1,9 @@
 import {resolveAppAssetUrl} from '../utils/assetUrl';
 
 /**
- * Self-hosted, same-origin offline handwriting pack metadata and cache manager.
+ * Self-hosted, same-origin offline handwriting pack metadata and streaming cache manager.
  * Zero external CDN calls. Stores downloaded/cached pack metadata in localStorage
- * and cached binary assets in the browser Cache API when available.
+ * and cached binary assets in the browser Cache API for 100% offline execution.
  */
 export interface HandwritingPackDescriptor {
   id: string;
@@ -13,12 +13,14 @@ export interface HandwritingPackDescriptor {
   sizeBytes: number;
   sizeLabel: string;
   licence: string;
-  /** Exact relative URL under public/ (same-origin only) */
+  /** Exact relative URL or manifest URL under public/ (same-origin only) */
   assetUrl: string;
   /** Honest accuracy note shown directly in Settings */
   accuracyNote: string;
   /** True when the pack binary is actually shipped in this build */
   bundledInBuild: boolean;
+  /** Optional manifest path for multi-file packs (e.g. TrOCR ONNX + WASM) */
+  manifestUrl?: string;
 }
 
 export interface HandwritingPackStatus {
@@ -30,13 +32,56 @@ export interface HandwritingPackStatus {
   error?: string;
 }
 
-const PACK_CACHE_NAME = 'folioforge-handwriting-packs-v1';
+export interface PackDownloadProgress {
+  loadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  currentFile: string;
+}
+
+export interface OnnxPackManifestFile {
+  path: string;
+  bytes: number;
+}
+
+export interface OnnxPackManifest {
+  id: string;
+  name: string;
+  version: string;
+  modelId: string;
+  licence: string;
+  languages: string[];
+  runtime: string;
+  modelUrl: string;
+  wasmPath: string;
+  totalBytes: number;
+  maxFileBytes: number;
+  files: OnnxPackManifestFile[];
+}
+
+export const PACK_CACHE_NAME = 'folioforge-handwriting-packs-v1';
+const TRANSFORMERS_CACHE_NAME = 'transformers-cache';
 const PACK_META_KEY = 'folioforge_hw_pack_meta_v1';
+export const TROCR_PACK_ID = 'onnx-eng-trocr-int8';
 
 export const SELF_HOSTED_HANDWRITING_PACKS: HandwritingPackDescriptor[] = [
   {
+    id: TROCR_PACK_ID,
+    name: 'English Handwriting Neural Pack (TrOCR Small INT8)',
+    kind: 'onnx-neural',
+    languages: ['eng'],
+    sizeBytes: 96514048,
+    sizeLabel: '92.0 MB (max file 38.7 MB)',
+    licence: 'MIT (microsoft/trocr-small-handwritten · Xenova ONNX)',
+    assetUrl: 'handwriting/trocr-small-handwritten/',
+    manifestUrl: 'handwriting/manifest.json',
+    accuracyNote:
+      'Runs on-device in a Web Worker for real cursive & print English lines. Download once, cached offline. Mid-range tablets: ~1–3s per line.',
+    bundledInBuild: true,
+  },
+  {
     id: 'tess-eng-local',
-    name: 'English Block-Print Pack (Tesseract LSTM)',
+    name: 'English Block-Print Fallback (Tesseract LSTM)',
     kind: 'tesseract-lstm',
     languages: ['eng'],
     sizeBytes: 2948651,
@@ -44,12 +89,12 @@ export const SELF_HOSTED_HANDWRITING_PACKS: HandwritingPackDescriptor[] = [
     licence: 'Apache-2.0 (tessdata_fast)',
     assetUrl: 'tesseract/lang/eng.traineddata.gz',
     accuracyNote:
-      'Good for neat printed/block capitals and digits. Low accuracy for joined cursive.',
+      'Bundled offline. Best only for neat block capitals & digits; low accuracy for joined cursive.',
     bundledInBuild: true,
   },
   {
     id: 'tess-hin-local',
-    name: 'Hindi Devanagari Pack (Tesseract LSTM)',
+    name: 'Hindi Devanagari Pack (Limited · Tesseract LSTM)',
     kind: 'tesseract-lstm',
     languages: ['hin'],
     sizeBytes: 1419655,
@@ -57,38 +102,29 @@ export const SELF_HOSTED_HANDWRITING_PACKS: HandwritingPackDescriptor[] = [
     licence: 'Apache-2.0 (tessdata_fast)',
     assetUrl: 'tesseract/lang/hin.traineddata.gz',
     accuracyNote:
-      'Usable for clear Devanagari print with shirorekha. Low accuracy for fast cursive.',
+      'Limited: usable for clear printed Devanagari with shirorekha. No neural Hindi handwriting model is bundled yet.',
     bundledInBuild: true,
   },
   {
-    id: 'onnx-eng-cursive',
-    name: 'Optional Cursive Neural Pack (ONNX — Same-Origin)',
-    kind: 'onnx-neural',
-    languages: ['eng'],
-    sizeBytes: 0,
-    sizeLabel: 'Not bundled (0 MB)',
-    licence: 'User-provided / optional open-licence model',
-    assetUrl: 'handwriting/eng-cursive.onnx',
-    accuracyNote:
-      'Not bundled in this build to stay compact and offline-safe. Place a same-origin ONNX model at public/handwriting/eng-cursive.onnx with manifest.json to enable.',
-    bundledInBuild: false,
-  },
-  {
     id: 'pan-offline-gap',
-    name: 'Punjabi (Gurmukhi) Offline Pack',
+    name: 'Punjabi (Gurmukhi) Handwriting Pack (Limited / Unavailable)',
     kind: 'tesseract-lstm',
     languages: ['pan'],
     sizeBytes: 0,
     sizeLabel: 'Not bundled',
-    licence: 'Apache-2.0 (when provided)',
+    licence: 'None bundled yet',
     assetUrl: 'tesseract/lang/pan.traineddata.gz',
     accuracyNote:
-      'Punjabi traineddata is not bundled offline in this build. Use Browser Handwriting API on devices that support "pa", or add pan.traineddata.gz locally.',
+      'Limited: no offline Punjabi handwriting model is bundled. Works only if your device Browser Handwriting API supports "pa".',
     bundledInBuild: false,
   },
 ];
 
-function readMetaMap(): Record<string, {cachedAt: number; cachedBytes: number}> {
+function readMetaMap(): Record<
+  string,
+  {cachedAt: number; cachedBytes: number; cachedUrls?: string[]}
+> {
+  if (typeof localStorage === 'undefined') return {};
   try {
     const raw = localStorage.getItem(PACK_META_KEY);
     if (!raw) return {};
@@ -100,8 +136,12 @@ function readMetaMap(): Record<string, {cachedAt: number; cachedBytes: number}> 
 }
 
 function writeMetaMap(
-  map: Record<string, {cachedAt: number; cachedBytes: number}>
+  map: Record<
+    string,
+    {cachedAt: number; cachedBytes: number; cachedUrls?: string[]}
+  >
 ): void {
+  if (typeof localStorage === 'undefined') return;
   try {
     localStorage.setItem(PACK_META_KEY, JSON.stringify(map));
   } catch {
@@ -109,8 +149,16 @@ function writeMetaMap(
   }
 }
 
-export function getPackDescriptor(id: string): HandwritingPackDescriptor | undefined {
+export function getPackDescriptor(
+  id: string
+): HandwritingPackDescriptor | undefined {
   return SELF_HOSTED_HANDWRITING_PACKS.find((p) => p.id === id);
+}
+
+/** Fast synchronous check whether the TrOCR neural pack has been downloaded & cached. */
+export function isTrocrPackMarkedCached(): boolean {
+  const meta = readMetaMap();
+  return Boolean(meta[TROCR_PACK_ID]?.cachedAt);
 }
 
 /** Check which self-hosted packs are cached locally right now (no external requests). */
@@ -130,22 +178,18 @@ export async function getHandwritingPackStatuses(): Promise<
   }
 
   for (const pack of SELF_HOSTED_HANDWRITING_PACKS) {
-    const url = resolveAppAssetUrl(pack.assetUrl);
-    let cached = false;
-    if (cache) {
+    let cached = Boolean(meta[pack.id]?.cachedAt);
+    if (!cached && cache && !pack.manifestUrl) {
       try {
-        const hit = await cache.match(url);
+        const hit = await cache.match(resolveAppAssetUrl(pack.assetUrl));
         cached = Boolean(hit);
       } catch {
         cached = false;
       }
     }
-    if (!cached && meta[pack.id]) {
-      cached = true;
-    }
     result[pack.id] = {
       id: pack.id,
-      cached: cached || (pack.bundledInBuild && Boolean(meta[pack.id])),
+      cached,
       cachedAt: meta[pack.id]?.cachedAt,
       cachedBytes: meta[pack.id]?.cachedBytes ?? (cached ? pack.sizeBytes : 0),
       availableOnServer: pack.bundledInBuild,
@@ -155,9 +199,30 @@ export async function getHandwritingPackStatuses(): Promise<
   return result;
 }
 
-/** Probe same-origin manifest for an optional ONNX neural handwriting pack. */
+/** Fetch the same-origin ONNX handwriting manifest (never external). */
+export async function fetchOnnxPackManifest(): Promise<OnnxPackManifest | null> {
+  if (typeof fetch !== 'function' || typeof window === 'undefined') return null;
+  try {
+    const manifestUrl = resolveAppAssetUrl('handwriting/manifest.json');
+    const res = await fetch(manifestUrl, {cache: 'no-store'});
+    if (!res.ok) return null;
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('json')) return null;
+    const data = (await res.json()) as OnnxPackManifest;
+    if (!data?.modelUrl || !Array.isArray(data.files) || data.files.length === 0) {
+      return null;
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/** Probe same-origin manifest & cache state for the bundled TrOCR ONNX pack. */
 export async function probeSameOriginOnnxPack(): Promise<{
   available: boolean;
+  hostedOnServer: boolean;
+  cached: boolean;
   reason: string;
   modelName?: string;
   sizeBytes?: number;
@@ -166,58 +231,104 @@ export async function probeSameOriginOnnxPack(): Promise<{
   if (typeof fetch !== 'function' || typeof window === 'undefined') {
     return {
       available: false,
-      reason: 'Optional ONNX cursive pack is not bundled in this environment.',
+      hostedOnServer: false,
+      cached: false,
+      reason: 'Optional ONNX neural pack is unavailable in this environment.',
     };
   }
-  try {
-    const manifestUrl = resolveAppAssetUrl('handwriting/manifest.json');
-    const res = await fetch(manifestUrl, {cache: 'no-store'});
-    if (!res.ok) {
-      return {
-        available: false,
-        reason:
-          'No optional ONNX neural pack installed at /handwriting/manifest.json.',
-      };
-    }
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('json')) {
-      return {
-        available: false,
-        reason:
-          'No optional ONNX neural pack installed (same-origin manifest missing).',
-      };
-    }
-    const data = (await res.json()) as {
-      name?: string;
-      sizeBytes?: number;
-      licence?: string;
-      modelUrl?: string;
-    };
-    if (!data?.modelUrl) {
-      return {
-        available: false,
-        reason: 'Same-origin manifest found but missing modelUrl.',
-      };
-    }
+  const cached = isTrocrPackMarkedCached();
+  const manifest = await fetchOnnxPackManifest();
+
+  if (cached) {
     return {
       available: true,
-      modelName: data.name || 'Local ONNX Handwriting Model',
-      sizeBytes: data.sizeBytes,
-      licence: data.licence || 'Open licence',
-      reason: 'Same-origin ONNX model manifest detected.',
-    };
-  } catch {
-    return {
-      available: false,
-      reason:
-        'Optional ONNX neural pack is not bundled in this build (offline fallback active).',
+      hostedOnServer: Boolean(manifest),
+      cached: true,
+      modelName: manifest?.name ?? 'TrOCR Small Handwritten (INT8 ONNX)',
+      sizeBytes: manifest?.totalBytes ?? 96514048,
+      licence:
+        manifest?.licence ??
+        'MIT (microsoft/trocr-small-handwritten · Xenova ONNX)',
+      reason: `Cached offline (${((manifest?.totalBytes ?? 96514048) / (1024 * 1024)).toFixed(1)} MB, MIT licence).`,
     };
   }
+
+  if (!manifest) {
+    return {
+      available: false,
+      hostedOnServer: false,
+      cached: false,
+      reason: 'Self-hosted ONNX manifest not reachable (offline before download).',
+    };
+  }
+
+  return {
+    available: false,
+    hostedOnServer: true,
+    cached: false,
+    modelName: manifest.name,
+    sizeBytes: manifest.totalBytes,
+    licence: manifest.licence,
+    reason: `Ready to download once (${(manifest.totalBytes / (1024 * 1024)).toFixed(1)} MB, MIT licence, cached offline).`,
+  };
 }
 
-/** Download once from same-origin public/ assets and store in Cache API for offline use. */
+/**
+ * Download a file with ReadableStream progress tracking, returning a cached Response.
+ */
+async function fetchWithProgress(
+  url: string,
+  expectedBytes: number,
+  onChunk: (loadedDelta: number) => void,
+  signal?: AbortSignal
+): Promise<Response> {
+  const res = await fetch(url, {signal});
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} loading ${url}`);
+  }
+  const contentType = res.headers.get('content-type') || 'application/octet-stream';
+  if (!res.body) {
+    const buf = await res.arrayBuffer();
+    onChunk(buf.byteLength);
+    return new Response(buf, {
+      status: 200,
+      headers: {'Content-Type': contentType, 'Content-Length': String(buf.byteLength)},
+    });
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      received += value.byteLength;
+      onChunk(value.byteLength);
+    }
+  }
+  // Combine into single Blob so Cache API stores clean Content-Length
+  const blob = new Blob(chunks as BlobPart[], {type: contentType});
+  return new Response(blob, {
+    status: 200,
+    headers: {
+      'Content-Type': contentType,
+      'Content-Length': String(received || expectedBytes),
+    },
+  });
+}
+
+/**
+ * Download once from same-origin public/ assets with live streaming progress
+ * and store in Cache API for 100% offline use.
+ */
 export async function cacheHandwritingPackOffline(
-  packId: string
+  packId: string,
+  options?: {
+    onProgress?: (progress: PackDownloadProgress) => void;
+    signal?: AbortSignal;
+  }
 ): Promise<HandwritingPackStatus> {
   const pack = getPackDescriptor(packId);
   if (!pack) {
@@ -237,54 +348,159 @@ export async function cacheHandwritingPackOffline(
     };
   }
 
-  const url = resolveAppAssetUrl(pack.assetUrl);
-  const res = await fetch(url);
-  if (!res.ok) {
-    return {
-      id: packId,
-      cached: false,
-      availableOnServer: false,
-      error: `Pack asset not available locally (HTTP ${res.status}).`,
-    };
-  }
-  const clone = res.clone();
-  const buf = await res.arrayBuffer();
-  const byteLength = buf.byteLength;
-
+  let cache: Cache | null = null;
+  let tfCache: Cache | null = null;
   if (typeof caches !== 'undefined') {
     try {
-      const cache = await caches.open(PACK_CACHE_NAME);
-      await cache.put(url, clone);
+      cache = await caches.open(PACK_CACHE_NAME);
+      tfCache = await caches.open(TRANSFORMERS_CACHE_NAME);
     } catch {
-      // Cache API may be unavailable in restricted contexts
+      cache = null;
+    }
+  }
+
+  // Multi-file manifest pack (TrOCR Small Handwritten INT8 ONNX + local ORT WASM)
+  if (pack.manifestUrl) {
+    const manifest = await fetchOnnxPackManifest();
+    if (!manifest) {
+      return {
+        id: packId,
+        cached: false,
+        availableOnServer: false,
+        error: 'Could not read /handwriting/manifest.json on this origin.',
+      };
+    }
+    const totalBytes = Math.max(1, manifest.totalBytes);
+    let loadedBytes = 0;
+    const cachedUrls: string[] = [];
+
+    for (const file of manifest.files) {
+      const fullUrl = resolveAppAssetUrl(`handwriting/${file.path}`);
+      const resp = await fetchWithProgress(
+        fullUrl,
+        file.bytes,
+        (delta) => {
+          loadedBytes += delta;
+          options?.onProgress?.({
+            loadedBytes,
+            totalBytes,
+            percent: Math.min(99, Math.round((loadedBytes / totalBytes) * 100)),
+            currentFile: file.path.split('/').pop() || file.path,
+          });
+        },
+        options?.signal
+      );
+      if (cache) {
+        try {
+          await cache.put(fullUrl, resp.clone());
+        } catch {
+          // ignore storage pressure
+        }
+      }
+      if (tfCache) {
+        try {
+          await tfCache.put(fullUrl, resp.clone());
+        } catch {
+          // ignore storage pressure
+        }
+      }
+      cachedUrls.push(fullUrl);
+    }
+
+    const meta = readMetaMap();
+    meta[packId] = {
+      cachedAt: Date.now(),
+      cachedBytes: loadedBytes || manifest.totalBytes,
+      cachedUrls,
+    };
+    writeMetaMap(meta);
+    options?.onProgress?.({
+      loadedBytes: totalBytes,
+      totalBytes,
+      percent: 100,
+      currentFile: 'Ready offline',
+    });
+
+    return {
+      id: packId,
+      cached: true,
+      cachedAt: meta[packId].cachedAt,
+      cachedBytes: meta[packId].cachedBytes,
+      availableOnServer: true,
+    };
+  }
+
+  // Single-file Tesseract pack
+  const url = resolveAppAssetUrl(pack.assetUrl);
+  let loadedBytes = 0;
+  const resp = await fetchWithProgress(
+    url,
+    pack.sizeBytes,
+    (delta) => {
+      loadedBytes += delta;
+      options?.onProgress?.({
+        loadedBytes,
+        totalBytes: Math.max(1, pack.sizeBytes),
+        percent: Math.min(
+          99,
+          Math.round((loadedBytes / Math.max(1, pack.sizeBytes)) * 100)
+        ),
+        currentFile: pack.assetUrl.split('/').pop() || pack.assetUrl,
+      });
+    },
+    options?.signal
+  );
+  if (cache) {
+    try {
+      await cache.put(url, resp);
+    } catch {
+      // Cache API may be unavailable
     }
   }
 
   const meta = readMetaMap();
-  meta[packId] = {cachedAt: Date.now(), cachedBytes: byteLength};
+  meta[packId] = {
+    cachedAt: Date.now(),
+    cachedBytes: loadedBytes || pack.sizeBytes,
+    cachedUrls: [url],
+  };
   writeMetaMap(meta);
+  options?.onProgress?.({
+    loadedBytes: loadedBytes || pack.sizeBytes,
+    totalBytes: Math.max(1, pack.sizeBytes),
+    percent: 100,
+    currentFile: 'Ready offline',
+  });
 
   return {
     id: packId,
     cached: true,
     cachedAt: meta[packId].cachedAt,
-    cachedBytes: byteLength,
+    cachedBytes: meta[packId].cachedBytes,
     availableOnServer: true,
   };
 }
 
-/** Remove a cached offline handwriting pack cleanly. */
+/** Remove a cached offline handwriting pack cleanly (including all multi-file shards). */
 export async function removeHandwritingPack(packId: string): Promise<void> {
   const pack = getPackDescriptor(packId);
-  if (pack && typeof caches !== 'undefined') {
-    try {
-      const cache = await caches.open(PACK_CACHE_NAME);
-      await cache.delete(resolveAppAssetUrl(pack.assetUrl));
-    } catch {
-      // ignore
+  const meta = readMetaMap();
+  const urls = meta[packId]?.cachedUrls ?? [];
+  if (typeof caches !== 'undefined') {
+    for (const cacheName of [PACK_CACHE_NAME, TRANSFORMERS_CACHE_NAME]) {
+      try {
+        const cache = await caches.open(cacheName);
+        for (const u of urls) {
+          await cache.delete(u);
+        }
+        if (pack && !pack.manifestUrl) {
+          await cache.delete(resolveAppAssetUrl(pack.assetUrl));
+        }
+      } catch {
+        // ignore
+      }
     }
   }
-  const meta = readMetaMap();
   delete meta[packId];
   writeMetaMap(meta);
 }

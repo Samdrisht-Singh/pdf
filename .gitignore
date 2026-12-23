@@ -9,3 +9,6 @@ public/assets/aistudio/
 *.log
 .env*
 !.env.example
+
+# Optional deploy-time TrOCR handwriting model pack (fetched by CI)
+public/handwriting/

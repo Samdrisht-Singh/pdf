@@ -44,14 +44,16 @@
 
 ## Permanent App Identity Lock (DO NOT CHANGE)
 
-To ensure installed tablet/desktop PWAs **always update in place** and are never treated as a brand-new app:
+To ensure installed tablet/desktop PWAs **always install cleanly and update in place** (never treated as a brand-new app):
 
-- **`id`:** `'/'`
-- **`start_url`:** `'/'`
-- **`scope`:** `'/'`
+- **`id`:** `'./'` on generic relative builds (resolves to `https://samdrisht-singh.github.io/pdf/` on GitHub Pages, or `'/'` on root deploys); `'/pdf/'` explicitly when built with `GITHUB_ACTIONS` for `samdrisht-singh/pdf`
+- **`start_url`:** Same resolved base as `id` (never hardcoded to `'/'`, which breaks subpath hosting)
+- **`scope`:** Same resolved base as `id` (must match the service worker scope)
 - **`name`:** `'FolioForge — Offline PDF Studio'`
 - **`short_name`:** `'FolioForge'`
-- **Icons:** `/pwa-192x192.png` (`any`), `/pwa-512x512.png` (`any`), `/pwa-maskable-512x512.png` (`maskable`), `/apple-touch-icon.png`, `/icon.svg`
+- **Icons:** Base-relative `pwa-192x192.png` (`any`), `pwa-512x512.png` (`any`), `pwa-maskable-512x512.png` (`maskable`), `apple-touch-icon.png`, `icon.svg`
 
-**Rule:** Never alter `id`, `start_url`, `scope`, `name`, `short_name`, or icon paths/identities without writing an explicit migration note here first. Service worker uses `registerType: 'autoUpdate'` with `skipWaiting: true` and `clientsClaim: true`, checks on open / `visibilitychange` / every 30 minutes via `registration.update()`, flushes autosave + saves a `'before-update'` Safety Vault checkpoint before reloading, and keeps `index.html`, `sw.js`, and `manifest.webmanifest` uncached while hashed `/assets/*` stay immutable.
+**Migration note (2026-12-22 — Installability Fix for `/pdf/`):** Earlier manifest hardcoded `id: '/'`, `start_url: '/'`, `scope: '/'`, and `/pwa-*.png`, which caused `404` on `/pwa-192x192.png` and put `start_url` outside `/pdf/sw.js` scope on `https://samdrisht-singh.github.io/pdf/`, showing *"Install: This app cannot be installed"*. Switching manifest `id`, `start_url`, `scope`, `file_handlers[0].action`, and icon `src` to follow Vite's `base` (`'./'` or `'/pdf/'`) fixes installability on GitHub Pages subpaths **and** keeps the resolved identity permanently locked at `https://samdrisht-singh.github.io/pdf/` (and `origin/` on root deploys). Never alter these values again without another migration note here.
+
+Service worker uses `registerType: 'autoUpdate'` with `skipWaiting: true` and `clientsClaim: true`, checks on open / `visibilitychange` / every 30 minutes via `registration.update()`, flushes autosave + saves a `'before-update'` Safety Vault checkpoint before reloading, and keeps `index.html`, `sw.js`, and `manifest.webmanifest` uncached while hashed `/assets/*` stay immutable.
 

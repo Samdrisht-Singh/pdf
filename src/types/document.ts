@@ -1268,10 +1268,14 @@ export interface QuietInkMarker {
   bbox?: {x: number; y: number; w: number; h: number};
 }
 
+export type HandwritingCaseMode = 'preserve' | 'sentence' | 'upper';
+
 export interface HandwritingSettings {
   enabled: boolean;
   mode: HandwritingMode;
   language: HandwritingLanguage;
+  /** Keep as written (default), Sentence case, or UPPERCASE */
+  caseMode?: HandwritingCaseMode;
   /** Pause duration in ms before Auto mode converts recently written ink */
   autoPauseMs: number;
   /** Keep original ink visible (subtle ghost or full) after converting to text */

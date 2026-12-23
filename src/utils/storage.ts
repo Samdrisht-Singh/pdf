@@ -36,6 +36,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
     enabled: false,
     mode: 'manual',
     language: 'eng',
+    caseMode: 'preserve',
     autoPauseMs: 1100,
     keepOriginalInkVisible: false,
     preferredEngine: 'auto',
@@ -181,6 +182,12 @@ export function loadPreferences(): AppPreferences {
             rawHw.language === 'auto'
               ? rawHw.language
               : 'eng',
+          caseMode:
+            rawHw.caseMode === 'preserve' ||
+            rawHw.caseMode === 'sentence' ||
+            rawHw.caseMode === 'upper'
+              ? rawHw.caseMode
+              : 'preserve',
           autoPauseMs:
             typeof rawHw.autoPauseMs === 'number' &&
             Number.isFinite(rawHw.autoPauseMs)
@@ -202,6 +209,10 @@ export function loadPreferences(): AppPreferences {
               ? true
               : Boolean(rawHw.autoDetectScribbleErase),
           splitJoinEnabled: Boolean(rawHw.splitJoinEnabled),
+          displayMode:
+            rawHw.displayMode === 'neat' || rawHw.displayMode === 'raw'
+              ? rawHw.displayMode
+              : 'raw',
         };
       })(),
       accentColor:

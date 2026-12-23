@@ -29,6 +29,7 @@ import {
   type PalmRejectionTracker,
 } from '../engines/stylusInkEngine';
 import type {
+  HandwritingCaseMode,
   HandwritingLanguage,
   NormalizedRect,
   QuietInkMarker,
@@ -81,6 +82,7 @@ export interface StylusInkLayerProps {
     surface: StylusSurface;
     strokes: StylusStroke[];
     source: 'manual' | 'auto';
+    caseModeOverride?: HandwritingCaseMode;
   }) => void;
   /** Enable automatic conversion after pause while drawing */
   autoConvertEnabled?: boolean;
@@ -94,6 +96,8 @@ export interface StylusInkLayerProps {
   ruledLineHeightPx?: number;
   /** Active recognition language (for quiet marker quick switcher) */
   handwritingLanguage?: HandwritingLanguage;
+  /** Active letter case mode (Keep as written by default) */
+  handwritingCaseMode?: HandwritingCaseMode;
   /** Quiet clickable markers placed beside failed or low-confidence ink */
   quietInkMarkers?: QuietInkMarker[];
   /** Called when user picks an option in a quiet marker popover */
@@ -185,6 +189,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   inkDisplayMode = 'raw',
   ruledLineHeightPx,
   handwritingLanguage = 'eng',
+  handwritingCaseMode = 'preserve',
   quietInkMarkers = [],
   onQuietMarkerAction,
   onInkSizeHint,
@@ -249,6 +254,10 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [lassoOcrRect, setLassoOcrRect] = useState<NormalizedRect | null>(null);
+  const [menuCaseMode, setMenuCaseMode] = useState<HandwritingCaseMode>(handwritingCaseMode);
+  useEffect(() => {
+    setMenuCaseMode(handwritingCaseMode);
+  }, [handwritingCaseMode]);
   const [snappedBadge, setSnappedBadge] = useState<string | null>(null);
   const [openMarkerId, setOpenMarkerId] = useState<string | null>(null);
   const [showColorMenu, setShowColorMenu] = useState(false);
@@ -1473,7 +1482,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
               data-ink-selection-menu="true"
               onPointerDown={(e) => e.stopPropagation()}
               style={{
-                left: Math.max(8, Math.min(width - 375, selectionBounds.x)),
+                left: Math.max(8, Math.min(width - 455, selectionBounds.x)),
                 top: Math.max(
                   8,
                   selectionBounds.y > 48
@@ -1484,30 +1493,47 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
               className="absolute z-40 pointer-events-auto h-9 px-1.5 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-lg flex items-center gap-1 ff-popup-enter text-[11px]"
             >
               {onConvertStrokesToText && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const chosen = strokesRef.current.filter(
-                      (s) => selectedIdSet.has(s.id) && !s.hiddenByConversionId
-                    );
-                    if (chosen.length > 0) {
-                      onConvertStrokesToText({
-                        pageNumber,
-                        surface,
-                        strokes: projectStrokesToSurfaceNorm(chosen),
-                        source: 'manual',
-                      });
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const chosen = strokesRef.current.filter(
+                        (s) => selectedIdSet.has(s.id) && !s.hiddenByConversionId
+                      );
+                      if (chosen.length > 0) {
+                        onConvertStrokesToText({
+                          pageNumber,
+                          surface,
+                          strokes: projectStrokesToSurfaceNorm(chosen),
+                          source: 'manual',
+                          caseModeOverride: menuCaseMode,
+                        });
+                      }
+                      setSelectedIds([]);
+                      setLassoOcrRect(null);
+                      setShowColorMenu(false);
+                    }}
+                    className="h-7 px-2.5 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    title="Replace selected ink with editable typed text"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>Convert to text</span>
+                  </button>
+                  <select
+                    data-testid="ink-menu-case-select"
+                    value={menuCaseMode}
+                    onChange={(e) =>
+                      setMenuCaseMode(e.target.value as HandwritingCaseMode)
                     }
-                    setSelectedIds([]);
-                    setLassoOcrRect(null);
-                    setShowColorMenu(false);
-                  }}
-                  className="h-7 px-2.5 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                  title="Replace selected ink with editable typed text"
-                >
-                  <Sparkles className="w-3 h-3" />
-                  <span>Convert to text</span>
-                </button>
+                    className="h-7 px-1 rounded-lg border border-[#DCE1EA] dark:border-[#2A364B] bg-white dark:bg-[#101826] text-[10.5px] font-medium text-[#141B29] dark:text-slate-100 cursor-pointer"
+                    title="Letter case for converted text"
+                    aria-label="Converted text letter case"
+                  >
+                    <option value="preserve">Keep case</option>
+                    <option value="sentence">Sentence</option>
+                    <option value="upper">UPPER</option>
+                  </select>
+                </>
               )}
 
               <button
@@ -1549,6 +1575,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
                   setCopyState('copying');
                   void recognizeStrokes(projectStrokesToSurfaceNorm(chosen), {
                     language: handwritingLanguage,
+                    caseMode: menuCaseMode,
                     surfaceWidth: width,
                     surfaceHeight: height,
                     ruledLineHeightPx,

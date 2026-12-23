@@ -1,5 +1,6 @@
 import {createWorker, OEM, type Block, type Worker as TesseractWorker} from 'tesseract.js';
 import type {
+  HandwritingCaseMode,
   HandwritingEngineId,
   HandwritingLanguage,
   HandwritingRecognitionResult,
@@ -7,13 +8,25 @@ import type {
   HandwritingWordResult,
   StylusStroke,
 } from '../types/document';
-import {probeSameOriginOnnxPack} from './handwritingPackEngine';
+import {
+  isTrocrPackMarkedCached,
+  probeSameOriginOnnxPack,
+} from './handwritingPackEngine';
+import {
+  applyCaseMode,
+  cleanupWordsWithLexicon,
+  computeWordErrorRate,
+  loadSavedDictionaryWords,
+} from './handwritingLexiconEngine';
 import {
   applyDeslantToStrokes,
   estimateSlantAngleRad,
   smoothStrokePointsPx,
 } from './handwritingNeatenEngine';
+import {resolveAppAssetUrl} from '../utils/assetUrl';
 import {getLocalOcrAssetPaths} from './ocrEngine';
+
+export {applyCaseMode, computeWordErrorRate};
 
 // Minimal TypeScript typings for the optional browser Handwriting Recognition API
 interface BrowserHandwritingPoint {
@@ -144,12 +157,18 @@ export interface GroupedLine {
 export interface RecognizeStrokesOptions {
   language: HandwritingLanguage;
   preferredEngine?: 'auto' | HandwritingEngineId;
+  /** Keep as written (default), Sentence case, or UPPERCASE */
+  caseMode?: HandwritingCaseMode;
   surfaceWidth: number;
   surfaceHeight: number;
   /** Optional notebook/template ruled line spacing in px for snapping suggested font size */
   ruledLineHeightPx?: number;
   /** Optional text context hint for browser API */
   textContext?: string;
+  /** Extra words already on the page/document for smart lexicon clean-up */
+  pageWords?: string[];
+  /** Bypass personal vocab / dictionary cleanup (e.g. raw engine benchmark) */
+  skipLexiconCleanup?: boolean;
 }
 
 export interface TextBoxRectPx {
@@ -182,6 +201,9 @@ const DEVANAGARI_RE = /[\u0900-\u097F]/;
 let hwWorkerInstance: Worker | null = null;
 let hwWorkerFailed = false;
 let hwWorkerQueue: Promise<unknown> = Promise.resolve();
+let trocrWorkerInstance: Worker | null = null;
+let trocrWorkerFailed = false;
+let trocrWorkerQueue: Promise<unknown> = Promise.resolve();
 let fallbackTessWorkerPromise: Map<string, Promise<TesseractWorker>> = new Map();
 let reqCounter = 0;
 
@@ -686,12 +708,12 @@ export async function detectHandwritingEngines(): Promise<HandwritingEngineRepor
     },
     {
       id: 'onnx-pack',
-      label: 'Optional Offline Neural Pack (ONNX)',
+      label: 'TrOCR Small Handwritten (INT8 ONNX)',
       available: onnxProbe.available,
-      languages: onnxProbe.available ? ['eng'] : [],
+      languages: ['eng'],
       statusMessage: onnxProbe.reason,
       accuracySummary:
-        'Designed for same-origin cursive English model; not bundled in this compact build.',
+        'MIT-licensed neural line recognizer for real cursive & print English (92 MB incl. WASM, cached offline).',
       isOffline: true,
     },
     {
@@ -700,7 +722,7 @@ export async function detectHandwritingEngines(): Promise<HandwritingEngineRepor
       available: true,
       languages: ['eng', 'hin'],
       statusMessage:
-        'Bundled offline in public/tesseract/ (English 2.9 MB + Hindi 1.4 MB).',
+        'Bundled offline in public/tesseract/ (English 2.9 MB; Hindi 1.4 MB limited print-only; Punjabi not bundled).',
       accuracySummary:
         'Best for neat block capitals & digits. Low accuracy for joined cursive.',
       isOffline: true,
@@ -889,6 +911,223 @@ function getOrCreateHandwritingWorker(): Worker | null {
     hwWorkerFailed = true;
     return null;
   }
+}
+
+function getOrCreateTrocrWorker(): Worker | null {
+  if (trocrWorkerFailed || typeof Worker === 'undefined') return null;
+  if (trocrWorkerInstance) return trocrWorkerInstance;
+  try {
+    trocrWorkerInstance = new Worker(
+      new URL('../workers/trocrWorker.ts', import.meta.url),
+      {type: 'module'}
+    );
+    return trocrWorkerInstance;
+  } catch {
+    trocrWorkerFailed = true;
+    return null;
+  }
+}
+
+function getAbsoluteAssetBase(relDir: string): string {
+  const url = resolveAppAssetUrl(relDir);
+  if (typeof window !== 'undefined') {
+    return new URL(url, window.location.href).href;
+  }
+  return url;
+}
+
+function runTrocrInWorker(
+  imageBytes: Uint8Array
+): Promise<{ok: boolean; text?: string; error?: string; latencyMs: number}> {
+  const exec = () =>
+    new Promise<{ok: boolean; text?: string; error?: string; latencyMs: number}>((resolve) => {
+      const worker = getOrCreateTrocrWorker();
+      if (!worker) {
+        resolve({ok: false, error: 'Web Worker unavailable.', latencyMs: 0});
+        return;
+      }
+      const requestId = `trocr-req-${++reqCounter}`;
+      const localModelBase = getAbsoluteAssetBase('handwriting/');
+      const wasmBase = getAbsoluteAssetBase('handwriting/ort/');
+
+      const onMessage = (ev: MessageEvent) => {
+        const data = ev.data;
+        if (!data || data.type !== 'result' || data.requestId !== requestId) return;
+        window.clearTimeout(timeoutId);
+        worker.removeEventListener('message', onMessage);
+        worker.removeEventListener('error', onError);
+        resolve({
+          ok: Boolean(data.ok),
+          text: data.text,
+          error: data.error,
+          latencyMs: data.latencyMs ?? 0,
+        });
+      };
+      const onError = (err: ErrorEvent) => {
+        window.clearTimeout(timeoutId);
+        worker.removeEventListener('message', onMessage);
+        worker.removeEventListener('error', onError);
+        resolve({
+          ok: false,
+          error: err?.message || 'TrOCR worker error.',
+          latencyMs: 0,
+        });
+      };
+      // Allow generous timeout for first cold load of quantized ONNX weights on tablets
+      const timeoutId = window.setTimeout(() => {
+        worker.removeEventListener('message', onMessage);
+        worker.removeEventListener('error', onError);
+        resolve({
+          ok: false,
+          error: 'TrOCR recognition timed out.',
+          latencyMs: 45000,
+        });
+      }, 45000);
+
+      worker.addEventListener('message', onMessage);
+      worker.addEventListener('error', onError);
+      worker.postMessage({
+        type: 'recognize',
+        requestId,
+        localModelBase,
+        wasmBase,
+        modelDir: 'trocr-small-handwritten',
+        imageBytes,
+        imageMime: 'image/png',
+      });
+    });
+
+  const queued = trocrWorkerQueue.then(exec, exec);
+  trocrWorkerQueue = queued.then(
+    () => undefined,
+    () => undefined
+  );
+  return queued;
+}
+
+async function recognizeWithTrocrPack(
+  strokes: StylusStroke[],
+  opts: RecognizeStrokesOptions,
+  grouped: GroupedLine[]
+): Promise<HandwritingRecognitionResult | null> {
+  if (opts.language === 'hin' || opts.language === 'pan') {
+    // Honest language support: TrOCR small handwritten is English only
+    return null;
+  }
+  const canTry =
+    opts.preferredEngine === 'onnx-pack' || isTrocrPackMarkedCached();
+  if (!canTry) return null;
+
+  const start = performance.now();
+  const w = Math.max(1, opts.surfaceWidth);
+  const h = Math.max(1, opts.surfaceHeight);
+  const lineGroups =
+    grouped.length > 0
+      ? grouped.map((gl) => ({
+          lineIndex: gl.lineIndex,
+          strokes: gl.words.flatMap((gw) => gw.strokes),
+          wordGroups: gl.words,
+        }))
+      : [{lineIndex: 0, strokes, wordGroups: []}];
+
+  const allWords: HandwritingWordResult[] = [];
+  const lineTexts: string[] = [];
+
+  for (const lg of lineGroups) {
+    if (lg.strokes.length === 0) continue;
+    const hasBulletStroke = lineStartsWithBulletOrDash(lg.strokes, w, h);
+    let targetStrokes = lg.strokes;
+    let targetWords = lg.wordGroups;
+    if (hasBulletStroke && lg.strokes.length >= 3) {
+      const sorted = [...lg.strokes].sort(
+        (a, b) => getStrokeBoundsPx(a, w, h).minX - getStrokeBoundsPx(b, w, h).minX
+      );
+      const bulletId = sorted[0].id;
+      targetStrokes = lg.strokes.filter((s) => s.id !== bulletId);
+      targetWords = lg.wordGroups
+        .map((wg) => ({
+          ...wg,
+          strokeIds: wg.strokeIds.filter((id) => id !== bulletId),
+          strokes: wg.strokes.filter((s) => s.id !== bulletId),
+        }))
+        .filter((wg) => wg.strokes.length > 0);
+    }
+
+    const slantRad = estimateSlantAngleRad(targetStrokes, w, h);
+    const normalized =
+      Math.abs(slantRad) >= 0.08
+        ? applyDeslantToStrokes(targetStrokes, slantRad, w, h)
+        : targetStrokes;
+
+    const rendered = renderStrokesToImageCanvas(normalized, w, h, {
+      paddingPx: 32,
+      targetGlyphHeightPx: 96,
+      maxWidthPx: 1400,
+      maxHeightPx: 384,
+    });
+    if (!rendered) continue;
+
+    const pngBytes = await canvasToPngBytes(rendered.canvas);
+    const rawRes = await runTrocrInWorker(pngBytes);
+    if (!rawRes.ok) {
+      if (opts.preferredEngine === 'onnx-pack') {
+        throw new Error(rawRes.error || 'TrOCR ONNX pack failed.');
+      }
+      return null;
+    }
+
+    const lineText = (rawRes.text || '').replace(/\s+/g, ' ').trim();
+    if (!lineText) continue;
+
+    const formattedLine = hasBulletStroke
+      ? formatRecognizedLinesWithBullets(`- ${lineText.replace(/^[-–—•*·]\s*/, '')}`)
+      : formatRecognizedLinesWithBullets(lineText);
+    lineTexts.push(formattedLine);
+
+    const tokens = lineText.split(/\s+/).filter(Boolean);
+    tokens.forEach((tok, idx) => {
+      const gw = targetWords[idx] ?? targetWords[targetWords.length - 1];
+      const baseConf = 0.82;
+      allWords.push({
+        id: `hw-tr-l${lg.lineIndex}-${idx}-${tok}`,
+        text: tok,
+        confidence: baseConf,
+        lowConfidence: false,
+        bbox: gw?.bbox ?? {x: 0.05, y: 0.1, w: 0.25, h: 0.15},
+        lineIndex: lg.lineIndex,
+        alternatives: [{text: tok, confidence: baseConf}],
+        strokeIds: gw?.strokeIds ?? targetStrokes.map((s) => s.id),
+      });
+    });
+  }
+
+  const finalRaw = formatRecognizedLinesWithBullets(lineTexts.join('\n'));
+  if (!finalRaw) return null;
+
+  const lineHeightPx =
+    median(grouped.map((l) => l.heightPx)) || Math.round(h * 0.12);
+  const baselineY = grouped[0]?.baselineY ?? Math.round(h * 0.72);
+
+  return {
+    text: finalRaw,
+    words: allWords,
+    engineUsed: 'onnx-pack',
+    engineLabel: 'TrOCR Small Handwritten (INT8 ONNX)',
+    engineNote:
+      'Recognized on-device in a Web Worker using self-hosted MIT TrOCR INT8 model (English).',
+    languageUsed: 'eng',
+    latencyMs: Math.round(performance.now() - start),
+    baselineY,
+    lineHeightPx,
+    suggestedFontSizePx: resolveSuggestedFontSize(
+      lineHeightPx,
+      opts.ruledLineHeightPx
+    ),
+    overallConfidence:
+      allWords.length > 0
+        ? allWords.reduce((acc, wd) => acc + wd.confidence, 0) / allWords.length
+        : 0.8,
+  };
 }
 
 function runTesseractInWorker(
@@ -1082,16 +1321,94 @@ export async function recognizeStrokes(
     };
   }
 
-  // 1) Try Browser Built-in Handwriting Recognition API unless user forced Tesseract
+  // Shared post-processor: smart lexicon clean-up (personal vocab + saved words + page words + dictionary)
+  // followed by user's Keep-Case mode ('preserve' by default — never forces capitals!).
+  const finalizeResult = async (
+    baseRes: HandwritingRecognitionResult
+  ): Promise<HandwritingRecognitionResult> => {
+    let words = baseRes.words;
+    let text = baseRes.text;
+
+    if (!opts.skipLexiconCleanup && words.length > 0 && baseRes.languageUsed !== 'hin' && baseRes.languageUsed !== 'pan') {
+      const savedWords = await loadSavedDictionaryWords();
+      const cleaned = cleanupWordsWithLexicon(words, {
+        pageWords: opts.pageWords,
+        savedWords,
+        lowConfidenceThreshold: LOW_CONFIDENCE_THRESHOLD,
+        useBundledDictionary: true,
+      });
+      if (cleaned.correctionsCount > 0) {
+        words = cleaned.words;
+        // Rebuild lines while keeping bullet markers and line breaks
+        const byLine = new Map<number, HandwritingWordResult[]>();
+        for (const wd of words) {
+          const arr = byLine.get(wd.lineIndex) ?? [];
+          arr.push(wd);
+          byLine.set(wd.lineIndex, arr);
+        }
+        const origLines = text.split('\n');
+        const rebuiltLines = Array.from(byLine.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map(([, lineWords], idx) => {
+            const origLine = origLines[idx] ?? '';
+            const bulletPrefix = /^\s*[•\-]\s+/.test(origLine) ? '• ' : '';
+            return bulletPrefix + lineWords.map((wd) => wd.text).join(' ');
+          });
+        if (rebuiltLines.length > 0) {
+          text = formatRecognizedLinesWithBullets(rebuiltLines.join('\n'));
+        }
+      } else {
+        words = cleaned.words;
+      }
+    }
+
+    const mode: HandwritingCaseMode = opts.caseMode ?? 'preserve';
+    if (mode !== 'preserve') {
+      text = applyCaseMode(text, mode);
+      words = words.map((wd) => ({
+        ...wd,
+        text: applyCaseMode(wd.text, mode),
+        alternatives: wd.alternatives.map((a) => ({
+          ...a,
+          text: applyCaseMode(a.text, mode),
+        })),
+      }));
+    }
+
+    const overallConfidence =
+      words.length > 0
+        ? words.reduce((acc, wd) => acc + wd.confidence, 0) / words.length
+        : baseRes.overallConfidence;
+
+    return {
+      ...baseRes,
+      text,
+      words,
+      overallConfidence,
+    };
+  };
+
+  // 1) Try Browser Built-in Handwriting Recognition API unless user forced ONNX/Tesseract
   if (
     opts.preferredEngine !== 'tesseract-fallback' &&
     opts.preferredEngine !== 'onnx-pack'
   ) {
     try {
       const apiResult = await recognizeWithBrowserApi(valid, opts, grouped);
-      if (apiResult) return apiResult;
+      if (apiResult) return finalizeResult(apiResult);
     } catch {
-      // Gracefully fall through to local offline fallback
+      // Gracefully fall through to ONNX pack / Tesseract fallback
+    }
+  }
+
+  // 2) Try Self-Hosted TrOCR Small Handwritten INT8 ONNX pack when cached or explicitly requested
+  if (opts.preferredEngine !== 'tesseract-fallback') {
+    try {
+      const trocrResult = await recognizeWithTrocrPack(valid, opts, grouped);
+      if (trocrResult) return finalizeResult(trocrResult);
+    } catch (err) {
+      if (opts.preferredEngine === 'onnx-pack') throw err;
+      // Gracefully fall back to Tesseract
     }
   }
 
@@ -1343,19 +1660,22 @@ export async function recognizeStrokes(
       ? allWords.reduce((acc, wd) => acc + wd.confidence, 0) / allWords.length
       : 0;
 
-  return {
+  return finalizeResult({
     text: cleanText,
     words: allWords,
     engineUsed: 'tesseract-fallback',
     engineLabel: 'Local Tesseract Block-Print Fallback',
-    engineNote: `Offline Tesseract fallback (best for neat block capitals & digits; low accuracy for joined cursive).`,
+    engineNote:
+      tessLang === 'hin'
+        ? 'Offline Tesseract Hindi fallback (limited: print-only Devanagari).'
+        : 'Offline Tesseract fallback (best for neat block capitals & digits; low accuracy for joined cursive).',
     languageUsed: effectiveLang,
     latencyMs: Math.round(performance.now() - start),
     baselineY,
     lineHeightPx,
     suggestedFontSizePx,
     overallConfidence: overallConf,
-  };
+  });
 }
 
 /**

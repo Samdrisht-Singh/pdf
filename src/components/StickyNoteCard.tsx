@@ -39,7 +39,9 @@ import {
   resolveFontSpec,
 } from '../engines/handwritingFontsEngine';
 import {subscribeCustomFonts} from '../engines/customFontsDb';
+import {extractWordsFromText} from '../engines/handwritingLexiconEngine';
 import {recognizeStrokes} from '../engines/handwritingRecognitionEngine';
+import {loadPreferences} from '../utils/storage';
 import {FontPicker} from './FontPicker';
 import {
   applyPatchToStickySegments,
@@ -1577,9 +1579,12 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                               t: pIdx * 12,
                             })),
                           }));
+                          const hwPrefs = loadPreferences().handwritingSettings;
                           const res = await recognizeStrokes(stylusStrokes, {
-                            language: 'eng',
-                            preferredEngine: 'auto',
+                            language: hwPrefs?.language ?? 'eng',
+                            preferredEngine: hwPrefs?.preferredEngine ?? 'auto',
+                            caseMode: hwPrefs?.caseMode ?? 'preserve',
+                            pageWords: extractWordsFromText(note.text),
                             surfaceWidth: 220,
                             surfaceHeight: 76,
                           });
