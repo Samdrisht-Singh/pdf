@@ -12,9 +12,14 @@ import {
 import {CHART_PALETTES} from '../engines/chartEngine';
 import {
   DIAGRAM_KINDS,
+  FLOWCHART_STARTER_PRESETS,
+  computeDiagramEdgeRoute,
   createDefaultDiagram,
+  createFlowchartPreset,
+  getEdgeLabelPillBox,
   parseDiagramShorthand,
   serializeDiagramToShorthand,
+  type FlowchartPresetId,
 } from '../engines/diagramEngine';
 import type {
   ChartPaletteId,
@@ -49,27 +54,6 @@ const SHAPE_OPTIONS: Array<{id: DiagramNodeShape; label: string}> = [
   {id: 'milestone', label: 'Milestone'},
   {id: 'venn-circle', label: 'Venn Set'},
 ];
-
-function getEdgeAnchors(a: DiagramNode, b: DiagramNode) {
-  const ax = a.x + a.w / 2;
-  const ay = a.y + a.h / 2;
-  const bx = b.x + b.w / 2;
-  const by = b.y + b.h / 2;
-  const dx = bx - ax;
-  const dy = by - ay;
-  const project = (n: DiagramNode, vx: number, vy: number) => {
-    const cx = n.x + n.w / 2;
-    const cy = n.y + n.h / 2;
-    if (Math.abs(vx) < 0.001 && Math.abs(vy) < 0.001) return {x: cx, y: cy};
-    const sx = Math.abs(vx) > 0.001 ? (n.w / 2) / Math.abs(vx) : 1e9;
-    const sy = Math.abs(vy) > 0.001 ? (n.h / 2) / Math.abs(vy) : 1e9;
-    const t = Math.min(sx, sy);
-    return {x: cx + vx * t, y: cy + vy * t};
-  };
-  const p1 = project(a, dx, dy);
-  const p2 = project(b, -dx, -dy);
-  return {x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y};
-}
 
 export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
   open,
@@ -132,6 +116,14 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
 
   const handleKindChange = useCallback((nextKind: DiagramKind) => {
     const fresh = createDefaultDiagram(nextKind, diagram.palette);
+    setDiagram(fresh);
+    setShorthand(fresh.shorthand || serializeDiagramToShorthand(fresh));
+    setSelectedNodeId(fresh.nodes[0]?.id ?? null);
+    setConnectFromId(null);
+  }, [diagram.palette]);
+
+  const handleFlowchartPreset = useCallback((preset: FlowchartPresetId) => {
+    const fresh = createFlowchartPreset(preset, diagram.palette);
     setDiagram(fresh);
     setShorthand(fresh.shorthand || serializeDiagramToShorthand(fresh));
     setSelectedNodeId(fresh.nodes[0]?.id ?? null);
@@ -437,6 +429,28 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
         <div className="grid min-h-0 flex-1 grid-cols-1 overflow-auto md:grid-cols-[1fr_270px]">
           {/* Left: Interactive SVG Canvas OR Shorthand Split */}
           <div className="flex flex-col gap-2 border-b border-[#E5E9F0] p-3 md:border-r md:border-b-0 dark:border-[#252D3D]">
+            {diagram.kind === 'flowchart' && (
+              <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[#DCE1EA] bg-[#F8FAFC] px-2.5 py-1.5 dark:border-[#2C3548] dark:bg-[#111723]">
+                <span className="mr-1 text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">
+                  Clean Layouts:
+                </span>
+                {FLOWCHART_STARTER_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    title={preset.description}
+                    onClick={() => handleFlowchartPreset(preset.id)}
+                    className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                      diagram.title.toLowerCase().includes(preset.label.toLowerCase().split(' ')[0])
+                        ? 'border-[#141B29] bg-[#141B29] text-white dark:border-[#EDF1F7] dark:bg-[#EDF1F7] dark:text-[#141B29]'
+                        : 'border-[#DCE1EA] bg-white text-[#334155] hover:bg-[#F1F5F9] dark:border-[#2C3548] dark:bg-[#1B2230] dark:text-[#CBD5E1]'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            )}
             {activeTab === 'shorthand' && (
               <div className="rounded-lg border border-[#DCE1EA] bg-[#F8FAFC] p-2.5 dark:border-[#2C3548] dark:bg-[#111723]">
                 <div className="mb-1.5 flex items-center justify-between">
@@ -533,56 +547,50 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
                   />
                 )}
 
-                {/* Edges */}
+                {/* Shared Port-Anchored Orthogonal / Bezier Edges */}
                 {diagram.kind !== 'timeline' &&
                   diagram.edges.map((edge) => {
                     const a = nodeMap.get(edge.from);
                     const b = nodeMap.get(edge.to);
                     if (!a || !b) return null;
-                    const {x1, y1, x2, y2} = getEdgeAnchors(a, b);
-                    const mx = (x1 + x2) / 2;
-                    const my = (y1 + y2) / 2;
+                    const route = computeDiagramEdgeRoute(a, b, edge, {
+                      allNodes: diagram.nodes,
+                      canvasHeight: vh,
+                      kind: diagram.kind,
+                    });
                     const marker = edge.style === 'inheritance' ? 'url(#ds-inh)' : 'url(#ds-arrow)';
+                    const pill = edge.label ? getEdgeLabelPillBox(edge.label) : null;
                     return (
                       <g key={edge.id}>
-                        {edge.curved ? (
-                          <path
-                            d={`M ${x1} ${y1} Q ${mx - (y2 - y1) * 0.16} ${my + (x2 - x1) * 0.16} ${x2} ${y2}`}
-                            fill="none"
-                            stroke={edgeCol}
-                            strokeWidth={1.8}
-                            strokeDasharray={edge.style === 'dashed' ? '5 4' : undefined}
-                            markerEnd={marker}
-                          />
-                        ) : (
-                          <line
-                            x1={x1}
-                            y1={y1}
-                            x2={x2}
-                            y2={y2}
-                            stroke={edgeCol}
-                            strokeWidth={1.8}
-                            strokeDasharray={edge.style === 'dashed' ? '5 4' : undefined}
-                            markerEnd={marker}
-                          />
-                        )}
-                        {edge.label && (
+                        <path
+                          d={route.pathD}
+                          fill="none"
+                          stroke={edgeCol}
+                          strokeWidth={1.8}
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                          strokeDasharray={edge.style === 'dashed' ? '5 4' : undefined}
+                          markerEnd={marker}
+                        />
+                        {edge.label && pill && (
                           <g>
                             <rect
-                              x={mx - 22}
-                              y={my - 9}
-                              width={44}
-                              height={16}
-                              rx={4}
+                              x={route.labelX - pill.w / 2}
+                              y={route.labelY - pill.h / 2}
+                              width={pill.w}
+                              height={pill.h}
+                              rx={pill.rx}
                               fill={bgCanvas}
+                              stroke={darkMode ? '#334155' : '#CBD5E1'}
+                              strokeWidth={1}
                             />
                             <text
-                              x={mx}
-                              y={my + 3}
+                              x={route.labelX}
+                              y={route.labelY + 3.5}
                               textAnchor="middle"
                               fontSize="10"
                               fontWeight="600"
-                              fill={edgeCol}
+                              fill={titleCol}
                             >
                               {edge.label}
                             </text>

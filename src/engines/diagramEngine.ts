@@ -32,7 +32,7 @@ export const DIAGRAM_KINDS: Array<{
     id: 'flowchart',
     label: 'Flowchart',
     shortHint: 'Steps, branches & decisions',
-    shorthandExample: 'Start -> Input Data -> Valid? -[Yes]-> Process -> End\nValid? -[No]-> Show Error -> Input Data',
+    shorthandExample: 'Start -> Valid Input? -[Yes]-> Process Data -> Complete\nValid Input? -[No]-> Show Error -> Review & Fix',
   },
   {
     id: 'mindmap',
@@ -201,17 +201,88 @@ export function parseDiagramShorthand(
       }
     }
 
-    // Auto-layout in clean left-to-right / multi-row snake grid
-    const cols = Math.min(4, Math.max(1, nodes.length));
-    const colW = (width - 80) / cols;
-    const rows = Math.max(1, Math.ceil(nodes.length / cols));
-    const rowH = Math.min(130, (height - 80) / rows);
-    nodes.forEach((n, i) => {
-      const r = Math.floor(i / cols);
-      const c = i % cols;
-      n.x = Math.round(44 + c * colW + (colW - n.w) / 2);
-      n.y = Math.round(62 + r * rowH);
-    });
+    // Layered BFS auto-layout (top-to-bottom when decision branches exist, else left-to-right)
+    const outMap = new Map<string, string[]>();
+    const inDeg = new Map<string, number>();
+    for (const n of nodes) {
+      outMap.set(n.id, []);
+      inDeg.set(n.id, 0);
+    }
+    for (const e of edges) {
+      if (e.from === e.to) continue;
+      const list = outMap.get(e.from) ?? [];
+      if (!list.includes(e.to)) {
+        list.push(e.to);
+        outMap.set(e.from, list);
+        inDeg.set(e.to, (inDeg.get(e.to) ?? 0) + 1);
+      }
+    }
+
+    const roots = nodes.filter((n) => (inDeg.get(n.id) ?? 0) === 0);
+    const queue: string[] = (roots.length > 0 ? roots : nodes.slice(0, 1)).map((n) => n.id);
+    const layerOf = new Map<string, number>();
+    for (const id of queue) layerOf.set(id, 0);
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++];
+      const curLayer = layerOf.get(cur) ?? 0;
+      for (const nxt of outMap.get(cur) ?? []) {
+        if (!layerOf.has(nxt)) {
+          layerOf.set(nxt, curLayer + 1);
+          queue.push(nxt);
+        }
+      }
+    }
+    for (const n of nodes) {
+      if (!layerOf.has(n.id)) layerOf.set(n.id, 0);
+    }
+
+    const layers: DiagramNode[][] = [];
+    for (const n of nodes) {
+      const l = layerOf.get(n.id) ?? 0;
+      if (!layers[l]) layers[l] = [];
+      layers[l].push(n);
+    }
+    const compactLayers = layers.filter((arr) => arr && arr.length > 0);
+    const hasBranchDecision = nodes.some(
+      (n) => n.shape === 'diamond' && (outMap.get(n.id)?.length ?? 0) >= 2
+    );
+
+    if (hasBranchDecision) {
+      // Top-to-bottom decision flow layout with wide horizontal separation between branches
+      const layerCount = Math.max(1, compactLayers.length);
+      const availH = height - 86;
+      const stepY = layerCount > 1 ? Math.min(98, availH / layerCount) : 0;
+      const totalH = (layerCount - 1) * stepY + 54;
+      const startY = Math.max(44, Math.round((height - totalH) / 2 + 10));
+      compactLayers.forEach((rowNodes, rIdx) => {
+        const count = rowNodes.length;
+        const spanW = width - 84;
+        const gap = count > 1 ? Math.min(260, spanW / count) : 0;
+        rowNodes.forEach((n, cIdx) => {
+          const offset = (cIdx - (count - 1) / 2) * gap;
+          n.x = Math.round(Math.max(24, Math.min(width - n.w - 24, width / 2 + offset - n.w / 2)));
+          n.y = Math.round(Math.max(40, Math.min(height - n.h - 24, startY + rIdx * stepY)));
+        });
+      });
+    } else {
+      // Clean left-to-right column flow layout
+      const colCount = Math.max(1, compactLayers.length);
+      const availW = width - 72;
+      const colW = availW / colCount;
+      compactLayers.forEach((colNodes, cIdx) => {
+        const count = colNodes.length;
+        const availH = height - 90;
+        const rowH = Math.min(110, availH / Math.max(1, count));
+        const totalH = (count - 1) * rowH;
+        const centerBaseY = height / 2 + 12 - totalH / 2;
+        colNodes.forEach((n, rIdx) => {
+          n.w = Math.min(n.w, Math.max(96, Math.round(colW - 36)));
+          n.x = Math.round(36 + cIdx * colW + (colW - n.w) / 2);
+          n.y = Math.round(Math.max(46, Math.min(height - n.h - 28, centerBaseY + rIdx * rowH - n.h / 2)));
+        });
+      });
+    }
   } else if (kind === 'mindmap') {
     // Indented outline -> radial mind map
     const parsed: Array<{depth: number; label: string; id: string; parentId?: string}> = [];
@@ -579,11 +650,297 @@ export function parseDiagramShorthand(
   };
 }
 
+export type FlowchartPresetId = 'decision' | 'process' | 'system';
+
+export const FLOWCHART_STARTER_PRESETS: Array<{
+  id: FlowchartPresetId;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'decision',
+    label: 'Decision Tree',
+    description: 'Clean Yes / No branch with zero crossings',
+  },
+  {
+    id: 'process',
+    label: 'Simple Process',
+    description: 'Linear 4-step workflow left to right',
+  },
+  {
+    id: 'system',
+    label: 'System Map',
+    description: 'Architecture & concept flow in two rows',
+  },
+];
+
+/** Build one of the 3 clean, well-spaced, non-crossing flowchart starter layouts. */
+export function createFlowchartPreset(
+  preset: FlowchartPresetId = 'decision',
+  palette: ChartPaletteId = 'academic'
+): DiagramData {
+  const colors = (CHART_PALETTES[palette] ?? CHART_PALETTES.academic).colors;
+  const col = (idx: number) => colors[idx % colors.length];
+  const width = 680;
+  const height = 400;
+
+  if (preset === 'process') {
+    const nodes: DiagramNode[] = [
+      {
+        id: 'n-1',
+        label: 'Start',
+        x: 28,
+        y: 176,
+        w: 100,
+        h: 48,
+        shape: 'ellipse',
+        fill: tintHex(col(0), 0.85),
+        stroke: col(0),
+      },
+      {
+        id: 'n-2',
+        label: 'Gather Input',
+        x: 190,
+        y: 176,
+        w: 120,
+        h: 48,
+        shape: 'rounded',
+        fill: tintHex(col(1), 0.85),
+        stroke: col(1),
+      },
+      {
+        id: 'n-3',
+        label: 'Process',
+        x: 372,
+        y: 176,
+        w: 116,
+        h: 48,
+        shape: 'rounded',
+        fill: tintHex(col(2), 0.85),
+        stroke: col(2),
+      },
+      {
+        id: 'n-4',
+        label: 'Output',
+        x: 550,
+        y: 176,
+        w: 102,
+        h: 48,
+        shape: 'ellipse',
+        fill: tintHex(col(3), 0.85),
+        stroke: col(3),
+      },
+    ];
+    const edges: DiagramEdge[] = [
+      {id: 'e-1', from: 'n-1', to: 'n-2', style: 'solid'},
+      {id: 'e-2', from: 'n-2', to: 'n-3', label: 'valid', style: 'solid'},
+      {id: 'e-3', from: 'n-3', to: 'n-4', label: 'final', style: 'solid'},
+    ];
+    const d: DiagramData = {
+      id: makeDiagId('diag'),
+      kind: 'flowchart',
+      title: 'Simple Process Flow',
+      palette,
+      nodes,
+      edges,
+      shorthand: '',
+      width,
+      height,
+    };
+    d.shorthand = serializeDiagramToShorthand(d);
+    return d;
+  }
+
+  if (preset === 'system') {
+    const nodes: DiagramNode[] = [
+      {
+        id: 'n-1',
+        label: 'User Interface',
+        x: 34,
+        y: 112,
+        w: 142,
+        h: 52,
+        shape: 'rounded',
+        fill: tintHex(col(0), 0.85),
+        stroke: col(0),
+      },
+      {
+        id: 'n-2',
+        label: 'Core Engine',
+        x: 268,
+        y: 112,
+        w: 144,
+        h: 52,
+        shape: 'rounded',
+        fill: tintHex(col(1), 0.85),
+        stroke: col(1),
+      },
+      {
+        id: 'n-3',
+        label: 'Local Storage',
+        x: 504,
+        y: 112,
+        w: 142,
+        h: 52,
+        shape: 'rounded',
+        fill: tintHex(col(2), 0.85),
+        stroke: col(2),
+      },
+      {
+        id: 'n-4',
+        label: 'Canvas Layer',
+        x: 34,
+        y: 268,
+        w: 142,
+        h: 52,
+        shape: 'rounded',
+        fill: tintHex(col(3), 0.85),
+        stroke: col(3),
+      },
+      {
+        id: 'n-5',
+        label: 'PDF Exporter',
+        x: 268,
+        y: 268,
+        w: 144,
+        h: 52,
+        shape: 'rounded',
+        fill: tintHex(col(4), 0.85),
+        stroke: col(4),
+      },
+      {
+        id: 'n-6',
+        label: 'Offline Cache',
+        x: 504,
+        y: 268,
+        w: 142,
+        h: 52,
+        shape: 'rounded',
+        fill: tintHex(col(5), 0.85),
+        stroke: col(5),
+      },
+    ];
+    const edges: DiagramEdge[] = [
+      {id: 'e-1', from: 'n-1', to: 'n-2', label: 'action', style: 'solid'},
+      {id: 'e-2', from: 'n-2', to: 'n-3', label: 'save', style: 'solid'},
+      {id: 'e-3', from: 'n-1', to: 'n-4', label: 'draw', style: 'solid'},
+      {id: 'e-4', from: 'n-2', to: 'n-5', label: 'render', style: 'solid'},
+      {id: 'e-5', from: 'n-3', to: 'n-6', label: 'sync', style: 'solid'},
+    ];
+    const d: DiagramData = {
+      id: makeDiagId('diag'),
+      kind: 'flowchart',
+      title: 'System / Concept Map',
+      palette,
+      nodes,
+      edges,
+      shorthand: '',
+      width,
+      height,
+    };
+    d.shorthand = serializeDiagramToShorthand(d);
+    return d;
+  }
+
+  // Default: Clean symmetric Decision Tree (zero crossing arrows, crisp Yes/No pills)
+  const nodes: DiagramNode[] = [
+    {
+      id: 'n-1',
+      label: 'Start',
+      x: 280,
+      y: 44,
+      w: 120,
+      h: 44,
+      shape: 'ellipse',
+      fill: tintHex(col(0), 0.85),
+      stroke: col(0),
+    },
+    {
+      id: 'n-2',
+      label: 'Valid Input?',
+      x: 266,
+      y: 126,
+      w: 148,
+      h: 68,
+      shape: 'diamond',
+      fill: tintHex(col(1), 0.85),
+      stroke: col(1),
+    },
+    {
+      id: 'n-3',
+      label: 'Process Data',
+      x: 92,
+      y: 230,
+      w: 138,
+      h: 48,
+      shape: 'rounded',
+      fill: tintHex(col(2), 0.85),
+      stroke: col(2),
+    },
+    {
+      id: 'n-4',
+      label: 'Complete',
+      x: 101,
+      y: 318,
+      w: 120,
+      h: 44,
+      shape: 'ellipse',
+      fill: tintHex(col(3), 0.85),
+      stroke: col(3),
+    },
+    {
+      id: 'n-5',
+      label: 'Show Error',
+      x: 450,
+      y: 230,
+      w: 138,
+      h: 48,
+      shape: 'rounded',
+      fill: tintHex(col(4), 0.85),
+      stroke: col(4),
+    },
+    {
+      id: 'n-6',
+      label: 'Review & Fix',
+      x: 450,
+      y: 318,
+      w: 138,
+      h: 48,
+      shape: 'rounded',
+      fill: tintHex(col(5), 0.85),
+      stroke: col(5),
+    },
+  ];
+  const edges: DiagramEdge[] = [
+    {id: 'e-1', from: 'n-1', to: 'n-2', style: 'solid'},
+    {id: 'e-2', from: 'n-2', to: 'n-3', label: 'Yes', style: 'solid'},
+    {id: 'e-3', from: 'n-3', to: 'n-4', style: 'solid'},
+    {id: 'e-4', from: 'n-2', to: 'n-5', label: 'No', style: 'solid'},
+    {id: 'e-5', from: 'n-5', to: 'n-6', style: 'solid'},
+  ];
+  const d: DiagramData = {
+    id: makeDiagId('diag'),
+    kind: 'flowchart',
+    title: 'Decision Tree',
+    palette,
+    nodes,
+    edges,
+    shorthand: '',
+    width,
+    height,
+  };
+  d.shorthand = serializeDiagramToShorthand(d);
+  return d;
+}
+
 /** Create a starter diagram for any of the 7 supported kinds. */
 export function createDefaultDiagram(
   kind: DiagramKind = 'flowchart',
   palette: ChartPaletteId = 'academic'
 ): DiagramData {
+  if (kind === 'flowchart') {
+    return createFlowchartPreset('decision', palette);
+  }
   const meta = DIAGRAM_KINDS.find((k) => k.id === kind) ?? DIAGRAM_KINDS[0];
   return parseDiagramShorthand(kind, meta.shorthandExample, palette, meta.label);
 }
@@ -671,34 +1028,269 @@ export function serializeDiagramToShorthand(diagram: DiagramData): string {
   return diagram.nodes.map((n) => n.label).join('\n');
 }
 
-function getEdgeAnchors(a: DiagramNode, b: DiagramNode): {
+export type DiagramPort = 'top' | 'right' | 'bottom' | 'left';
+
+export interface DiagramEdgeRoute {
+  pathD: string;
+  points: Array<{x: number; y: number}>;
+  labelX: number;
+  labelY: number;
   x1: number;
   y1: number;
   x2: number;
   y2: number;
-} {
-  const ax = a.x + a.w / 2;
-  const ay = a.y + a.h / 2;
-  const bx = b.x + b.w / 2;
-  const by = b.y + b.h / 2;
-  const dx = bx - ax;
-  const dy = by - ay;
+  fromPort: DiagramPort;
+  toPort: DiagramPort;
+}
 
-  const project = (n: DiagramNode, vx: number, vy: number) => {
-    const cx = n.x + n.w / 2;
-    const cy = n.y + n.h / 2;
-    if (Math.abs(vx) < 0.001 && Math.abs(vy) < 0.001) return {x: cx, y: cy};
-    const hw = n.w / 2;
-    const hh = n.h / 2;
-    const sx = Math.abs(vx) > 0.001 ? hw / Math.abs(vx) : 1e9;
-    const sy = Math.abs(vy) > 0.001 ? hh / Math.abs(vy) : 1e9;
-    const t = Math.min(sx, sy);
-    return {x: cx + vx * t, y: cy + vy * t};
+function getPortPoint(node: DiagramNode, port: DiagramPort): {x: number; y: number} {
+  const cx = node.x + node.w / 2;
+  const cy = node.y + node.h / 2;
+  switch (port) {
+    case 'top':
+      return {x: cx, y: node.y};
+    case 'bottom':
+      return {x: cx, y: node.y + node.h};
+    case 'left':
+      return {x: node.x, y: cy};
+    case 'right':
+      return {x: node.x + node.w, y: cy};
+  }
+}
+
+function getPortNormal(port: DiagramPort): {nx: number; ny: number} {
+  switch (port) {
+    case 'top':
+      return {nx: 0, ny: -1};
+    case 'bottom':
+      return {nx: 0, ny: 1};
+    case 'left':
+      return {nx: -1, ny: 0};
+    case 'right':
+      return {nx: 1, ny: 0};
+  }
+}
+
+function buildRoundedOrthoPath(pts: Array<{x: number; y: number}>, radius = 10): string {
+  if (pts.length === 0) return '';
+  if (pts.length === 1) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  if (pts.length === 2) {
+    return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)} L ${pts[1].x.toFixed(1)} ${pts[1].y.toFixed(1)}`;
+  }
+  const segs: string[] = [`M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1];
+    const curr = pts[i];
+    const next = pts[i + 1];
+    const d1x = curr.x - prev.x;
+    const d1y = curr.y - prev.y;
+    const d2x = next.x - curr.x;
+    const d2y = next.y - curr.y;
+    const len1 = Math.hypot(d1x, d1y);
+    const len2 = Math.hypot(d2x, d2y);
+    const r = Math.min(radius, len1 * 0.45, len2 * 0.45);
+    if (r < 1) {
+      segs.push(`L ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}`);
+      continue;
+    }
+    const pStartX = curr.x - (d1x / len1) * r;
+    const pStartY = curr.y - (d1y / len1) * r;
+    const pEndX = curr.x + (d2x / len2) * r;
+    const pEndY = curr.y + (d2y / len2) * r;
+    segs.push(
+      `L ${pStartX.toFixed(1)} ${pStartY.toFixed(1)} Q ${curr.x.toFixed(1)} ${curr.y.toFixed(1)} ${pEndX.toFixed(1)} ${pEndY.toFixed(1)}`
+    );
+  }
+  const last = pts[pts.length - 1];
+  segs.push(`L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`);
+  return segs.join(' ');
+}
+
+function sampleCubicBezier(
+  p0: {x: number; y: number},
+  c1: {x: number; y: number},
+  c2: {x: number; y: number},
+  p3: {x: number; y: number},
+  steps = 16
+): Array<{x: number; y: number}> {
+  const out: Array<{x: number; y: number}> = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const u = 1 - t;
+    out.push({
+      x: u * u * u * p0.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p3.x,
+      y: u * u * u * p0.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p3.y,
+    });
+  }
+  return out;
+}
+
+/**
+ * Shared port-anchored orthogonal / smooth cubic Bezier edge router.
+ * Used identically across SVG preview, interactive Diagram Studio, and PDF vector export
+ * so arrows never cross diagonally over edges or slice through node labels.
+ */
+export function computeDiagramEdgeRoute(
+  a: DiagramNode,
+  b: DiagramNode,
+  edge: Pick<DiagramEdge, 'curved' | 'label'>,
+  opts?: {allNodes?: DiagramNode[]; canvasHeight?: number; kind?: DiagramKind}
+): DiagramEdgeRoute {
+  const acx = a.x + a.w / 2;
+  const acy = a.y + a.h / 2;
+  const bcx = b.x + b.w / 2;
+  const bcy = b.y + b.h / 2;
+  const dx = bcx - acx;
+  const dy = bcy - acy;
+
+  const rowsOverlap = b.y < a.y + a.h - 6 && a.y < b.y + b.h - 6;
+  const isSameRowBackEdge =
+    opts?.kind === 'flowchart' &&
+    a.x > b.x + 24 &&
+    rowsOverlap;
+
+  // 1. Return / loop edges in flowcharts route neatly underneath via bottom ports
+  if (isSameRowBackEdge) {
+    const p1 = getPortPoint(a, 'bottom');
+    const p2 = getPortPoint(b, 'bottom');
+    const minX = Math.min(a.x, b.x);
+    const maxX = Math.max(a.x + a.w, b.x + b.w);
+    const blockers = (opts?.allNodes ?? [a, b]).filter(
+      (n) => n.x + n.w >= minX && n.x <= maxX
+    );
+    const lowest = blockers.reduce((m, n) => Math.max(m, n.y + n.h), Math.max(p1.y, p2.y));
+    const maxY = (opts?.canvasHeight ?? 400) - 18;
+    const laneY = Math.min(maxY, lowest + 28);
+    const pts = [
+      p1,
+      {x: p1.x, y: laneY},
+      {x: p2.x, y: laneY},
+      p2,
+    ];
+    return {
+      pathD: buildRoundedOrthoPath(pts, 10),
+      points: pts,
+      labelX: (p1.x + p2.x) / 2,
+      labelY: laneY,
+      x1: p1.x,
+      y1: p1.y,
+      x2: p2.x,
+      y2: p2.y,
+      fromPort: 'bottom',
+      toPort: 'bottom',
+    };
+  }
+
+  let fromPort: DiagramPort;
+  let toPort: DiagramPort;
+  let isDiamondBranchElbow = false;
+
+  // 2. Diamond decision node side-branching cleanly into lower nodes (L-shaped orthogonal)
+  if (
+    a.shape === 'diamond' &&
+    b.y >= a.y + a.h - 4 &&
+    (bcx < a.x - 4 || bcx > a.x + a.w + 4)
+  ) {
+    fromPort = bcx < acx ? 'left' : 'right';
+    toPort = 'top';
+    isDiamondBranchElbow = true;
+  } else if (Math.abs(dy) >= Math.abs(dx) * 0.72 && (b.y >= a.y + a.h - 8 || a.y >= b.y + b.h - 8)) {
+    if (dy >= 0) {
+      fromPort = 'bottom';
+      toPort = 'top';
+    } else {
+      fromPort = 'top';
+      toPort = 'bottom';
+    }
+  } else if (dx >= 0) {
+    fromPort = 'right';
+    toPort = 'left';
+  } else {
+    fromPort = 'left';
+    toPort = 'right';
+  }
+
+  const p1 = getPortPoint(a, fromPort);
+  const p2 = getPortPoint(b, toPort);
+
+  // 3. Smooth cubic Bezier path for curved diagram styles (mindmap / cycle)
+  if (edge.curved) {
+    const n1 = getPortNormal(fromPort);
+    const n2 = getPortNormal(toPort);
+    const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    const handle = Math.max(24, Math.min(86, dist * 0.42));
+    const c1 = {x: p1.x + n1.nx * handle, y: p1.y + n1.ny * handle};
+    const c2 = {x: p2.x + n2.nx * handle, y: p2.y + n2.ny * handle};
+    const midPt = {
+      x: 0.125 * p1.x + 0.375 * c1.x + 0.375 * c2.x + 0.125 * p2.x,
+      y: 0.125 * p1.y + 0.375 * c1.y + 0.375 * c2.y + 0.125 * p2.y,
+    };
+    return {
+      pathD: `M ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} C ${c1.x.toFixed(1)} ${c1.y.toFixed(1)}, ${c2.x.toFixed(1)} ${c2.y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`,
+      points: sampleCubicBezier(p1, c1, c2, p2, 16),
+      labelX: midPt.x,
+      labelY: midPt.y,
+      x1: p1.x,
+      y1: p1.y,
+      x2: p2.x,
+      y2: p2.y,
+      fromPort,
+      toPort,
+    };
+  }
+
+  // 4. Clean rounded orthogonal elbow path
+  let pts: Array<{x: number; y: number}>;
+  let labelX: number;
+  let labelY: number;
+
+  if (isDiamondBranchElbow) {
+    const corner = {x: p2.x, y: p1.y};
+    pts = [p1, corner, p2];
+    labelX = (p1.x + corner.x) / 2;
+    labelY = p1.y;
+  } else if (fromPort === 'bottom' || fromPort === 'top') {
+    if (Math.abs(p1.x - p2.x) <= 6) {
+      pts = [p1, p2];
+      labelX = (p1.x + p2.x) / 2;
+      labelY = (p1.y + p2.y) / 2;
+    } else {
+      const midY = (p1.y + p2.y) / 2;
+      pts = [p1, {x: p1.x, y: midY}, {x: p2.x, y: midY}, p2];
+      labelX = (p1.x + p2.x) / 2;
+      labelY = midY;
+    }
+  } else {
+    if (Math.abs(p1.y - p2.y) <= 6) {
+      pts = [p1, p2];
+      labelX = (p1.x + p2.x) / 2;
+      labelY = (p1.y + p2.y) / 2;
+    } else {
+      const midX = (p1.x + p2.x) / 2;
+      pts = [p1, {x: midX, y: p1.y}, {x: midX, y: p2.y}, p2];
+      labelX = midX;
+      labelY = (p1.y + p2.y) / 2;
+    }
+  }
+
+  return {
+    pathD: buildRoundedOrthoPath(pts, 10),
+    points: pts,
+    labelX,
+    labelY,
+    x1: p1.x,
+    y1: p1.y,
+    x2: p2.x,
+    y2: p2.y,
+    fromPort,
+    toPort,
   };
+}
 
-  const p1 = project(a, dx, dy);
-  const p2 = project(b, -dx, -dy);
-  return {x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y};
+/** Measure a clean pill badge box behind edge labels so lines never slice through text. */
+export function getEdgeLabelPillBox(label: string): {w: number; h: number; rx: number} {
+  const w = Math.max(32, Math.round(label.length * 6.4 + 14));
+  return {w, h: 18, rx: 9};
 }
 
 /** Render a DiagramData to a self-contained pure offline SVG string. */
@@ -711,6 +1303,7 @@ export function renderDiagramToSvg(
   const bg = darkMode ? '#111723' : '#FFFFFF';
   const titleCol = darkMode ? '#F1F5F9' : '#141B29';
   const edgeCol = darkMode ? '#94A3B8' : '#475569';
+  const pillBorder = darkMode ? '#334155' : '#CBD5E1';
   const nodeMap = new Map(diagram.nodes.map((n) => [n.id, n]));
   const parts: string[] = [];
 
@@ -736,38 +1329,35 @@ export function renderDiagramToSvg(
     );
   }
 
-  // Draw edges behind nodes (except timeline spine dots)
+  // Draw port-anchored edges behind nodes (labels drawn in a crisp pass above edges)
+  const labelDraws: string[] = [];
   for (const edge of diagram.edges) {
     if (diagram.kind === 'timeline') continue;
     const a = nodeMap.get(edge.from);
     const b = nodeMap.get(edge.to);
     if (!a || !b) continue;
-    const {x1, y1, x2, y2} = getEdgeAnchors(a, b);
+    const route = computeDiagramEdgeRoute(a, b, edge, {
+      allNodes: diagram.nodes,
+      canvasHeight: diagram.height || 400,
+      kind: diagram.kind,
+    });
     const dash = edge.style === 'dashed' ? ' stroke-dasharray="5 4"' : '';
     const marker = edge.style === 'inheritance' ? 'url(#ff-inh)' : 'url(#ff-arr)';
-    const mx = (x1 + x2) / 2;
-    const my = (y1 + y2) / 2;
-    if (edge.curved) {
-      const dx = x2 - x1;
-      const dy = y2 - y1;
-      const cx = mx - dy * 0.16;
-      const cy = my + dx * 0.16;
-      parts.push(
-        `<path d="M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="${edgeCol}" stroke-width="1.75"${dash} marker-end="${marker}"/>`
-      );
-    } else {
-      parts.push(
-        `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${edgeCol}" stroke-width="1.75"${dash} marker-end="${marker}"/>`
-      );
-    }
+    parts.push(
+      `<path d="${route.pathD}" fill="none" stroke="${edgeCol}" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"${dash} marker-end="${marker}"/>`
+    );
     if (edge.label) {
-      parts.push(
-        `<rect x="${(mx - 22).toFixed(1)}" y="${(my - 9).toFixed(1)}" width="44" height="16" rx="4" fill="${bg}"/>`
+      const pill = getEdgeLabelPillBox(edge.label);
+      labelDraws.push(
+        `<rect x="${(route.labelX - pill.w / 2).toFixed(1)}" y="${(route.labelY - pill.h / 2).toFixed(1)}" width="${pill.w}" height="${pill.h}" rx="${pill.rx}" fill="${bg}" stroke="${pillBorder}" stroke-width="1"/>`
       );
-      parts.push(
-        `<text x="${mx.toFixed(1)}" y="${(my + 3).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" font-weight="600" fill="${edgeCol}">${escapeXml(edge.label)}</text>`
+      labelDraws.push(
+        `<text x="${route.labelX.toFixed(1)}" y="${(route.labelY + 3.5).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" font-weight="600" fill="${titleCol}">${escapeXml(edge.label)}</text>`
       );
     }
+  }
+  for (const draw of labelDraws) {
+    parts.push(draw);
   }
 
   // Draw nodes
@@ -939,25 +1529,34 @@ export function drawVectorDiagramOnPdfPage(
     });
   }
 
-  // Vector edges with arrowheads
+  // Vector edges using shared port-anchored orthogonal/Bezier routing & opaque label pills
   for (const edge of diagram.edges) {
     if (diagram.kind === 'timeline') continue;
     const a = nodeMap.get(edge.from);
     const b = nodeMap.get(edge.to);
     if (!a || !b) continue;
-    const {x1, y1, x2, y2} = getEdgeAnchors(a, b);
-    const px1 = toPdfX(x1);
-    const py1 = toPdfY(y1);
-    const px2 = toPdfX(x2);
-    const py2 = toPdfY(y2);
-    page.drawLine({
-      start: {x: px1, y: py1},
-      end: {x: px2, y: py2},
-      thickness: Math.max(0.8, 1.4 * scale),
-      color: edgeColor,
+    const route = computeDiagramEdgeRoute(a, b, edge, {
+      allNodes: diagram.nodes,
+      canvasHeight: srcH,
+      kind: diagram.kind,
     });
-    // Vector arrowhead wings
-    const ang = Math.atan2(py2 - py1, px2 - px1);
+    const pts = route.points;
+    for (let i = 0; i < pts.length - 1; i++) {
+      page.drawLine({
+        start: {x: toPdfX(pts[i].x), y: toPdfY(pts[i].y)},
+        end: {x: toPdfX(pts[i + 1].x), y: toPdfY(pts[i + 1].y)},
+        thickness: Math.max(0.8, 1.4 * scale),
+        color: edgeColor,
+      });
+    }
+    // Vector arrowhead wings oriented along the final segment
+    const prevPt = pts[Math.max(0, pts.length - 2)];
+    const lastPt = pts[pts.length - 1];
+    const pxPrev = toPdfX(prevPt.x);
+    const pyPrev = toPdfY(prevPt.y);
+    const px2 = toPdfX(lastPt.x);
+    const py2 = toPdfY(lastPt.y);
+    const ang = Math.atan2(py2 - pyPrev, px2 - pxPrev);
     const headLen = Math.max(4, 7 * scale);
     page.drawLine({
       start: {x: px2, y: py2},
@@ -982,12 +1581,26 @@ export function drawVectorDiagramOnPdfPage(
       const lbl = sanitizePdfText(edge.label);
       const fs = Math.max(6.5, 8.5 * scale);
       const tw = fontBold.widthOfTextAtSize(lbl, fs);
+      const padX = Math.max(5, 7 * scale);
+      const pillW = tw + padX * 2;
+      const pillH = fs + Math.max(5, 7 * scale);
+      const lx = toPdfX(route.labelX);
+      const ly = toPdfY(route.labelY);
+      page.drawRectangle({
+        x: lx - pillW / 2,
+        y: ly - pillH / 2,
+        width: pillW,
+        height: pillH,
+        color: rgb(1, 1, 1),
+        borderColor: rgb(0.79, 0.83, 0.88),
+        borderWidth: 0.6,
+      });
       page.drawText(lbl, {
-        x: (px1 + px2) / 2 - tw / 2,
-        y: (py1 + py2) / 2 + 2,
+        x: lx - tw / 2,
+        y: ly - fs / 3,
         size: fs,
         font: fontBold,
-        color: edgeColor,
+        color: rgb(0.12, 0.16, 0.24),
       });
     }
   }

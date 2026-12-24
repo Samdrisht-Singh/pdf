@@ -2685,7 +2685,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                         updateState.status === 'update-ready'
                           ? 'text-emerald-700 dark:text-emerald-400'
                           : updateState.status === 'error'
-                            ? 'text-[#D93025]'
+                            ? 'text-amber-700 dark:text-amber-400'
                             : 'text-[#141B29] dark:text-slate-200'
                       }`}
                     >
@@ -2697,7 +2697,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                                 updateState.status === 'downloading'
                               ? 'bg-amber-500 animate-pulse'
                               : updateState.status === 'error'
-                                ? 'bg-[#D93025]'
+                                ? 'bg-amber-500'
                                 : 'bg-slate-400'
                         }`}
                       />
@@ -2718,7 +2718,15 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                             } else if (st.status === 'up-to-date') {
                               onNotify('info', 'You are on the latest version.');
                             } else if (st.status === 'offline') {
-                              onNotify('info', 'You are offline — using cached version.');
+                              onNotify(
+                                'info',
+                                `You're offline — using cached v${typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0'}.`
+                              );
+                            } else if (st.status === 'error') {
+                              onNotify(
+                                'info',
+                                "Couldn't reach update server — try again later."
+                              );
                             }
                           });
                         }}

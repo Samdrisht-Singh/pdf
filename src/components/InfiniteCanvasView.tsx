@@ -421,7 +421,7 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
   const zoomAtPoint = useCallback(
     (nextZoomRaw: number, screenX?: number, screenY?: number) => {
       const rect = stageRef.current?.getBoundingClientRect();
-      const nextZoom = Math.max(0.25, Math.min(2.5, Number(nextZoomRaw.toFixed(2))));
+      const nextZoom = Math.max(0.25, Math.min(2.5, Number(nextZoomRaw.toFixed(3))));
       updateCanvas((prev) => {
         if (!rect) return {...prev, zoom: nextZoom};
         const px = screenX ?? rect.width / 2;
@@ -653,27 +653,82 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
     }
   }, []);
 
-  const handleWheel = useCallback(
-    (e: React.WheelEvent<HTMLDivElement>) => {
-      const rect = stageRef.current?.getBoundingClientRect();
+  // Native non-passive wheel & Safari gesture listeners so Ctrl+Scroll / trackpad
+  // pinch zooms ONLY the Infinite Canvas (never the entire PWA/browser window).
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+
+    const onNativeWheel = (e: WheelEvent) => {
+      const rect = el.getBoundingClientRect();
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        const factor = e.deltaY < 0 ? 1.12 : 0.89;
-        const sx = rect ? e.clientX - rect.left : undefined;
-        const sy = rect ? e.clientY - rect.top : undefined;
+        e.stopPropagation();
+        const normalizedDelta =
+          e.deltaMode === 1
+            ? e.deltaY * 16
+            : e.deltaMode === 2
+              ? e.deltaY * 320
+              : e.deltaY;
+        const clampedDelta = Math.max(-180, Math.min(180, normalizedDelta));
+        const factor = Math.max(0.84, Math.min(1.18, Math.exp(-clampedDelta * 0.0024)));
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
         zoomAtPoint(localCanvasRef.current.zoom * factor, sx, sy);
-      } else {
-        // Smooth wheel/trackpad pan on laptop
-        e.preventDefault();
-        updateCanvas((prev) => ({
-          ...prev,
-          viewportX: Math.round(prev.viewportX - e.deltaX),
-          viewportY: Math.round(prev.viewportY - e.deltaY),
-        }));
+        return;
       }
-    },
-    [updateCanvas, zoomAtPoint]
-  );
+
+      // Let inner scrollable editors (e.g. long text cards) scroll normally when not zooming
+      const target = e.target as HTMLElement | null;
+      const scrollable = target?.closest('textarea, [data-canvas-scroll="true"]') as HTMLElement | null;
+      if (scrollable && scrollable.scrollHeight > scrollable.clientHeight + 2) {
+        const atTop = scrollable.scrollTop <= 0 && e.deltaY < 0;
+        const atBottom =
+          scrollable.scrollTop + scrollable.clientHeight >= scrollable.scrollHeight - 1 &&
+          e.deltaY > 0;
+        if (!atTop && !atBottom) return;
+      }
+
+      e.preventDefault();
+      e.stopPropagation();
+      updateCanvas((prev) => ({
+        ...prev,
+        viewportX: Math.round(prev.viewportX - e.deltaX),
+        viewportY: Math.round(prev.viewportY - e.deltaY),
+      }));
+    };
+
+    let gestureBaseZoom = localCanvasRef.current.zoom;
+    const onGestureStart = (e: Event) => {
+      e.preventDefault();
+      gestureBaseZoom = localCanvasRef.current.zoom;
+    };
+    const onGestureChange = (e: Event) => {
+      e.preventDefault();
+      const ge = e as Event & {scale?: number; clientX?: number; clientY?: number};
+      if (typeof ge.scale === 'number' && Number.isFinite(ge.scale)) {
+        const rect = el.getBoundingClientRect();
+        const sx = typeof ge.clientX === 'number' ? ge.clientX - rect.left : rect.width / 2;
+        const sy = typeof ge.clientY === 'number' ? ge.clientY - rect.top : rect.height / 2;
+        zoomAtPoint(gestureBaseZoom * ge.scale, sx, sy);
+      }
+    };
+    const onGestureEnd = (e: Event) => {
+      e.preventDefault();
+    };
+
+    el.addEventListener('wheel', onNativeWheel, {passive: false});
+    el.addEventListener('gesturestart', onGestureStart, {passive: false});
+    el.addEventListener('gesturechange', onGestureChange, {passive: false});
+    el.addEventListener('gestureend', onGestureEnd, {passive: false});
+
+    return () => {
+      el.removeEventListener('wheel', onNativeWheel);
+      el.removeEventListener('gesturestart', onGestureStart);
+      el.removeEventListener('gesturechange', onGestureChange);
+      el.removeEventListener('gestureend', onGestureEnd);
+    };
+  }, [updateCanvas, zoomAtPoint]);
 
   const handleItemDragStart = useCallback(
     (e: React.PointerEvent, item: CanvasBoardItem) => {
@@ -1471,9 +1526,9 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
         onPointerMove={handleStagePointerMove}
         onPointerUp={handleStagePointerUpOrCancel}
         onPointerCancel={handleStagePointerUpOrCancel}
-        onWheel={handleWheel}
         className="relative flex-1 overflow-hidden select-none touch-none"
         style={{
+          overscrollBehavior: 'none',
           cursor:
             spacePressed || tool === 'pan'
               ? 'grab'

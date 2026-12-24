@@ -25,12 +25,39 @@ export interface CheckForUpdateOptions {
 
 const UPDATE_POLL_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes while app stays open
 const AUTO_CHECK_COOLDOWN_MS = 20 * 1000; // Avoid hammering reg.update() on rapid tab switches
-const GET_REG_TIMEOUT_MS = 1500;
-const SW_UPDATE_TIMEOUT_MS = 4000;
+const GET_REG_TIMEOUT_MS = 4000;
+const UPDATE_FETCH_TIMEOUT_MS = 12000;
+const SW_UPDATE_TIMEOUT_MS = 12000;
 const INSTALL_SETTLE_FAST_MS = 250;
-const APPLY_UPDATE_TIMEOUT_MS = 800;
-const FORCE_REFRESH_CLEAR_TIMEOUT_MS = 1500;
-const HTML_PRIME_TIMEOUT_MS = 900;
+const APPLY_UPDATE_TIMEOUT_MS = 1200;
+const FORCE_REFRESH_CLEAR_TIMEOUT_MS = 2500;
+const HTML_PRIME_TIMEOUT_MS = 4000;
+
+declare const __APP_VERSION__: string | undefined;
+
+function getAppVersion(): string {
+  return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0';
+}
+
+const UNREACHABLE_UPDATE_MESSAGE = "Couldn't reach update server — try again later";
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = UPDATE_FETCH_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      cache: init.cache ?? 'no-store',
+      signal: controller.signal,
+    });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 
 /** Caches preserved across "Force refresh (keep my data)" so offline packs and static vendor assets don't re-download. */
 export const PRESERVED_CACHE_NAMES = new Set([
@@ -232,10 +259,52 @@ export async function checkForAppUpdate(
 
       attachRegistrationWatcher(reg);
 
+      // Non-blocking reachability probe with cache: 'no-store' and 12s AbortController timeout
+      // so slow mobile connections or captive portals never throw a premature timeout error.
+      const cleanHref =
+        typeof window !== 'undefined' ? window.location.href.split('#')[0] : '/';
+      try {
+        let probe = await fetchWithTimeout(
+          cleanHref,
+          {
+            method: 'HEAD',
+            cache: 'no-store',
+            credentials: 'same-origin',
+          },
+          UPDATE_FETCH_TIMEOUT_MS
+        );
+        if (probe.status === 405 || probe.status === 501) {
+          probe = await fetchWithTimeout(
+            cleanHref,
+            {
+              method: 'GET',
+              cache: 'no-store',
+              credentials: 'same-origin',
+            },
+            UPDATE_FETCH_TIMEOUT_MS
+          );
+        }
+        if (probe.status >= 500) {
+          emit({
+            status: 'error',
+            lastCheckedAt: Date.now(),
+            errorMessage: UNREACHABLE_UPDATE_MESSAGE,
+          });
+          return currentState;
+        }
+      } catch {
+        emit({
+          status: navigator.onLine ? 'error' : 'offline',
+          lastCheckedAt: Date.now(),
+          errorMessage: navigator.onLine ? UNREACHABLE_UPDATE_MESSAGE : null,
+        });
+        return currentState;
+      }
+
       await withTimeout(
         reg.update(),
         SW_UPDATE_TIMEOUT_MS,
-        'Update check timed out — please try again on a stronger connection.'
+        UNREACHABLE_UPDATE_MESSAGE
       );
 
       if (reg.waiting && navigator.serviceWorker.controller) {
@@ -305,12 +374,11 @@ export async function checkForAppUpdate(
         });
       }
       return currentState;
-    } catch (err) {
+    } catch {
       emit({
         status: navigator.onLine ? 'error' : 'offline',
         lastCheckedAt: Date.now(),
-        errorMessage:
-          err instanceof Error ? err.message : 'Could not check for updates.',
+        errorMessage: navigator.onLine ? UNREACHABLE_UPDATE_MESSAGE : null,
       });
       return currentState;
     } finally {
@@ -376,15 +444,26 @@ export async function forceRefreshKeepData(): Promise<ForceRefreshResult> {
 
   const cleanHref = window.location.href.split('#')[0];
   try {
-    const probe = await withTimeout(
-      fetch(cleanHref, {
+    let probe = await fetchWithTimeout(
+      cleanHref,
+      {
         method: 'HEAD',
         cache: 'no-store',
         credentials: 'same-origin',
-      }),
-      GET_REG_TIMEOUT_MS,
-      'Server reachability check timed out.'
+      },
+      UPDATE_FETCH_TIMEOUT_MS
     );
+    if (probe.status === 405 || probe.status === 501) {
+      probe = await fetchWithTimeout(
+        cleanHref,
+        {
+          method: 'GET',
+          cache: 'no-store',
+          credentials: 'same-origin',
+        },
+        UPDATE_FETCH_TIMEOUT_MS
+      );
+    }
     if (probe.status >= 500) {
       return {refreshed: false, reason: 'unreachable'};
     }
@@ -428,10 +507,10 @@ export async function forceRefreshKeepData(): Promise<ForceRefreshResult> {
 
     // Prime the HTTP cache for the current HTML after SW unregister so stale disk cache isn't reused.
     if (navigator.onLine) {
-      await withTimeout(
-        fetch(cleanHref, {cache: 'reload', credentials: 'same-origin'}),
-        HTML_PRIME_TIMEOUT_MS,
-        'HTML refresh timed out.'
+      await fetchWithTimeout(
+        cleanHref,
+        {cache: 'no-store', credentials: 'same-origin'},
+        HTML_PRIME_TIMEOUT_MS
       ).catch(() => undefined);
     }
   } finally {
@@ -572,13 +651,11 @@ export function formatUpdateStatusLine(state: AppUpdateState): string {
     case 'up-to-date':
       return timeStr ? `Up to date (checked ${timeStr})` : 'Up to date';
     case 'offline':
-      return 'Offline — using cached version';
+      return `You're offline — using cached v${getAppVersion()}`;
     case 'unsupported':
       return 'Automatic updates unavailable in this browser';
     case 'error':
-      return state.errorMessage
-        ? `Update check issue: ${state.errorMessage}`
-        : 'Could not check for updates';
+      return state.errorMessage || UNREACHABLE_UPDATE_MESSAGE;
     default:
       return state.swActive
         ? 'Installed & ready for offline use'
