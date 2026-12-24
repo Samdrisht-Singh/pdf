@@ -28,11 +28,18 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import React, {useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import {createPortal} from 'react-dom';
-import {resolveFontSpec} from '../engines/handwritingFontsEngine';
+import {subscribeCustomFonts} from '../engines/customFontsDb';
+import {
+  getAllAvailableFonts,
+  resolveFontSpec,
+} from '../engines/handwritingFontsEngine';
 import {getClearedTextFormat, getParagraphStylePreset} from '../engines/insertExtrasEngine';
-import {TEXT_EDIT_FONTS} from '../engines/pdfTextEditEngine';
+import {
+  loadFavouriteFonts,
+  subscribeFavouriteFonts,
+} from '../utils/fontPickerStorage';
 import type {
   NotebookCustomTheme,
   NotebookFontFamily,
@@ -137,6 +144,24 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
   const [findQuery, setFindQuery] = useState('');
   const [replaceValue, setReplaceValue] = useState('');
   const [matchCase, setMatchCase] = useState(false);
+  const [customFontsTick, setCustomFontsTick] = useState(0);
+  const [favouriteFonts, setFavouriteFonts] = useState<string[]>(() =>
+    loadFavouriteFonts()
+  );
+
+  useEffect(() => {
+    const unsubCustom = subscribeCustomFonts(() =>
+      setCustomFontsTick((v) => v + 1)
+    );
+    const unsubFav = subscribeFavouriteFonts(() =>
+      setFavouriteFonts(loadFavouriteFonts())
+    );
+    return () => {
+      unsubCustom();
+      unsubFav();
+    };
+  }, []);
+  void customFontsTick;
 
   const stepFontSize = (delta: number) => {
     const next = Math.max(8, Math.min(72, Math.round(format.fontSize) + delta));
@@ -246,30 +271,47 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
             />
           ) : (
             <div className="grid grid-cols-1 gap-1 max-h-60 overflow-y-auto">
-              {TEXT_EDIT_FONTS.map((f) => {
-                const spec = resolveFontSpec(f.id);
-                const selected = format.fontFamily === f.id;
-                return (
-                  <button
-                    key={f.id}
-                    type="button"
-                    data-writing-font-id={f.id}
-                    onClick={() => onPatchFormat({fontFamily: f.id})}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-lg border cursor-pointer ${
-                      selected
-                        ? 'border-[#D93025] bg-[#D93025]/8 text-[#D93025]'
-                        : 'border-[#E2E8F0] dark:border-[#283347] hover:border-[#94A3B8]'
-                    }`}
-                  >
-                    <div
-                      className="text-[13px] font-medium truncate"
-                      style={{fontFamily: spec.cssFamily}}
+              {(() => {
+                const all = getAllAvailableFonts();
+                const favSet = new Set(favouriteFonts);
+                const ordered = [
+                  ...all.filter((f) => favSet.has(f.id)),
+                  ...all.filter((f) => !favSet.has(f.id) && f.isCustom),
+                  ...all.filter((f) => !favSet.has(f.id) && !f.isCustom),
+                ];
+                return ordered.map((f) => {
+                  const selected = format.fontFamily === f.id;
+                  const isFav = favSet.has(f.id);
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      data-writing-font-id={f.id}
+                      onClick={() =>
+                        onPatchFormat({fontFamily: f.id as TextEditFontFamily})
+                      }
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg border cursor-pointer flex items-center justify-between gap-2 ${
+                        selected
+                          ? 'border-[#D93025] bg-[#D93025]/8 text-[#D93025]'
+                          : 'border-[#E2E8F0] dark:border-[#283347] hover:border-[#94A3B8]'
+                      }`}
                     >
-                      {f.label}
-                    </div>
-                  </button>
-                );
-              })}
+                      <span
+                        className="text-[13px] font-medium truncate"
+                        style={{fontFamily: f.cssFamily}}
+                      >
+                        {isFav ? '★ ' : ''}
+                        {f.label}
+                      </span>
+                      {f.isCustom && (
+                        <span className="text-[9px] px-1 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 shrink-0">
+                          Added
+                        </span>
+                      )}
+                    </button>
+                  );
+                });
+              })()}
             </div>
           )}
         </div>

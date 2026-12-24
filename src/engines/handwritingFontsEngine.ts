@@ -1,6 +1,7 @@
 import type {PDFFont, PDFDocument, PDFPage} from '@cantoo/pdf-lib';
 import {degrees, rgb, StandardFonts} from '@cantoo/pdf-lib';
 import * as fontkit from 'fontkit';
+import {sanitizeCssFontName} from '../utils/safeUrl';
 import type {
   CustomFontFamilyId,
   HandwritingFontId,
@@ -576,7 +577,8 @@ export function setCustomFontBytesLoader(
 }
 
 export function buildCustomFontCssFamily(cssFamilyName: string): string {
-  return `"${cssFamilyName.replace(/"/g, '')}", ${SCRIPT_FALLBACK_STACK}`;
+  const safe = sanitizeCssFontName(cssFamilyName) || 'sans-serif';
+  return `"${safe}", ${SCRIPT_FALLBACK_STACK}`;
 }
 
 /** Legacy `'handwriting'` id maps cleanly to Kalam */

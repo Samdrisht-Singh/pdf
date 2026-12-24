@@ -181,11 +181,12 @@ export function chartFromTable(
 }
 
 function escapeXml(str: string): string {
-  return str
+  return String(str ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function hexToRgb01(hex: string): {r: number; g: number; b: number} {

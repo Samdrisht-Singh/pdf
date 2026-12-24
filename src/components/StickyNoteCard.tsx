@@ -44,6 +44,10 @@ import {
   learnFromTextEdit,
 } from '../engines/handwritingLexiconEngine';
 import {recognizeStrokes} from '../engines/handwritingRecognitionEngine';
+import {
+  loadFavouriteFonts,
+  subscribeFavouriteFonts,
+} from '../utils/fontPickerStorage';
 import {loadPreferences} from '../utils/storage';
 import {FontPicker} from './FontPicker';
 import {
@@ -220,8 +224,20 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
 
   const chosenFontSizePx = resolveStickyFontSizePx(note);
   const [customFontsTick, setCustomFontsTick] = useState(0);
+  const [favouriteFonts, setFavouriteFonts] = useState<string[]>(() =>
+    loadFavouriteFonts()
+  );
   useEffect(() => {
-    return subscribeCustomFonts(() => setCustomFontsTick((v) => v + 1));
+    const unsubCustom = subscribeCustomFonts(() =>
+      setCustomFontsTick((v) => v + 1)
+    );
+    const unsubFav = subscribeFavouriteFonts(() =>
+      setFavouriteFonts(loadFavouriteFonts())
+    );
+    return () => {
+      unsubCustom();
+      unsubFav();
+    };
   }, []);
   void customFontsTick;
   const stickyFontFamily: NotebookFontFamily = note.stickyFontFamily ?? 'sans';
@@ -1021,11 +1037,54 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                   style={{fontFamily: stickyFontSpec.cssFamily}}
                   className="flex-1 min-w-[80px] h-6 px-1.5 rounded border border-black/20 bg-white/80 text-slate-900 text-[10.5px] cursor-pointer"
                 >
-                  {getAllAvailableFonts().map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.isCustom ? `${f.shortLabel} (Imported)` : f.shortLabel}
-                    </option>
-                  ))}
+                  {(() => {
+                    const all = getAllAvailableFonts();
+                    const favs = favouriteFonts
+                      .map((id) => all.find((f) => f.id === id))
+                      .filter((f): f is (typeof all)[number] => Boolean(f));
+                    const custom = all.filter((f) => f.isCustom);
+                    const bundled = all.filter((f) => !f.isCustom && !f.isSystem);
+                    const system = all.filter((f) => f.isSystem);
+                    return (
+                      <>
+                        {favs.length > 0 && (
+                          <optgroup label="★ Favorite Fonts">
+                            {favs.map((f) => (
+                              <option key={`fav-${f.id}`} value={f.id}>
+                                ★ {f.shortLabel}
+                                {f.isCustom ? ' (Imported)' : ''}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {custom.length > 0 && (
+                          <optgroup label="Imported Fonts">
+                            {custom.map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.shortLabel}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        <optgroup label="Bundled Fonts">
+                          {bundled.map((f) => (
+                            <option key={f.id} value={f.id}>
+                              {f.shortLabel}
+                            </option>
+                          ))}
+                        </optgroup>
+                        {system.length > 0 && (
+                          <optgroup label="My Laptop Fonts">
+                            {system.map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.shortLabel}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </>
+                    );
+                  })()}
                 </select>
                 {showFontPicker &&
                   createPortal(

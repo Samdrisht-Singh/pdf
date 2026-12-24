@@ -51,6 +51,14 @@ export const FONT_PICKER_CATEGORIES: Array<{
 const RECENT_FONTS_KEY = 'folioforge_recent_fonts_v1';
 const FAVOURITE_FONTS_KEY = 'folioforge_favourite_fonts_v1';
 const MAX_RECENT_FONTS = 6;
+export const FAVOURITE_FONTS_CHANGED_EVENT = 'folioforge:favourite-fonts-changed';
+export const RECENT_FONTS_CHANGED_EVENT = 'folioforge:recent-fonts-changed';
+
+function emitFontPrefEvent(eventName: string): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(eventName));
+  }
+}
 
 const DEVANAGARI_RE = /[\u0900-\u097F]/;
 const GURMUKHI_RE = /[\u0A00-\u0A7F]/;
@@ -96,6 +104,7 @@ export function recordRecentFont(fontId: string): TextEditFontFamily[] {
   } catch {
     // ignore storage quota errors
   }
+  emitFontPrefEvent(RECENT_FONTS_CHANGED_EVENT);
   return next;
 }
 
@@ -107,6 +116,11 @@ export function loadFavouriteFonts(): TextEditFontFamily[] {
   } catch {
     return [];
   }
+}
+
+export function isFavouriteFont(fontId: string): boolean {
+  const normalized = fontId === 'handwriting' ? 'kalam' : fontId;
+  return loadFavouriteFonts().includes(normalized as TextEditFontFamily);
 }
 
 export function toggleFavouriteFont(fontId: string): TextEditFontFamily[] {
@@ -121,7 +135,38 @@ export function toggleFavouriteFont(fontId: string): TextEditFontFamily[] {
   } catch {
     // ignore storage quota errors
   }
+  emitFontPrefEvent(FAVOURITE_FONTS_CHANGED_EVENT);
   return next;
+}
+
+export function subscribeFavouriteFonts(listener: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+    return () => {};
+  }
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === FAVOURITE_FONTS_KEY || e.key === null) listener();
+  };
+  window.addEventListener(FAVOURITE_FONTS_CHANGED_EVENT, listener);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(FAVOURITE_FONTS_CHANGED_EVENT, listener);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+export function subscribeRecentFonts(listener: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+    return () => {};
+  }
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === RECENT_FONTS_KEY || e.key === null) listener();
+  };
+  window.addEventListener(RECENT_FONTS_CHANGED_EVENT, listener);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(RECENT_FONTS_CHANGED_EVENT, listener);
+    window.removeEventListener('storage', onStorage);
+  };
 }
 
 export function matchesFontCategory(

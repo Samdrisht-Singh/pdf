@@ -1363,10 +1363,13 @@ function stripTags(html: string): string {
  * Parses HTML string safely (zero DOM script execution) into structured DocBlocks.
  */
 export function parseHtmlToDocBlocks(html: string): DocBlock[] {
-  const clean = html
+  const bounded = html.length > 10 * 1024 * 1024 ? html.slice(0, 10 * 1024 * 1024) : html;
+  const clean = bounded
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<head[\s\S]*?<\/head>/gi, '');
+    .replace(/<head[\s\S]*?<\/head>/gi, '')
+    .replace(/<(iframe|object|embed|svg)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(iframe|object|embed)[^>]*\/?>/gi, '');
 
   const blocks: DocBlock[] = [];
   const tokenRe =
@@ -1432,11 +1435,29 @@ export async function spreadsheetToPdf(
   bytes: Uint8Array,
   options?: RenderBlocksOptions
 ): Promise<Uint8Array> {
-  const wb = XLSX.read(bytes, {type: 'array'});
+  if (bytes.byteLength > 20 * 1024 * 1024) {
+    throw new Error('Spreadsheet file exceeds the 20 MB safety limit.');
+  }
+  const wb = XLSX.read(bytes, {
+    type: 'array',
+    cellFormula: false,
+    cellHTML: false,
+    cellNF: false,
+    bookVBA: false,
+    sheetRows: 5000,
+  });
   const blocks: DocBlock[] = [];
   let maxCols = 1;
 
-  wb.SheetNames.forEach((sheetName, idx) => {
+  const safeSheetNames = wb.SheetNames.filter(
+    (name) =>
+      name !== '__proto__' &&
+      name !== 'constructor' &&
+      name !== 'prototype' &&
+      Object.prototype.hasOwnProperty.call(wb.Sheets, name)
+  );
+
+  safeSheetNames.forEach((sheetName, idx) => {
     if (idx > 0) blocks.push({type: 'pageBreak'});
     blocks.push({type: 'heading', level: 2, text: sheetName});
     const sheet = wb.Sheets[sheetName];

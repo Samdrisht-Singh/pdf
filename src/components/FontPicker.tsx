@@ -40,6 +40,8 @@ import {
   loadRecentFonts,
   matchesFontCategory,
   recordRecentFont,
+  subscribeFavouriteFonts,
+  subscribeRecentFonts,
   toggleFavouriteFont,
   type FontPickerCategory,
 } from '../utils/fontPickerStorage';
@@ -199,9 +201,20 @@ export const FontPicker: React.FC<FontPickerProps> = ({
     syncSystemFontsRegistry();
     setCustomFontsTick((v) => v + 1);
     void loadAndRegisterAllCustomFonts();
-    return subscribeCustomFonts(() => {
+    const unsubCustom = subscribeCustomFonts(() => {
       setCustomFontsTick((v) => v + 1);
     });
+    const unsubFav = subscribeFavouriteFonts(() => {
+      setFavourites(loadFavouriteFonts());
+    });
+    const unsubRec = subscribeRecentFonts(() => {
+      setRecents(loadRecentFonts());
+    });
+    return () => {
+      unsubCustom();
+      unsubFav();
+      unsubRec();
+    };
   }, []);
 
   useEffect(() => {
@@ -393,7 +406,7 @@ export const FontPicker: React.FC<FontPickerProps> = ({
         onChange({fontFamily: saved.fontFamilyId}, effectiveScope);
         setImportFeedback({
           kind: 'success',
-          text: `Imported "${saved.name}" permanently & applied.`,
+          text: `Added "${saved.name}" — now listed in Fonts, Notebook, Templates & Sticky Notes.`,
         });
       } catch (err) {
         setImportFeedback({
@@ -650,6 +663,39 @@ export const FontPicker: React.FC<FontPickerProps> = ({
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
         {activeTab === 'font' ? (
           <>
+            {/* Quick-access Favorite Fonts strip */}
+            {favouriteEntries.length > 0 && (
+              <div
+                data-font-picker-favourites-strip="true"
+                className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-[#CBD5E1]/70 dark:border-[#2E3A50]"
+              >
+                <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-600 dark:text-amber-400 shrink-0 pr-0.5">
+                  <Star className="w-3 h-3 fill-current" />
+                  <span>Favorites</span>
+                </span>
+                {favouriteEntries.map((entry) => {
+                  const isSel = activeSpec.id === entry.id;
+                  return (
+                    <button
+                      key={`quick-fav-${entry.id}`}
+                      type="button"
+                      data-font-quick-fav={entry.id}
+                      onClick={() => handleSelectFont(entry)}
+                      className={`shrink-0 px-2 py-0.5 rounded-md border text-[11.5px] leading-snug cursor-pointer transition-colors ${
+                        isSel
+                          ? 'border-[#0078D4] bg-[#0078D4] text-white'
+                          : 'border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#0F141E] text-[#141B29] dark:text-slate-100 hover:border-amber-400'
+                      }`}
+                      style={{fontFamily: entry.cssFamily}}
+                      title={entry.label}
+                    >
+                      {entry.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Classic 3-Column Word Font Picker: Font | Font style | Size */}
             <div
               className={`grid gap-2.5 ${
@@ -725,13 +771,28 @@ export const FontPicker: React.FC<FontPickerProps> = ({
                                 : 'text-[#111827] dark:text-slate-100 hover:bg-[#E5F1FB] dark:hover:bg-[#1E293B]'
                             }`}
                           >
-                            <span
-                              className="truncate min-w-0"
-                              style={{fontFamily: entry.cssFamily}}
-                              title={entry.label}
-                            >
-                              {entry.label}
-                            </span>
+                            <div className="flex items-center gap-1 min-w-0 flex-1">
+                              <span
+                                className="truncate min-w-0"
+                                style={{fontFamily: entry.cssFamily}}
+                                title={entry.label}
+                              >
+                                {entry.label}
+                              </span>
+                              {(entry.isCustom || entry.isSystem) && (
+                                <span
+                                  className={`shrink-0 text-[9px] font-medium px-1 py-0 rounded ${
+                                    isSelected
+                                      ? 'bg-white/20 text-white'
+                                      : entry.isCustom
+                                        ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                        : 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300'
+                                  }`}
+                                >
+                                  {entry.isCustom ? 'Added' : 'Laptop'}
+                                </span>
+                              )}
+                            </div>
                             <div className="flex items-center gap-0.5 shrink-0">
                               <button
                                 type="button"
@@ -747,14 +808,14 @@ export const FontPicker: React.FC<FontPickerProps> = ({
                                     ? 'Remove from favourites'
                                     : 'Star as favourite'
                                 }
-                                className={`p-0.5 rounded cursor-pointer ${
+                                className={`p-0.5 rounded cursor-pointer transition-opacity ${
                                   isFav
                                     ? isSelected
-                                      ? 'text-amber-200'
-                                      : 'text-amber-500'
+                                      ? 'text-amber-200 opacity-100'
+                                      : 'text-amber-500 opacity-100'
                                     : isSelected
-                                      ? 'text-white/60 hover:text-amber-200 opacity-0 group-hover:opacity-100'
-                                      : 'text-[#94A3B8] hover:text-amber-500 opacity-0 group-hover:opacity-100'
+                                      ? 'text-white/75 hover:text-amber-200 opacity-85'
+                                      : 'text-[#94A3B8] hover:text-amber-500 opacity-55 md:opacity-35 md:group-hover:opacity-100'
                                 }`}
                               >
                                 <Star

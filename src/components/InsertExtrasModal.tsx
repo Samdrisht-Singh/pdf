@@ -14,6 +14,7 @@ import {
   rasterizeSvgDataUrlToPng,
   renderLocalIconToSvgDataUrl,
 } from '../engines/insertExtrasEngine';
+import {sanitizeSafeUrl} from '../utils/safeUrl';
 
 export type InsertExtrasTab = 'icons' | 'equation' | 'symbols' | 'hyperlink';
 
@@ -51,6 +52,7 @@ export const InsertExtrasModal: React.FC<InsertExtrasModalProps> = ({
   const [linkMode, setLinkMode] = useState<'page' | 'url'>('page');
   const [linkPage, setLinkPage] = useState(1);
   const [linkUrl, setLinkUrl] = useState('');
+  const [linkError, setLinkError] = useState<string | null>(null);
 
   React.useEffect(() => {
     if (open) setTab(initialTab);
@@ -256,14 +258,17 @@ export const InsertExtrasModal: React.FC<InsertExtrasModalProps> = ({
                     pageNumber: p,
                   });
                 } else {
-                  const rawUrl = linkUrl.trim();
-                  if (!rawUrl) return;
-                  const cleanUrl = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawUrl)
-                    ? rawUrl
-                    : `${'https:'}//${rawUrl}`;
+                  const safeUrl = sanitizeSafeUrl(linkUrl, {autoHttps: true});
+                  if (!safeUrl) {
+                    setLinkError(
+                      'Please enter a valid http://, https://, or mailto: address.'
+                    );
+                    return;
+                  }
+                  setLinkError(null);
                   onInsertHyperlink({
-                    label: linkLabel.trim() || rawUrl,
-                    url: cleanUrl,
+                    label: linkLabel.trim() || linkUrl.trim(),
+                    url: safeUrl,
                   });
                 }
                 onClose();
@@ -326,10 +331,18 @@ export const InsertExtrasModal: React.FC<InsertExtrasModalProps> = ({
                   <input
                     type="text"
                     value={linkUrl}
-                    onChange={(e) => setLinkUrl(e.target.value)}
+                    onChange={(e) => {
+                      setLinkUrl(e.target.value);
+                      if (linkError) setLinkError(null);
+                    }}
                     placeholder="Enter web address (e.g. ncert.nic.in)"
                     className="w-full h-8 px-2.5 rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E]"
                   />
+                  {linkError && (
+                    <span className="block text-[10.5px] text-red-600 dark:text-red-400">
+                      {linkError}
+                    </span>
+                  )}
                 </label>
               )}
 

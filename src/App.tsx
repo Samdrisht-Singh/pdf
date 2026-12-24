@@ -128,6 +128,7 @@ import {
 } from './engines/handwritingRecognitionEngine';
 import {extractWordsFromText} from './engines/handwritingLexiconEngine';
 import {DEFAULT_HANDWRITING_SETTINGS} from './utils/storage';
+import {sanitizeSafeUrl} from './utils/safeUrl';
 import {
   loadAndRegisterAllCustomFonts,
   subscribeCustomFonts,
@@ -7002,6 +7003,14 @@ export default function App() {
   const handleInsertHyperlink = useCallback(
     (payload: {label: string; url?: string; pageNumber?: number}) => {
       if (!activeTab || isReadOnlyCanvas) return;
+      const safeUrl =
+        payload.url !== undefined
+          ? sanitizeSafeUrl(payload.url, {autoHttps: true})
+          : undefined;
+      if (payload.url !== undefined && !safeUrl) {
+        notify('error', 'Blocked unsafe link address');
+        return;
+      }
       handleAddAnnotation({
         id: `link-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         pageNumber: activeTab.currentPage,
@@ -7014,7 +7023,7 @@ export default function App() {
         strokeWidth: 1,
         fontSize: 12,
         text: payload.label,
-        linkUrl: payload.url,
+        linkUrl: safeUrl ?? undefined,
         linkPageNumber: payload.pageNumber,
         createdAt: Date.now(),
       });
@@ -12208,15 +12217,34 @@ export default function App() {
         preferences={preferences}
         onUpdatePreferences={(patch) => {
           setPreferences((prev) => ({...prev, ...patch}));
-          if (patch.defaultWritingFont) {
+          if (
+            patch.defaultWritingFont !== undefined ||
+            patch.defaultFontSizePx !== undefined
+          ) {
             setTextEditFormat((prev) => ({
               ...prev,
-              fontFamily: patch.defaultWritingFont!,
+              ...(patch.defaultWritingFont
+                ? {fontFamily: patch.defaultWritingFont}
+                : {}),
+              ...(patch.defaultFontSizePx !== undefined
+                ? {fontSize: patch.defaultFontSizePx}
+                : {}),
             }));
             setGlobalNotebookTheme((prev) => {
+              const lh = prev.lineHeight || 24;
               const nextTheme = sanitizeNotebookTheme({
                 ...prev,
-                fontFamily: patch.defaultWritingFont,
+                ...(patch.defaultWritingFont
+                  ? {fontFamily: patch.defaultWritingFont}
+                  : {}),
+                ...(patch.defaultFontSizePx !== undefined
+                  ? {
+                      fontSizeRatio: Math.max(
+                        0.45,
+                        Math.min(1.2, patch.defaultFontSizePx / lh)
+                      ),
+                    }
+                  : {}),
               });
               saveGlobalNotebookTheme(nextTheme);
               return nextTheme;

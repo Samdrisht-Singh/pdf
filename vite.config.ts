@@ -59,6 +59,29 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'inject-offline-csp-meta',
+        apply: 'build',
+        transformIndexHtml(html: string) {
+          const csp = [
+            "default-src 'self'",
+            "script-src 'self' 'wasm-unsafe-eval' blob:",
+            "style-src 'self' 'unsafe-inline'",
+            "img-src 'self' data: blob:",
+            "font-src 'self' data: blob:",
+            "media-src 'self' data: blob:",
+            "connect-src 'self' data: blob:",
+            "worker-src 'self' blob:",
+            "object-src 'none'",
+            "base-uri 'self'",
+            "form-action 'self'",
+          ].join('; ');
+          return html.replace(
+            '<meta name="referrer" content="no-referrer" />',
+            `<meta name="referrer" content="no-referrer" />\n    <meta http-equiv="Content-Security-Policy" content="${csp}" />`
+          );
+        },
+      },
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
@@ -221,6 +244,42 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
+      },
+    },
+    build: {
+      chunkSizeWarningLimit: 2000,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-office',
+                test: /node_modules[\\/](xlsx|docx|pptxgenjs|mammoth|jszip)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'vendor-pdf',
+                test: /node_modules[\\/](@cantoo[\\/]pdf-lib|fontkit|pdfjs-dist)[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'vendor-ocr',
+                test: /node_modules[\\/](tesseract\.js|@tesseract\.js-data)[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'vendor-math',
+                test: /node_modules[\\/](katex|marked|diff)[\\/]/,
+                priority: 15,
+              },
+              {
+                name: 'vendor-react',
+                test: /node_modules[\\/](react|react-dom|lucide-react|motion|scheduler)[\\/]/,
+                priority: 10,
+              },
+            ],
+          },
+        },
       },
     },
     server: {

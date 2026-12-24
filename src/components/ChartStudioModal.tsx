@@ -180,11 +180,15 @@ export const ChartStudioModal: React.FC<ChartStudioModalProps> = ({
             ))}
           </div>
 
-          {/* Live SVG preview */}
-          <div
-            className="w-full h-[250px] rounded-xl overflow-hidden bg-[#F8FAFC] dark:bg-[#0F141E]"
-            dangerouslySetInnerHTML={{__html: svgMarkup}}
-          />
+          {/* Live SVG preview (isolated image context, no inline DOM injection) */}
+          <div className="w-full h-[250px] rounded-xl overflow-hidden bg-[#F8FAFC] dark:bg-[#0F141E] flex items-center justify-center">
+            <img
+              src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`}
+              alt={draft.title || 'Chart preview'}
+              className="w-full h-full object-contain"
+              draggable={false}
+            />
+          </div>
 
           {/* Labels & style options */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">

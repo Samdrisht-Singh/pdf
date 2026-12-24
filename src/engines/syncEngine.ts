@@ -1,4 +1,5 @@
 import {openDB} from 'idb';
+import {safeJsonReviver} from '../utils/safeUrl';
 import type {
   AppPreferences,
   NotebookStickyNote,
@@ -88,11 +89,15 @@ const SYNC_CONFLICTS_KEY = 'folioforge_sync_conflicts_v1';
 const HANDLE_DB_NAME = 'folioforge_sync_handles_v1';
 
 function getOrCreateDeviceId(): string {
-  const existing = localStorage.getItem('folioforge_device_id_v1');
-  if (existing) return existing;
-  const id = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-  localStorage.setItem('folioforge_device_id_v1', id);
-  return id;
+  try {
+    const existing = localStorage.getItem('folioforge_device_id_v1');
+    if (existing) return existing;
+    const id = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    localStorage.setItem('folioforge_device_id_v1', id);
+    return id;
+  } catch {
+    return `dev-ephemeral-${Date.now().toString(36)}`;
+  }
 }
 
 export function loadSyncSettings(): SyncSettingsState {
@@ -242,7 +247,7 @@ export async function decryptSyncPayload(
       cipherBytes as unknown as BufferSource
     );
     const json = new TextDecoder().decode(plainBuf);
-    return JSON.parse(json) as SyncPayload;
+    return JSON.parse(json, safeJsonReviver) as SyncPayload;
   } catch {
     throw new Error('Wrong passphrase or corrupted sync file');
   }
@@ -576,7 +581,7 @@ export async function readEnvelopeFromHandle(
   if (!file || file.size === 0) return null;
   const text = await file.text();
   if (!text.trim()) return null;
-  return JSON.parse(text) as EncryptedSyncEnvelope;
+  return JSON.parse(text, safeJsonReviver) as EncryptedSyncEnvelope;
 }
 
 export async function writeEnvelopeToHandle(

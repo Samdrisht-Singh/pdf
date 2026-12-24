@@ -18,6 +18,7 @@ import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'reac
 import {renderChartToSvg} from '../engines/chartEngine';
 import {renderDiagramToSvg} from '../engines/diagramEngine';
 import {recordUserCorrection} from '../engines/handwritingLexiconEngine';
+import {sanitizeSafeUrl} from '../utils/safeUrl';
 import {
   DEFAULT_IMAGE_FORMAT,
   buildImageCssFilter,
@@ -3919,19 +3920,32 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   >
                     <span>{label}</span>
                   </button>
-                ) : (
-                  <a
-                    href={ann.linkUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] dark:text-blue-400 underline"
-                    title={ann.linkUrl}
-                  >
-                    <span>{label}</span>
-                    <ExternalLink className="w-3 h-3 shrink-0" />
-                  </a>
-                )}
+                ) : (() => {
+                  const safeHref = sanitizeSafeUrl(ann.linkUrl);
+                  if (!safeHref) {
+                    return (
+                      <span
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[#64748B] dark:text-slate-400"
+                        title="Unsafe link blocked"
+                      >
+                        <span>{label}</span>
+                      </span>
+                    );
+                  }
+                  return (
+                    <a
+                      href={safeHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] dark:text-blue-400 underline"
+                      title={safeHref}
+                    >
+                      <span>{label}</span>
+                      <ExternalLink className="w-3 h-3 shrink-0" />
+                    </a>
+                  );
+                })()}
                 {isSel && multiSelectedIds.length < 2 && (
                   <button
                     type="button"

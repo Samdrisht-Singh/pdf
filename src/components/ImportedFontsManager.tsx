@@ -1,4 +1,4 @@
-import {AlertCircle, Check, FolderPlus, Search, Trash2, Upload} from 'lucide-react';
+import {AlertCircle, Check, FolderPlus, Search, Star, Trash2, Upload} from 'lucide-react';
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   clearAllCustomFonts,
@@ -11,8 +11,13 @@ import {
   type BulkFontImportProgress,
   type StoredCustomFontSummary,
 } from '../engines/customFontsDb';
-import type {NotebookFontFamily} from '../types/document';
+import type {NotebookFontFamily, TextEditFontFamily} from '../types/document';
 import {formatBytes} from '../utils/download';
+import {
+  loadFavouriteFonts,
+  subscribeFavouriteFonts,
+  toggleFavouriteFont,
+} from '../utils/fontPickerStorage';
 
 interface ImportedFontsManagerProps {
   activeDefaultFont?: string;
@@ -24,6 +29,9 @@ export const ImportedFontsManager: React.FC<ImportedFontsManagerProps> = ({
   onUseAsDefault,
 }) => {
   const [fonts, setFonts] = useState<StoredCustomFontSummary[]>([]);
+  const [favourites, setFavourites] = useState<TextEditFontFamily[]>(() =>
+    loadFavouriteFonts()
+  );
   const [busy, setBusy] = useState(false);
   const [bulkProgress, setBulkProgress] =
     useState<BulkFontImportProgress | null>(null);
@@ -67,9 +75,13 @@ export const ImportedFontsManager: React.FC<ImportedFontsManagerProps> = ({
       if (active) refresh();
     });
     const unsub = subscribeCustomFonts(refresh);
+    const unsubFav = subscribeFavouriteFonts(() => {
+      if (active) setFavourites(loadFavouriteFonts());
+    });
     return () => {
       active = false;
       unsub();
+      unsubFav();
     };
   }, []);
 
@@ -100,7 +112,7 @@ export const ImportedFontsManager: React.FC<ImportedFontsManagerProps> = ({
         const saved = await importCustomFontFile(files[0]);
         setStatus({
           kind: 'success',
-          text: `Imported "${saved.name}" permanently inside the app.`,
+          text: `Added "${saved.name}" — now listed in Fonts, Favorites picker, Notebook, Templates & Sticky Notes.`,
         });
       } catch (err) {
         setStatus({
@@ -388,6 +400,9 @@ export const ImportedFontsManager: React.FC<ImportedFontsManagerProps> = ({
         >
           {filteredFonts.slice(0, visibleLimit).map((font) => {
             const isDefault = activeDefaultFont === font.fontFamilyId;
+            const isFav = favourites.includes(
+              font.fontFamilyId as TextEditFontFamily
+            );
             return (
               <div
                 key={font.id}
@@ -431,6 +446,30 @@ export const ImportedFontsManager: React.FC<ImportedFontsManagerProps> = ({
                   </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    data-imported-font-fav={font.fontFamilyId}
+                    onClick={() =>
+                      setFavourites(toggleFavouriteFont(font.fontFamilyId))
+                    }
+                    title={
+                      isFav
+                        ? `Remove ${font.name} from favorites`
+                        : `Add ${font.name} to favorites`
+                    }
+                    aria-label={
+                      isFav
+                        ? `Remove ${font.name} from favorites`
+                        : `Add ${font.name} to favorites`
+                    }
+                    className={`flex items-center justify-center rounded-md border cursor-pointer transition-colors min-w-[34px] min-h-[34px] xl:min-w-7 xl:min-h-7 ${
+                      isFav
+                        ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-500'
+                        : 'border-[#E2E8F0] dark:border-[#283347] text-[#64748B] hover:text-amber-500 hover:border-amber-300'
+                    }`}
+                  >
+                    <Star className={`w-3.5 h-3.5 ${isFav ? 'fill-current' : ''}`} />
+                  </button>
                   <button
                     type="button"
                     data-imported-font-use={font.fontFamilyId}

@@ -1,4 +1,4 @@
-import {Feather, RotateCcw} from 'lucide-react';
+import {Feather, RotateCcw, Star} from 'lucide-react';
 import React, {useEffect, useState} from 'react';
 import {
   loadAndRegisterAllCustomFonts,
@@ -7,7 +7,9 @@ import {
 import {
   FONT_CATALOG,
   INK_STYLE_PRESETS,
+  getAllAvailableFonts,
   getCustomFontCatalogEntries,
+  getSystemFontCatalogEntries,
   resolveFontSpec,
   type InkStylePreset,
 } from '../engines/handwritingFontsEngine';
@@ -17,6 +19,11 @@ import type {
   TemplateWritingStyle,
   TextEditFontFamily,
 } from '../types/document';
+import {
+  loadFavouriteFonts,
+  subscribeFavouriteFonts,
+  toggleFavouriteFont,
+} from '../utils/fontPickerStorage';
 import {
   getWritingStyleForTemplate,
   withTemplateWritingStyle,
@@ -44,9 +51,21 @@ export const WritingStyleControls: React.FC<WritingStyleControlsProps> = ({
   onSelectFontExtra,
 }) => {
   const [customFontsTick, setCustomFontsTick] = useState(0);
+  const [favourites, setFavourites] = useState<TextEditFontFamily[]>(() =>
+    loadFavouriteFonts()
+  );
   useEffect(() => {
     void loadAndRegisterAllCustomFonts();
-    return subscribeCustomFonts(() => setCustomFontsTick((v) => v + 1));
+    const unsubCustom = subscribeCustomFonts(() =>
+      setCustomFontsTick((v) => v + 1)
+    );
+    const unsubFav = subscribeFavouriteFonts(() =>
+      setFavourites(loadFavouriteFonts())
+    );
+    return () => {
+      unsubCustom();
+      unsubFav();
+    };
   }, []);
   void customFontsTick;
 
@@ -54,7 +73,12 @@ export const WritingStyleControls: React.FC<WritingStyleControlsProps> = ({
   const style = getWritingStyleForTemplate(theme, tplId, defaultWritingFont);
   const activeSpec = resolveFontSpec(style.fontFamily);
 
+  const allFonts = getAllAvailableFonts();
+  const favouriteFonts = favourites
+    .map((id) => allFonts.find((f) => f.id === id))
+    .filter((f): f is (typeof allFonts)[number] => Boolean(f));
   const customFonts = getCustomFontCatalogEntries();
+  const systemFonts = getSystemFontCatalogEntries();
   const handwritingFonts = FONT_CATALOG.filter((f) => f.category === 'handwriting');
   const coreFonts = FONT_CATALOG.filter((f) =>
     ['sans', 'display', 'serif', 'mono'].includes(f.id)
@@ -115,6 +139,47 @@ export const WritingStyleControls: React.FC<WritingStyleControlsProps> = ({
           {activeSpec.shortLabel}
         </span>
       </div>
+
+      {/* Favorite Fonts Quick Access */}
+      {favouriteFonts.length > 0 && (
+        <div
+          data-writing-style-favourites="true"
+          className="space-y-1 rounded-lg border border-amber-200/90 dark:border-amber-900/50 bg-amber-50/45 dark:bg-amber-950/15 p-2"
+        >
+          <div className="flex items-center gap-1 text-[10.5px] font-semibold text-amber-700 dark:text-amber-400">
+            <Star className="w-3 h-3 fill-current" />
+            <span>Favorite fonts ({favouriteFonts.length})</span>
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {favouriteFonts.map((font) => {
+              const selected = style.fontFamily === font.id;
+              return (
+                <button
+                  key={`ws-fav-${font.id}`}
+                  type="button"
+                  data-writing-fav-font-id={font.id}
+                  onClick={() => {
+                    applyPatch({
+                      fontFamily: font.id as NotebookFontFamily,
+                      fontSizeRatio: font.recommendedSizeRatio,
+                    });
+                    onSelectFontExtra?.(font.id as TextEditFontFamily);
+                  }}
+                  className={`px-2 py-1 rounded-md border text-[11.5px] leading-tight cursor-pointer transition-colors ${
+                    selected
+                      ? 'border-[#D93025] bg-[#D93025] text-white'
+                      : 'border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 hover:border-amber-400'
+                  }`}
+                  style={{fontFamily: font.cssFamily}}
+                  title={font.label}
+                >
+                  {font.shortLabel}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Live Preview Handwriting Fonts */}
       <div className="space-y-1.5">
@@ -189,30 +254,104 @@ export const WritingStyleControls: React.FC<WritingStyleControlsProps> = ({
             <div className="text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-400 mb-1">
               Imported fonts ({customFonts.length})
             </div>
-            <div className="grid grid-cols-1 gap-1">
+            <div className="grid grid-cols-1 gap-1 max-h-36 overflow-y-auto pr-0.5">
               {customFonts.map((font) => {
                 const selected = style.fontFamily === font.id;
+                const isFav = favourites.includes(font.id as TextEditFontFamily);
                 return (
-                  <button
+                  <div
                     key={font.id}
-                    type="button"
-                    data-writing-font-id={font.id}
-                    onClick={() => {
-                      applyPatch({
-                        fontFamily: font.id as NotebookFontFamily,
-                        fontSizeRatio: font.recommendedSizeRatio,
-                      });
-                      onSelectFontExtra?.(font.id as TextEditFontFamily);
-                    }}
-                    className={`h-8 px-2 rounded-lg border text-left text-[12px] truncate transition-colors cursor-pointer ${
+                    className={`h-8 px-2 rounded-lg border flex items-center justify-between gap-1.5 transition-colors ${
                       selected
-                        ? 'border-[#D93025] bg-[#D93025]/8 text-[#D93025] font-semibold'
+                        ? 'border-[#D93025] bg-[#D93025]/8 text-[#D93025]'
                         : 'border-[#E2E8F0] dark:border-[#283347] text-[#334155] dark:text-slate-300 hover:border-[#94A3B8]'
                     }`}
-                    style={{fontFamily: font.cssFamily}}
                   >
-                    {font.label}
-                  </button>
+                    <button
+                      type="button"
+                      data-writing-font-id={font.id}
+                      onClick={() => {
+                        applyPatch({
+                          fontFamily: font.id as NotebookFontFamily,
+                          fontSizeRatio: font.recommendedSizeRatio,
+                        });
+                        onSelectFontExtra?.(font.id as TextEditFontFamily);
+                      }}
+                      className="flex-1 min-w-0 text-left text-[12px] truncate cursor-pointer font-medium"
+                      style={{fontFamily: font.cssFamily}}
+                    >
+                      {font.label}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFavourites(toggleFavouriteFont(font.id))}
+                      aria-label={
+                        isFav
+                          ? `Remove ${font.label} from favorites`
+                          : `Add ${font.label} to favorites`
+                      }
+                      className={`p-0.5 rounded shrink-0 cursor-pointer ${
+                        isFav ? 'text-amber-500' : 'text-[#94A3B8] hover:text-amber-500'
+                      }`}
+                    >
+                      <Star className={`w-3 h-3 ${isFav ? 'fill-current' : ''}`} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Laptop / System Fonts */}
+        {systemFonts.length > 0 && (
+          <div className="pt-1">
+            <div className="text-[10.5px] font-semibold text-sky-700 dark:text-sky-400 mb-1">
+              My Laptop fonts ({systemFonts.length})
+            </div>
+            <div className="grid grid-cols-1 gap-1 max-h-32 overflow-y-auto pr-0.5">
+              {systemFonts.slice(0, 60).map((font) => {
+                const selected = style.fontFamily === font.id;
+                const isFav = favourites.includes(font.id as TextEditFontFamily);
+                return (
+                  <div
+                    key={font.id}
+                    className={`h-8 px-2 rounded-lg border flex items-center justify-between gap-1.5 transition-colors ${
+                      selected
+                        ? 'border-[#D93025] bg-[#D93025]/8 text-[#D93025]'
+                        : 'border-[#E2E8F0] dark:border-[#283347] text-[#334155] dark:text-slate-300 hover:border-[#94A3B8]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      data-writing-font-id={font.id}
+                      onClick={() => {
+                        applyPatch({
+                          fontFamily: font.id as NotebookFontFamily,
+                          fontSizeRatio: font.recommendedSizeRatio,
+                        });
+                        onSelectFontExtra?.(font.id as TextEditFontFamily);
+                      }}
+                      className="flex-1 min-w-0 text-left text-[12px] truncate cursor-pointer font-medium"
+                      style={{fontFamily: font.cssFamily}}
+                    >
+                      {font.label}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFavourites(toggleFavouriteFont(font.id))}
+                      aria-label={
+                        isFav
+                          ? `Remove ${font.label} from favorites`
+                          : `Add ${font.label} to favorites`
+                      }
+                      className={`p-0.5 rounded shrink-0 cursor-pointer ${
+                        isFav ? 'text-amber-500' : 'text-[#94A3B8] hover:text-amber-500'
+                      }`}
+                    >
+                      <Star className={`w-3 h-3 ${isFav ? 'fill-current' : ''}`} />
+                    </button>
+                  </div>
                 );
               })}
             </div>

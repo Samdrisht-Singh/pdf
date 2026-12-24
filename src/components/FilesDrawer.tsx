@@ -110,9 +110,11 @@ import type {
 import {downloadBlob, formatBytes} from '../utils/download';
 import {PWAInstallButton} from './PWAInstallButton';
 import {FontPicker} from './FontPicker';
+import {FavoriteFontsSection} from './FavoriteFontsSection';
 import {HandwritingSettingsPanel} from './HandwritingSettingsPanel';
 import {ImportedFontsManager} from './ImportedFontsManager';
 import {LaptopFontFolderGuide} from './LaptopFontFolderGuide';
+import {subscribeCustomFonts} from '../engines/customFontsDb';
 import {DEFAULT_HANDWRITING_SETTINGS} from '../utils/storage';
 import {
   renderDiagnostics,
@@ -289,10 +291,18 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   );
   const [storagePersisted, setStoragePersisted] = useState<boolean | null>(null);
   const [forceRefreshing, setForceRefreshing] = useState(false);
+  const [customFontsTick, setCustomFontsTick] = useState(0);
   const vaultRefreshSeqRef = useRef(0);
 
   useEffect(() => {
-    return subscribeAppUpdateState(setUpdateState);
+    const unsubUpdate = subscribeAppUpdateState(setUpdateState);
+    const unsubCustom = subscribeCustomFonts(() =>
+      setCustomFontsTick((v) => v + 1)
+    );
+    return () => {
+      unsubUpdate();
+      unsubCustom();
+    };
   }, []);
 
   useEffect(() => {
@@ -1605,6 +1615,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                       </span>
                       <span
                         className="text-[11.5px] font-semibold text-[#141B29] dark:text-slate-100"
+                        data-custom-fonts-tick={customFontsTick}
                         style={{
                           fontFamily: resolveFontSpec(
                             preferences.defaultWritingFont ?? 'kalam'
@@ -1655,6 +1666,12 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                             Math.min(72, Math.round(val.fontSizePx))
                           ),
                         });
+                      }}
+                    />
+                    <FavoriteFontsSection
+                      activeDefaultFont={preferences.defaultWritingFont ?? 'kalam'}
+                      onUseAsDefault={(fontFamily) => {
+                        onUpdatePreferences({defaultWritingFont: fontFamily});
                       }}
                     />
                     <ImportedFontsManager

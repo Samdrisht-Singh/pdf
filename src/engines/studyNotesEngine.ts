@@ -165,7 +165,9 @@ export function loadStudyNotebooksLocal(): StudyNotebook[] {
 export function saveStudyNotebooksLocal(notebooks: StudyNotebook[]): void {
   if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(STUDY_NOTES_STORAGE_KEY, JSON.stringify(notebooks));
+    const serialized = JSON.stringify(notebooks);
+    if (serialized.length > 1_500_000) return;
+    localStorage.setItem(STUDY_NOTES_STORAGE_KEY, serialized);
   } catch {
     // ignore quota error if IndexedDB holds primary store
   }
