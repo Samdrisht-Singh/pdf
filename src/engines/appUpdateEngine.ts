@@ -353,12 +353,45 @@ export async function applyPendingUpdateAndReload(): Promise<void> {
   window.location.reload();
 }
 
+export interface ForceRefreshResult {
+  refreshed: boolean;
+  reason?: 'offline' | 'unreachable';
+}
+
 /**
  * Safely unregisters service workers and clears ONLY app-shell Cache Storage entries in parallel.
+ * Refuses to wipe offline caches when offline or when the server cannot be reached.
  * Preserves immutable offline vendor packs (Tesseract/dictionary/cMaps/subsets), handwriting packs,
  * and NEVER touches IndexedDB (notes, PDFs, working copies, Safety Vault) or localStorage.
  */
-export async function forceRefreshKeepData(): Promise<void> {
+export async function forceRefreshKeepData(): Promise<ForceRefreshResult> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    emit({
+      status: currentState.status === 'update-ready' ? 'update-ready' : 'offline',
+      lastCheckedAt: Date.now(),
+      errorMessage: null,
+    });
+    return {refreshed: false, reason: 'offline'};
+  }
+
+  const cleanHref = window.location.href.split('#')[0];
+  try {
+    const probe = await withTimeout(
+      fetch(cleanHref, {
+        method: 'HEAD',
+        cache: 'no-store',
+        credentials: 'same-origin',
+      }),
+      GET_REG_TIMEOUT_MS,
+      'Server reachability check timed out.'
+    );
+    if (probe.status >= 500) {
+      return {refreshed: false, reason: 'unreachable'};
+    }
+  } catch {
+    return {refreshed: false, reason: 'unreachable'};
+  }
+
   try {
     const tasks: Promise<unknown>[] = [];
     if ('serviceWorker' in navigator) {
@@ -395,7 +428,6 @@ export async function forceRefreshKeepData(): Promise<void> {
 
     // Prime the HTTP cache for the current HTML after SW unregister so stale disk cache isn't reused.
     if (navigator.onLine) {
-      const cleanHref = window.location.href.split('#')[0];
       await withTimeout(
         fetch(cleanHref, {cache: 'reload', credentials: 'same-origin'}),
         HTML_PRIME_TIMEOUT_MS,
@@ -405,6 +437,7 @@ export async function forceRefreshKeepData(): Promise<void> {
   } finally {
     window.location.reload();
   }
+  return {refreshed: true};
 }
 
 /**

@@ -2738,11 +2738,22 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                         disabled={forceRefreshing}
                         onClick={() => {
                           setForceRefreshing(true);
-                          onNotify(
-                            'info',
-                            'Refreshing app code caches… Your IndexedDB notes, PDFs, and settings stay untouched.'
-                          );
-                          void forceRefreshKeepData();
+                          void forceRefreshKeepData().then((res) => {
+                            if (!res.refreshed) {
+                              setForceRefreshing(false);
+                              onNotify(
+                                'info',
+                                res.reason === 'offline'
+                                  ? 'You are offline — kept your offline cache safe so PDFs stay readable.'
+                                  : 'Could not reach the server — kept your offline cache safe.'
+                              );
+                            } else {
+                              onNotify(
+                                'info',
+                                'Refreshing app code caches… Your IndexedDB notes, PDFs, and settings stay untouched.'
+                              );
+                            }
+                          });
                         }}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] hover:border-[#D93025] text-[#141B29] dark:text-slate-100 font-medium cursor-pointer disabled:opacity-50"
                         title="Unregisters the service worker and clears only app code caches (never IndexedDB or localStorage)"

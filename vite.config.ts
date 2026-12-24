@@ -160,6 +160,7 @@ export default defineConfig(() => {
             'dictionary/*.gz',
             'pdfjs/cmaps/**',
             'pdfjs/standard_fonts/**',
+            'pdfjs/pdf.worker.min.mjs',
           ],
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [/\/sw\.js$/, /\/registerSW\.js$/, /\/workbox-/],
@@ -181,7 +182,7 @@ export default defineConfig(() => {
             },
             {
               urlPattern: ({url}) =>
-                /(?:^|\/)(?:tesseract\/(?:core|lang)\/|dictionary\/[^/]+\.gz$|pdfjs\/(?:cmaps|standard_fonts)\/|assets\/nanum-pen-script-\d+-)/i.test(
+                /(?:^|\/)(?:tesseract\/(?:core|lang)\/|dictionary\/[^/]+\.gz$|pdfjs\/(?:cmaps|standard_fonts|pdf\.worker\.min\.mjs)|assets\/nanum-pen-script-\d+-)/i.test(
                   url.pathname
                 ),
               handler: 'CacheFirst',
