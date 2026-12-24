@@ -26,6 +26,15 @@ export type PaperTemplateId =
   | 'grid'
   | 'graph'
   | 'dotted'
+  | 'grid-light-pastel'
+  | 'grid-pastel-pink'
+  | 'grid-neutral'
+  | 'grid-dark-charcoal'
+  | 'grid-dark-black'
+  | 'lined-pastel-pink'
+  | 'lined-dark-charcoal'
+  | 'dotted-pastel-sage'
+  | 'dotted-dark-charcoal'
   | 'school-copy'
   | 'visual-cornell'
   | 'visual-sketch';
@@ -91,6 +100,61 @@ export const NOTEBOOK_TEMPLATE_OPTIONS: NotebookTemplateOption[] = [
     name: 'Dot Grid',
     group: 'paper',
     tagline: 'Subtle bullet-journal dots for flexible layouts',
+  },
+  // Aesthetic Pastel, Neutral & Dark-Mode Variants
+  {
+    id: 'grid-light-pastel',
+    name: 'Soft Off-White Grid',
+    group: 'paper',
+    tagline: 'Warm off-white paper with crisp thin neutral grid for neat science notes',
+  },
+  {
+    id: 'grid-pastel-pink',
+    name: 'Pastel Pink Grid',
+    group: 'paper',
+    tagline: 'Aesthetic blush pink paper with fine rose grid for anatomy & study sheets',
+  },
+  {
+    id: 'grid-neutral',
+    name: 'Warm Neutral Grid',
+    group: 'paper',
+    tagline: 'Soft stone-grey neutral tone with balanced low-glare grid lines',
+  },
+  {
+    id: 'grid-dark-charcoal',
+    name: 'Dark-Mode Charcoal Grid',
+    group: 'paper',
+    tagline: 'Deep charcoal page with subtle low-contrast grid — pairs with light ink',
+  },
+  {
+    id: 'grid-dark-black',
+    name: 'Dark-Mode Obsidian Grid',
+    group: 'paper',
+    tagline: 'Deep black OLED-friendly grid for night study with bright ink contrast',
+  },
+  {
+    id: 'lined-pastel-pink',
+    name: 'Pastel Pink Lined',
+    group: 'paper',
+    tagline: 'Blush pastel ruled lines with matching accent margin',
+  },
+  {
+    id: 'lined-dark-charcoal',
+    name: 'Dark-Mode Charcoal Lined',
+    group: 'paper',
+    tagline: 'Dark charcoal ruled paper with gentle low-glare lines for evening study',
+  },
+  {
+    id: 'dotted-pastel-sage',
+    name: 'Pastel Sage Dot Grid',
+    group: 'paper',
+    tagline: 'Calming sage-mint dotted paper for diagrams and bullet journaling',
+  },
+  {
+    id: 'dotted-dark-charcoal',
+    name: 'Dark-Mode Charcoal Dot Grid',
+    group: 'paper',
+    tagline: 'Deep charcoal dot grid with crisp subtle guide dots for night notes',
   },
   // Featured Visual Study Layouts
   {
@@ -590,6 +654,114 @@ function drawPaperTemplate(
           size: 0.85,
           color: dotColor,
           opacity: 0.6,
+        });
+      }
+    }
+  } else if (
+    templateId === 'grid-light-pastel' ||
+    templateId === 'grid-pastel-pink' ||
+    templateId === 'grid-neutral' ||
+    templateId === 'grid-dark-charcoal' ||
+    templateId === 'grid-dark-black'
+  ) {
+    const paletteMap = {
+      'grid-light-pastel': {
+        bg: rgb(0.973, 0.969, 0.953),
+        line: rgb(0.66, 0.7, 0.75),
+        opacity: 0.42,
+      },
+      'grid-pastel-pink': {
+        bg: rgb(0.992, 0.945, 0.957),
+        line: rgb(0.89, 0.56, 0.67),
+        opacity: 0.36,
+      },
+      'grid-neutral': {
+        bg: rgb(0.929, 0.925, 0.91),
+        line: rgb(0.58, 0.61, 0.65),
+        opacity: 0.42,
+      },
+      'grid-dark-charcoal': {
+        bg: rgb(0.118, 0.129, 0.157),
+        line: rgb(0.56, 0.62, 0.7),
+        opacity: 0.24,
+      },
+      'grid-dark-black': {
+        bg: rgb(0.055, 0.059, 0.075),
+        line: rgb(0.52, 0.57, 0.66),
+        opacity: 0.22,
+      },
+    } as const;
+    const pal = paletteMap[templateId];
+    page.drawRectangle({x: 0, y: 0, width, height, color: pal.bg});
+    for (let y = bodyTopY; y >= bodyBotY; y -= step) {
+      page.drawLine({
+        start: {x: 24, y},
+        end: {x: width - 24, y},
+        thickness: 0.4,
+        color: pal.line,
+        opacity: pal.opacity,
+      });
+    }
+    for (let x = 24; x <= width - 24; x += step) {
+      page.drawLine({
+        start: {x, y: bodyBotY},
+        end: {x, y: bodyTopY},
+        thickness: 0.4,
+        color: pal.line,
+        opacity: pal.opacity,
+      });
+    }
+  } else if (
+    templateId === 'lined-pastel-pink' ||
+    templateId === 'lined-dark-charcoal'
+  ) {
+    const isDark = templateId === 'lined-dark-charcoal';
+    page.drawRectangle({
+      x: 0,
+      y: 0,
+      width,
+      height,
+      color: isDark ? rgb(0.118, 0.129, 0.157) : rgb(0.992, 0.945, 0.957),
+    });
+    const lineCol = isDark ? rgb(0.58, 0.64, 0.72) : rgb(0.89, 0.54, 0.66);
+    const marginCol = isDark ? rgb(0.96, 0.45, 0.55) : rgb(0.82, 0.24, 0.44);
+    for (let y = bodyTopY - rOff; y >= bodyBotY; y -= step) {
+      page.drawLine({
+        start: {x: 0, y},
+        end: {x: width, y},
+        thickness: 0.45,
+        color: lineCol,
+        opacity: isDark ? 0.28 : 0.44,
+      });
+    }
+    page.drawLine({
+      start: {x: 56, y: bodyBotY},
+      end: {x: 56, y: bodyTopY},
+      thickness: 0.85,
+      color: marginCol,
+      opacity: isDark ? 0.42 : 0.52,
+    });
+  } else if (
+    templateId === 'dotted-pastel-sage' ||
+    templateId === 'dotted-dark-charcoal'
+  ) {
+    const isDark = templateId === 'dotted-dark-charcoal';
+    page.drawRectangle({
+      x: 0,
+      y: 0,
+      width,
+      height,
+      color: isDark ? rgb(0.118, 0.129, 0.157) : rgb(0.929, 0.969, 0.941),
+    });
+    const dotColor = isDark ? rgb(0.62, 0.68, 0.76) : rgb(0.28, 0.58, 0.45);
+    for (let y = bodyTopY - rOff; y >= bodyBotY; y -= step) {
+      for (let x = 28; x <= width - 28; x += step) {
+        page.drawCircle({
+          x,
+          y,
+          size: 0.85,
+          color: dotColor,
+          opacity: isDark ? 0.34 : 0.48,
         });
       }
     }

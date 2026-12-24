@@ -69,6 +69,14 @@ export const HANDWRITING_FONT_IDS: HandwritingFontId[] = [
   'covered-by-your-grace',
   'homemade-apple',
   'baloo-paaji-2',
+  'study-kathen',
+  'study-mithiara',
+  'study-made-gentle',
+  'study-happydownloads-handwritten',
+  'study-happydownloads-neat',
+  'study-chicken-pie',
+  'study-sunflower',
+  'study-farmhouse',
 ];
 
 export const FONT_CATALOG: BundledFontCatalogEntry[] = [
@@ -365,6 +373,187 @@ export const FONT_CATALOG: BundledFontCatalogEntry[] = [
     gurmukhiWoff2: 'baloo-paaji-2-gurmukhi-400-normal.woff2',
     gurmukhiBoldWoff2: 'baloo-paaji-2-gurmukhi-700-normal.woff2',
   },
+  // Curated Aesthetic Study Font Presets (local drop-in in /fonts/study/ + bundled offline fallbacks)
+  {
+    id: 'study-kathen',
+    label: 'Kathen (Bold Script)',
+    shortLabel: 'Kathen',
+    category: 'handwriting',
+    cssFamily: `"Kathen", "Caveat", ${SCRIPT_FALLBACK_STACK}`,
+    canvasFontName: 'Caveat',
+    previewSample: 'Bold flowing headings & titles',
+    scriptCoverage: 'Latin (drop-in /fonts/study/kathen.woff2 or Caveat Bold fallback)',
+    fallbackNote: 'Uses bundled Caveat Bold until you drop kathen.woff2 into public/fonts/study/ (no external CDNs).',
+    ascentRatio: 0.96,
+    descentRatio: 0.3,
+    recommendedSizeRatio: 0.68,
+    packageName: 'study-preset',
+    version: '1.0.0',
+    license: 'OFL-1.1',
+    attribution: 'FolioForge Study Preset (fallback: Caveat, OFL-1.1)',
+    supportsRealBold: true,
+    supportsDevanagari: false,
+    supportsGurmukhi: false,
+    latinWoff2: 'caveat-latin-700-normal.woff2',
+    latinBoldWoff2: 'caveat-latin-700-normal.woff2',
+  },
+  {
+    id: 'study-mithiara',
+    label: 'Mithiara (Script)',
+    shortLabel: 'Mithiara',
+    category: 'handwriting',
+    cssFamily: `"Mithiara", "Homemade Apple", ${SCRIPT_FALLBACK_STACK}`,
+    canvasFontName: 'Homemade Apple',
+    previewSample: 'Elegant aesthetic chapter titles',
+    scriptCoverage: 'Latin (drop-in /fonts/study/mithiara.woff2 or Homemade Apple fallback)',
+    fallbackNote: 'Uses bundled Homemade Apple until you drop mithiara.woff2 into public/fonts/study/.',
+    ascentRatio: 1.2,
+    descentRatio: 0.65,
+    recommendedSizeRatio: 0.54,
+    packageName: 'study-preset',
+    version: '1.0.0',
+    license: 'Apache-2.0',
+    attribution: 'FolioForge Study Preset (fallback: Homemade Apple, Apache-2.0)',
+    supportsRealBold: false,
+    supportsDevanagari: false,
+    supportsGurmukhi: false,
+    latinWoff2: 'homemade-apple-latin-400-normal.woff2',
+  },
+  {
+    id: 'study-made-gentle',
+    label: 'made gentle (Soft Display)',
+    shortLabel: 'made gentle',
+    category: 'handwriting',
+    cssFamily: `"made gentle", "Baloo Paaji 2", ${SCRIPT_FALLBACK_STACK}`,
+    canvasFontName: 'Baloo Paaji 2',
+    previewSample: 'Soft rounded anatomy headings',
+    scriptCoverage: 'Latin (drop-in /fonts/study/made-gentle.woff2 or Baloo Paaji 2 Bold fallback)',
+    fallbackNote: 'Uses bundled Baloo Paaji 2 Bold until you drop made-gentle.woff2 into public/fonts/study/.',
+    ascentRatio: 1.12,
+    descentRatio: 0.5,
+    recommendedSizeRatio: 0.62,
+    packageName: 'study-preset',
+    version: '1.0.0',
+    license: 'OFL-1.1',
+    attribution: 'FolioForge Study Preset (fallback: Baloo Paaji 2, OFL-1.1)',
+    supportsRealBold: true,
+    supportsDevanagari: false,
+    supportsGurmukhi: true,
+    latinWoff2: 'baloo-paaji-2-latin-700-normal.woff2',
+    latinBoldWoff2: 'baloo-paaji-2-latin-700-normal.woff2',
+    gurmukhiWoff2: 'baloo-paaji-2-gurmukhi-700-normal.woff2',
+  },
+  {
+    id: 'study-happydownloads-handwritten',
+    label: 'HappyDownloads Handwritten',
+    shortLabel: 'HD Hand',
+    category: 'handwriting',
+    cssFamily: `"HappyDownloads Handwritten", "Handlee", ${SCRIPT_FALLBACK_STACK}`,
+    canvasFontName: 'Handlee',
+    previewSample: 'Smooth digital iPad note style',
+    scriptCoverage: 'Latin (drop-in /fonts/study/happydownloads-handwritten.woff2 or Handlee fallback)',
+    fallbackNote: 'Uses bundled Handlee until you drop happydownloads-handwritten.woff2 into public/fonts/study/.',
+    ascentRatio: 1.0,
+    descentRatio: 0.34,
+    recommendedSizeRatio: 0.62,
+    packageName: 'study-preset',
+    version: '1.0.0',
+    license: 'OFL-1.1',
+    attribution: 'FolioForge Study Preset (fallback: Handlee, OFL-1.1)',
+    supportsRealBold: false,
+    supportsDevanagari: false,
+    supportsGurmukhi: false,
+    latinWoff2: 'handlee-latin-400-normal.woff2',
+  },
+  {
+    id: 'study-happydownloads-neat',
+    label: 'HappyDownloads Neat',
+    shortLabel: 'HD Neat',
+    category: 'handwriting',
+    cssFamily: `"HappyDownloads Neat", "Patrick Hand", ${SCRIPT_FALLBACK_STACK}`,
+    canvasFontName: 'Patrick Hand',
+    previewSample: 'Crisp uniform study bullets',
+    scriptCoverage: 'Latin (drop-in /fonts/study/happydownloads-neat.woff2 or Patrick Hand fallback)',
+    fallbackNote: 'Uses bundled Patrick Hand until you drop happydownloads-neat.woff2 into public/fonts/study/.',
+    ascentRatio: 1.04,
+    descentRatio: 0.31,
+    recommendedSizeRatio: 0.64,
+    packageName: 'study-preset',
+    version: '1.0.0',
+    license: 'OFL-1.1',
+    attribution: 'FolioForge Study Preset (fallback: Patrick Hand, OFL-1.1)',
+    supportsRealBold: false,
+    supportsDevanagari: false,
+    supportsGurmukhi: false,
+    latinWoff2: 'patrick-hand-latin-400-normal.woff2',
+  },
+  {
+    id: 'study-chicken-pie',
+    label: 'Chicken Pie (Cute Print)',
+    shortLabel: 'Chicken Pie',
+    category: 'handwriting',
+    cssFamily: `"Chicken Pie", "Indie Flower", ${SCRIPT_FALLBACK_STACK}`,
+    canvasFontName: 'Indie Flower',
+    previewSample: 'Friendly flashcards & sticky notes',
+    scriptCoverage: 'Latin (drop-in /fonts/study/chicken-pie.woff2 or Indie Flower fallback)',
+    fallbackNote: 'Uses bundled Indie Flower until you drop chicken-pie.woff2 into public/fonts/study/.',
+    ascentRatio: 0.97,
+    descentRatio: 0.48,
+    recommendedSizeRatio: 0.6,
+    packageName: 'study-preset',
+    version: '1.0.0',
+    license: 'OFL-1.1',
+    attribution: 'FolioForge Study Preset (fallback: Indie Flower, OFL-1.1)',
+    supportsRealBold: false,
+    supportsDevanagari: false,
+    supportsGurmukhi: false,
+    latinWoff2: 'indie-flower-latin-400-normal.woff2',
+  },
+  {
+    id: 'study-sunflower',
+    label: 'Sunflower (Tall Neat)',
+    shortLabel: 'Sunflower',
+    category: 'handwriting',
+    cssFamily: `"Sunflower", "Covered By Your Grace", ${SCRIPT_FALLBACK_STACK}`,
+    canvasFontName: 'Covered By Your Grace',
+    previewSample: 'Clean tall diagram labels',
+    scriptCoverage: 'Latin (drop-in /fonts/study/sunflower.woff2 or Covered By Your Grace fallback)',
+    fallbackNote: 'Uses bundled Covered By Your Grace until you drop sunflower.woff2 into public/fonts/study/.',
+    ascentRatio: 1.0,
+    descentRatio: 0.35,
+    recommendedSizeRatio: 0.66,
+    packageName: 'study-preset',
+    version: '1.0.0',
+    license: 'OFL-1.1',
+    attribution: 'FolioForge Study Preset (fallback: Covered By Your Grace, OFL-1.1)',
+    supportsRealBold: false,
+    supportsDevanagari: false,
+    supportsGurmukhi: false,
+    latinWoff2: 'covered-by-your-grace-latin-400-normal.woff2',
+  },
+  {
+    id: 'study-farmhouse',
+    label: 'FARMHOUSE (Block Headings)',
+    shortLabel: 'FARMHOUSE',
+    category: 'handwriting',
+    cssFamily: `"FARMHOUSE", "Architects Daughter", "Plus Jakarta Sans", ${SCRIPT_FALLBACK_STACK}`,
+    canvasFontName: 'Architects Daughter',
+    previewSample: 'BLOCK CHAPTER HEADERS',
+    scriptCoverage: 'Latin (drop-in /fonts/study/farmhouse.woff2 or Architects Daughter fallback)',
+    fallbackNote: 'Uses bundled Architects Daughter until you drop farmhouse.woff2 into public/fonts/study/.',
+    ascentRatio: 1.02,
+    descentRatio: 0.36,
+    recommendedSizeRatio: 0.62,
+    packageName: 'study-preset',
+    version: '1.0.0',
+    license: 'OFL-1.1',
+    attribution: 'FolioForge Study Preset (fallback: Architects Daughter, OFL-1.1)',
+    supportsRealBold: true,
+    supportsDevanagari: false,
+    supportsGurmukhi: false,
+    latinWoff2: 'architects-daughter-latin-400-normal.woff2',
+    latinBoldWoff2: 'plus-jakarta-sans-latin-700-normal.woff2',
+  },
   {
     id: 'sans',
     label: 'Public Sans (Clean Print)',
@@ -609,6 +798,65 @@ export function isHandwritingFont(fontFamily: string | undefined | null): boolea
 
 export function getBundledFontCss(fontFamily: string | undefined | null): string {
   return resolveFontSpec(fontFamily).cssFamily;
+}
+
+const STUDY_DROPIN_FAMILY_MAP: Record<string, string> = {
+  'kathen': 'Kathen',
+  'mithiara': 'Mithiara',
+  'made-gentle': 'made gentle',
+  'happydownloads-handwritten': 'HappyDownloads Handwritten',
+  'happydownloads-neat': 'HappyDownloads Neat',
+  'chicken-pie': 'Chicken Pie',
+  'sunflower': 'Sunflower',
+  'farmhouse': 'FARMHOUSE',
+};
+
+let studyDropInLoaded = false;
+
+/**
+ * Checks the local static manifest (/fonts/study/manifest.json) and registers
+ * any user-dropped licensed .woff2/.ttf/.otf study fonts via the FontFace API.
+ * Produces zero 404s when no drop-in files are present.
+ */
+export async function loadStudyPresetDropInFonts(): Promise<string[]> {
+  if (studyDropInLoaded || typeof window === 'undefined' || typeof FontFace === 'undefined') {
+    return [];
+  }
+  studyDropInLoaded = true;
+  const loaded: string[] = [];
+  try {
+    const manifestUrl = resolveAppAssetUrl('fonts/study/manifest.json');
+    const res = await fetch(manifestUrl, {cache: 'no-cache'});
+    if (!res.ok) return [];
+    const data = (await res.json()) as {available?: unknown};
+    const files = Array.isArray(data.available)
+      ? data.available.filter((f): f is string => typeof f === 'string' && /^[a-z0-9._-]+\.(woff2|woff|ttf|otf)$/i.test(f))
+      : [];
+    for (const fileName of files) {
+      const slug = fileName.replace(/\.(woff2|woff|ttf|otf)$/i, '').toLowerCase();
+      const familyName = STUDY_DROPIN_FAMILY_MAP[slug];
+      if (!familyName) continue;
+      try {
+        const fontUrl = resolveAppAssetUrl(`fonts/study/${fileName}`);
+        const face = new FontFace(familyName, `url("${fontUrl}")`, {
+          weight: '100 900',
+          style: 'normal',
+          display: 'swap',
+        });
+        await face.load();
+        document.fonts.add(face);
+        loaded.push(familyName);
+      } catch {
+        // Gracefully keep bundled fallback if a dropped file is invalid
+      }
+    }
+    if (loaded.length > 0) {
+      window.dispatchEvent(new CustomEvent(CUSTOM_FONTS_CHANGED_EVENT));
+    }
+  } catch {
+    // Offline/missing manifest — silently keep bundled fallbacks
+  }
+  return loaded;
 }
 
 export function isValidNotebookFontFamily(val: unknown): val is NotebookFontFamily {

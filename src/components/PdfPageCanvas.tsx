@@ -2182,6 +2182,95 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       data-page-number={pageNumber}
       data-notebook-mode={notebookMode ? notebookPaper : undefined}
       data-reflow-expanded={totalReflowExpansionNorm > 0 ? 'true' : undefined}
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes('application/x-folioforge-sticker')) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+        }
+      }}
+      onDrop={(e) => {
+        const raw = e.dataTransfer?.getData('application/x-folioforge-sticker');
+        if (!raw) return;
+        e.preventDefault();
+        e.stopPropagation();
+        try {
+          const parsed = JSON.parse(raw) as {
+            kind: 'sticker' | 'washi' | 'sticky-note' | 'arrow-flag' | 'index-tab';
+            label: string;
+            dataUrl?: string;
+            defaultW: number;
+            aspectRatio: number;
+            color?: string;
+            edgeSide?: 'left' | 'right';
+          };
+          const rect = e.currentTarget.getBoundingClientRect();
+          const dropX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.4;
+          const dropY = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.35;
+          const safeX = Math.max(0.01, Math.min(0.88, dropX - (parsed.defaultW ?? 0.16) / 2));
+          const safeY = Math.max(0.01, Math.min(0.9, dropY - 0.04));
+          const newId =
+            typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+              ? `stk-${crypto.randomUUID()}`
+              : `stk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+          if (
+            parsed.kind === 'sticky-note' ||
+            parsed.kind === 'arrow-flag' ||
+            parsed.kind === 'index-tab'
+          ) {
+            const side: 'left' | 'right' =
+              parsed.edgeSide ?? (dropX < 0.5 ? 'left' : 'right');
+            onAddAnnotation({
+              id: newId,
+              pageNumber,
+              tool: 'note',
+              x:
+                parsed.kind === 'index-tab'
+                  ? side === 'left'
+                    ? 0
+                    : 0.85
+                  : safeX,
+              y: safeY,
+              w: parsed.kind === 'sticky-note' ? 0.28 : 0.22,
+              h: parsed.kind === 'sticky-note' ? 0.18 : 0.12,
+              title: parsed.label,
+              text: '',
+              color: parsed.color ?? '#FEF08A',
+              stickyVariant:
+                parsed.kind === 'sticky-note' ? 'note' : parsed.kind,
+              edgeSide: side,
+              collapsed: parsed.kind !== 'sticky-note',
+              strokeWidth: 1,
+              zOrder: 2,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            });
+          } else if (parsed.dataUrl) {
+            const wNorm = Math.max(0.06, Math.min(0.65, parsed.defaultW || 0.18));
+            const ratio = Math.max(0.1, parsed.aspectRatio || 1);
+            const pageRatio = size.w > 0 && size.h > 0 ? size.w / size.h : 0.77;
+            const hNorm = Math.max(0.03, Math.min(0.6, (wNorm * pageRatio) / ratio));
+            onAddAnnotation({
+              id: newId,
+              pageNumber,
+              tool: 'image',
+              x: safeX,
+              y: safeY,
+              w: wNorm,
+              h: hNorm,
+              color: '#000000',
+              strokeWidth: 1,
+              imageDataUrl: parsed.dataUrl,
+              isSticker: true,
+              stickerLabel: parsed.label,
+              zOrder: parsed.kind === 'washi' ? 3 : 5,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+            });
+          }
+        } catch {
+          // Ignore malformed drag payload
+        }
+      }}
     >
       {/* Inner paper clipping surface with isolation: isolate so multiply highlights & notebook ink blend directly */}
       <div

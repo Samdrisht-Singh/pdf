@@ -22,6 +22,7 @@ import {
   selectStrokesInLasso,
   selectStrokesInRect,
   shouldRejectPalmPointer,
+  smoothCanvasPoints,
   STYLUS_PEN_COLORS,
   translateSelectedStrokes,
   type BlockRect,
@@ -1224,6 +1225,16 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
           `Straightened ${describeSnappedShape(snapped.kind, snapped.points).toLowerCase()}`
         );
       }
+    }
+
+    // Extra smoothing for laptop mouse/trackpad strokes so lines & letters look neat without a stylus
+    if (
+      !shapeKind &&
+      settings.mouseSmoothing &&
+      e.pointerType === 'mouse' &&
+      finalCanvasPoints.length >= 3
+    ) {
+      finalCanvasPoints = smoothCanvasPoints(smoothCanvasPoints(finalCanvasPoints));
     }
 
     if (finalCanvasPoints.length >= 1) {

@@ -123,7 +123,75 @@ export const STICKY_COLOR_PRESETS: StickyColorPreset[] = [
     text: '#1E293B',
     darkText: '#F1F5F9',
   },
+  // High-visibility Neon Study Presets
+  {
+    id: 'neon-yellow',
+    label: 'Neon Yellow',
+    bg: '#FEFF6E',
+    border: '#EAB308',
+    darkBg: '#4A4910',
+    darkBorder: '#FACC15',
+    text: '#1C1917',
+    darkText: '#FEF9C3',
+  },
+  {
+    id: 'neon-pink',
+    label: 'Neon Pink',
+    bg: '#FF8AD8',
+    border: '#DB2777',
+    darkBg: '#4B1438',
+    darkBorder: '#F472B6',
+    text: '#3B0726',
+    darkText: '#FCE7F3',
+  },
+  {
+    id: 'neon-blue',
+    label: 'Neon Blue',
+    bg: '#7DD3FC',
+    border: '#0284C7',
+    darkBg: '#0E2D45',
+    darkBorder: '#38BDF8',
+    text: '#082F49',
+    darkText: '#E0F2FE',
+  },
+  {
+    id: 'neon-green',
+    label: 'Neon Green',
+    bg: '#86EFAC',
+    border: '#16A34A',
+    darkBg: '#123822',
+    darkBorder: '#4ADE80',
+    text: '#052E16',
+    darkText: '#DCFCE7',
+  },
+  {
+    id: 'neon-purple',
+    label: 'Neon Purple',
+    bg: '#D8B4FE',
+    border: '#9333EA',
+    darkBg: '#2E1848',
+    darkBorder: '#C084FC',
+    text: '#3B0764',
+    darkText: '#F3E8FF',
+  },
+  {
+    id: 'neon-orange',
+    label: 'Neon Orange',
+    bg: '#FDBA74',
+    border: '#EA580C',
+    darkBg: '#4A220D',
+    darkBorder: '#FB923C',
+    text: '#431407',
+    darkText: '#FFEDD5',
+  },
 ];
+
+export const STICKY_PASTEL_PRESETS = STICKY_COLOR_PRESETS.filter(
+  (p) => !p.id.startsWith('neon-')
+);
+export const STICKY_NEON_PRESETS = STICKY_COLOR_PRESETS.filter((p) =>
+  p.id.startsWith('neon-')
+);
 
 export const STICKY_PAPER_STYLES: Array<{
   id: StickyNotePaperStyle;

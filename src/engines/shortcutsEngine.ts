@@ -250,8 +250,11 @@ export const STATIC_SHORTCUT_NOTES: StaticShortcutNote[] = [
   {keys: ['Middle-Click'], label: 'Close a tab directly from the tab strip', category: 'Tabs & Windows'},
   {keys: ['Ctrl', 'A'], label: 'Select all text on page (Edit Text) or all table cells', category: 'Editing & History'},
   {keys: ['Shift', 'Arrows'], label: 'Extend multi-cell selection in tables or multi-line text', category: 'Editing & History'},
-  {keys: ['Delete'], label: 'Clear selected table cells or delete marquee-selected text', category: 'Editing & History'},
-  {keys: ['Ctrl', 'V'], label: 'Paste image, Excel/Word table, or text onto page', category: 'Editing & History'},
+  {keys: ['Delete'], label: 'Remove selected sticky note, sticker, arrow, unlocked image, or text', category: 'Editing & History'},
+  {keys: ['Ctrl', 'C'], label: 'Copy selected sticker, sticky note, shape, or image', category: 'Editing & History'},
+  {keys: ['Ctrl', 'V'], label: 'Paste copied element, image, Excel/Word table, or text onto page', category: 'Editing & History'},
+  {keys: ['Ctrl', 'D'], label: 'Duplicate selected sticker, sticky note, shape, or image', category: 'Editing & History'},
+  {keys: ['Arrows'], label: 'Fine-tune position of selected element (hold Shift for larger nudge)', category: 'Editing & History'},
   {keys: ['Space'], label: 'Next slide inside Revision Slides', category: 'Study & Active Recall'},
   {keys: ['/'], label: 'Open Slash block menu inside Study Notes', category: 'Study & Active Recall'},
 ];

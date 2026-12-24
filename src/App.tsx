@@ -134,7 +134,14 @@ import {
   loadAndRegisterAllCustomFonts,
   subscribeCustomFonts,
 } from './engines/customFontsDb';
-import {resolveFontSpec} from './engines/handwritingFontsEngine';
+import {
+  loadStudyPresetDropInFonts,
+  resolveFontSpec,
+} from './engines/handwritingFontsEngine';
+import {
+  StickersDrawer,
+  type StickerPlacementRequest,
+} from './components/StickersDrawer';
 import {FormFillerModal, SignatureModal} from './components/FillSignModals';
 import type {OcclusionLayerMode} from './components/ImageOcclusionLayer';
 import {
@@ -897,6 +904,7 @@ export default function App() {
   const [studyNotebooks, setStudyNotebooks] = useState<StudyNotebook[]>([]);
   const [activeNotebookId, setActiveNotebookId] = useState<string | null>(null);
   const [notesOpen, setNotesOpen] = useState(false);
+  const [stickersDrawerOpen, setStickersDrawerOpen] = useState(false);
 
   // Stylus Doodle (tablet Pointer Events ink) offline state
   const [stylusActive, setStylusActive] = useState(false);
@@ -1579,6 +1587,9 @@ export default function App() {
         // ignore
       });
     void loadAndRegisterAllCustomFonts().catch(() => {
+      // ignore
+    });
+    void loadStudyPresetDropInFonts().catch(() => {
       // ignore
     });
     const unsubCustomFonts = subscribeCustomFonts(() => {
@@ -4649,7 +4660,10 @@ export default function App() {
   const handleToggleStudyMode = useCallback(() => {
     setStudyModeOpen((prev) => {
       const next = !prev;
-      if (next) setNotesOpen(false);
+      if (next) {
+        setNotesOpen(false);
+        setStickersDrawerOpen(false);
+      }
       return next;
     });
   }, []);
@@ -5188,7 +5202,10 @@ export default function App() {
   const handleToggleNotes = useCallback(() => {
     setNotesOpen((prev) => {
       const next = !prev;
-      if (next) setStudyModeOpen(false);
+      if (next) {
+        setStudyModeOpen(false);
+        setStickersDrawerOpen(false);
+      }
       if (next && !activeNotebook) {
         const docName = activeTab?.name ?? 'General Study';
         const docKey = activeTab
@@ -5211,6 +5228,17 @@ export default function App() {
       return next;
     });
   }, [activeNotebook, activeTab, preferences.notesFont]);
+
+  const handleToggleStickersDrawer = useCallback(() => {
+    setStickersDrawerOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setNotesOpen(false);
+        setStudyModeOpen(false);
+      }
+      return next;
+    });
+  }, []);
 
   const appendSelectionEntryToNotes = useCallback(
     (
@@ -5531,6 +5559,156 @@ export default function App() {
   const isViewingOriginal = activeTab?.copyViewMode === 'original';
   const isCopyLocked = Boolean(activeTab?.lockedCopy);
   const isReadOnlyCanvas = isViewingOriginal || isCopyLocked;
+
+  const handlePlaceStickerAsset = useCallback(
+    (req: StickerPlacementRequest) => {
+      if (!activeTab) {
+        notify('info', 'Open a PDF or notebook page first to place stickers or notes.');
+        return;
+      }
+      if (isReadOnlyCanvas) {
+        notify('info', 'Switch to your working copy to add stickers or notes.');
+        return;
+      }
+      const pageNumber = activeTab.currentPage;
+      const newId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? `stk-${crypto.randomUUID()}`
+          : `stk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const offsetCount = activeTab.annotations.filter(
+        (a) => a.pageNumber === pageNumber && (a.isSticker || a.tool === 'note')
+      ).length;
+      const stagger = (offsetCount % 6) * 0.025;
+      if (
+        req.kind === 'sticky-note' ||
+        req.kind === 'arrow-flag' ||
+        req.kind === 'index-tab'
+      ) {
+        const side: 'left' | 'right' = req.edgeSide ?? 'right';
+        handleAddAnnotation({
+          id: newId,
+          pageNumber,
+          tool: 'note',
+          x:
+            req.kind === 'index-tab'
+              ? side === 'left'
+                ? 0
+                : 0.84
+              : Math.min(0.68, (req.x ?? 0.34) + stagger),
+          y: Math.min(0.76, (req.y ?? 0.24) + stagger),
+          w: req.kind === 'sticky-note' ? 0.28 : 0.22,
+          h: req.kind === 'sticky-note' ? 0.18 : 0.11,
+          title: req.label,
+          text: '',
+          color: req.color ?? '#FEF08A',
+          stickyVariant: req.kind === 'sticky-note' ? 'note' : req.kind,
+          edgeSide: side,
+          collapsed: req.kind !== 'sticky-note',
+          strokeWidth: 1,
+          zOrder: 4,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+      } else if (req.dataUrl) {
+        const wNorm = Math.max(0.06, Math.min(0.65, req.defaultW || 0.2));
+        const ratio = Math.max(0.1, req.aspectRatio || 1);
+        const hNorm = Math.max(0.03, Math.min(0.55, (wNorm * 0.77) / ratio));
+        const defX = req.kind === 'washi' ? 0.38 : 0.56;
+        const defY = req.kind === 'washi' ? 0.12 : 0.44;
+        handleAddAnnotation({
+          id: newId,
+          pageNumber,
+          tool: 'image',
+          x: Math.min(0.75, (req.x ?? defX) + stagger),
+          y: Math.min(0.78, (req.y ?? defY) + stagger),
+          w: wNorm,
+          h: hNorm,
+          color: '#000000',
+          strokeWidth: 1,
+          imageDataUrl: req.dataUrl,
+          isSticker: true,
+          stickerLabel: req.label,
+          zOrder: req.kind === 'washi' ? 3 : 6,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+        setSelectedImageId(newId);
+      }
+      setActiveTool('select');
+      setStylusActive(false);
+    },
+    [activeTab, isReadOnlyCanvas, handleAddAnnotation, notify]
+  );
+
+  // Global Ctrl+V clipboard image paste onto active page (transparent PNG diagrams, screenshots, etc.)
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (!activeTab || isReadOnlyCanvas) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      const imgItem = Array.from(items).find((it) =>
+        it.type.startsWith('image/')
+      );
+      if (!imgItem) return;
+      const file = imgItem.getAsFile();
+      if (!file || file.size > 12 * 1024 * 1024) return;
+      e.preventDefault();
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+        if (!dataUrl.startsWith('data:image/')) return;
+        const img = new Image();
+        img.onload = () => {
+          const natW = img.naturalWidth || 400;
+          const natH = img.naturalHeight || 300;
+          const aspect = Math.max(0.15, natW / natH);
+          const wNorm = Math.min(0.55, Math.max(0.18, natW / 1200));
+          const hNorm = Math.min(0.65, Math.max(0.08, (wNorm * 0.77) / aspect));
+          const newId =
+            typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+              ? `img-${crypto.randomUUID()}`
+              : `img-${Date.now()}`;
+          handleAddAnnotation({
+            id: newId,
+            pageNumber: activeTab.currentPage,
+            tool: 'image',
+            x: 0.22,
+            y: 0.2,
+            w: wNorm,
+            h: hNorm,
+            color: '#000000',
+            strokeWidth: 1,
+            imageDataUrl: dataUrl,
+            stickerLabel: 'Pasted diagram',
+            zOrder: 2,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          });
+          setActiveTool('select');
+          setSelectedImageId(newId);
+          notify(
+            'success',
+            'Image pasted onto page',
+            'Drag to position or tap Lock in its toolbar to draw over it.'
+          );
+        };
+        img.src = dataUrl;
+      };
+      reader.readAsDataURL(file);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [activeTab, isReadOnlyCanvas, handleAddAnnotation, notify]);
 
   const readerDisplayTab = useMemo(() => {
     if (!activeTab) return null;
@@ -9333,7 +9511,18 @@ export default function App() {
                                     onClick: () => pickTool('callout', '#0F766E'),
                                   },
                                   {
-                                    label: 'Stickers & Icons',
+                                    label: 'Stickers & Tape Drawer',
+                                    icon: Smile,
+                                    active: stickersDrawerOpen,
+                                    onClick: () => {
+                                      setInsertMenuOpen(false);
+                                      setStickersDrawerOpen(true);
+                                      setNotesOpen(false);
+                                      setStudyModeOpen(false);
+                                    },
+                                  },
+                                  {
+                                    label: 'Quick Icons',
                                     icon: Smile,
                                     onClick: () => {
                                       setInsertMenuOpen(false);
@@ -9669,6 +9858,13 @@ export default function App() {
                       onClick={handleToggleNotes}
                     />
                   )}
+                  <ToolbarPillBtn
+                    icon={Smile}
+                    label="Stickers"
+                    title="Stickers, Washi Tape & Arrow Flags Drawer"
+                    active={stickersDrawerOpen}
+                    onClick={handleToggleStickersDrawer}
+                  />
                   {isToolbarItemVisible('study') && (
                     <ToolbarPillBtn
                       icon={BookOpenCheck}
@@ -10390,6 +10586,15 @@ export default function App() {
                                   active={quickCaptureOpen}
                                   onClick={() => {
                                     setQuickCaptureOpen(true);
+                                    setMoreMenuOpen(false);
+                                  }}
+                                />
+                                <DropdownItem
+                                  icon={Smile}
+                                  label="Stickers & Washi Tape"
+                                  active={stickersDrawerOpen}
+                                  onClick={() => {
+                                    handleToggleStickersDrawer();
                                     setMoreMenuOpen(false);
                                   }}
                                 />
@@ -11548,6 +11753,13 @@ export default function App() {
                     }
                     return '';
                   }}
+                />
+              ) : !focusMode && stickersDrawerOpen ? (
+                <StickersDrawer
+                  open={stickersDrawerOpen}
+                  onClose={() => setStickersDrawerOpen(false)}
+                  onPlaceAsset={handlePlaceStickerAsset}
+                  onNotify={notify}
                 />
               ) : null
             }

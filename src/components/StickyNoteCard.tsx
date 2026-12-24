@@ -31,6 +31,12 @@ import {
   Trash2,
   Undo2,
   X,
+  Lock,
+  Unlock,
+  Copy,
+  ArrowUp,
+  ArrowDown,
+  ArrowLeftRight,
 } from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
@@ -49,6 +55,7 @@ import {
   subscribeFavouriteFonts,
 } from '../utils/fontPickerStorage';
 import {loadPreferences} from '../utils/storage';
+import {clampPopoverPosition} from '../utils/viewportPopover';
 import {FontPicker} from './FontPicker';
 import {
   applyPatchToStickySegments,
@@ -59,9 +66,11 @@ import {
   resolveStickyFontSizePx,
   resolveStickyPalette,
   STICKY_COLOR_PRESETS,
+  STICKY_NEON_PRESETS,
   STICKY_NOTE_TEMPLATES,
   STICKY_NOTE_TYPES,
   STICKY_PAPER_STYLES,
+  STICKY_PASTEL_PRESETS,
   STICKY_SIZE_PRESETS,
   syncStickySegmentsOnTextChange,
   type StickySegmentBaseStyle,
@@ -114,6 +123,11 @@ export interface StickyNoteCardData {
   stickyLineHeight?: number; // 1.1..2.0
   fitTextToSticker?: boolean;
   stickyRichSegments?: StickyRichSegment[];
+  stickyVariant?: 'note' | 'arrow-flag' | 'index-tab';
+  edgeSide?: 'left' | 'right';
+  locked?: boolean;
+  zOrder?: number;
+  rotation?: number;
   createdAt: number;
   updatedAt?: number;
 }
@@ -131,6 +145,9 @@ interface StickyNoteCardProps {
   defaultAllowShadowTilt?: boolean;
   onUpdate: (patch: Partial<StickyNoteCardData>) => void;
   onDelete: () => void;
+  onDuplicate?: () => void;
+  onBringToFront?: () => void;
+  onSendToBack?: () => void;
   onJumpToPage?: (pageNumber: number) => void;
   onLinkFlashcard?: (note: StickyNoteCardData) => void;
 }
@@ -171,6 +188,9 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
   defaultAllowShadowTilt = true,
   onUpdate,
   onDelete,
+  onDuplicate,
+  onBringToFront,
+  onSendToBack,
   onJumpToPage,
   onLinkFlashcard,
 }) => {
@@ -239,6 +259,40 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
       unsubFav();
     };
   }, []);
+  const [contextMenu, setContextMenu] = useState<{x: number; y: number} | null>(
+    null
+  );
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [contextMenu]);
+  const openContextMenu = (e: React.MouseEvent) => {
+    if (!interactive) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const clamped = clampPopoverPosition({
+      anchorRect: {
+        left: e.clientX,
+        top: e.clientY,
+        right: e.clientX,
+        bottom: e.clientY,
+      },
+      popoverWidth: 180,
+      estimatedHeight: 220,
+      margin: 8,
+      gap: 2,
+    });
+    setContextMenu({x: clamped.left, y: clamped.top});
+  };
   void customFontsTick;
   const stickyFontFamily: NotebookFontFamily = note.stickyFontFamily ?? 'sans';
   const stickyFontSpec = resolveFontSpec(stickyFontFamily);
@@ -356,7 +410,7 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
     mode: 'move' | 'resize',
     e: React.PointerEvent
   ) => {
-    if (!interactive) return;
+    if (!interactive || note.locked || e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     dragStateRef.current = {
@@ -597,52 +651,145 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
       )}
 
       {isCollapsed ? (
-        /* Collapsed state: small coloured tab/pin showing icon + 1-line bold title so text isn't hidden */
-        <div
-          data-sticky-card={note.id}
-          style={{
-            left,
-            top,
-            backgroundColor: palette.bg,
-            borderColor: palette.border,
-            color: palette.text,
-          }}
-          onPointerDown={(e) => handleDragPointerDown('move', e)}
-          onClick={(e) => {
-            e.stopPropagation();
-            onUpdate({collapsed: false, updatedAt: Date.now()});
-          }}
-          className={`absolute z-20 inline-flex items-center gap-1.5 max-w-[175px] px-2 py-1 rounded-full border text-[11px] font-bold select-none transition-transform hover:scale-[1.03] ${
-            showShadow ? 'shadow-md' : 'shadow-xs'
-          } ${interactive ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'} ${
-            note.resolved ? 'opacity-65' : ''
-          }`}
-          title={`${displayTitle} — Click to expand`}
-        >
-          <NoteTypeIcon type={noteType} className="w-3 h-3 shrink-0" />
-          <span className="truncate">{displayTitle}</span>
-          {note.pinnedEveryPage && (
-            <Pin className="w-2.5 h-2.5 shrink-0 opacity-75" />
-          )}
-        </div>
+        /* Collapsed state: small coloured tab/pin OR Index Tab OR Arrow Flag */
+        (() => {
+          const variant = note.stickyVariant ?? 'note';
+          const side = note.edgeSide ?? 'right';
+          if (variant === 'index-tab') {
+            return (
+              <div
+                data-sticky-card={note.id}
+                data-sticky-variant="index-tab"
+                style={{
+                  left: side === 'left' ? 0 : undefined,
+                  right: side === 'right' ? 0 : undefined,
+                  top,
+                  backgroundColor: palette.bg,
+                  borderColor: palette.border,
+                  color: palette.text,
+                  zIndex: note.zOrder ? 20 + note.zOrder : 24,
+                }}
+                onPointerDown={(e) => handleDragPointerDown('move', e)}
+                onContextMenu={openContextMenu}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUpdate({collapsed: false, updatedAt: Date.now()});
+                }}
+                className={`absolute inline-flex items-center gap-1 max-w-[132px] px-2.5 py-1 border text-[10.5px] font-bold select-none shadow-md ${
+                  side === 'left' ? 'rounded-r-lg border-l-0' : 'rounded-l-lg border-r-0'
+                } ${interactive ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'}`}
+                title={`${displayTitle} — Edge Index Tab (click to edit)`}
+              >
+                {note.locked && <Lock className="w-2.5 h-2.5 shrink-0 opacity-75" />}
+                <span className="truncate">{displayTitle}</span>
+              </div>
+            );
+          }
+          if (variant === 'arrow-flag') {
+            return (
+              <div
+                data-sticky-card={note.id}
+                data-sticky-variant="arrow-flag"
+                style={{
+                  left,
+                  top,
+                  backgroundColor: palette.bg,
+                  borderColor: palette.border,
+                  color: palette.text,
+                  zIndex: note.zOrder ? 20 + note.zOrder : 25,
+                  clipPath:
+                    side === 'right'
+                      ? 'polygon(0 0, calc(100% - 14px) 0, 100% 50%, calc(100% - 14px) 100%, 0 100%)'
+                      : 'polygon(14px 0, 100% 0, 100% 100%, 14px 100%, 0 50%)',
+                }}
+                onPointerDown={(e) => handleDragPointerDown('move', e)}
+                onContextMenu={openContextMenu}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onUpdate({collapsed: false, updatedAt: Date.now()});
+                }}
+                className={`absolute inline-flex items-center gap-1 max-w-[190px] py-1 border text-[11px] font-bold select-none shadow-md ${
+                  side === 'right' ? 'pl-2.5 pr-5' : 'pl-5 pr-2.5'
+                } ${interactive ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'}`}
+                title={`${displayTitle} — Arrow Flag (click to edit)`}
+              >
+                {note.locked && <Lock className="w-2.5 h-2.5 shrink-0 opacity-75" />}
+                <span className="truncate">{displayTitle}</span>
+              </div>
+            );
+          }
+          return (
+            <div
+              data-sticky-card={note.id}
+              style={{
+                left,
+                top,
+                backgroundColor: palette.bg,
+                borderColor: palette.border,
+                color: palette.text,
+                zIndex: note.zOrder ? 20 + note.zOrder : 20,
+              }}
+              onPointerDown={(e) => handleDragPointerDown('move', e)}
+              onContextMenu={openContextMenu}
+              onClick={(e) => {
+                e.stopPropagation();
+                onUpdate({collapsed: false, updatedAt: Date.now()});
+              }}
+              className={`absolute inline-flex items-center gap-1.5 max-w-[175px] px-2 py-1 rounded-full border text-[11px] font-bold select-none transition-transform hover:scale-[1.03] ${
+                showShadow ? 'shadow-md' : 'shadow-xs'
+              } ${interactive ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'} ${
+                note.resolved ? 'opacity-65' : ''
+              }`}
+              title={`${displayTitle} — Click to expand`}
+            >
+              {note.locked && <Lock className="w-2.5 h-2.5 shrink-0 opacity-75" />}
+              <NoteTypeIcon type={noteType} className="w-3 h-3 shrink-0" />
+              <span className="truncate">{displayTitle}</span>
+              {note.pinnedEveryPage && (
+                <Pin className="w-2.5 h-2.5 shrink-0 opacity-75" />
+              )}
+            </div>
+          );
+        })()
       ) : (
         /* Expanded two-part sticky note / comment card */
         <div
           data-sticky-card={note.id}
+          data-sticky-variant={note.stickyVariant ?? 'note'}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
+          onContextMenu={openContextMenu}
           style={{
-            left,
+            left:
+              note.stickyVariant === 'index-tab' && (note.edgeSide ?? 'right') === 'left'
+                ? 0
+                : note.stickyVariant === 'index-tab' && (note.edgeSide ?? 'right') === 'right'
+                  ? undefined
+                  : left,
+            right:
+              note.stickyVariant === 'index-tab' && (note.edgeSide ?? 'right') === 'right'
+                ? 0
+                : undefined,
             top,
             width: cardWidth,
             minHeight: cardHeight,
-            transform: showTilt ? 'rotate(-0.9deg)' : undefined,
+            zIndex: note.zOrder ? 30 + note.zOrder : 30,
+            transform:
+              typeof note.rotation === 'number' && note.rotation !== 0
+                ? `rotate(${note.rotation}deg)`
+                : showTilt
+                  ? 'rotate(-0.9deg)'
+                  : undefined,
             ...paperBackgroundStyle,
           }}
-          className={`absolute z-30 flex flex-col border ${
-            paperStyle === 'torn'
-              ? 'rounded-t-md rounded-b-none border-b-2 border-dashed'
-              : 'rounded-lg'
+          className={`absolute flex flex-col border ${
+            note.stickyVariant === 'arrow-flag'
+              ? note.edgeSide === 'left'
+                ? 'rounded-r-lg rounded-l-none border-l-4'
+                : 'rounded-l-lg rounded-r-none border-r-4'
+              : paperStyle === 'torn'
+                ? 'rounded-t-md rounded-b-none border-b-2 border-dashed'
+                : 'rounded-lg'
           } ${showShadow ? 'shadow-[0_10px_28px_rgba(15,23,42,0.18)]' : 'shadow-xs'} ${
             interactive ? 'pointer-events-auto' : 'pointer-events-none'
           } ${highlighted ? 'ff-change-flash' : ''}`}
@@ -673,6 +820,26 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
               }
               className="flex-1 min-w-0 bg-transparent text-xs font-bold focus:outline-none placeholder:opacity-55 truncate"
             />
+            <button
+              type="button"
+              onClick={() =>
+                onUpdate({
+                  locked: !note.locked,
+                  updatedAt: Date.now(),
+                })
+              }
+              className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${
+                note.locked ? 'text-[#D93025]' : 'opacity-65'
+              }`}
+              title={note.locked ? 'Unlock note' : 'Lock note in place'}
+              aria-label={note.locked ? 'Unlock note' : 'Lock note'}
+            >
+              {note.locked ? (
+                <Lock className="w-3 h-3" />
+              ) : (
+                <Unlock className="w-3 h-3" />
+              )}
+            </button>
             <button
               type="button"
               onClick={() =>
@@ -711,9 +878,12 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
             </button>
             <button
               type="button"
-              onClick={onDelete}
-              className="p-0.5 rounded hover:bg-red-500/20 hover:text-[#DC2626] opacity-75 cursor-pointer"
-              title="Delete"
+              onClick={() => {
+                if (!note.locked) onDelete();
+              }}
+              disabled={Boolean(note.locked)}
+              className="p-0.5 rounded hover:bg-red-500/20 hover:text-[#DC2626] opacity-75 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+              title={note.locked ? 'Unlock before deleting' : 'Delete'}
               aria-label="Delete note"
             >
               <Trash2 className="w-3 h-3" />
@@ -939,16 +1109,85 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
           {/* Options drawer (all 10 colors + custom, text color, font size, paper styles, note types, templates, pin-every-page, shadow/tilt, flashcard) */}
           {showStyleMenu && (
             <div className="p-2 border-b border-black/10 bg-black/[0.04] space-y-1.5 text-[10px]">
-              {/* All 10 Color swatches + custom color wheel */}
+              {/* Variant selector: Sticky Note / Arrow Flag / Index Tab + Flip Side */}
+              <div className="flex items-center justify-between gap-1 flex-wrap pb-1 border-b border-black/10">
+                <span className="opacity-70">Type:</span>
+                <div className="inline-flex rounded border border-black/15 overflow-hidden">
+                  {(
+                    [
+                      {id: 'note', label: 'Note'},
+                      {id: 'arrow-flag', label: 'Arrow Flag'},
+                      {id: 'index-tab', label: 'Index Tab'},
+                    ] as const
+                  ).map((v) => (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() =>
+                        onUpdate({
+                          stickyVariant: v.id,
+                          edgeSide: note.edgeSide ?? 'right',
+                          updatedAt: Date.now(),
+                        })
+                      }
+                      className={`px-1.5 py-0.5 cursor-pointer ${
+                        (note.stickyVariant ?? 'note') === v.id
+                          ? 'bg-[#D93025] text-white font-semibold'
+                          : 'bg-white/50 text-slate-900 hover:bg-white/80'
+                      }`}
+                    >
+                      {v.label}
+                    </button>
+                  ))}
+                </div>
+                {(note.stickyVariant === 'arrow-flag' ||
+                  note.stickyVariant === 'index-tab') && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdate({
+                        edgeSide: (note.edgeSide ?? 'right') === 'right' ? 'left' : 'right',
+                        updatedAt: Date.now(),
+                      })
+                    }
+                    className="px-1.5 py-0.5 rounded border border-black/15 bg-white/50 text-slate-900 inline-flex items-center gap-0.5 cursor-pointer"
+                    title="Flip left / right side"
+                  >
+                    <ArrowLeftRight className="w-2.5 h-2.5" />
+                    <span>{(note.edgeSide ?? 'right') === 'right' ? 'Right' : 'Left'}</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Pastel & Classic color swatches */}
               <div className="flex items-center gap-1 flex-wrap">
-                <span className="opacity-70 mr-0.5">Note:</span>
-                {STICKY_COLOR_PRESETS.map((c) => (
+                <span className="opacity-70 mr-0.5">Pastel:</span>
+                {STICKY_PASTEL_PRESETS.map((c) => (
                   <button
                     key={c.id}
                     type="button"
                     onClick={() => onUpdate({color: c.bg, updatedAt: Date.now()})}
                     style={{backgroundColor: c.bg}}
                     className={`w-4 h-4 rounded-full border border-black/25 cursor-pointer ${
+                      note.color.toLowerCase() === c.bg.toLowerCase()
+                        ? 'ring-2 ring-[#D93025]'
+                        : ''
+                    }`}
+                    title={c.label}
+                  />
+                ))}
+              </div>
+
+              {/* Neon color swatches + custom color wheel */}
+              <div className="flex items-center gap-1 flex-wrap">
+                <span className="opacity-70 mr-0.5">Neon:</span>
+                {STICKY_NEON_PRESETS.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => onUpdate({color: c.bg, updatedAt: Date.now()})}
+                    style={{backgroundColor: c.bg}}
+                    className={`w-4 h-4 rounded-full border border-black/30 cursor-pointer ${
                       note.color.toLowerCase() === c.bg.toLowerCase()
                         ? 'ring-2 ring-[#D93025]'
                         : ''
@@ -970,6 +1209,71 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                   />
                   <span>Custom</span>
                 </label>
+              </div>
+
+              {/* Stacking & duplicate quick actions (accessible without right-click on tablets) */}
+              <div className="flex items-center gap-1 flex-wrap pt-0.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdate({zOrder: (note.zOrder ?? 1) + 1, updatedAt: Date.now()})
+                  }
+                  className="px-1.5 py-0.5 rounded border border-black/15 bg-white/50 text-slate-900 inline-flex items-center gap-0.5 cursor-pointer"
+                  title="Bring to front"
+                >
+                  <ArrowUp className="w-2.5 h-2.5" />
+                  <span>Front</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdate({
+                      zOrder: Math.max(0, (note.zOrder ?? 1) - 1),
+                      updatedAt: Date.now(),
+                    })
+                  }
+                  className="px-1.5 py-0.5 rounded border border-black/15 bg-white/50 text-slate-900 inline-flex items-center gap-0.5 cursor-pointer"
+                  title="Send to back"
+                >
+                  <ArrowDown className="w-2.5 h-2.5" />
+                  <span>Back</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdate({
+                      rotation: (((note.rotation ?? 0) + 15 + 45) % 90) - 45,
+                      updatedAt: Date.now(),
+                    })
+                  }
+                  className="px-1.5 py-0.5 rounded border border-black/15 bg-white/50 text-slate-900 inline-flex items-center gap-0.5 cursor-pointer"
+                  title="Rotate note tilt"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" />
+                  <span>Tilt</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdate({locked: !note.locked, updatedAt: Date.now()})
+                  }
+                  className="px-1.5 py-0.5 rounded border border-black/15 bg-white/50 text-slate-900 inline-flex items-center gap-0.5 cursor-pointer"
+                  title={note.locked ? 'Unlock note' : 'Lock note'}
+                >
+                  {note.locked ? <Unlock className="w-2.5 h-2.5" /> : <Lock className="w-2.5 h-2.5" />}
+                  <span>{note.locked ? 'Unlock' : 'Lock'}</span>
+                </button>
+                {onDuplicate && (
+                  <button
+                    type="button"
+                    onClick={() => onDuplicate()}
+                    className="px-1.5 py-0.5 rounded border border-black/15 bg-white/50 text-slate-900 inline-flex items-center gap-0.5 cursor-pointer"
+                    title="Duplicate note"
+                  >
+                    <Copy className="w-2.5 h-2.5" />
+                    <span>Duplicate</span>
+                  </button>
+                )}
               </div>
 
               {/* Scope: Selected text vs Whole note */}
@@ -1864,6 +2168,111 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
           </div>
         </div>
       )}
+      {contextMenu &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="menu"
+            data-sticky-context-menu="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{left: contextMenu.x, top: contextMenu.y}}
+            className="fixed z-[1000] min-w-[168px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] shadow-xl py-1 text-xs font-sans text-slate-800 dark:text-slate-100 select-none"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setContextMenu(null);
+                if (onBringToFront) onBringToFront();
+                else onUpdate({zOrder: (note.zOrder ?? 1) + 1, updatedAt: Date.now()});
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+            >
+              <ArrowUp className="w-3.5 h-3.5 opacity-70" />
+              <span>Bring to front</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setContextMenu(null);
+                if (onSendToBack) onSendToBack();
+                else
+                  onUpdate({
+                    zOrder: Math.max(0, (note.zOrder ?? 1) - 1),
+                    updatedAt: Date.now(),
+                  });
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+            >
+              <ArrowDown className="w-3.5 h-3.5 opacity-70" />
+              <span>Send to back</span>
+            </button>
+            {(note.stickyVariant === 'arrow-flag' ||
+              note.stickyVariant === 'index-tab') && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  onUpdate({
+                    edgeSide: (note.edgeSide ?? 'right') === 'right' ? 'left' : 'right',
+                    updatedAt: Date.now(),
+                  });
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5 opacity-70" />
+                <span>Flip left / right</span>
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setContextMenu(null);
+                onUpdate({locked: !note.locked, updatedAt: Date.now()});
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+            >
+              {note.locked ? (
+                <Unlock className="w-3.5 h-3.5 opacity-70" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 opacity-70" />
+              )}
+              <span>{note.locked ? 'Unlock' : 'Lock in place'}</span>
+            </button>
+            {onDuplicate && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  onDuplicate();
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5 opacity-70" />
+                <span>Duplicate</span>
+              </button>
+            )}
+            <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
+            <button
+              type="button"
+              role="menuitem"
+              disabled={Boolean(note.locked)}
+              onClick={() => {
+                setContextMenu(null);
+                if (!note.locked) onDelete();
+              }}
+              className="w-full px-3 py-1.5 text-left hover:bg-red-50 dark:hover:bg-red-950/40 text-[#DC2626] disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{note.locked ? 'Locked (unlock to delete)' : 'Delete'}</span>
+            </button>
+          </div>,
+          document.body
+        )}
     </>
   );
 };

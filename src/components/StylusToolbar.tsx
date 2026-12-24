@@ -411,6 +411,24 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
 
           <button
             type="button"
+            data-mouse-smooth-toggle="true"
+            onClick={() =>
+              onPatchSettings({mouseSmoothing: !settings.mouseSmoothing})
+            }
+            className={`min-h-[32px] px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+              settings.mouseSmoothing
+                ? 'border-[#D93025]/40 bg-[#D93025]/10 text-[#D93025]'
+                : 'border-[#E2E8F0] dark:border-[#2A364B] text-[#5A6578] dark:text-slate-300'
+            }`}
+            title="Smooth mouse & trackpad strokes for neater handwriting without a stylus"
+            aria-pressed={Boolean(settings.mouseSmoothing)}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Mouse smooth</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() =>
               onPatchSettings({
                 palmRejection: true,

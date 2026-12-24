@@ -41,7 +41,15 @@ export type HandwritingFontId =
   | 'architects-daughter'
   | 'covered-by-your-grace'
   | 'homemade-apple'
-  | 'baloo-paaji-2';
+  | 'baloo-paaji-2'
+  | 'study-kathen'
+  | 'study-mithiara'
+  | 'study-made-gentle'
+  | 'study-happydownloads-handwritten'
+  | 'study-happydownloads-neat'
+  | 'study-chicken-pie'
+  | 'study-sunflower'
+  | 'study-farmhouse';
 
 export type CustomFontFamilyId = `custom:${string}`;
 export type SystemFontFamilyId = `sys:${string}`;
@@ -233,6 +241,16 @@ export interface NotebookStickyNote {
   fitTextToSticker?: boolean;
   stickyRichSegments?: StickyRichSegment[];
   important?: boolean;
+  /** Visual variant: classic sticky note, pointed arrow flag, or margin edge index tab */
+  stickyVariant?: 'note' | 'arrow-flag' | 'index-tab';
+  /** Edge side for index tabs or arrow pointer direction */
+  edgeSide?: 'left' | 'right';
+  /** When true, prevents accidental dragging/deletion on canvas */
+  locked?: boolean;
+  /** Explicit stacking z-order for overlapping sticky notes */
+  zOrder?: number;
+  /** Rotation in degrees (-45..45 for notes/flags) */
+  rotation?: number;
   createdAt: number;
   updatedAt?: number;
 }
@@ -731,6 +749,8 @@ export interface StylusSettings {
   shapeStraighten: boolean;
   /** Selection gesture used when tool === 'lasso' (freehand loop vs box rectangle) */
   selectionMode?: 'lasso' | 'rect';
+  /** Extra moving-average + curve smoothing for mouse/trackpad pen & highlighter strokes */
+  mouseSmoothing?: boolean;
 }
 
 export type LaserPointerMode = 'dot' | 'trail' | 'reading-line';
@@ -1053,6 +1073,16 @@ export interface PdfAnnotation {
   isSuperscript?: boolean;
   paragraphStyle?: ParagraphStyleId;
   indentLevel?: number;
+  /** Sticky note visual variant when tool === 'note' */
+  stickyVariant?: 'note' | 'arrow-flag' | 'index-tab';
+  /** Edge side for index tabs or pointer direction for arrow flags */
+  edgeSide?: 'left' | 'right';
+  /** When true, locks image/diagram/sticker/sticky note into background so ink/text can be added over it without dragging */
+  locked?: boolean;
+  /** True for placed digital stickers or washi tape strips stored in the annotation layer */
+  isSticker?: boolean;
+  /** Friendly label/title for placed sticker or washi tape */
+  stickerLabel?: string;
   createdAt: number;
   updatedAt?: number;
 }

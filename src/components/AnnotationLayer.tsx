@@ -1,9 +1,13 @@
 import {
+  ArrowDown,
+  ArrowUp,
   Bold,
   BookPlus,
   Check,
+  Copy,
   ExternalLink,
   Italic,
+  Lock,
   MessageSquare,
   Move,
   Pencil,
@@ -12,9 +16,12 @@ import {
   Sliders,
   Trash2,
   Underline,
+  Unlock,
   X,
 } from 'lucide-react';
 import React, {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
+import {clampPopoverPosition} from '../utils/viewportPopover';
 import {renderChartToSvg} from '../engines/chartEngine';
 import {renderDiagramToSvg} from '../engines/diagramEngine';
 import {recordUserCorrection} from '../engines/handwritingLexiconEngine';
@@ -196,6 +203,9 @@ export function getProjectedQuadsForAnnotation(
   return [{points: [tl, tr, br, bl], box: {x, y, w, h}, tl, tr, bl, br}];
 }
 
+// Shared cross-page clipboard for Ctrl+C / Ctrl+V annotation copy/paste.
+let sharedAnnotationClipboard: PdfAnnotation | null = null;
+
 export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   pageNumber,
   width,
@@ -342,16 +352,86 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   const inlineTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const freshTextEditIdRef = useRef<string | null>(null);
 
-  const pageAnns = useMemo(
-    () =>
-      annotations.filter(
-        (a) =>
-          a.pageNumber === pageNumber ||
-          (a.tool === 'note' && Boolean(a.pinnedEveryPage))
-      ),
-    [annotations, pageNumber]
-  );
-  const effectiveSelectedId = selectedTextAnnotationId ?? selectedId;
+  const pageAnns = useMemo(() => {
+    const filtered = annotations.filter(
+      (a) =>
+        a.pageNumber === pageNumber ||
+        (a.tool === 'note' && Boolean(a.pinnedEveryPage))
+    );
+    return [...filtered].sort((a, b) => {
+      const aLock = a.locked ? -1000 : 0;
+      const bLock = b.locked ? -1000 : 0;
+      return aLock + (a.zOrder ?? 0) - (bLock + (b.zOrder ?? 0));
+    });
+  }, [annotations, pageNumber]);
+  const [contextMenu, setContextMenu] = useState<{
+    annId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [contextMenu]);
+  const openAnnContextMenu = (e: React.MouseEvent, annId: string) => {
+    if (activeTool !== 'select') return;
+    e.preventDefault();
+    e.stopPropagation();
+    setSelectedId(annId);
+    const clamped = clampPopoverPosition({
+      anchorRect: {
+        left: e.clientX,
+        top: e.clientY,
+        right: e.clientX,
+        bottom: e.clientY,
+      },
+      popoverWidth: 184,
+      estimatedHeight: 240,
+      margin: 8,
+      gap: 2,
+    });
+    setContextMenu({annId, x: clamped.left, y: clamped.top});
+  };
+  const duplicateAnnotation = (ann: PdfAnnotation) => {
+    const copyId = makeId();
+    const copy: PdfAnnotation = {
+      ...ann,
+      id: copyId,
+      pageNumber,
+      locked: false,
+      x: Math.min(0.92, ann.x + 0.025),
+      y: Math.min(0.92, ann.y + 0.025),
+      x2: ann.x2 !== undefined ? Math.min(0.98, ann.x2 + 0.025) : undefined,
+      y2: ann.y2 !== undefined ? Math.min(0.98, ann.y2 + 0.025) : undefined,
+      zOrder: (ann.zOrder ?? 0) + 1,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    onAddAnnotation(copy);
+    setSelectedId(copyId);
+    if ((copy.tool === 'image' || copy.tool === 'signature') && onSelectImageAnnotation) {
+      onSelectImageAnnotation(copyId);
+    }
+  };
+  const bringAnnotationToFront = (ann: PdfAnnotation) => {
+    const maxZ = pageAnns.reduce((m, a) => Math.max(m, a.zOrder ?? 0), ann.zOrder ?? 0);
+    onUpdateAnnotation(ann.id, {zOrder: maxZ + 1, updatedAt: Date.now()});
+  };
+  const sendAnnotationToBack = (ann: PdfAnnotation) => {
+    const minZ = pageAnns.reduce((m, a) => Math.min(m, a.zOrder ?? 0), ann.zOrder ?? 0);
+    onUpdateAnnotation(ann.id, {zOrder: Math.max(-20, minZ - 1), updatedAt: Date.now()});
+  };
+  const effectiveSelectedId =
+    selectedTextAnnotationId ?? selectedImageId ?? selectedId;
 
   const paragraphBlocks = useMemo(() => {
     if (groupedLines.length === 0) return [];
@@ -695,9 +775,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             ? [effectiveSelectedId]
             : [];
     const pageAnnById = new Map(pageAnns.map((a) => [a.id, a]));
-    const uniqueIds = Array.from(new Set(rawIds)).filter((id) =>
-      pageAnnById.has(id)
-    );
+    const uniqueIds = Array.from(new Set(rawIds)).filter((id) => {
+      const target = pageAnnById.get(id);
+      return Boolean(target && !target.locked);
+    });
     if (uniqueIds.length === 0 && selectedParagraphBlockIds.length === 0) return;
     freshTextEditIdRef.current = null;
 
@@ -812,10 +893,71 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         return;
       }
 
+      // Ctrl+C / Ctrl+V / Ctrl+D for selected sticker, sticky note, shape, arrow, or image
+      const isMod = e.ctrlKey || e.metaKey;
+      const keyLow = e.key.toLowerCase();
+      if (isMod && keyLow === 'c' && effectiveSelectedId) {
+        const sel = pageAnns.find((a) => a.id === effectiveSelectedId);
+        if (sel && sel.tool !== 'highlight' && sel.tool !== 'underline' && sel.tool !== 'strikethrough') {
+          sharedAnnotationClipboard = sel;
+          return;
+        }
+      }
+      if (isMod && keyLow === 'v' && sharedAnnotationClipboard) {
+        // Only intercept internal annotation paste when clipboard has an annotation copied
+        // and user isn't pasting text/images from OS clipboard in another field.
+        e.preventDefault();
+        duplicateAnnotation(sharedAnnotationClipboard);
+        return;
+      }
+      if (isMod && keyLow === 'd' && effectiveSelectedId) {
+        const sel = pageAnns.find((a) => a.id === effectiveSelectedId);
+        if (sel) {
+          e.preventDefault();
+          duplicateAnnotation(sel);
+          return;
+        }
+      }
+
+      // Arrow keys nudge selected unlocked element (hold Shift for larger nudges)
+      if (
+        !isMod &&
+        effectiveSelectedId &&
+        (e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown' ||
+          e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight')
+      ) {
+        const sel = pageAnns.find((a) => a.id === effectiveSelectedId);
+        if (sel && !sel.locked) {
+          e.preventDefault();
+          const step = e.shiftKey ? 0.015 : 0.0025;
+          const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+          const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+          const patch: Partial<PdfAnnotation> = {
+            x: Math.max(0, Math.min(0.98, sel.x + dx)),
+            y: Math.max(0, Math.min(0.98, sel.y + dy)),
+            updatedAt: Date.now(),
+          };
+          if (sel.x2 !== undefined) patch.x2 = Math.max(0, Math.min(1, sel.x2 + dx));
+          if (sel.y2 !== undefined) patch.y2 = Math.max(0, Math.min(1, sel.y2 + dy));
+          onUpdateAnnotation(sel.id, patch);
+          return;
+        }
+      }
+
       const hasSelection =
         multiSelectedIds.length > 0 ||
         selectedParagraphBlockIds.length > 0 ||
         Boolean(effectiveSelectedId);
+      if (e.key === 'Escape') {
+        if (contextMenu) setContextMenu(null);
+        if (hasSelection) {
+          clearAllSelection();
+          setSelectedParagraphBlockIds([]);
+        }
+        return;
+      }
       if (!hasSelection) return;
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -825,14 +967,14 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             : effectiveSelectedId
               ? [effectiveSelectedId]
               : [];
-        const pageAnnIdSet = new Set(pageAnns.map((a) => a.id));
-        const matchingOnPage = idsToRemove.filter((id) => pageAnnIdSet.has(id));
+        const pageAnnById = new Map(pageAnns.map((a) => [a.id, a]));
+        const matchingOnPage = idsToRemove.filter((id) => {
+          const item = pageAnnById.get(id);
+          return Boolean(item && !item.locked);
+        });
         if (matchingOnPage.length === 0 && selectedParagraphBlockIds.length === 0) return;
         e.preventDefault();
         deleteSelectedItems(matchingOnPage);
-      } else if (e.key === 'Escape') {
-        clearAllSelection();
-        setSelectedParagraphBlockIds([]);
       }
     };
 
@@ -1906,10 +2048,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             const isSel = selectedId === ann.id;
             const isMarkupSel = selectedMarkupId === ann.id;
             const interactiveProps =
-              activeTool === 'select'
+              activeTool === 'select' && !ann.locked
                 ? {
                     className: 'pointer-events-auto cursor-move',
+                    onContextMenu: (e: React.MouseEvent<SVGElement>) =>
+                      openAnnContextMenu(e, ann.id),
                     onPointerDown: (e: React.PointerEvent<SVGElement>) => {
+                      if (e.button !== 0) return;
                       e.stopPropagation();
                       onSelectMarkup(null);
                       setSelectedId(ann.id);
@@ -2437,6 +2582,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             activeTool === 'select' || activeTool === 'text';
 
           const startDrag = (e: React.PointerEvent) => {
+            if (ann.locked || e.button !== 0) return;
             const isTextItem = ann.tool === 'text' || ann.tool === 'textEdit';
             if (isTextItem ? !canInteractText : activeTool !== 'select') return;
             e.stopPropagation();
@@ -3377,6 +3523,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   stickyLineHeight: ann.stickyLineHeight,
                   fitTextToSticker: ann.fitTextToSticker,
                   stickyRichSegments: ann.stickyRichSegments,
+                  stickyVariant: ann.stickyVariant,
+                  edgeSide: ann.edgeSide,
+                  locked: ann.locked,
+                  zOrder: ann.zOrder,
+                  rotation: ann.rotation,
                   createdAt: ann.createdAt,
                   updatedAt: ann.updatedAt,
                 }}
@@ -3396,6 +3547,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   onUpdateAnnotation(ann.id, normalizedPatch);
                 }}
                 onDelete={() => deleteSelectedItems([ann.id])}
+                onDuplicate={() => duplicateAnnotation(ann)}
+                onBringToFront={() => bringAnnotationToFront(ann)}
+                onSendToBack={() => sendAnnotationToBack(ann)}
                 onJumpToPage={onJumpToPage}
               />
             );
@@ -3487,10 +3641,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   ? `inset(${(crop.y * 100).toFixed(2)}% ${((1 - crop.x - crop.w) * 100).toFixed(2)}% ${((1 - crop.y - crop.h) * 100).toFixed(2)}% ${(crop.x * 100).toFixed(2)}%)`
                   : undefined;
 
-            // Behind-text images NEVER block PDF text selection across their body (even when selected!),
-            // except while actively being dragged/resized. Users re-select/drag via the grab tab or 6px border strips.
+            // Behind-text images and LOCKED diagrams/stickers NEVER block PDF text selection or ink drawing across their body!
+            const isLocked = Boolean(ann.locked);
             const bodyInteractive =
-              activeTool === 'select' && (!isBehindText || isLiveTarget);
+              activeTool === 'select' && !isLocked && (!isBehindText || isLiveTarget);
             const handleInsideTop = top < 26;
 
             return (
@@ -3507,17 +3661,20 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 }}
                 data-image-annotation-id={ann.id}
                 data-wrap-mode={fmt.wrapMode}
+                data-locked={isLocked ? 'true' : undefined}
+                data-sticker={ann.isSticker ? 'true' : undefined}
                 data-multi-selected={isInMulti ? 'true' : undefined}
                 onPointerDown={bodyInteractive ? startDrag : undefined}
                 onDragStart={(e) => e.preventDefault()}
                 onContextMenu={(e) => {
                   if (isBeingMoved) e.preventDefault();
+                  else openAnnContextMenu(e, ann.id);
                 }}
                 style={{
                   left,
                   top,
                   width: w,
-                  zIndex: isBeingMoved ? 35 : zIndex,
+                  zIndex: isLocked ? 0 : isBeingMoved ? 35 : zIndex,
                   willChange: isBeingMoved ? 'left, top' : undefined,
                 }}
                 className={`absolute select-none touch-none ${
@@ -3650,6 +3807,61 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                           <span>Format</span>
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onUpdateAnnotation(ann.id, {
+                            locked: !ann.locked,
+                            updatedAt: Date.now(),
+                          });
+                        }}
+                        className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        title={ann.locked ? 'Unlock' : 'Lock in place as background layer'}
+                        aria-label={ann.locked ? 'Unlock image' : 'Lock image'}
+                      >
+                        {ann.locked ? (
+                          <Unlock className="w-2.5 h-2.5 text-[#D93025]" />
+                        ) : (
+                          <Lock className="w-2.5 h-2.5 text-[#475569] dark:text-slate-300" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          bringAnnotationToFront(ann);
+                        }}
+                        className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        title="Bring to front"
+                        aria-label="Bring to front"
+                      >
+                        <ArrowUp className="w-2.5 h-2.5 text-[#475569] dark:text-slate-300" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          sendAnnotationToBack(ann);
+                        }}
+                        className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        title="Send to back"
+                        aria-label="Send to back"
+                      >
+                        <ArrowDown className="w-2.5 h-2.5 text-[#475569] dark:text-slate-300" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          duplicateAnnotation(ann);
+                        }}
+                        className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        title="Duplicate (Ctrl+D)"
+                        aria-label="Duplicate image"
+                      >
+                        <Copy className="w-2.5 h-2.5 text-[#475569] dark:text-slate-300" />
+                      </button>
                       <button
                         type="button"
                         onPointerDown={(e) => {
@@ -4509,6 +4721,153 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           </div>
         </div>
       )}
+
+      {/* Accessible Locked Background Layers chip bar (no hover/touch trap to unlock diagrams) */}
+      {!hideAnnotations &&
+        activeTool === 'select' &&
+        pageAnns.some((a) => (a.tool === 'image' || a.tool === 'signature') && a.locked) && (
+          <div
+            data-locked-layers-bar="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            className="pointer-events-auto absolute top-2 left-2 z-30 flex flex-wrap items-center gap-1 max-w-[70%]"
+          >
+            {pageAnns
+              .filter((a) => (a.tool === 'image' || a.tool === 'signature') && a.locked)
+              .map((lockedAnn) => (
+                <button
+                  key={lockedAnn.id}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onUpdateAnnotation(lockedAnn.id, {
+                      locked: false,
+                      updatedAt: Date.now(),
+                    });
+                    selectBox(lockedAnn.id, false, true);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-900/85 text-white text-[10px] font-medium shadow hover:bg-[#D93025] cursor-pointer"
+                  title="Tap to unlock and move/resize this locked layer"
+                >
+                  <Lock className="w-2.5 h-2.5" />
+                  <span className="truncate max-w-[120px]">
+                    {lockedAnn.stickerLabel ||
+                      lockedAnn.imageFormat?.altText ||
+                      'Locked image'}
+                  </span>
+                  <span className="opacity-80">· Unlock</span>
+                </button>
+              ))}
+          </div>
+        )}
+
+      {/* Desktop Right-Click Context Menu for Images, Stickers, Shapes, Arrows & Callouts */}
+      {contextMenu &&
+        typeof document !== 'undefined' &&
+        (() => {
+          const target = pageAnns.find((a) => a.id === contextMenu.annId);
+          if (!target) return null;
+          return createPortal(
+            <div
+              role="menu"
+              data-annotation-context-menu="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{left: contextMenu.x, top: contextMenu.y}}
+              className="fixed z-[1000] min-w-[172px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] shadow-xl py-1 text-xs font-sans text-slate-800 dark:text-slate-100 select-none"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  bringAnnotationToFront(target);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+              >
+                <ArrowUp className="w-3.5 h-3.5 opacity-70" />
+                <span>Bring to front</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  sendAnnotationToBack(target);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+              >
+                <ArrowDown className="w-3.5 h-3.5 opacity-70" />
+                <span>Send to back</span>
+              </button>
+              {(target.tool === 'image' || target.tool === 'signature') && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setContextMenu(null);
+                    const nextRot = ((target.imageFormat?.rotation ?? target.rotation ?? 0) + 90) % 360;
+                    onUpdateAnnotation(target.id, {
+                      rotation: nextRot,
+                      imageFormat: target.imageFormat
+                        ? {...target.imageFormat, rotation: nextRot}
+                        : undefined,
+                      updatedAt: Date.now(),
+                    });
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                >
+                  <RotateCw className="w-3.5 h-3.5 opacity-70" />
+                  <span>Rotate 90°</span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  onUpdateAnnotation(target.id, {
+                    locked: !target.locked,
+                    updatedAt: Date.now(),
+                  });
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+              >
+                {target.locked ? (
+                  <Unlock className="w-3.5 h-3.5 opacity-70" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 opacity-70" />
+                )}
+                <span>{target.locked ? 'Unlock' : 'Lock in place'}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setContextMenu(null);
+                  duplicateAnnotation(target);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5 opacity-70" />
+                <span>Duplicate</span>
+              </button>
+              <div className="my-1 border-t border-slate-200 dark:border-slate-700" />
+              <button
+                type="button"
+                role="menuitem"
+                disabled={Boolean(target.locked)}
+                onClick={() => {
+                  setContextMenu(null);
+                  if (!target.locked) deleteSelectedItems([target.id]);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-red-50 dark:hover:bg-red-950/40 text-[#DC2626] disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-2 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{target.locked ? 'Locked (unlock to delete)' : 'Delete'}</span>
+              </button>
+            </div>,
+            document.body
+          );
+        })()}
     </div>
   );
 };

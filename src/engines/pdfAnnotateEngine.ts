@@ -439,6 +439,34 @@ function decodeDataUrl(dataUrl: string): {bytes: Uint8Array; isPng: boolean} {
   return {bytes, isPng: mime.includes('png')};
 }
 
+async function rasterizeSvgDataUrlToPng(
+  dataUrl: string,
+  widthPt: number,
+  heightPt: number
+): Promise<string> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    throw new Error('SVG rasterization requires a browser canvas.');
+  }
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error('Failed to decode SVG sticker.'));
+    img.src = dataUrl;
+  });
+  const scale = 3;
+  const cw = Math.max(64, Math.min(2048, Math.round(Math.max(widthPt, img.naturalWidth || 160) * scale)));
+  const ch = Math.max(64, Math.min(2048, Math.round(Math.max(heightPt, img.naturalHeight || 80) * scale)));
+  const canvas = document.createElement('canvas');
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D context unavailable.');
+  ctx.clearRect(0, 0, cw, ch);
+  ctx.drawImage(img, 0, 0, cw, ch);
+  return canvas.toDataURL('image/png');
+}
+
 function wrapLines(text: string, maxChars: number): string[] {
   const paragraphs = text.split('\n');
   const out: string[] = [];
@@ -1145,8 +1173,72 @@ export async function bakeAnnotationsToPdf(
         const noteInkHex = ann.textColor || '#231f20';
         const noteInkTuple: [number, number, number] = hexToRgbTuple(noteInkHex);
 
+        const variant = ann.stickyVariant ?? 'note';
+        const side = ann.edgeSide ?? 'right';
+        const isCollapsedTab = Boolean(ann.collapsed) && (variant === 'index-tab' || variant === 'arrow-flag');
+        if (isCollapsedTab && variant === 'index-tab') {
+          const tabW = Math.min(130, Math.max(58, (ann.title || 'Tab').length * 5.6 + 18));
+          const tabH = 20;
+          const tabX = side === 'left' ? 0 : Math.max(0, pageW - tabW);
+          const tabY = Math.max(6, Math.min(pageH - tabH - 6, topY - tabH));
+          page.drawRectangle({
+            x: tabX,
+            y: tabY,
+            width: tabW,
+            height: tabH,
+            color: paperRgb,
+            borderColor: rgb(0.45, 0.36, 0.16),
+            borderWidth: 0.9,
+          });
+          page.drawText((ann.title || 'Tab').slice(0, 20).replace(/[^\x20-\x7E]/g, ' '), {
+            x: tabX + 8,
+            y: tabY + 6.5,
+            size: 8.2,
+            font: fontBold,
+            color: rgb(noteInkTuple[0], noteInkTuple[1], noteInkTuple[2]),
+          });
+          break;
+        }
+        if (isCollapsedTab && variant === 'arrow-flag') {
+          const flagW = Math.min(156, Math.max(66, (ann.title || 'Flag').length * 5.8 + 26));
+          const flagH = 20;
+          const flagX = Math.max(4, Math.min(pageW - flagW - 4, rectX));
+          const flagY = Math.max(6, Math.min(pageH - flagH - 6, topY - flagH));
+          page.drawRectangle({
+            x: flagX,
+            y: flagY,
+            width: flagW,
+            height: flagH,
+            color: paperRgb,
+            borderColor: rgb(0.45, 0.36, 0.16),
+            borderWidth: 0.9,
+          });
+          // Accent pointer bar on target side
+          page.drawRectangle({
+            x: side === 'right' ? flagX + flagW - 5 : flagX,
+            y: flagY,
+            width: 5,
+            height: flagH,
+            color: rgb(0.85, 0.19, 0.15),
+          });
+          page.drawText((ann.title || 'Flag').slice(0, 24).replace(/[^\x20-\x7E]/g, ' '), {
+            x: flagX + (side === 'right' ? 8 : 11),
+            y: flagY + 6.5,
+            size: 8.2,
+            font: fontBold,
+            color: rgb(noteInkTuple[0], noteInkTuple[1], noteInkTuple[2]),
+          });
+          break;
+        }
+
+        const drawX =
+          variant === 'index-tab'
+            ? side === 'left'
+              ? 0
+              : Math.max(0, pageW - boxW)
+            : rectX;
         page.drawRectangle({
-          x: rectX,
+          x: drawX,
           y: bottomY,
           width: boxW,
           height: boxH,
@@ -1154,9 +1246,18 @@ export async function bakeAnnotationsToPdf(
           borderColor: rgb(0.55, 0.45, 0.16),
           borderWidth: 0.9,
         });
-        const headerLabel = (ann.title || 'NOTE').slice(0, 34);
+        if (variant === 'arrow-flag') {
+          page.drawRectangle({
+            x: side === 'right' ? drawX + boxW - 4 : drawX,
+            y: bottomY,
+            width: 4,
+            height: boxH,
+            color: rgb(0.85, 0.19, 0.15),
+          });
+        }
+        const headerLabel = (ann.title || (variant === 'arrow-flag' ? 'FLAG' : variant === 'index-tab' ? 'TAB' : 'NOTE')).slice(0, 34);
         page.drawText(headerLabel.replace(/[^\x20-\x7E]/g, ' '), {
-          x: rectX + 8,
+          x: drawX + 8,
           y: bottomY + boxH - 13,
           size: 7.8,
           font: fontBold,
@@ -1175,7 +1276,7 @@ export async function bakeAnnotationsToPdf(
                 ? Math.max(0, innerW - lw)
                 : 0;
           drawMixedScriptTextLine(page, noteFontSet, line, {
-            x: rectX + 8 + xOffset,
+            x: drawX + 8 + xOffset,
             y: curLineY,
             size: stickySizePt,
             colorRgb: noteInkTuple,
@@ -1299,8 +1400,11 @@ export async function bakeAnnotationsToPdf(
       case 'signature': {
         if (!ann.imageDataUrl) break;
         const imgFmt = ann.imageFormat ? normalizeImageFormat(ann.imageFormat) : null;
+        const isSvgSource = ann.imageDataUrl.trim().toLowerCase().startsWith('data:image/svg+xml');
         let finalUrl = ann.imageDataUrl;
-        if (imgFmt && hasVisualImageTransforms(imgFmt)) {
+        if (isSvgSource) {
+          finalUrl = await rasterizeSvgDataUrlToPng(ann.imageDataUrl, rectW, rectH);
+        } else if (imgFmt && hasVisualImageTransforms(imgFmt)) {
           finalUrl = await renderFormattedImageDataUrl(ann.imageDataUrl, imgFmt, 'image/png');
         }
         try {
@@ -1315,7 +1419,13 @@ export async function bakeAnnotationsToPdf(
               ? Math.max(0.1, Math.min(0.45, imgFmt.opacity))
               : Math.max(0.1, Math.min(1, imgFmt.opacity))
             : 1;
-          if (!imgFmt || imgFmt.wrapMode === 'in-front') {
+          // Never paint an opaque white box under stickers, washi tape, or SVG/transparent diagrams.
+          if (
+            imgFmt &&
+            imgFmt.wrapMode === 'in-front' &&
+            !ann.isSticker &&
+            !isSvgSource
+          ) {
             page.drawRectangle({
               x: rectX,
               y: rectY,

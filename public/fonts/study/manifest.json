@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "description": "Drop licensed .woff2/.ttf/.otf study font files into this folder and list their filenames in `available` so FolioForge loads them offline automatically.",
+  "available": []
+}
