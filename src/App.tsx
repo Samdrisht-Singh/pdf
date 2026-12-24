@@ -129,6 +129,7 @@ import {
 import {extractWordsFromText} from './engines/handwritingLexiconEngine';
 import {DEFAULT_HANDWRITING_SETTINGS} from './utils/storage';
 import {sanitizeSafeUrl} from './utils/safeUrl';
+import {useDoubleBackExit} from './hooks/useDoubleBackExit';
 import {
   loadAndRegisterAllCustomFonts,
   subscribeCustomFonts,
@@ -1331,6 +1332,23 @@ export default function App() {
   const [appUpdateState, setAppUpdateState] = useState<AppUpdateState>(() =>
     getAppUpdateState()
   );
+  const {showExitPrompt} = useDoubleBackExit({
+    windowMs: 2500,
+    onInterceptBack: () => {
+      if (fontPickerOpen) {
+        setFontPickerOpen(false);
+        return true;
+      }
+      if (filesDrawerOpen) {
+        setFilesDrawerOpen(false);
+        return true;
+      }
+      return false;
+    },
+    onBeforeExit: () => {
+      flushAutosaveRef.current?.();
+    },
+  });
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
   useEffect(() => {
@@ -12455,6 +12473,18 @@ export default function App() {
         onReloadWithSafety={handleReloadForUpdate}
         onDismiss={() => setUpdateBannerDismissed(true)}
       />
+
+      {/* Protective double-back exit confirmation toast */}
+      {showExitPrompt && (
+        <div
+          data-testid="back-exit-toast"
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-16 left-1/2 -translate-x-1/2 z-[150] px-4 py-2 rounded-full bg-[#141B29]/95 dark:bg-slate-100/95 text-white dark:text-[#141B29] text-[12.5px] font-medium shadow-xl border border-white/15 dark:border-slate-300 pointer-events-none select-none whitespace-nowrap"
+        >
+          Press Back again to exit
+        </div>
+      )}
 
       {/* Fallback Save / Don't Save prompt shown ONLY if autosave flush fails on tab close */}
       {pendingCloseFailTabId && (
