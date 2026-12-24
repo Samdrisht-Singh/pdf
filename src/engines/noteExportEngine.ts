@@ -663,6 +663,15 @@ export function exportNoteToObsidianMarkdown(notebook: StudyNotebook): {
         lines.push('```', '');
         break;
       }
+      case 'vault-asset': {
+        const va = b.vaultAssetData;
+        if (!va) break;
+        lines.push(`### Study Diagram: ${va.title}`, '');
+        if (va.labelMap.length > 0) {
+          lines.push(...va.labelMap.map((p) => `- ${p.label}`), '');
+        }
+        break;
+      }
       case 'image':
         if (b.caption?.trim() || b.imageDataUrl) {
           lines.push(

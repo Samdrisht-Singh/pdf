@@ -20,6 +20,11 @@ import {
 } from '@cantoo/pdf-lib';
 import {drawVectorChartOnPdfPage} from './chartEngine';
 import {drawVectorDiagramOnPdfPage} from './diagramEngine';
+import {renderStemDiagramToSvg} from './stemDiagramEngine';
+import {
+  drawVaultAssetPinsOnPdfPage,
+  rasterizeAssetArtToPngBytes,
+} from './vaultPdfEngine';
 import {formatEquationExpression} from './insertExtrasEngine';
 import {formatTextWithReadableMath, latexToCleanReadableText} from './mathRenderEngine';
 import {CALLOUT_PRESETS, extractBlocksToc} from './noteBlocksEngine';
@@ -488,16 +493,91 @@ export async function drawNoteBlocksOnPdf(
 
       case 'diagram': {
         if (!b.diagramData) break;
+        const diagW = Math.min(contentW, 460);
         const diagH = 190;
         ensureSpace(diagH + 12);
+        if (b.diagramData.stemConfig) {
+          const stemSvg = renderStemDiagramToSvg(
+            b.diagramData.stemConfig,
+            Math.round(diagW * 2),
+            Math.round(diagH * 2),
+            false,
+            b.diagramData.style ?? 'clean'
+          );
+          const pngBytes = await rasterizeAssetArtToPngBytes(
+            stemSvg,
+            true,
+            Math.round(diagW * 2),
+            Math.round(diagH * 2)
+          );
+          if (pngBytes) {
+            try {
+              const img = await ctx.doc.embedPng(pngBytes);
+              page.drawImage(img, {
+                x: marginX,
+                y: y - diagH,
+                width: diagW,
+                height: diagH,
+              });
+              y -= diagH + 10;
+              break;
+            } catch {
+              // fall through to vector diagram fallback
+            }
+          }
+        }
         drawVectorDiagramOnPdfPage(
           page,
           b.diagramData,
-          {x: marginX, topY: y, width: Math.min(contentW, 460), height: diagH},
+          {x: marginX, topY: y, width: diagW, height: diagH},
           fontRegular,
           fontBold
         );
         y -= diagH + 10;
+        break;
+      }
+
+      case 'vault-asset': {
+        const va = b.vaultAssetData;
+        if (!va) break;
+        const boxW = Math.min(contentW, 440);
+        const aspect = Math.max(0.4, Math.min(1.6, (va.height || 300) / Math.max(100, va.width || 400)));
+        const boxH = Math.max(140, Math.min(240, boxW * aspect));
+        ensureSpace(boxH + 26);
+        page.drawText(sanitizePdfText(va.title), {
+          x: marginX,
+          y: y - 10,
+          size: 9.5,
+          font: fontBold,
+          color: rgb(0.12, 0.16, 0.24),
+        });
+        y -= 14;
+        const pngBytes = await rasterizeAssetArtToPngBytes(
+          va.artSrc,
+          va.isInlineSvg,
+          Math.round(boxW * 2),
+          Math.round(boxH * 2)
+        );
+        if (pngBytes) {
+          try {
+            const embedded = await ctx.doc.embedPng(pngBytes);
+            page.drawImage(embedded, {
+              x: marginX,
+              y: y - boxH,
+              width: boxW,
+              height: boxH,
+            });
+          } catch {
+            // ignore broken raster
+          }
+        }
+        drawVaultAssetPinsOnPdfPage(
+          page,
+          va,
+          {x: marginX, bottomY: y - boxH, width: boxW, height: boxH},
+          fontBold
+        );
+        y -= boxH + 12;
         break;
       }
 

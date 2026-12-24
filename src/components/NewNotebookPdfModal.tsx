@@ -29,7 +29,12 @@ import {
   type NotebookPdfTemplateId,
 } from '../engines/notebookPdfCreatorEngine';
 import {BUILTIN_TEMPLATES} from '../engines/templatesEngine';
-import type {CanvasBackgroundStyle, VaultFolder} from '../types/document';
+import {BINDING_OPTIONS, MILDLINER_PALETTE} from '../engines/realNotebookEngine';
+import type {
+  CanvasBackgroundStyle,
+  NotebookBindingStyle,
+  VaultFolder,
+} from '../types/document';
 
 interface PreviewProps {
   templateId: NotebookPdfTemplateId;
@@ -603,6 +608,10 @@ interface NewNotebookPdfModalProps {
     folderId?: string | null;
     paperTheme: NotebookPaperThemeId;
     background: CanvasBackgroundStyle;
+    bindingStyle?: NotebookBindingStyle;
+    paperGrain?: boolean;
+    inkBlendMode?: boolean;
+    highlighterColor?: string;
   }) => Promise<void> | void;
   onAppendPages?: (options: {
     templateId: NotebookPdfTemplateId;
@@ -717,6 +726,10 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
 }) => {
   const [notebookKind, setNotebookKind] = useState<'pdf' | 'infinite-canvas'>('pdf');
   const [canvasBackground, setCanvasBackground] = useState<CanvasBackgroundStyle>('dots');
+  const [bindingStyle, setBindingStyle] = useState<NotebookBindingStyle>('none');
+  const [paperGrain, setPaperGrain] = useState(false);
+  const [inkBlendMode, setInkBlendMode] = useState(true);
+  const [highlighterColor, setHighlighterColor] = useState(MILDLINER_PALETTE[0].hex);
   const [group, setGroup] = useState<'paper' | 'templates'>('paper');
   const [templateId, setTemplateId] = useState<NotebookPdfTemplateId>('ruled');
   const [paperThemeId, setPaperThemeId] = useState<NotebookPaperThemeId>('white');
@@ -814,6 +827,10 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
           folderId: folderId || null,
           paperTheme: paperThemeId,
           background: canvasBackground,
+          bindingStyle,
+          paperGrain,
+          inkBlendMode,
+          highlighterColor,
         });
       } else if (isAppend && onAppendPages) {
         await onAppendPages({
@@ -1042,6 +1059,64 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
                     </div>
                   </div>
 
+                  <div className="rounded-xl border border-[#E2E8F0] dark:border-[#263245] bg-slate-50/75 dark:bg-[#0F1520] p-3 space-y-2.5">
+                    <span className="block text-[10.5px] font-bold uppercase tracking-wide text-[#475569] dark:text-slate-300">
+                      Real Notebook Look
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {BINDING_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setBindingStyle(opt.id)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer transition-colors ${
+                            bindingStyle === opt.id
+                              ? 'border-emerald-600 bg-emerald-600 text-white'
+                              : 'border-[#D4DCE8] dark:border-[#2C3950] bg-white dark:bg-[#151C28] text-[#334155] dark:text-slate-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#334155] dark:text-slate-200">
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={paperGrain}
+                          onChange={(e) => setPaperGrain(e.target.checked)}
+                          className="accent-emerald-600"
+                        />
+                        <span>Paper grain</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={inkBlendMode}
+                          onChange={(e) => setInkBlendMode(e.target.checked)}
+                          className="accent-emerald-600"
+                        />
+                        <span>Ink-on-paper blend</span>
+                      </label>
+                      <div className="flex items-center gap-1 ml-auto">
+                        {MILDLINER_PALETTE.map((sw) => (
+                          <button
+                            key={sw.id}
+                            type="button"
+                            title={`Mildliner ${sw.label}`}
+                            onClick={() => setHighlighterColor(sw.hex)}
+                            style={{backgroundColor: sw.hex}}
+                            className={`w-4 h-4 rounded-full border cursor-pointer ${
+                              highlighterColor === sw.hex
+                                ? 'border-[#0F172A] ring-2 ring-emerald-500/40 scale-110'
+                                : 'border-black/15'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="rounded-xl border border-[#E2E8F0] dark:border-[#263245] bg-white dark:bg-[#111722] p-3 space-y-1.5 text-[11px] text-[#475569] dark:text-slate-300">
                     <div className="font-bold text-[#141B29] dark:text-slate-100">
                       Included in your Infinite Canvas:
@@ -1053,7 +1128,7 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
                       • Freehand stylus ink with palm rejection &amp; smoothing, lasso multi-select, text, sticky notes, Ctrl+V screenshots, diagrams &amp; arrows
                     </p>
                     <p>
-                      • Live grid spacing, opacity, snap-to-grid &amp; A4 Export Frames for multi-page PDF export
+                      • Real Notebook Mode (spiral/stitched binding, grain, ink-on-paper blending) + Study Asset Vault
                     </p>
                   </div>
                 </div>

@@ -31,6 +31,7 @@ import {
 } from '../utils/notebookTheme';
 import {WritingStyleControls} from './WritingStyleControls';
 import {FontPicker} from './FontPicker';
+import {RealNotebookAppearancePanel} from './RealNotebookAppearancePanel';
 
 interface NotebookCustomisePanelProps {
   theme: NotebookCustomTheme;
@@ -82,7 +83,7 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
   onOpenRegisterDesigner,
   onClose,
 }) => {
-  const [section, setSection] = useState<'paper' | 'writing' | 'layout' | 'presets'>('paper');
+  const [section, setSection] = useState<'paper' | 'real' | 'writing' | 'layout' | 'presets'>('paper');
   const [presetName, setPresetName] = useState('');
 
   const activeWritingStyle = getWritingStyleForTemplate(
@@ -162,11 +163,12 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-[#F1F5F9] dark:bg-[#0F141E]">
+        <div className="grid grid-cols-5 gap-1 p-0.5 rounded-lg bg-[#F1F5F9] dark:bg-[#0F141E]">
           {(
             [
               {id: 'paper', label: 'Paper'},
-              {id: 'writing', label: 'Writing Style'},
+              {id: 'real', label: 'Real Look'},
+              {id: 'writing', label: 'Writing'},
               {id: 'layout', label: 'Layout'},
               {id: 'presets', label: `Presets${presets.length ? ` (${presets.length})` : ''}`},
             ] as const
@@ -787,6 +789,42 @@ export const NotebookCustomisePanel: React.FC<NotebookCustomisePanelProps> = ({
               </div>
             </div>
           </>
+        )}
+
+        {section === 'real' && (
+          <RealNotebookAppearancePanel
+            compact
+            showPaperThemes={false}
+            values={{
+              bindingStyle: theme.bindingStyle,
+              legacySpineStyle: theme.spineStyle,
+              paperGrain: theme.paperGrain,
+              paperGrainOpacity: theme.paperGrainOpacity,
+              inkBlendMode: theme.inkBlendMode,
+              highlighterColor: theme.highlighterColor,
+              headerFontFamily: theme.headerFontFamily,
+              bodyFontFamily: theme.bodyFontFamily,
+            }}
+            onChange={(patch) => {
+              const next: Partial<NotebookCustomTheme> = {};
+              if (patch.bindingStyle !== undefined) {
+                next.bindingStyle = patch.bindingStyle;
+                next.spineStyle =
+                  patch.bindingStyle === 'spiral-left' || patch.bindingStyle === 'spiral-top'
+                    ? 'spiral'
+                    : patch.bindingStyle === 'stitched'
+                    ? 'stitched'
+                    : 'none';
+              }
+              if (patch.paperGrain !== undefined) next.paperGrain = patch.paperGrain;
+              if (patch.paperGrainOpacity !== undefined) next.paperGrainOpacity = patch.paperGrainOpacity;
+              if (patch.inkBlendMode !== undefined) next.inkBlendMode = patch.inkBlendMode;
+              if (patch.highlighterColor !== undefined) next.highlighterColor = patch.highlighterColor;
+              if (patch.headerFontFamily !== undefined) next.headerFontFamily = patch.headerFontFamily;
+              if (patch.bodyFontFamily !== undefined) next.bodyFontFamily = patch.bodyFontFamily;
+              onPatchTheme(next);
+            }}
+          />
         )}
 
         {section === 'presets' && (

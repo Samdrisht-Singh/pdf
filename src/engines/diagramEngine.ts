@@ -12,6 +12,7 @@
  */
 import {rgb, type PDFFont, type PDFPage} from '@cantoo/pdf-lib';
 import {CHART_PALETTES} from './chartEngine';
+import {renderStemDiagramToSvg} from './stemDiagramEngine';
 import {evaluateTableCell} from './tableFormulaEngine';
 import type {
   ChartPaletteId,
@@ -69,6 +70,48 @@ export const DIAGRAM_KINDS: Array<{
     label: 'Venn Diagram',
     shortHint: '2 or 3 overlapping sets',
     shorthandExample: 'Set A: Mitosis | 2 diploid cells\nSet B: Meiosis | 4 haploid cells\nOverlap: DNA replication',
+  },
+  {
+    id: 'fishbone',
+    label: 'Fishbone',
+    shortHint: 'Ishikawa cause & effect branches',
+    shorthandExample: 'Effect: Exam Stress\nPeople: Lack of sleep\nMethod: Poor schedule\nMaterial: Scattered notes\nTime: Late start',
+  },
+  {
+    id: 'quadrant',
+    label: '2×2 Matrix',
+    shortHint: 'Axis-labeled priority quadrant grid',
+    shorthandExample: 'Do First: Urgent + Important\nSchedule: Important, Not Urgent\nDelegate: Urgent, Not Important\nDrop: Low Priority',
+  },
+  {
+    id: 'swot',
+    label: 'SWOT Grid',
+    shortHint: '4-box structured analysis card grid',
+    shorthandExample: 'Strengths: Consistent daily study\nWeaknesses: Weak revision spacing\nOpportunities: Practice papers\nThreats: Distractions',
+  },
+  {
+    id: 'er',
+    label: 'ER / System',
+    shortHint: 'Tables or services with cardinality',
+    shorthandExample: 'User | PK id; name; email | 1:N -> Notebook\nNotebook | PK id; FK user_id; title | 1:N -> Page\nPage | PK id; FK notebook_id; body',
+  },
+  {
+    id: 'concept-map',
+    label: 'Concept Map',
+    shortHint: 'Cross-linked web with labeled relations',
+    shorthandExample: 'Photosynthesis -[uses]-> Sunlight\nPhotosynthesis -[produces]-> Glucose\nGlucose -[fuels]-> Respiration\nRespiration -[releases]-> CO2',
+  },
+  {
+    id: 'pyramid',
+    label: 'Pyramid',
+    shortHint: 'Layered hierarchy or funnel stages',
+    shorthandExample: 'Create | Design new ideas\nEvaluate | Critique & justify\nAnalyze | Break into parts\nApply | Solve problems\nUnderstand | Explain concepts',
+  },
+  {
+    id: 'state',
+    label: 'State Machine',
+    shortHint: 'Circular states with curved loops',
+    shorthandExample: 'Idle -[start]-> Active\nActive -[pause]-> Paused\nPaused -[resume]-> Active\nActive -[finish]-> Done',
   },
 ];
 
@@ -632,6 +675,291 @@ export function parseDiagramShorthand(
         stroke: '#475569',
       });
     }
+  } else if (kind === 'fishbone') {
+    let effectLabel = 'Core Problem';
+    const causes: Array<{cat: string; detail: string}> = [];
+    for (const line of lines) {
+      const [lhs, ...rest] = line.split(':');
+      const rhs = rest.join(':').trim();
+      if (/^effect/i.test(lhs.trim()) && rhs) {
+        effectLabel = rhs;
+      } else {
+        causes.push({
+          cat: lhs.trim() || `Cause ${causes.length + 1}`,
+          detail: rhs,
+        });
+      }
+    }
+    const effectNode: DiagramNode = {
+      id: 'n-effect',
+      label: effectLabel,
+      x: 520,
+      y: 176,
+      w: 132,
+      h: 52,
+      shape: 'capsule',
+      fill: tintHex(getPaletteColor(0), 0.78),
+      stroke: getPaletteColor(0),
+    };
+    nodes.push(effectNode);
+
+    const topCauses = causes.filter((_, i) => i % 2 === 0);
+    const botCauses = causes.filter((_, i) => i % 2 === 1);
+    const placeRow = (arr: typeof causes, isTop: boolean) => {
+      const span = 420;
+      const step = arr.length > 0 ? span / arr.length : span;
+      arr.forEach((c, idx) => {
+        const col = getPaletteColor(idx + (isTop ? 1 : 3));
+        const nid = `n-${nodes.length + 1}`;
+        const nx = Math.round(36 + idx * step + (step - 144) / 2);
+        nodes.push({
+          id: nid,
+          label: c.cat,
+          subtitle: c.detail || undefined,
+          x: Math.max(24, Math.min(370, nx)),
+          y: isTop ? 58 : 292,
+          w: 146,
+          h: c.detail ? 58 : 46,
+          shape: 'rounded',
+          fill: tintHex(col, 0.85),
+          stroke: col,
+        });
+        edges.push({
+          id: `e-${edges.length + 1}`,
+          from: nid,
+          to: effectNode.id,
+          style: 'solid',
+        });
+      });
+    };
+    placeRow(topCauses, true);
+    placeRow(botCauses, false);
+  } else if (kind === 'quadrant' || kind === 'swot') {
+    const defaults =
+      kind === 'swot'
+        ? [
+            {lbl: 'Strengths', sub: 'Internal advantages'},
+            {lbl: 'Weaknesses', sub: 'Areas to improve'},
+            {lbl: 'Opportunities', sub: 'External growth'},
+            {lbl: 'Threats', sub: 'Risks to watch'},
+          ]
+        : [
+            {lbl: 'Do First', sub: 'Urgent + Important'},
+            {lbl: 'Schedule', sub: 'Important, Later'},
+            {lbl: 'Delegate', sub: 'Urgent, Low Impact'},
+            {lbl: 'Drop', sub: 'Low Priority'},
+          ];
+    const items = lines.slice(0, 4).map((l) => {
+      const [a, ...r] = l.split(':');
+      return {lbl: a.trim(), sub: r.join(':').trim()};
+    });
+    while (items.length < 4) items.push(defaults[items.length]);
+    const coords = [
+      {x: 64, y: 58},
+      {x: 364, y: 58},
+      {x: 64, y: 218},
+      {x: 364, y: 218},
+    ];
+    items.slice(0, 4).forEach((it, idx) => {
+      const col = getPaletteColor(idx);
+      nodes.push({
+        id: `n-${idx + 1}`,
+        label: it.lbl,
+        subtitle: it.sub || undefined,
+        x: coords[idx].x,
+        y: coords[idx].y,
+        w: 252,
+        h: 124,
+        shape: 'rounded',
+        fill: tintHex(col, 0.88),
+        stroke: col,
+      });
+    });
+  } else if (kind === 'er') {
+    const rawEntities: Array<{name: string; attrs: string[]; rel?: {card: string; target: string}}> = [];
+    for (const line of lines) {
+      const segs = line.split('|').map((s) => s.trim()).filter(Boolean);
+      if (segs.length === 0) continue;
+      const name = segs[0];
+      const attrs = (segs[1] ?? '').split(';').map((a) => a.trim()).filter(Boolean);
+      let rel: {card: string; target: string} | undefined;
+      const relSeg = segs.find((s) => s.includes('->'));
+      if (relSeg) {
+        const [card, tgt] = relSeg.split('->').map((x) => x.trim());
+        if (tgt) rel = {card: card || '1:N', target: tgt};
+      }
+      rawEntities.push({name, attrs, rel});
+    }
+    const count = Math.max(1, rawEntities.length);
+    const gap = 36;
+    const nw = Math.min(182, Math.floor((width - 64 - gap * (count - 1)) / count));
+    rawEntities.forEach((ent, idx) => {
+      const col = getPaletteColor(idx);
+      const nh = Math.max(112, 48 + ent.attrs.length * 18);
+      nodes.push({
+        id: `n-${idx + 1}`,
+        label: ent.name,
+        attributes: ent.attrs.length > 0 ? ent.attrs : ['PK id'],
+        x: Math.round(32 + idx * (nw + gap)),
+        y: Math.round((height - nh) / 2 + 12),
+        w: nw,
+        h: nh,
+        shape: 'er-entity',
+        fill: '#FFFFFF',
+        stroke: col,
+      });
+    });
+    const byName = new Map(nodes.map((n) => [n.label.toLowerCase(), n.id]));
+    rawEntities.forEach((ent, idx) => {
+      if (!ent.rel) return;
+      const tgtId = byName.get(ent.rel.target.toLowerCase());
+      if (tgtId) {
+        edges.push({
+          id: `e-${edges.length + 1}`,
+          from: `n-${idx + 1}`,
+          to: tgtId,
+          label: ent.rel.card,
+          cardinality: ent.rel.card,
+          style: 'solid',
+        });
+      }
+    });
+  } else if (kind === 'concept-map') {
+    const labelMap = new Map<string, DiagramNode>();
+    let seq = 0;
+    const ensure = (raw: string): DiagramNode => {
+      const lbl = raw.trim();
+      const ex = labelMap.get(lbl.toLowerCase());
+      if (ex) return ex;
+      const col = getPaletteColor(seq);
+      const n: DiagramNode = {
+        id: `n-${seq + 1}`,
+        label: lbl,
+        x: 100,
+        y: 100,
+        w: 138,
+        h: 48,
+        shape: seq === 0 ? 'hexagon' : 'capsule',
+        fill: tintHex(col, 0.85),
+        stroke: col,
+      };
+      seq += 1;
+      labelMap.set(lbl.toLowerCase(), n);
+      nodes.push(n);
+      return n;
+    };
+    for (const line of lines) {
+      const m = line.match(/^(.+?)\s*-\[([^\]]+)\]->\s*(.+)$/);
+      if (m) {
+        const a = ensure(m[1]);
+        const b = ensure(m[3]);
+        edges.push({
+          id: `e-${edges.length + 1}`,
+          from: a.id,
+          to: b.id,
+          label: m[2].trim(),
+          style: 'solid',
+          curved: true,
+        });
+      } else if (line.includes('->')) {
+        const parts = line.split('->').map((x) => x.trim()).filter(Boolean);
+        for (let i = 1; i < parts.length; i++) {
+          const a = ensure(parts[i - 1]);
+          const b = ensure(parts[i]);
+          edges.push({id: `e-${edges.length + 1}`, from: a.id, to: b.id, style: 'solid', curved: true});
+        }
+      }
+    }
+    // Position hub at top-center, others in clean lower ellipse ring
+    const cx = width / 2;
+    const cy = height / 2 + 12;
+    nodes.forEach((n, idx) => {
+      if (idx === 0) {
+        n.x = Math.round(cx - n.w / 2);
+        n.y = Math.round(cy - n.h / 2);
+      } else {
+        const ang = -Math.PI / 2 + ((idx - 1) / Math.max(1, nodes.length - 1)) * Math.PI * 2;
+        n.x = Math.round(cx + Math.cos(ang) * 215 - n.w / 2);
+        n.y = Math.round(cy + Math.sin(ang) * 130 - n.h / 2);
+      }
+    });
+  } else if (kind === 'pyramid') {
+    const layers = lines.slice(0, 6);
+    const count = Math.max(1, layers.length);
+    const layerH = Math.min(54, Math.floor((height - 86) / count) - 6);
+    const startY = Math.round((height - count * (layerH + 8)) / 2 + 14);
+    layers.forEach((line, idx) => {
+      const [lbl, ...rest] = line.split('|');
+      const col = getPaletteColor(idx);
+      const frac = 0.28 + (idx / Math.max(1, count - 1 || 1)) * 0.62;
+      const w = Math.round((width - 120) * frac);
+      nodes.push({
+        id: `n-${idx + 1}`,
+        label: lbl.trim(),
+        subtitle: rest.join('|').trim() || undefined,
+        x: Math.round((width - w) / 2),
+        y: startY + idx * (layerH + 8),
+        w,
+        h: layerH,
+        shape: 'trapezoid',
+        fill: tintHex(col, 0.8),
+        stroke: col,
+      });
+    });
+  } else if (kind === 'state') {
+    const labelMap = new Map<string, DiagramNode>();
+    let seq = 0;
+    const ensure = (raw: string): DiagramNode => {
+      const lbl = raw.trim();
+      const ex = labelMap.get(lbl.toLowerCase());
+      if (ex) return ex;
+      const col = getPaletteColor(seq);
+      const n: DiagramNode = {
+        id: `n-${seq + 1}`,
+        label: lbl,
+        x: 100,
+        y: 150,
+        w: 92,
+        h: 92,
+        shape: 'state-circle',
+        fill: tintHex(col, 0.84),
+        stroke: col,
+      };
+      seq += 1;
+      labelMap.set(lbl.toLowerCase(), n);
+      nodes.push(n);
+      return n;
+    };
+    for (const line of lines) {
+      const m = line.match(/^(.+?)\s*-\[([^\]]+)\]->\s*(.+)$/);
+      if (m) {
+        const a = ensure(m[1]);
+        const b = ensure(m[3]);
+        edges.push({
+          id: `e-${edges.length + 1}`,
+          from: a.id,
+          to: b.id,
+          label: m[2].trim(),
+          style: 'solid',
+          curved: true,
+        });
+      }
+    }
+    const cx = width / 2;
+    const cy = height / 2 + 12;
+    const rX = Math.min(220, width * 0.34);
+    const rY = Math.min(115, height * 0.28);
+    nodes.forEach((n, idx) => {
+      if (nodes.length <= 4) {
+        const spacing = (width - 120) / Math.max(1, nodes.length);
+        n.x = Math.round(60 + idx * spacing + (spacing - n.w) / 2);
+        n.y = Math.round(cy - n.h / 2 + (idx % 2 === 1 ? -28 : 28));
+      } else {
+        const ang = -Math.PI / 2 + (idx / nodes.length) * Math.PI * 2;
+        n.x = Math.round(cx + Math.cos(ang) * rX - n.w / 2);
+        n.y = Math.round(cy + Math.sin(ang) * rY - n.h / 2);
+      }
+    });
   }
 
   return {
@@ -647,6 +975,94 @@ export function parseDiagramShorthand(
     shorthand,
     width,
     height,
+    style: 'clean',
+  };
+}
+
+/**
+ * Deterministic collision-avoidance pass enforcing minimum `minGap` px clearance
+ * between every pair of movable nodes (skips intentionally overlapping Venn circles).
+ */
+export function resolveDiagramNodeCollisions(
+  nodes: DiagramNode[],
+  minGap = 32,
+  canvasWidth = 680,
+  canvasHeight = 400
+): DiagramNode[] {
+  const out = nodes.map((n) => ({...n}));
+  const isVenn = out.some((n) => n.shape === 'venn-circle');
+  const isPyramid = out.some((n) => n.shape === 'trapezoid');
+  if (isVenn || isPyramid || out.length <= 1) return out;
+
+  for (let iter = 0; iter < 18; iter++) {
+    let moved = false;
+    for (let i = 0; i < out.length; i++) {
+      for (let j = i + 1; j < out.length; j++) {
+        const a = out[i];
+        const b = out[j];
+        const ax1 = a.x;
+        const ay1 = a.y;
+        const ax2 = a.x + a.w;
+        const ay2 = a.y + a.h;
+        const bx1 = b.x;
+        const by1 = b.y;
+        const bx2 = b.x + b.w;
+        const by2 = b.y + b.h;
+
+        const overlapX = Math.min(ax2, bx2) - Math.max(ax1, bx1) + minGap;
+        const overlapY = Math.min(ay2, by2) - Math.max(ay1, by1) + minGap;
+
+        if (overlapX > 0 && overlapY > 0) {
+          moved = true;
+          const acx = (ax1 + ax2) / 2;
+          const acy = (ay1 + ay2) / 2;
+          const bcx = (bx1 + bx2) / 2;
+          const bcy = (by1 + by2) / 2;
+
+          if (overlapX < overlapY) {
+            const dir = bcx >= acx ? 1 : -1;
+            const shift = overlapX / 2 + 1;
+            a.x -= dir * shift;
+            b.x += dir * shift;
+          } else {
+            const dir = bcy >= acy ? 1 : -1;
+            const shift = overlapY / 2 + 1;
+            a.y -= dir * shift;
+            b.y += dir * shift;
+          }
+
+          a.x = Math.round(Math.max(12, Math.min(canvasWidth - a.w - 12, a.x)));
+          a.y = Math.round(Math.max(38, Math.min(canvasHeight - a.h - 12, a.y)));
+          b.x = Math.round(Math.max(12, Math.min(canvasWidth - b.w - 12, b.x)));
+          b.y = Math.round(Math.max(38, Math.min(canvasHeight - b.h - 12, b.y)));
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  return out;
+}
+
+/** One-click Auto-Layout ("Tidy Up") re-running optimal geometry + 32px clearance pass. */
+export function tidyUpDiagramLayout(diagram: DiagramData): DiagramData {
+  if (diagram.stemConfig) return diagram;
+  const text = diagram.shorthand?.trim() || serializeDiagramToShorthand(diagram);
+  const relaid = parseDiagramShorthand(
+    diagram.kind,
+    text,
+    diagram.palette,
+    diagram.title
+  );
+  return {
+    ...diagram,
+    nodes: resolveDiagramNodeCollisions(
+      relaid.nodes,
+      32,
+      diagram.width || 680,
+      diagram.height || 400
+    ),
+    edges: relaid.edges,
+    shorthand: text,
   };
 }
 
@@ -1300,18 +1716,38 @@ export function renderDiagramToSvg(
   height = diagram.height || 400,
   darkMode = false
 ): string {
+  // Parametric STEM Builder diagrams delegate directly to mathematically exact renderer
+  if (diagram.stemConfig) {
+    return renderStemDiagramToSvg(
+      diagram.stemConfig,
+      width,
+      height,
+      darkMode,
+      diagram.style ?? 'clean'
+    );
+  }
+
+  const isSketch = diagram.style === 'sketch';
   const bg = darkMode ? '#111723' : '#FFFFFF';
   const titleCol = darkMode ? '#F1F5F9' : '#141B29';
   const edgeCol = darkMode ? '#94A3B8' : '#475569';
   const pillBorder = darkMode ? '#334155' : '#CBD5E1';
+  const pillBg = diagram.pillTint || bg;
+  const pillText = diagram.pillTint ? '#1E293B' : titleCol;
   const nodeMap = new Map(diagram.nodes.map((n) => [n.id, n]));
+  const vw = diagram.width || 680;
+  const vh = diagram.height || 400;
   const parts: string[] = [];
 
   parts.push(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${diagram.width || 680} ${diagram.height || 400}" width="${width}" height="${height}">`
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vw} ${vh}" width="${width}" height="${height}">`
   );
   parts.push(
-    `<defs><marker id="ff-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${edgeCol}"/></marker><marker id="ff-inh" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 1 1 L 11 6 L 1 11 z" fill="${bg}" stroke="${edgeCol}" stroke-width="1.5"/></marker></defs>`
+    `<defs>${
+      isSketch
+        ? `<filter id="ff-sketch" x="-6%" y="-6%" width="112%" height="112%"><feTurbulence type="fractalNoise" baseFrequency="0.032" numOctaves="2" seed="5" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="1.6" xChannelSelector="R" yChannelSelector="G"/></filter>`
+        : ''
+    }<marker id="ff-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="${edgeCol}"/></marker><marker id="ff-inh" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 1 1 L 11 6 L 1 11 z" fill="${bg}" stroke="${edgeCol}" stroke-width="1.5"/></marker></defs>`
   );
   parts.push(`<rect x="0" y="0" width="100%" height="100%" rx="8" fill="${bg}"/>`);
 
@@ -1321,24 +1757,36 @@ export function renderDiagramToSvg(
     );
   }
 
-  // Timeline horizontal spine
+  parts.push(`<g${isSketch ? ' filter="url(#ff-sketch)"' : ''}>`);
+
+  // Structural backdrops for Timeline, Fishbone, and 2×2 Quadrant Matrix
   if (diagram.kind === 'timeline') {
-    const axisY = (diagram.height || 400) / 2 + 12;
+    const axisY = vh / 2 + 12;
     parts.push(
-      `<line x1="28" y1="${axisY}" x2="${(diagram.width || 680) - 28}" y2="${axisY}" stroke="${edgeCol}" stroke-width="2.5" stroke-linecap="round"/>`
+      `<line x1="28" y1="${axisY}" x2="${vw - 28}" y2="${axisY}" stroke="${edgeCol}" stroke-width="2.5" stroke-linecap="round"/>`
     );
+  } else if (diagram.kind === 'fishbone') {
+    const spineY = 202;
+    parts.push(
+      `<line x1="36" y1="${spineY}" x2="520" y2="${spineY}" stroke="${edgeCol}" stroke-width="3" stroke-linecap="round" marker-end="url(#ff-arr)"/>`
+    );
+  } else if (diagram.kind === 'quadrant') {
+    parts.push(`<line x1="340" y1="42" x2="340" y2="${vh - 20}" stroke="${edgeCol}" stroke-width="1.6" stroke-dasharray="5 4"/>`);
+    parts.push(`<line x1="36" y1="200" x2="${vw - 36}" y2="200" stroke="${edgeCol}" stroke-width="1.6" stroke-dasharray="5 4"/>`);
+    parts.push(`<text x="340" y="38" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" font-weight="700" fill="${edgeCol}">HIGH IMPACT ▲</text>`);
+    parts.push(`<text x="${vw - 34}" y="194" text-anchor="end" font-family="system-ui, sans-serif" font-size="10" font-weight="700" fill="${edgeCol}">EFFORT / URGENCY ►</text>`);
   }
 
   // Draw port-anchored edges behind nodes (labels drawn in a crisp pass above edges)
   const labelDraws: string[] = [];
   for (const edge of diagram.edges) {
-    if (diagram.kind === 'timeline') continue;
+    if (diagram.kind === 'timeline' || diagram.kind === 'pyramid') continue;
     const a = nodeMap.get(edge.from);
     const b = nodeMap.get(edge.to);
     if (!a || !b) continue;
     const route = computeDiagramEdgeRoute(a, b, edge, {
       allNodes: diagram.nodes,
-      canvasHeight: diagram.height || 400,
+      canvasHeight: vh,
       kind: diagram.kind,
     });
     const dash = edge.style === 'dashed' ? ' stroke-dasharray="5 4"' : '';
@@ -1349,10 +1797,10 @@ export function renderDiagramToSvg(
     if (edge.label) {
       const pill = getEdgeLabelPillBox(edge.label);
       labelDraws.push(
-        `<rect x="${(route.labelX - pill.w / 2).toFixed(1)}" y="${(route.labelY - pill.h / 2).toFixed(1)}" width="${pill.w}" height="${pill.h}" rx="${pill.rx}" fill="${bg}" stroke="${pillBorder}" stroke-width="1"/>`
+        `<rect x="${(route.labelX - pill.w / 2).toFixed(1)}" y="${(route.labelY - pill.h / 2).toFixed(1)}" width="${pill.w}" height="${pill.h}" rx="${pill.rx}" fill="${pillBg}" stroke="${pillBorder}" stroke-width="1"/>`
       );
       labelDraws.push(
-        `<text x="${route.labelX.toFixed(1)}" y="${(route.labelY + 3.5).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" font-weight="600" fill="${titleCol}">${escapeXml(edge.label)}</text>`
+        `<text x="${route.labelX.toFixed(1)}" y="${(route.labelY + 3.5).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="10" font-weight="600" fill="${pillText}">${escapeXml(edge.label)}</text>`
       );
     }
   }
@@ -1459,17 +1907,67 @@ export function renderDiagramToSvg(
       continue;
     }
 
-    // Default rect / rounded
-    const rx = node.shape === 'rounded' ? 9 : 2;
+    if (node.shape === 'state-circle') {
+      const r = Math.min(node.w, node.h) / 2;
+      parts.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r.toFixed(1)}" fill="${node.fill}" stroke="${node.stroke}" stroke-width="2.2"/>`);
+      parts.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${Math.max(4, r - 5).toFixed(1)}" fill="none" stroke="${node.stroke}" stroke-width="1" stroke-opacity="0.45"/>`);
+      parts.push(`<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700" fill="${textFill}">${escapeXml(node.label)}</text>`);
+      continue;
+    }
+
+    if (node.shape === 'er-entity') {
+      const headerH = 26;
+      parts.push(`<rect x="${node.x}" y="${node.y}" width="${node.w}" height="${node.h}" rx="6" fill="${node.fill}" stroke="${node.stroke}" stroke-width="1.8"/>`);
+      parts.push(`<rect x="${node.x}" y="${node.y}" width="${node.w}" height="${headerH}" rx="6" fill="${node.stroke}"/>`);
+      parts.push(`<text x="${cx.toFixed(1)}" y="${(node.y + 17).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">${escapeXml(node.label)}</text>`);
+      let curY = node.y + headerH + 16;
+      for (const attr of node.attributes ?? []) {
+        parts.push(`<text x="${node.x + 8}" y="${curY}" font-family="monospace" font-size="9.5" fill="${textFill}">${escapeXml(attr)}</text>`);
+        curY += 16;
+      }
+      continue;
+    }
+
+    if (node.shape === 'hexagon') {
+      const inset = 18;
+      const pts = `${node.x + inset},${node.y} ${node.x + node.w - inset},${node.y} ${node.x + node.w},${cy} ${node.x + node.w - inset},${node.y + node.h} ${node.x + inset},${node.y + node.h} ${node.x},${cy}`;
+      parts.push(`<polygon points="${pts}" fill="${node.fill}" stroke="${node.stroke}" stroke-width="2"/>`);
+      parts.push(`<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="700" fill="${textFill}">${escapeXml(node.label)}</text>`);
+      continue;
+    }
+
+    if (node.shape === 'trapezoid') {
+      const inset = Math.min(20, node.w * 0.08);
+      const pts = `${node.x + inset},${node.y} ${node.x + node.w - inset},${node.y} ${node.x + node.w},${node.y + node.h} ${node.x},${node.y + node.h}`;
+      parts.push(`<polygon points="${pts}" fill="${node.fill}" stroke="${node.stroke}" stroke-width="1.8" stroke-linejoin="round"/>`);
+      parts.push(`<text x="${cx.toFixed(1)}" y="${(node.subtitle ? cy - 2 : cy + 4).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11.5" font-weight="700" fill="${textFill}">${escapeXml(node.label)}</text>`);
+      if (node.subtitle) {
+        parts.push(`<text x="${cx.toFixed(1)}" y="${(cy + 13).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="9.5" fill="${edgeCol}">${escapeXml(node.subtitle)}</text>`);
+      }
+      continue;
+    }
+
+    // Default rect / rounded / capsule
+    const rx =
+      node.shape === 'capsule'
+        ? node.h / 2
+        : node.shape === 'rounded'
+          ? 9
+          : 2;
     parts.push(
       `<rect x="${node.x}" y="${node.y}" width="${node.w}" height="${node.h}" rx="${rx}" fill="${node.fill}" stroke="${node.stroke}" stroke-width="1.8"/>`
     );
     parts.push(
-      `<text x="${cx.toFixed(1)}" y="${(cy + 4).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="${textFill}">${escapeXml(node.label)}</text>`
+      `<text x="${cx.toFixed(1)}" y="${(node.subtitle ? cy - 3 : cy + 4).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="11" font-weight="600" fill="${textFill}">${escapeXml(node.label)}</text>`
     );
+    if (node.subtitle) {
+      parts.push(
+        `<text x="${cx.toFixed(1)}" y="${(cy + 13).toFixed(1)}" text-anchor="middle" font-family="system-ui, sans-serif" font-size="9.5" fill="${edgeCol}">${escapeXml(node.subtitle.slice(0, 32))}</text>`
+      );
+    }
   }
 
-  parts.push('</svg>');
+  parts.push('</g></svg>');
   return parts.join('');
 }
 
@@ -1527,11 +2025,32 @@ export function drawVectorDiagramOnPdfPage(
       thickness: Math.max(1, 2 * scale),
       color: edgeColor,
     });
+  } else if (diagram.kind === 'fishbone') {
+    const spineY = toPdfY(202);
+    page.drawLine({
+      start: {x: toPdfX(36), y: spineY},
+      end: {x: toPdfX(520), y: spineY},
+      thickness: Math.max(1.2, 2.4 * scale),
+      color: edgeColor,
+    });
+  } else if (diagram.kind === 'quadrant') {
+    page.drawLine({
+      start: {x: toPdfX(340), y: toPdfY(42)},
+      end: {x: toPdfX(340), y: toPdfY(srcH - 20)},
+      thickness: Math.max(0.8, 1.2 * scale),
+      color: edgeColor,
+    });
+    page.drawLine({
+      start: {x: toPdfX(36), y: toPdfY(200)},
+      end: {x: toPdfX(srcW - 36), y: toPdfY(200)},
+      thickness: Math.max(0.8, 1.2 * scale),
+      color: edgeColor,
+    });
   }
 
   // Vector edges using shared port-anchored orthogonal/Bezier routing & opaque label pills
   for (const edge of diagram.edges) {
-    if (diagram.kind === 'timeline') continue;
+    if (diagram.kind === 'timeline' || diagram.kind === 'pyramid') continue;
     const a = nodeMap.get(edge.from);
     const b = nodeMap.get(edge.to);
     if (!a || !b) continue;
@@ -1680,7 +2199,17 @@ export function drawVectorDiagramOnPdfPage(
       page.drawLine({start: rightPt, end: botPt, thickness: 1.2, color: strokeRgb});
       page.drawLine({start: botPt, end: leftPt, thickness: 1.2, color: strokeRgb});
       page.drawLine({start: leftPt, end: topPt, thickness: 1.2, color: strokeRgb});
-    } else if (node.shape === 'uml-class') {
+    } else if (node.shape === 'state-circle') {
+      const r = Math.min(nw, nh) / 2;
+      page.drawCircle({
+        x: cx,
+        y: cy,
+        size: r,
+        color: fillRgb,
+        borderColor: strokeRgb,
+        borderWidth: 1.5,
+      });
+    } else if (node.shape === 'uml-class' || node.shape === 'er-entity') {
       const headerH = Math.min(nh * 0.4, 24 * scale);
       page.drawRectangle({
         x: nx,

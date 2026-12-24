@@ -5242,6 +5242,10 @@ export default function App() {
       folderId?: string | null;
       paperTheme: NotebookPaperThemeId;
       background: CanvasBackgroundStyle;
+      bindingStyle?: 'spiral-left' | 'spiral-top' | 'stitched' | 'none';
+      paperGrain?: boolean;
+      inkBlendMode?: boolean;
+      highlighterColor?: string;
     }) => {
       const docName = activeTab?.name ?? 'Infinite Canvas';
       const docKey = activeTab
@@ -5257,10 +5261,16 @@ export default function App() {
           initialPage: activeTab?.currentPage ?? 1,
         }),
         folderId: config.folderId ?? null,
-        canvasState: createEmptyInfiniteCanvas({
-          background: config.background,
-          paperTheme: config.paperTheme,
-        }),
+        canvasState: {
+          ...createEmptyInfiniteCanvas({
+            background: config.background,
+            paperTheme: config.paperTheme,
+          }),
+          bindingStyle: config.bindingStyle,
+          paperGrain: config.paperGrain,
+          inkBlendMode: config.inkBlendMode,
+          highlighterColor: config.highlighterColor,
+        },
       };
       setStudyNotebooks((prev) => {
         const next = [created, ...prev];

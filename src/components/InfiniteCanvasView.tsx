@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowRight,
   BarChart3,
+  BookOpen,
   ChevronDown,
   ChevronUp,
   Code2,
@@ -14,6 +15,7 @@ import {
   Hand,
   Image as ImageIcon,
   Lasso,
+  Layers,
   Map as MapIcon,
   Maximize2,
   Minimize2,
@@ -30,6 +32,7 @@ import {
 } from 'lucide-react';
 import {renderChartToSvg} from '../engines/chartEngine';
 import {renderDiagramToSvg} from '../engines/diagramEngine';
+import {getInkOnPaperBlendStyle} from '../engines/realNotebookEngine';
 import {
   computeInfiniteCanvasBounds,
   createCanvasItem,
@@ -54,8 +57,13 @@ import type {
   CanvasSmoothingLevel,
   DiagramData,
   InfiniteCanvasState,
+  PlacedVaultAsset,
 } from '../types/document';
 import {DiagramStudioModal} from './DiagramStudioModal';
+import {NotebookBindingOverlay} from './NotebookBindingOverlay';
+import {RealNotebookAppearancePanel} from './RealNotebookAppearancePanel';
+import {StudyAssetVaultModal} from './StudyAssetVaultModal';
+import {VaultAssetViewer} from './VaultAssetViewer';
 
 interface InfiniteCanvasViewProps {
   title: string;
@@ -220,6 +228,8 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
   const [expanded, setExpanded] = useState(false);
   const [exporting, setExporting] = useState<'region' | 'tiled' | 'frames' | null>(null);
   const [editingDiagramItemId, setEditingDiagramItemId] = useState<string | null>(null);
+  const [vaultModalOpen, setVaultModalOpen] = useState(false);
+  const [realLookOpen, setRealLookOpen] = useState(false);
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [frameMenuOpen, setFrameMenuOpen] = useState(false);
@@ -1246,6 +1256,28 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
             <GitBranch className="h-3.5 w-3.5 text-[#D93025]" />
             <span className="hidden xl:inline">Diagram</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setVaultModalOpen(true)}
+            title="Open Study Asset Vault (50+ offline STEM & study diagrams)"
+            className="flex items-center gap-1 rounded border border-[#0F766E]/40 bg-[#F0FDFA] px-1.5 py-1 font-medium text-[#0F766E] hover:bg-[#CCFBF1] cursor-pointer dark:border-teal-500/40 dark:bg-teal-950/50 dark:text-teal-300"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Study Vault</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setRealLookOpen((v) => !v)}
+            title="Real Notebook Appearance (binding, paper grain, ink blend, Mildliner swatches)"
+            className={`flex items-center gap-1 rounded border px-1.5 py-1 font-medium cursor-pointer ${
+              realLookOpen
+                ? 'border-[#141B29] bg-[#141B29] text-white dark:border-slate-100 dark:bg-slate-100 dark:text-[#141B29]'
+                : 'border-[#DCE1EA] bg-white text-[#334155] hover:bg-[#F1F5F9] dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]'
+            }`}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Real Look</span>
+          </button>
 
           {/* Add Export Frame Menu */}
           <div className="relative">
@@ -1519,6 +1551,42 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
         </div>
       )}
 
+      {/* Real Notebook Mode Appearance Strip */}
+      {realLookOpen && (
+        <div
+          data-canvas-real-look="true"
+          className="border-b border-[#E5E9F0] bg-white px-3 py-2.5 dark:border-[#252D3D] dark:bg-[#121824]"
+        >
+          <RealNotebookAppearancePanel
+            compact
+            showTypographyPairing={false}
+            values={{
+              bindingStyle: canvas.bindingStyle,
+              paperThemeId: activeTheme.id,
+              paperGrain: canvas.paperGrain,
+              paperGrainOpacity: canvas.paperGrainOpacity,
+              inkBlendMode: canvas.inkBlendMode,
+              highlighterColor: canvas.highlighterColor,
+              headerFontFamily: canvas.headerFontFamily,
+              bodyFontFamily: canvas.bodyFontFamily,
+            }}
+            onChange={(patch) =>
+              updateCanvas((p) => ({
+                ...p,
+                ...(patch.bindingStyle !== undefined ? {bindingStyle: patch.bindingStyle} : {}),
+                ...(patch.paperThemeId !== undefined ? {paperTheme: patch.paperThemeId} : {}),
+                ...(patch.paperGrain !== undefined ? {paperGrain: patch.paperGrain} : {}),
+                ...(patch.paperGrainOpacity !== undefined ? {paperGrainOpacity: patch.paperGrainOpacity} : {}),
+                ...(patch.inkBlendMode !== undefined ? {inkBlendMode: patch.inkBlendMode} : {}),
+                ...(patch.highlighterColor !== undefined ? {highlighterColor: patch.highlighterColor} : {}),
+                ...(patch.headerFontFamily !== undefined ? {headerFontFamily: patch.headerFontFamily} : {}),
+                ...(patch.bodyFontFamily !== undefined ? {bodyFontFamily: patch.bodyFontFamily} : {}),
+              }))
+            }
+          />
+        </div>
+      )}
+
       {/* Pan & Zoom Infinite Stage */}
       <div
         ref={stageRef}
@@ -1540,6 +1608,14 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
           backgroundColor: activeTheme.bgHex,
         }}
       >
+        {/* Real Notebook Mode: Procedural Paper Grain + Spiral/Stitched Binding */}
+        <NotebookBindingOverlay
+          bindingStyle={canvas.bindingStyle}
+          paperGrain={canvas.paperGrain}
+          paperGrainOpacity={canvas.paperGrainOpacity}
+          isDark={isDarkStage}
+        />
+
         {/* Dynamic Vector Background Pattern (Blank / Dots / Square Grid / Isometric / Lined) */}
         {bgStyle !== 'blank' && (
           <svg
@@ -2020,9 +2096,12 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                   backgroundColor:
                     item.kind === 'sticky'
                       ? item.color || '#FEF08A'
-                      : isDarkStage
-                        ? '#1A2232'
-                        : '#FFFFFF',
+                      : (item.kind === 'diagram' || item.kind === 'vault-asset') &&
+                          canvas.inkBlendMode !== false
+                        ? 'transparent'
+                        : isDarkStage
+                          ? '#1A2232'
+                          : '#FFFFFF',
                   color: item.kind === 'sticky' ? '#141B29' : isDarkStage ? '#F1F5F9' : '#141B29',
                 }}
                 className={`flex flex-col overflow-hidden rounded-lg border shadow-sm ${
@@ -2157,7 +2236,27 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                       alt={item.diagramData?.title || 'Diagram'}
                       draggable={false}
                       className="h-full w-full object-contain"
+                      style={getInkOnPaperBlendStyle(
+                        isDarkStage,
+                        canvas.inkBlendMode !== false
+                      )}
                     />
+                  ) : item.kind === 'vault-asset' && item.vaultAssetData ? (
+                    <div
+                      className="h-full w-full"
+                      onPointerDown={(e) => e.stopPropagation()}
+                    >
+                      <VaultAssetViewer
+                        asset={item.vaultAssetData}
+                        isDarkPaper={isDarkStage}
+                        inkBlendMode={canvas.inkBlendMode !== false}
+                        editable
+                        compact
+                        onChange={(nextAsset: PlacedVaultAsset) =>
+                          updateItem(item.id, {vaultAssetData: nextAsset})
+                        }
+                      />
+                    </div>
                   ) : (
                     <div className="flex h-full items-center justify-center text-[11px] text-[#64748B]">
                       Empty {item.kind}
@@ -2236,6 +2335,26 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
             });
           }
           setEditingDiagramItemId(null);
+        }}
+      />
+      <StudyAssetVaultModal
+        open={vaultModalOpen}
+        darkMode={isDarkStage}
+        defaultInkBlend={canvas.inkBlendMode !== false}
+        onClose={() => setVaultModalOpen(false)}
+        onInsert={(placed) => {
+          const cx = (-canvas.viewportX + stageSize.w / 2) / canvas.zoom - 180;
+          const cy = (-canvas.viewportY + stageSize.h / 2) / canvas.zoom - 140;
+          const item = createCanvasItem('vault-asset', {
+            x: snapToGrid ? snapValueToGrid(cx, gridSpacing) : Math.round(cx),
+            y: snapToGrid ? snapValueToGrid(cy, gridSpacing) : Math.round(cy),
+            title: placed.title,
+            vaultAssetData: placed,
+          });
+          updateCanvas((p) => ({...p, items: [...p.items, item]}));
+          setSelectedItemIds([item.id]);
+          setVaultModalOpen(false);
+          onNotify?.(`Added "${placed.title}" from Study Asset Vault`);
         }}
       />
     </div>

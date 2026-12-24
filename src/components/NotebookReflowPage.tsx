@@ -1,4 +1,5 @@
 import {StickyNoteCard} from './StickyNoteCard';
+import {NotebookBindingOverlay} from './NotebookBindingOverlay';
 import {
   NOTEBOOK_STICKERS,
   STICKY_FLAG_MEANINGS,
@@ -3435,19 +3436,14 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             className="pointer-events-none absolute inset-0 ff-paper-pencil-grain z-0"
           />
         )}
-        {/* Spine Binding Style (Stitched / Spiral / None) */}
-        {effectiveTheme.spineStyle === 'stitched' && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none select-none absolute inset-y-0 left-0 w-6 ff-notebook-spine z-10"
-          />
-        )}
-        {effectiveTheme.spineStyle === 'spiral' && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none select-none absolute inset-y-0 left-0 w-6 ff-nb-spiral-spine z-10"
-          />
-        )}
+        {/* Real Notebook Mode: Procedural Paper Grain + Spiral Left/Top or Stitched Spine */}
+        <NotebookBindingOverlay
+          bindingStyle={effectiveTheme.bindingStyle}
+          legacySpineStyle={effectiveTheme.spineStyle}
+          paperGrain={effectiveTheme.paperGrain}
+          paperGrainOpacity={effectiveTheme.paperGrainOpacity}
+          isDark={isHexDark(effectiveTheme.paperColor)}
+        />
 
         {/* Classic Double Vertical Margin Line (customizable colour, position & toggle) */}
         {!pageTemplateInstance && effectiveTheme.showMarginLine && !isCornell && !isTwoCol && (

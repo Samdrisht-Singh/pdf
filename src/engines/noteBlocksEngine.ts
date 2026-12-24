@@ -221,6 +221,14 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
     blockType: 'diagram',
   },
   {
+    id: 'vault-asset',
+    command: '/vault',
+    label: 'Study Asset Vault',
+    description: 'Insert labeled biology, physics, chemistry, CS & math diagrams offline',
+    keywords: ['vault', 'asset', 'gallery', 'heart', 'cell', 'pulley', 'organ', 'biology', 'physics', 'chemistry', 'sticker', 'anatomy'],
+    blockType: 'vault-asset',
+  },
+  {
     id: 'image',
     command: '/image',
     label: 'Image',
@@ -362,6 +370,10 @@ export function createNoteBlock(
       return {
         ...base,
         diagramData: createDefaultDiagram('flowchart'),
+      };
+    case 'vault-asset':
+      return {
+        ...base,
       };
     case 'image':
       return {
@@ -675,6 +687,9 @@ export function exportBlocksToMarkdown(blocks: NoteBlock[]): string {
         break;
       case 'diagram':
         lines.push(`[Diagram (${b.diagramData?.kind || 'flowchart'}): ${b.diagramData?.title || 'Untitled Diagram'}]`);
+        break;
+      case 'vault-asset':
+        lines.push(`[Study Vault Diagram: ${b.vaultAssetData?.title || 'Untitled Asset'}]`);
         break;
       case 'image':
         lines.push(`![${b.caption || 'Image'}](embedded-image)`);

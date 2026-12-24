@@ -127,6 +127,36 @@ export interface NotebookCustomTheme {
   lineAlignmentOffsets?: Record<string, number>;
   /** Optional toggle to hide the Notebook sheet top header label */
   hidePageHeader?: boolean;
+  /** Real Notebook Mode: binding edge & visual style */
+  bindingStyle?: NotebookBindingStyle;
+  /** Real Notebook Mode: subtle procedural paper grain texture overlay */
+  paperGrain?: boolean;
+  /** Real Notebook Mode: grain opacity (0.04..0.28) */
+  paperGrainOpacity?: number;
+  /** Real Notebook Mode: blend diagrams & vault artwork naturally into paper lines */
+  inkBlendMode?: boolean;
+  /** Real Notebook Mode: active Mildliner pastel highlighter hex */
+  highlighterColor?: string;
+  /** Real Notebook Mode: paired display/handwritten header font from Font Manager */
+  headerFontFamily?: NotebookFontFamily;
+  /** Real Notebook Mode: paired readable body font for laptop typing */
+  bodyFontFamily?: NotebookFontFamily;
+}
+
+export type NotebookBindingStyle =
+  | 'spiral-left'
+  | 'spiral-top'
+  | 'stitched'
+  | 'none';
+
+export interface RealNotebookAppearance {
+  bindingStyle: NotebookBindingStyle;
+  paperGrain: boolean;
+  paperGrainOpacity: number;
+  inkBlendMode: boolean;
+  highlighterColor: string;
+  headerFontFamily?: NotebookFontFamily;
+  bodyFontFamily?: NotebookFontFamily;
 }
 
 export interface CustomStampPreset {
@@ -476,7 +506,8 @@ export type NoteBlockType =
   | 'divider'
   | 'columns'
   | 'page-link'
-  | 'diagram';
+  | 'diagram'
+  | 'vault-asset';
 
 export type CalloutKind =
   | 'definition'
@@ -545,6 +576,8 @@ export interface NoteBlock {
   pageNumber?: number;
   /** Run 5: Vector diagram payload when type === 'diagram' */
   diagramData?: DiagramData;
+  /** Study Asset Vault 2-layer labeled diagram payload when type === 'vault-asset' */
+  vaultAssetData?: PlacedVaultAsset;
   createdAt: number;
   updatedAt?: number;
 }
@@ -560,7 +593,14 @@ export type DiagramKind =
   | 'uml'
   | 'cycle'
   | 'timeline'
-  | 'venn';
+  | 'venn'
+  | 'fishbone'
+  | 'quadrant'
+  | 'swot'
+  | 'er'
+  | 'concept-map'
+  | 'pyramid'
+  | 'state';
 
 export type DiagramNodeShape =
   | 'rect'
@@ -569,7 +609,79 @@ export type DiagramNodeShape =
   | 'ellipse'
   | 'uml-class'
   | 'milestone'
-  | 'venn-circle';
+  | 'venn-circle'
+  | 'capsule'
+  | 'hexagon'
+  | 'trapezoid'
+  | 'state-circle'
+  | 'er-entity';
+
+export type DiagramVisualStyle = 'clean' | 'sketch';
+
+export type StemDiagramCategory = 'physics' | 'chemistry' | 'cs-math';
+
+export type StemDiagramKind =
+  | 'pulley'
+  | 'magnetic-compass'
+  | 'bh-hysteresis'
+  | 'circuit'
+  | 'ray-optics'
+  | 'organic-ring'
+  | 'reaction-energy'
+  | 'lab-apparatus'
+  | 'data-structure'
+  | 'normal-dist'
+  | 'logic-gates';
+
+export interface StemDiagramConfig {
+  kind: StemDiagramKind;
+  category: StemDiagramCategory;
+  title?: string;
+  /** Physics: Pulley */
+  pulleyType?: 'fixed' | 'atwood' | 'incline';
+  mass1Kg?: number;
+  mass2Kg?: number;
+  inclineDeg?: number;
+  showVectors?: {
+    tension?: boolean;
+    weight?: boolean;
+    components?: boolean;
+    normal?: boolean;
+    friction?: boolean;
+  };
+  /** Physics: Magnetic Compass */
+  compassAngleDeg?: number;
+  showTorque?: boolean;
+  /** Physics: B-H Hysteresis */
+  bhRetentivity?: number;
+  bhCoercivity?: number;
+  showDomains?: boolean;
+  /** Physics: Circuit */
+  circuitPreset?: 'rlc-series' | 'wheatstone' | 'oscilloscope' | 'rc-source';
+  circuitSourceType?: 'ac' | 'dc';
+  /** Physics: Ray Optics */
+  opticsElement?: 'convex-lens' | 'concave-lens' | 'concave-mirror' | 'convex-mirror';
+  objectDistance?: number;
+  focalLength?: number;
+  /** Chemistry: Organic Ring */
+  ringType?: 'benzene' | 'cyclohexane' | 'chair';
+  substituents?: string[];
+  /** Chemistry: Reaction Energy Profile */
+  reactionMode?: 'exothermic' | 'endothermic';
+  activationEnergy?: number;
+  deltaH?: number;
+  /** Chemistry: Lab Apparatus */
+  apparatusType?: 'titration' | 'distillation';
+  /** CS & Math */
+  dsType?: 'bst' | 'linked-list' | 'stack' | 'queue';
+  dsInput?: string;
+  distMean?: number;
+  distSigma?: number;
+  showSigmaRegions?: boolean;
+  gateType?: 'AND' | 'OR' | 'XOR' | 'NAND' | 'NOR' | 'NOT';
+  gateInputA?: string;
+  gateInputB?: string;
+}
 
 export interface DiagramNode {
   id: string;
@@ -594,6 +706,7 @@ export interface DiagramEdge {
   label?: string;
   style?: 'solid' | 'dashed' | 'inheritance';
   curved?: boolean;
+  cardinality?: string;
 }
 
 export interface DiagramData {
@@ -606,6 +719,78 @@ export interface DiagramData {
   shorthand?: string;
   width: number;
   height: number;
+  /** Visual rendering mode: crisp vector vs subtle hand-drawn notebook fineliner sketch */
+  style?: DiagramVisualStyle;
+  /** Optional Mildliner pill tint hex for edge labels */
+  pillTint?: string;
+  /** When created via the Parametric STEM Builder, stores live editable config */
+  stemConfig?: StemDiagramConfig;
+}
+
+// ============================================================================
+// Study Asset Vault: 2-Layer Offline Diagram Gallery Types
+// ============================================================================
+
+export type VaultSubjectId =
+  | 'biology'
+  | 'physics'
+  | 'chemistry'
+  | 'cs-math'
+  | 'accents'
+  | 'custom';
+
+export interface VaultAssetPin {
+  id: string;
+  label: string;
+  /** Normalized 0..1 anchor point on the artwork */
+  x: number;
+  y: number;
+  /** Normalized 0..1 leader-line label pill position */
+  lx: number;
+  ly: number;
+  /** Pastel pill highlight color (hex) */
+  color: string;
+  /** Optional short hint shown in Quiz mode */
+  hint?: string;
+}
+
+export interface VaultAssetRecord {
+  id: string;
+  title: string;
+  subject: VaultSubjectId;
+  subCategory: string;
+  viewType: 'exterior' | 'bisection' | 'system' | 'schematic' | 'graph' | 'accent';
+  keywords: string[];
+  synonyms: string[];
+  /** Layer 1: Clean unlabeled SVG string or data URL (WebP/PNG/SVG) */
+  artSrc: string;
+  /** True when artSrc is raw inline SVG markup (otherwise data URL) */
+  isInlineSvg?: boolean;
+  /** Natural viewBox aspect ratio width / height */
+  width: number;
+  height: number;
+  /** Layer 2: Structured editable callout pins & labels */
+  labelMap: VaultAssetPin[];
+  builtIn?: boolean;
+  createdAt?: number;
+}
+
+export interface PlacedVaultAsset {
+  assetId: string;
+  title: string;
+  subject: VaultSubjectId;
+  artSrc: string;
+  isInlineSvg?: boolean;
+  width: number;
+  height: number;
+  /** Editable clone of Layer 2 label pins */
+  labelMap: VaultAssetPin[];
+  /** Active Recall toggle: true shows pills, false hides labels for quiz practice */
+  showLabels: boolean;
+  /** Apply paper-ink blending mode (multiply on light, screen/invert on dark) */
+  inkBlend?: boolean;
+  /** Remove white background visually when raster image imported */
+  blendWhiteBg?: boolean;
 }
 
 export type CanvasItemKind =
@@ -617,7 +802,8 @@ export type CanvasItemKind =
   | 'code'
   | 'diagram'
   | 'text'
-  | 'frame';
+  | 'frame'
+  | 'vault-asset';
 
 export type CanvasBackgroundStyle =
   | 'blank'
@@ -643,6 +829,7 @@ export interface CanvasBoardItem {
   tableData?: StructuredTableData;
   chartData?: ChartData;
   diagramData?: DiagramData;
+  vaultAssetData?: PlacedVaultAsset;
   codeLanguage?: CodeLanguage;
   codeFilename?: string;
   /** Optional export frame orientation when kind === 'frame' */
@@ -693,6 +880,14 @@ export interface InfiniteCanvasState {
   palmRejection?: boolean;
   smoothing?: CanvasSmoothingLevel;
   showMinimap?: boolean;
+  /** Real Notebook Mode appearance settings for Infinite Canvas */
+  bindingStyle?: NotebookBindingStyle;
+  paperGrain?: boolean;
+  paperGrainOpacity?: number;
+  inkBlendMode?: boolean;
+  highlighterColor?: string;
+  headerFontFamily?: NotebookFontFamily;
+  bodyFontFamily?: NotebookFontFamily;
 }
 
 export interface NotebookTocEntry {

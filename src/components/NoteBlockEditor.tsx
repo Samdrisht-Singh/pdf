@@ -20,6 +20,7 @@ import {
   Heading2,
   Heading3,
   ImagePlus,
+  Layers,
   Lightbulb,
   Link2,
   ListTree,
@@ -36,12 +37,15 @@ import {
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {EditableTableBlock} from './EditableTableBlock';
 import {DiagramStudioModal} from './DiagramStudioModal';
+import {StudyAssetVaultModal} from './StudyAssetVaultModal';
+import {VaultAssetViewer} from './VaultAssetViewer';
 import {MathExpression, MathInlineText} from './MathRichText';
 import {
   CHART_PALETTES,
   renderChartToSvg,
 } from '../engines/chartEngine';
 import {renderDiagramToSvg} from '../engines/diagramEngine';
+import {getInkOnPaperBlendStyle} from '../engines/realNotebookEngine';
 import {formatEquationExpression} from '../engines/insertExtrasEngine';
 import {
   CALLOUT_KINDS,
@@ -135,6 +139,8 @@ function SlashCommandIcon({type, className}: {type: NoteBlockType; className?: s
       return <BarChart3 className={className} />;
     case 'diagram':
       return <GitBranch className={className} />;
+    case 'vault-asset':
+      return <Layers className={className} />;
     case 'image':
       return <ImagePlus className={className} />;
     case 'checklist':
@@ -363,6 +369,8 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
   const [copiedCodeId, setCopiedCodeId] = useState<string | null>(null);
   const [editingChartIds, setEditingChartIds] = useState<Record<string, boolean>>({});
   const [editingDiagramBlockId, setEditingDiagramBlockId] = useState<string | null>(null);
+  const [vaultModalOpen, setVaultModalOpen] = useState(false);
+  const [vaultTargetBlockId, setVaultTargetBlockId] = useState<string | null>(null);
 
   const imageUploadBlockIdRef = useRef<string | null>(null);
   const imageFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -450,6 +458,10 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
     if (created.type === 'image') {
       imageUploadBlockIdRef.current = created.id;
       setTimeout(() => imageFileInputRef.current?.click(), 20);
+    }
+    if (created.type === 'vault-asset') {
+      setVaultTargetBlockId(created.id);
+      setVaultModalOpen(true);
     }
 
     setSlashState({open: false, blockId: null, query: '', selectedIndex: 0});
@@ -741,20 +753,34 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
           </div>
 
           {!readOnly && (!notebookMode || blocks.length > 0) && (
-            <button
-              type="button"
-              onClick={() =>
-                setSlashState((s) =>
-                  s.open && s.blockId === null
-                    ? {...s, open: false}
-                    : {open: true, blockId: null, query: '', selectedIndex: 0}
-                )
-              }
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#D93025] hover:bg-[#B9261C] text-white font-semibold cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-3 h-3" />
-              <span>Add block</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setVaultTargetBlockId(null);
+                  setVaultModalOpen(true);
+                }}
+                title="Browse 50+ offline STEM & study diagrams with editable pins"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#0F766E]/35 bg-[#F0FDFA] hover:bg-[#CCFBF1] text-[#0F766E] dark:border-teal-500/40 dark:bg-teal-950/50 dark:text-teal-300 font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <Layers className="w-3 h-3" />
+                <span>Study Vault</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setSlashState((s) =>
+                    s.open && s.blockId === null
+                      ? {...s, open: false}
+                      : {open: true, blockId: null, query: '', selectedIndex: 0}
+                  )
+                }
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#D93025] hover:bg-[#B9261C] text-white font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Add block</span>
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -1567,11 +1593,12 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
                         src={src}
                         alt={diag.title || 'Diagram'}
                         className="w-full h-auto block rounded-lg"
+                        style={getInkOnPaperBlendStyle(darkSurface, true)}
                       />
                       {!readOnly && (
                         <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#E2E8F0] dark:border-[#243044] text-[11px]">
                           <span className="text-[#64748B] dark:text-slate-400 capitalize">
-                            {diag.kind} · {diag.nodes.length} nodes
+                            {diag.kind} · {diag.stemConfig ? 'Parametric STEM' : `${diag.nodes.length} nodes`}
                           </span>
                           <button
                             type="button"
@@ -1585,6 +1612,56 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
                     </div>
                   );
                 })()}
+
+                {/* STUDY ASSET VAULT BLOCK (2-Layer Unlabeled Art + Editable Callout Pins) */}
+                {block.type === 'vault-asset' && (
+                  <div
+                    data-note-vault-block="true"
+                    className="rounded-xl border border-[#E2E8F0] dark:border-[#243044] bg-white/60 dark:bg-[#151C28]/60 p-2.5 space-y-2"
+                  >
+                    {block.vaultAssetData ? (
+                      <>
+                        <div className="h-[260px] w-full">
+                          <VaultAssetViewer
+                            asset={block.vaultAssetData}
+                            isDarkPaper={darkSurface}
+                            inkBlendMode
+                            editable={!readOnly}
+                            onChange={(nextAsset) =>
+                              updateBlock(block.id, {vaultAssetData: nextAsset})
+                            }
+                          />
+                        </div>
+                        {!readOnly && (
+                          <div className="flex items-center justify-end gap-2 pt-1 border-t border-[#E2E8F0] dark:border-[#243044] text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVaultTargetBlockId(block.id);
+                                setVaultModalOpen(true);
+                              }}
+                              className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:text-[#0F766E] font-medium cursor-pointer"
+                            >
+                              Replace from Vault
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVaultTargetBlockId(block.id);
+                          setVaultModalOpen(true);
+                        }}
+                        className="w-full py-6 rounded-lg border border-dashed border-[#0F766E]/50 text-[#0F766E] dark:text-teal-300 text-xs font-semibold hover:bg-[#F0FDFA] dark:hover:bg-teal-950/30 cursor-pointer flex items-center justify-center gap-2"
+                      >
+                        <Layers className="w-4 h-4" />
+                        <span>Choose Diagram from Study Asset Vault</span>
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* IMAGE BLOCK */}
                 {block.type === 'image' && (
@@ -1884,6 +1961,26 @@ export const NoteBlockEditor: React.FC<NoteBlockEditorProps> = ({
             updateBlock(editingDiagramBlockId, {diagramData: updated});
           }
           setEditingDiagramBlockId(null);
+        }}
+      />
+
+      <StudyAssetVaultModal
+        open={vaultModalOpen}
+        darkMode={darkSurface}
+        defaultInkBlend
+        onClose={() => {
+          setVaultModalOpen(false);
+          setVaultTargetBlockId(null);
+        }}
+        onInsert={(placed) => {
+          if (vaultTargetBlockId) {
+            updateBlock(vaultTargetBlockId, {vaultAssetData: placed});
+          } else {
+            const created = createNoteBlock('vault-asset', {pageNumber: currentPage});
+            onChange([...blocks, {...created, vaultAssetData: placed}]);
+          }
+          setVaultModalOpen(false);
+          setVaultTargetBlockId(null);
         }}
       />
     </div>

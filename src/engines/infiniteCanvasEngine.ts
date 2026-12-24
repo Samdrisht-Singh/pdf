@@ -8,6 +8,11 @@
 import {PDFDocument, StandardFonts, rgb} from '@cantoo/pdf-lib';
 import {createDefaultChart, drawVectorChartOnPdfPage} from './chartEngine';
 import {createDefaultDiagram, drawVectorDiagramOnPdfPage} from './diagramEngine';
+import {renderStemDiagramToSvg} from './stemDiagramEngine';
+import {
+  drawVaultAssetPinsOnPdfPage,
+  rasterizeAssetArtToPngBytes,
+} from './vaultPdfEngine';
 import {createEmptyTable} from './tableFormulaEngine';
 import {drawVectorTableOnPdfPage} from './tablePasteEngine';
 import {getPaperThemeById} from './notebookPdfCreatorEngine';
@@ -20,6 +25,7 @@ import type {
   CanvasSmoothingLevel,
   CodeLanguage,
   InfiniteCanvasState,
+  PlacedVaultAsset,
 } from '../types/document';
 
 export function createEmptyInfiniteCanvas(opts?: {
@@ -118,6 +124,7 @@ export function createCanvasItem(
     codeFilename?: string;
     frameOrientation?: 'portrait' | 'landscape';
     frameOrder?: number;
+    vaultAssetData?: PlacedVaultAsset;
   }
 ): CanvasBoardItem {
   const x = opts?.x ?? 80;
@@ -205,6 +212,17 @@ export function createCanvasItem(
         h: 230,
         title: opts?.title ?? 'Diagram',
         diagramData: createDefaultDiagram('flowchart'),
+      };
+    case 'vault-asset':
+      return {
+        id: makeCanvasId('va'),
+        kind: 'vault-asset',
+        x,
+        y,
+        w: 360,
+        h: 280,
+        title: opts?.title ?? opts?.vaultAssetData?.title ?? 'Study Diagram',
+        vaultAssetData: opts?.vaultAssetData,
       };
     case 'frame': {
       const isLandscape = opts?.frameOrientation === 'landscape';
@@ -585,11 +603,73 @@ export async function exportInfiniteCanvasToPdf(opts: {
       }
 
       if (item.kind === 'diagram' && item.diagramData) {
+        if (item.diagramData.stemConfig) {
+          const stemSvg = renderStemDiagramToSvg(
+            item.diagramData.stemConfig,
+            Math.max(480, Math.round(pw * 2.2)),
+            Math.max(300, Math.round(ph * 2.2)),
+            false,
+            item.diagramData.style ?? 'clean'
+          );
+          const pngBytes = await rasterizeAssetArtToPngBytes(
+            stemSvg,
+            true,
+            Math.max(480, Math.round(pw * 2.2)),
+            Math.max(300, Math.round(ph * 2.2))
+          );
+          if (pngBytes) {
+            try {
+              const img = await doc.embedPng(pngBytes);
+              page.drawImage(img, {
+                x: px,
+                y: pyBottom,
+                width: pw,
+                height: ph,
+              });
+              continue;
+            } catch {
+              // fall through to vector box fallback
+            }
+          }
+        }
         drawVectorDiagramOnPdfPage(
           page,
           item.diagramData,
           {x: px, topY: pyTop, width: pw, height: ph},
           fontRegular,
+          fontBold
+        );
+        continue;
+      }
+
+      if (item.kind === 'vault-asset' && item.vaultAssetData) {
+        const va = item.vaultAssetData;
+        const pad = 4;
+        const boxW = Math.max(20, pw - pad * 2);
+        const boxH = Math.max(20, ph - pad * 2);
+        const pngBytes = await rasterizeAssetArtToPngBytes(
+          va.artSrc,
+          va.isInlineSvg,
+          Math.max(480, Math.round(boxW * 2.2)),
+          Math.max(360, Math.round(boxH * 2.2))
+        );
+        if (pngBytes) {
+          try {
+            const img = await doc.embedPng(pngBytes);
+            page.drawImage(img, {
+              x: px + pad,
+              y: pyBottom + pad,
+              width: boxW,
+              height: boxH,
+            });
+          } catch {
+            // ignore broken raster
+          }
+        }
+        drawVaultAssetPinsOnPdfPage(
+          page,
+          va,
+          {x: px + pad, bottomY: pyBottom + pad, width: boxW, height: boxH},
           fontBold
         );
         continue;
