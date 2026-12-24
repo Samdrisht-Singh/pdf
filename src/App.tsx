@@ -190,6 +190,8 @@ import {PictureFormatPanel} from './components/PictureFormatPanel';
 import {TableGridPickerModal} from './components/TableGridPicker';
 import {ChartStudioModal} from './components/ChartStudioModal';
 import {DiagramStudioModal} from './components/DiagramStudioModal';
+import {StudyAssetVaultModal} from './components/StudyAssetVaultModal';
+import {BUILTIN_VAULT_ASSETS} from './engines/studyAssetVaultCatalog';
 import {
   InsertImageModal,
   type InsertImagePayload,
@@ -231,6 +233,7 @@ import type {
   ChartData,
   CustomStampPreset,
   DiagramData,
+  PlacedVaultAsset,
   NoteBlock,
   TextCaseMode,
 } from './types/document';
@@ -912,6 +915,7 @@ export default function App() {
   const [activeNotebookId, setActiveNotebookId] = useState<string | null>(null);
   const [notesOpen, setNotesOpen] = useState(false);
   const [stickersDrawerOpen, setStickersDrawerOpen] = useState(false);
+  const [studyVaultOpen, setStudyVaultOpen] = useState(false);
 
   // Stylus Doodle (tablet Pointer Events ink) offline state
   const [stylusActive, setStylusActive] = useState(false);
@@ -7276,6 +7280,62 @@ export default function App() {
     ]
   );
 
+  const handleInsertVaultAsset = useCallback(
+    async (placed: PlacedVaultAsset) => {
+      if (!activeTab || isReadOnlyCanvas) return;
+      const asset = BUILTIN_VAULT_ASSETS.find((a) => a.id === placed.assetId);
+      if (!asset) {
+        notify('error', 'Diagram not found in vault catalog');
+        return;
+      }
+      try {
+        const src = asset.isInlineSvg
+          ? URL.createObjectURL(new Blob([asset.artSrc], {type: 'image/svg+xml;charset=utf-8'}))
+          : asset.artSrc;
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error('Failed to load diagram image'));
+          img.src = src;
+        });
+        const w = asset.width || img.naturalWidth || 600;
+        const h = asset.height || img.naturalHeight || 400;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Canvas unavailable');
+        ctx.drawImage(img, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL('image/png');
+        if (asset.isInlineSvg) URL.revokeObjectURL(src);
+
+        const aspect = h / Math.max(1, w);
+        const boxW = 0.48;
+        const boxH = Math.min(0.6, Math.max(0.16, boxW * aspect * 0.78));
+        handleAddAnnotation({
+          id: `vault-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          pageNumber: activeTab.currentPage,
+          tool: 'image',
+          x: 0.14,
+          y: 0.14,
+          w: boxW,
+          h: boxH,
+          color: '#0F766E',
+          strokeWidth: 1,
+          imageDataUrl: dataUrl,
+          createdAt: Date.now(),
+        });
+        setStudyVaultOpen(false);
+        setActiveTool('select');
+        notify('success', `Inserted: ${asset.title}`);
+      } catch (err) {
+        notify('error', 'Could not insert diagram', String(err));
+      }
+    },
+    [activeTab, isReadOnlyCanvas, handleAddAnnotation, notify],
+  );
+
   const handleSaveDiagram = useCallback(
     (diagram: DiagramData) => {
       if (!activeTab || isReadOnlyCanvas) return;
@@ -9673,6 +9733,15 @@ export default function App() {
                                     icon: MessageCircle,
                                     active: activeTool === 'callout',
                                     onClick: () => pickTool('callout', '#0F766E'),
+                                  },
+                                  {
+                                    label: 'Study Vault (618 Diagrams)',
+                                    icon: Smile,
+                                    active: studyVaultOpen,
+                                    onClick: () => {
+                                      setInsertMenuOpen(false);
+                                      setStudyVaultOpen(true);
+                                    },
                                   },
                                   {
                                     label: 'Stickers & Tape Drawer',
@@ -13211,6 +13280,18 @@ export default function App() {
         }
         onInsert={handleSaveDiagram}
         onClose={() => setDiagramModalState({open: false})}
+      />
+      <StudyAssetVaultModal
+        open={studyVaultOpen}
+        darkMode={
+          typeof document !== 'undefined' &&
+          document.documentElement.classList.contains('dark')
+        }
+        defaultInkBlend
+        onClose={() => setStudyVaultOpen(false)}
+        onInsert={(placed) => {
+          void handleInsertVaultAsset(placed);
+        }}
       />
 
       {/* Insert Picture dialog with legend/caption, 3x3 positioning, wrap & frame options */}
