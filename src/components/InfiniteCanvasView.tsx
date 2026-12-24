@@ -1,21 +1,30 @@
-import React, {useCallback, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ArrowRight,
   BarChart3,
+  ChevronDown,
+  ChevronUp,
   Code2,
+  Copy,
   Download,
   Eraser,
+  Frame,
   GitBranch,
+  Grid3X3,
   Hand,
   Image as ImageIcon,
+  Lasso,
+  Map as MapIcon,
   Maximize2,
   Minimize2,
   MousePointer2,
   PenTool,
   Scissors,
+  SlidersHorizontal,
   StickyNote,
   Table2,
   Trash2,
+  Type,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -28,13 +37,21 @@ import {
   exportInfiniteCanvasToPdf,
   makeCanvasId,
   resolveCanvasArrowEndpoints,
+  smoothStrokePoints,
+  snapValueToGrid,
 } from '../engines/infiniteCanvasEngine';
+import {
+  getPaperThemeById,
+  PAPER_THEMES,
+} from '../engines/notebookPdfCreatorEngine';
 import {evaluateTableCell} from '../engines/tableFormulaEngine';
 import type {
   CanvasArrow,
+  CanvasBackgroundStyle,
   CanvasBoardItem,
   CanvasInkStroke,
   CanvasItemKind,
+  CanvasSmoothingLevel,
   DiagramData,
   InfiniteCanvasState,
 } from '../types/document';
@@ -45,86 +62,333 @@ interface InfiniteCanvasViewProps {
   state: InfiniteCanvasState | undefined;
   currentPdfPage?: number;
   darkMode?: boolean;
+  fullPageMode?: boolean;
   onChange: (next: InfiniteCanvasState) => void;
   onJumpToPage?: (pageNumber: number) => void;
   onNotify?: (msg: string) => void;
 }
 
-type CanvasTool = 'select' | 'pan' | 'pen' | 'eraser' | 'arrow';
+type CanvasTool = 'select' | 'lasso' | 'pan' | 'pen' | 'eraser' | 'arrow';
 
-const STICKY_COLORS = ['#FEF08A', '#BFDBFE', '#BBF7D0', '#FBCFE8', '#FED7AA'];
-const PEN_COLORS = ['#141B29', '#D93025', '#1D4ED8', '#047857', '#7C3AED'];
+const STICKY_COLORS = ['#FEF08A', '#BFDBFE', '#BBF7D0', '#FBCFE8', '#FED7AA', '#E9D5FF'];
+const PEN_COLORS_LIGHT = ['#141B29', '#D93025', '#1D4ED8', '#047857', '#7C3AED', '#D97706'];
+const PEN_COLORS_DARK = ['#F8FAFC', '#F87171', '#60A5FA', '#34D399', '#C084FC', '#FBBF24'];
+const PEN_WIDTHS = [1.5, 2.5, 4, 6, 10];
+const ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.5, 2];
+const BG_OPTIONS: Array<{id: CanvasBackgroundStyle; label: string}> = [
+  {id: 'blank', label: 'Blank'},
+  {id: 'dots', label: 'Dots'},
+  {id: 'grid', label: 'Square'},
+  {id: 'isometric', label: 'Isometric'},
+  {id: 'lined', label: 'Lined'},
+];
+const SMOOTH_OPTIONS: Array<{id: CanvasSmoothingLevel; label: string}> = [
+  {id: 'off', label: 'Off'},
+  {id: 'low', label: 'Low'},
+  {id: 'medium', label: 'Med'},
+  {id: 'high', label: 'High'},
+];
+
+function pointInPolygon(
+  px: number,
+  py: number,
+  poly: Array<{x: number; y: number}>
+): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x;
+    const yi = poly[i].y;
+    const xj = poly[j].x;
+    const yj = poly[j].y;
+    const intersect =
+      yi > py !== yj > py &&
+      px < ((xj - xi) * (py - yi)) / (yj - yi || 1e-6) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = (hex || '#94A3B8').replace('#', '').trim();
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean.padEnd(6, '0').slice(0, 6);
+  const n = parseInt(full, 16);
+  if (!Number.isFinite(n)) return `rgba(148,163,184,${alpha})`;
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${alpha})`;
+}
 
 export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
   title,
   state,
   currentPdfPage = 1,
   darkMode = false,
+  fullPageMode = false,
   onChange,
   onJumpToPage,
   onNotify,
 }) => {
-  const canvas = state ?? createEmptyInfiniteCanvas();
+  // Local mirror for 60fps gestures + debounced IndexedDB persistence
+  const [localCanvas, setLocalCanvas] = useState<InfiniteCanvasState>(() =>
+    state ? {...createEmptyInfiniteCanvas(), ...state} : createEmptyInfiniteCanvas()
+  );
+  const localCanvasRef = useRef(localCanvas);
+  localCanvasRef.current = localCanvas;
+
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dirtyRef = useRef(false);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  // Sync incoming state only when external source replaces it while we have no pending local edits
+  useEffect(() => {
+    if (!dirtyRef.current && state) {
+      setLocalCanvas({...createEmptyInfiniteCanvas(), ...state});
+    }
+  }, [state]);
+
+  const flushSave = useCallback(() => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (dirtyRef.current) {
+      dirtyRef.current = false;
+      onChangeRef.current(localCanvasRef.current);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      flushSave();
+    };
+  }, [flushSave]);
+
+  const updateCanvas = useCallback(
+    (updater: (prev: InfiniteCanvasState) => InfiniteCanvasState, immediate = false) => {
+      setLocalCanvas((prev) => {
+        const next = updater(prev);
+        localCanvasRef.current = next;
+        dirtyRef.current = true;
+        if (immediate) {
+          if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+          dirtyRef.current = false;
+          onChangeRef.current(next);
+        } else {
+          if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = setTimeout(() => {
+            saveTimerRef.current = null;
+            if (dirtyRef.current) {
+              dirtyRef.current = false;
+              onChangeRef.current(localCanvasRef.current);
+            }
+          }, 250);
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const canvas = localCanvas;
+  const activeTheme = useMemo(
+    () => getPaperThemeById(canvas.paperTheme ?? (darkMode ? 'dark-charcoal' : 'white')),
+    [canvas.paperTheme, darkMode]
+  );
+  const isDarkStage = activeTheme.isDark;
+  const bgStyle: CanvasBackgroundStyle = canvas.background ?? 'dots';
+  const gridSpacing = Math.max(12, Math.min(64, canvas.gridSpacing ?? 24));
+  const gridOpacity = Math.max(0.05, Math.min(0.9, canvas.gridOpacity ?? 0.35));
+  const snapToGrid = Boolean(canvas.snapToGrid);
+  const palmRejection = Boolean(canvas.palmRejection);
+  const smoothing: CanvasSmoothingLevel = canvas.smoothing ?? 'medium';
+  const showMinimap = Boolean(canvas.showMinimap);
+
+  const penSwatches = isDarkStage ? PEN_COLORS_DARK : PEN_COLORS_LIGHT;
+
   const [tool, setTool] = useState<CanvasTool>('select');
-  const [penColor, setPenColor] = useState('#141B29');
-  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [penColor, setPenColor] = useState(isDarkStage ? '#F8FAFC' : '#141B29');
+  const [penWidth, setPenWidth] = useState(2.5);
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const [selectedStrokeIds, setSelectedStrokeIds] = useState<string[]>([]);
   const [arrowStartItemId, setArrowStartItemId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const [exporting, setExporting] = useState<'region' | 'tiled' | null>(null);
+  const [exporting, setExporting] = useState<'region' | 'tiled' | 'frames' | null>(null);
   const [editingDiagramItemId, setEditingDiagramItemId] = useState<string | null>(null);
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
+  const [frameMenuOpen, setFrameMenuOpen] = useState(false);
+  const [stylusBarCollapsed, setStylusBarCollapsed] = useState(false);
+  const [spacePressed, setSpacePressed] = useState(false);
+  const [draftStroke, setDraftStroke] = useState<CanvasInkStroke | null>(null);
+  const [lassoPoly, setLassoPoly] = useState<Array<{x: number; y: number}> | null>(null);
+  const [stageSize, setStageSize] = useState({w: 960, h: 600});
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pendingImageKindRef = useRef<'image' | 'snip'>('image');
   const activeStrokeRef = useRef<CanvasInkStroke | null>(null);
-  const [draftStroke, setDraftStroke] = useState<CanvasInkStroke | null>(null);
+  const lassoRef = useRef<Array<{x: number; y: number}> | null>(null);
+  const activePointersRef = useRef<Map<number, {x: number; y: number; type: string}>>(new Map());
+  const pinchStateRef = useRef<{
+    dist: number;
+    midX: number;
+    midY: number;
+    origZoom: number;
+    origVx: number;
+    origVy: number;
+  } | null>(null);
 
-  const updateCanvas = useCallback(
-    (updater: (prev: InfiniteCanvasState) => InfiniteCanvasState) => {
-      onChange(updater(state ?? createEmptyInfiniteCanvas()));
-    },
-    [onChange, state]
-  );
+  // Track stage viewport dimensions for culling & minimap
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) setStageSize({w: r.width, h: r.height});
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [expanded, fullPageMode]);
+
+  // Switch default pen ink when toggling between light/dark paper themes if still on default
+  useEffect(() => {
+    if (isDarkStage && penColor === '#141B29') setPenColor('#F8FAFC');
+    if (!isDarkStage && penColor === '#F8FAFC') setPenColor('#141B29');
+  }, [isDarkStage, penColor]);
+
+  // Keyboard shortcuts: Space+Drag pan, Delete/Backspace selected
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      if (e.code === 'Space' && !isTyping) {
+        setSpacePressed(true);
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !isTyping) {
+        if (selectedItemIds.length > 0 || selectedStrokeIds.length > 0) {
+          e.preventDefault();
+          const itemSet = new Set(selectedItemIds);
+          const strokeSet = new Set(selectedStrokeIds);
+          updateCanvas((prev) => ({
+            ...prev,
+            items: prev.items.filter((it) => !itemSet.has(it.id)),
+            arrows: prev.arrows.filter(
+              (a) =>
+                (!a.fromItemId || !itemSet.has(a.fromItemId)) &&
+                (!a.toItemId || !itemSet.has(a.toItemId))
+            ),
+            strokes: prev.strokes.filter((st) => !strokeSet.has(st.id)),
+          }));
+          setSelectedItemIds([]);
+          setSelectedStrokeIds([]);
+        }
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpacePressed(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [selectedItemIds, selectedStrokeIds, updateCanvas]);
 
   const screenToWorld = useCallback(
     (clientX: number, clientY: number) => {
       const rect = stageRef.current?.getBoundingClientRect();
+      const c = localCanvasRef.current;
       if (!rect) return {x: 100, y: 100};
       return {
-        x: (clientX - rect.left - canvas.viewportX) / canvas.zoom,
-        y: (clientY - rect.top - canvas.viewportY) / canvas.zoom,
+        x: (clientX - rect.left - c.viewportX) / c.zoom,
+        y: (clientY - rect.top - c.viewportY) / c.zoom,
       };
     },
-    [canvas.viewportX, canvas.viewportY, canvas.zoom]
+    []
   );
 
   const addItem = useCallback(
-    (kind: CanvasItemKind, extra?: {imageDataUrl?: string; title?: string}) => {
+    (
+      kind: CanvasItemKind,
+      extra?: {
+        imageDataUrl?: string;
+        title?: string;
+        frameOrientation?: 'portrait' | 'landscape';
+      }
+    ) => {
+      const c = localCanvasRef.current;
       const rect = stageRef.current?.getBoundingClientRect();
-      const cx = rect
-        ? (rect.width / 2 - canvas.viewportX) / canvas.zoom - 110
-        : 100 + canvas.items.length * 24;
-      const cy = rect
-        ? (rect.height / 2 - canvas.viewportY) / canvas.zoom - 80
-        : 100 + canvas.items.length * 24;
-      const offset = (canvas.items.length % 5) * 18;
+      const baseW = rect?.width ?? 800;
+      const baseH = rect?.height ?? 500;
+      const cx = (baseW / 2 - c.viewportX) / c.zoom - (kind === 'frame' ? 210 : 110);
+      const cy = (baseH / 2 - c.viewportY) / c.zoom - (kind === 'frame' ? 240 : 80);
+      const offset = (c.items.length % 5) * 18;
+      const existingFrames = c.items.filter((i) => i.kind === 'frame').length;
       const item = createCanvasItem(kind, {
-        x: Math.round(cx + offset),
-        y: Math.round(cy + offset),
+        x: snapValueToGrid(cx + offset, c.gridSpacing ?? 24, c.snapToGrid),
+        y: snapValueToGrid(cy + offset, c.gridSpacing ?? 24, c.snapToGrid),
         pageNumber: currentPdfPage,
-        color: STICKY_COLORS[canvas.items.length % STICKY_COLORS.length],
+        color: STICKY_COLORS[c.items.length % STICKY_COLORS.length],
         imageDataUrl: extra?.imageDataUrl,
-        title: extra?.title,
+        title:
+          extra?.title ??
+          (kind === 'frame' ? `Frame ${existingFrames + 1}` : undefined),
+        frameOrientation: extra?.frameOrientation,
+        frameOrder: existingFrames + 1,
       });
       updateCanvas((prev) => ({
         ...prev,
         items: [...prev.items, item],
       }));
-      setSelectedItemId(item.id);
+      setSelectedItemIds([item.id]);
+      setSelectedStrokeIds([]);
       setTool('select');
     },
-    [canvas.items.length, canvas.viewportX, canvas.viewportY, canvas.zoom, currentPdfPage, updateCanvas]
+    [currentPdfPage, updateCanvas]
   );
+
+  // Direct Ctrl+V clipboard image paste onto canvas
+  useEffect(() => {
+    const handlePaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && !stageRef.current?.closest('[data-infinite-canvas="true"]')?.contains(document.activeElement)) {
+        return;
+      }
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const it of Array.from(items)) {
+        if (it.type.startsWith('image/')) {
+          const blob = it.getAsFile();
+          if (!blob) continue;
+          e.preventDefault();
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result === 'string') {
+              addItem('image', {imageDataUrl: reader.result, title: 'Pasted Image'});
+              onNotify?.('Pasted image onto Infinite Canvas.');
+            }
+          };
+          reader.readAsDataURL(blob);
+          return;
+        }
+      }
+    };
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [addItem, onNotify]);
 
   const triggerImageUpload = useCallback((kind: 'image' | 'snip') => {
     pendingImageKindRef.current = kind;
@@ -154,26 +418,83 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
     [addItem, currentPdfPage]
   );
 
+  const zoomAtPoint = useCallback(
+    (nextZoomRaw: number, screenX?: number, screenY?: number) => {
+      const rect = stageRef.current?.getBoundingClientRect();
+      const nextZoom = Math.max(0.25, Math.min(2.5, Number(nextZoomRaw.toFixed(2))));
+      updateCanvas((prev) => {
+        if (!rect) return {...prev, zoom: nextZoom};
+        const px = screenX ?? rect.width / 2;
+        const py = screenY ?? rect.height / 2;
+        const wx = (px - prev.viewportX) / prev.zoom;
+        const wy = (py - prev.viewportY) / prev.zoom;
+        return {
+          ...prev,
+          zoom: nextZoom,
+          viewportX: Math.round(px - wx * nextZoom),
+          viewportY: Math.round(py - wy * nextZoom),
+        };
+      });
+    },
+    [updateCanvas]
+  );
+
+  const startPanDrag = useCallback(
+    (startX: number, startY: number) => {
+      const origVx = localCanvasRef.current.viewportX;
+      const origVy = localCanvasRef.current.viewportY;
+      const onMove = (ev: PointerEvent) => {
+        updateCanvas((prev) => ({
+          ...prev,
+          viewportX: origVx + (ev.clientX - startX),
+          viewportY: origVy + (ev.clientY - startY),
+        }));
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [updateCanvas]
+  );
+
   const handleStagePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (e.button === 1 || tool === 'pan') {
-        const startX = e.clientX;
-        const startY = e.clientY;
-        const origVx = canvas.viewportX;
-        const origVy = canvas.viewportY;
-        const onMove = (ev: PointerEvent) => {
-          updateCanvas((prev) => ({
-            ...prev,
-            viewportX: origVx + (ev.clientX - startX),
-            viewportY: origVy + (ev.clientY - startY),
-          }));
-        };
-        const onUp = () => {
-          window.removeEventListener('pointermove', onMove);
-          window.removeEventListener('pointerup', onUp);
-        };
-        window.addEventListener('pointermove', onMove);
-        window.addEventListener('pointerup', onUp);
+      setZoomMenuOpen(false);
+      setFrameMenuOpen(false);
+
+      // Register pointer for multi-touch pinch/pan
+      if (e.pointerType === 'touch') {
+        activePointersRef.current.set(e.pointerId, {
+          x: e.clientX,
+          y: e.clientY,
+          type: e.pointerType,
+        });
+        if (activePointersRef.current.size === 2) {
+          const pts = Array.from(activePointersRef.current.values());
+          const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+          const rect = stageRef.current?.getBoundingClientRect();
+          pinchStateRef.current = {
+            dist: Math.max(10, dist),
+            midX: (pts[0].x + pts[1].x) / 2 - (rect?.left ?? 0),
+            midY: (pts[0].y + pts[1].y) / 2 - (rect?.top ?? 0),
+            origZoom: localCanvasRef.current.zoom,
+            origVx: localCanvasRef.current.viewportX,
+            origVy: localCanvasRef.current.viewportY,
+          };
+          activeStrokeRef.current = null;
+          setDraftStroke(null);
+          return;
+        }
+      }
+
+      // Palm rejection: when enabled, single finger touch pans smoothly instead of drawing
+      const touchBlockedByPalmRejection = palmRejection && e.pointerType === 'touch';
+
+      if (e.button === 1 || tool === 'pan' || spacePressed || touchBlockedByPalmRejection) {
+        startPanDrag(e.clientX, e.clientY);
         return;
       }
 
@@ -182,28 +503,35 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
         const stroke: CanvasInkStroke = {
           id: makeCanvasId('stk'),
           color: penColor,
-          width: 2.6,
+          width: penWidth,
+          smoothing,
           points: [pt],
         };
         activeStrokeRef.current = stroke;
         setDraftStroke(stroke);
         const onMove = (ev: PointerEvent) => {
-          const nextPt = screenToWorld(ev.clientX, ev.clientY);
+          if (activePointersRef.current.size >= 2) return;
           if (!activeStrokeRef.current) return;
-          activeStrokeRef.current = {
+          const nextPt = screenToWorld(ev.clientX, ev.clientY);
+          const updated: CanvasInkStroke = {
             ...activeStrokeRef.current,
             points: [...activeStrokeRef.current.points, nextPt],
           };
-          setDraftStroke(activeStrokeRef.current);
+          activeStrokeRef.current = updated;
+          setDraftStroke(updated);
         };
         const onUp = () => {
           const done = activeStrokeRef.current;
           activeStrokeRef.current = null;
           setDraftStroke(null);
           if (done && done.points.length >= 2) {
+            const smoothed: CanvasInkStroke = {
+              ...done,
+              points: smoothStrokePoints(done.points, done.smoothing ?? smoothing),
+            };
             updateCanvas((prev) => ({
               ...prev,
-              strokes: [...prev.strokes, done],
+              strokes: [...prev.strokes, smoothed],
             }));
           }
           window.removeEventListener('pointermove', onMove);
@@ -214,43 +542,152 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
         return;
       }
 
-      if (tool === 'eraser') {
-        const pt = screenToWorld(e.clientX, e.clientY);
-        updateCanvas((prev) => ({
-          ...prev,
-          strokes: prev.strokes.filter(
-            (st) => !st.points.some((p) => Math.hypot(p.x - pt.x, p.y - pt.y) < 18)
-          ),
-        }));
+      if (tool === 'lasso') {
+        const startPt = screenToWorld(e.clientX, e.clientY);
+        lassoRef.current = [startPt];
+        setLassoPoly([startPt]);
+        const onMove = (ev: PointerEvent) => {
+          const pt = screenToWorld(ev.clientX, ev.clientY);
+          if (!lassoRef.current) return;
+          const next = [...lassoRef.current, pt];
+          lassoRef.current = next;
+          setLassoPoly(next);
+        };
+        const onUp = () => {
+          const poly = lassoRef.current;
+          lassoRef.current = null;
+          setLassoPoly(null);
+          if (poly && poly.length >= 3) {
+            const c = localCanvasRef.current;
+            const hitItems = c.items
+              .filter((it) => it.kind !== 'frame')
+              .filter((it) => pointInPolygon(it.x + it.w / 2, it.y + it.h / 2, poly))
+              .map((it) => it.id);
+            const hitStrokes = c.strokes
+              .filter((st) => st.points.some((p) => pointInPolygon(p.x, p.y, poly)))
+              .map((st) => st.id);
+            setSelectedItemIds(hitItems);
+            setSelectedStrokeIds(hitStrokes);
+          }
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
         return;
       }
 
-      setSelectedItemId(null);
+      if (tool === 'eraser') {
+        const eraseAt = (clientX: number, clientY: number) => {
+          const pt = screenToWorld(clientX, clientY);
+          const tol = 18 / Math.max(0.4, localCanvasRef.current.zoom);
+          updateCanvas((prev) => ({
+            ...prev,
+            strokes: prev.strokes.filter(
+              (st) => !st.points.some((p) => Math.hypot(p.x - pt.x, p.y - pt.y) < tol)
+            ),
+          }));
+        };
+        eraseAt(e.clientX, e.clientY);
+        const onMove = (ev: PointerEvent) => eraseAt(ev.clientX, ev.clientY);
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        return;
+      }
+
+      setSelectedItemIds([]);
+      setSelectedStrokeIds([]);
       setArrowStartItemId(null);
     },
-    [canvas.viewportX, canvas.viewportY, penColor, screenToWorld, tool, updateCanvas]
+    [
+      palmRejection,
+      penColor,
+      penWidth,
+      screenToWorld,
+      smoothing,
+      spacePressed,
+      startPanDrag,
+      tool,
+      updateCanvas,
+    ]
   );
+
+  // Two-finger pinch-zoom & pan tracking
+  const handleStagePointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.pointerType !== 'touch' || !activePointersRef.current.has(e.pointerId)) return;
+      activePointersRef.current.set(e.pointerId, {
+        x: e.clientX,
+        y: e.clientY,
+        type: e.pointerType,
+      });
+      if (activePointersRef.current.size === 2 && pinchStateRef.current) {
+        const pts = Array.from(activePointersRef.current.values());
+        const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+        const rect = stageRef.current?.getBoundingClientRect();
+        const curMidX = (pts[0].x + pts[1].x) / 2 - (rect?.left ?? 0);
+        const curMidY = (pts[0].y + pts[1].y) / 2 - (rect?.top ?? 0);
+        const ps = pinchStateRef.current;
+        const nextZoom = Math.max(0.25, Math.min(2.5, ps.origZoom * (dist / ps.dist)));
+        const wx = (ps.midX - ps.origVx) / ps.origZoom;
+        const wy = (ps.midY - ps.origVy) / ps.origZoom;
+        updateCanvas((prev) => ({
+          ...prev,
+          zoom: Number(nextZoom.toFixed(2)),
+          viewportX: Math.round(curMidX - wx * nextZoom),
+          viewportY: Math.round(curMidY - wy * nextZoom),
+        }));
+      }
+    },
+    [updateCanvas]
+  );
+
+  const handleStagePointerUpOrCancel = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
+  }, []);
 
   const handleWheel = useCallback(
     (e: React.WheelEvent<HTMLDivElement>) => {
+      const rect = stageRef.current?.getBoundingClientRect();
       if (e.ctrlKey || e.metaKey) {
         e.preventDefault();
-        const factor = e.deltaY < 0 ? 1.1 : 0.91;
-        const nextZoom = Math.max(0.3, Math.min(2.4, Number((canvas.zoom * factor).toFixed(2))));
-        updateCanvas((prev) => ({...prev, zoom: nextZoom}));
+        const factor = e.deltaY < 0 ? 1.12 : 0.89;
+        const sx = rect ? e.clientX - rect.left : undefined;
+        const sy = rect ? e.clientY - rect.top : undefined;
+        zoomAtPoint(localCanvasRef.current.zoom * factor, sx, sy);
+      } else {
+        // Smooth wheel/trackpad pan on laptop
+        e.preventDefault();
+        updateCanvas((prev) => ({
+          ...prev,
+          viewportX: Math.round(prev.viewportX - e.deltaX),
+          viewportY: Math.round(prev.viewportY - e.deltaY),
+        }));
       }
     },
-    [canvas.zoom, updateCanvas]
+    [updateCanvas, zoomAtPoint]
   );
 
   const handleItemDragStart = useCallback(
     (e: React.PointerEvent, item: CanvasBoardItem) => {
+      if (tool === 'pen' || tool === 'lasso' || tool === 'eraser' || spacePressed) {
+        return; // Let stage handle drawing / lasso / space-pan seamlessly
+      }
       e.stopPropagation();
+
       if (tool === 'arrow') {
+        if (item.kind === 'frame') return;
         if (!arrowStartItemId) {
           setArrowStartItemId(item.id);
         } else if (arrowStartItemId !== item.id) {
-          const from = canvas.items.find((i) => i.id === arrowStartItemId);
+          const from = localCanvasRef.current.items.find((i) => i.id === arrowStartItemId);
           const arrow: CanvasArrow = {
             id: makeCanvasId('arr'),
             fromItemId: arrowStartItemId,
@@ -259,7 +696,7 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
             y1: (from?.y ?? 0) + (from?.h ?? 0) / 2,
             x2: item.x + item.w / 2,
             y2: item.y + item.h / 2,
-            color: '#D93025',
+            color: activeTheme.accentHex || '#D93025',
           };
           updateCanvas((prev) => ({...prev, arrows: [...prev.arrows, arrow]}));
           setArrowStartItemId(null);
@@ -270,19 +707,53 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
         return;
       }
 
-      setSelectedItemId(item.id);
+      const isAlreadyMulti = selectedItemIds.includes(item.id) && (selectedItemIds.length > 1 || selectedStrokeIds.length > 0);
+      const dragItemIds = isAlreadyMulti ? selectedItemIds : [item.id];
+      const dragStrokeIds = isAlreadyMulti ? selectedStrokeIds : [];
+
+      if (!isAlreadyMulti) {
+        setSelectedItemIds([item.id]);
+        setSelectedStrokeIds([]);
+      }
+
       const startX = e.clientX;
       const startY = e.clientY;
-      const origX = item.x;
-      const origY = item.y;
-      const zoom = canvas.zoom;
+      const zoom = localCanvasRef.current.zoom;
+      const gStep = localCanvasRef.current.gridSpacing ?? 24;
+      const gSnap = Boolean(localCanvasRef.current.snapToGrid);
+      const origItems = new Map(
+        localCanvasRef.current.items
+          .filter((it) => dragItemIds.includes(it.id))
+          .map((it) => [it.id, {x: it.x, y: it.y}])
+      );
+      const origStrokes = new Map(
+        localCanvasRef.current.strokes
+          .filter((st) => dragStrokeIds.includes(st.id))
+          .map((st) => [st.id, st.points.map((p) => ({...p}))])
+      );
 
       const onMove = (ev: PointerEvent) => {
-        const nx = Math.round(origX + (ev.clientX - startX) / zoom);
-        const ny = Math.round(origY + (ev.clientY - startY) / zoom);
+        const dx = (ev.clientX - startX) / zoom;
+        const dy = (ev.clientY - startY) / zoom;
         updateCanvas((prev) => ({
           ...prev,
-          items: prev.items.map((it) => (it.id === item.id ? {...it, x: nx, y: ny} : it)),
+          items: prev.items.map((it) => {
+            const orig = origItems.get(it.id);
+            if (!orig) return it;
+            return {
+              ...it,
+              x: snapValueToGrid(orig.x + dx, gStep, gSnap),
+              y: snapValueToGrid(orig.y + dy, gStep, gSnap),
+            };
+          }),
+          strokes: prev.strokes.map((st) => {
+            const origPts = origStrokes.get(st.id);
+            if (!origPts) return st;
+            return {
+              ...st,
+              points: origPts.map((p) => ({x: p.x + dx, y: p.y + dy})),
+            };
+          }),
         }));
       };
       const onUp = () => {
@@ -292,7 +763,15 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
     },
-    [arrowStartItemId, canvas.items, canvas.zoom, tool, updateCanvas]
+    [
+      activeTheme.accentHex,
+      arrowStartItemId,
+      selectedItemIds,
+      selectedStrokeIds,
+      spacePressed,
+      tool,
+      updateCanvas,
+    ]
   );
 
   const handleItemResizeStart = useCallback(
@@ -302,10 +781,12 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
       const startY = e.clientY;
       const origW = item.w;
       const origH = item.h;
-      const zoom = canvas.zoom;
+      const zoom = localCanvasRef.current.zoom;
+      const gStep = localCanvasRef.current.gridSpacing ?? 24;
+      const gSnap = Boolean(localCanvasRef.current.snapToGrid);
       const onMove = (ev: PointerEvent) => {
-        const nw = Math.max(140, Math.round(origW + (ev.clientX - startX) / zoom));
-        const nh = Math.max(90, Math.round(origH + (ev.clientY - startY) / zoom));
+        const nw = Math.max(120, snapValueToGrid(origW + (ev.clientX - startX) / zoom, gStep, gSnap));
+        const nh = Math.max(76, snapValueToGrid(origH + (ev.clientY - startY) / zoom, gStep, gSnap));
         updateCanvas((prev) => ({
           ...prev,
           items: prev.items.map((it) => (it.id === item.id ? {...it, w: nw, h: nh} : it)),
@@ -318,7 +799,7 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
     },
-    [canvas.zoom, updateCanvas]
+    [updateCanvas]
   );
 
   const updateItem = useCallback(
@@ -338,31 +819,125 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
         items: prev.items.filter((it) => it.id !== id),
         arrows: prev.arrows.filter((a) => a.fromItemId !== id && a.toItemId !== id),
       }));
-      setSelectedItemId((cur) => (cur === id ? null : cur));
+      setSelectedItemIds((cur) => cur.filter((x) => x !== id));
     },
     [updateCanvas]
   );
 
+  // Batch Lasso Actions: Duplicate / Recolor / Scale / Delete
+  const handleDuplicateSelection = useCallback(() => {
+    const itemSet = new Set(selectedItemIds);
+    const strokeSet = new Set(selectedStrokeIds);
+    const newItemIds: string[] = [];
+    const newStrokeIds: string[] = [];
+    updateCanvas((prev) => {
+      const clonedItems = prev.items
+        .filter((it) => itemSet.has(it.id))
+        .map((it) => {
+          const id = makeCanvasId(it.kind);
+          newItemIds.push(id);
+          return {...it, id, x: it.x + 28, y: it.y + 28};
+        });
+      const clonedStrokes = prev.strokes
+        .filter((st) => strokeSet.has(st.id))
+        .map((st) => {
+          const id = makeCanvasId('stk');
+          newStrokeIds.push(id);
+          return {
+            ...st,
+            id,
+            points: st.points.map((p) => ({x: p.x + 28, y: p.y + 28})),
+          };
+        });
+      return {
+        ...prev,
+        items: [...prev.items, ...clonedItems],
+        strokes: [...prev.strokes, ...clonedStrokes],
+      };
+    });
+    setSelectedItemIds(newItemIds);
+    setSelectedStrokeIds(newStrokeIds);
+  }, [selectedItemIds, selectedStrokeIds, updateCanvas]);
+
+  const handleRecolorSelection = useCallback(
+    (color: string) => {
+      const itemSet = new Set(selectedItemIds);
+      const strokeSet = new Set(selectedStrokeIds);
+      updateCanvas((prev) => ({
+        ...prev,
+        items: prev.items.map((it) =>
+          itemSet.has(it.id) && it.kind === 'sticky' ? {...it, color} : it
+        ),
+        strokes: prev.strokes.map((st) =>
+          strokeSet.has(st.id) ? {...st, color} : st
+        ),
+      }));
+    },
+    [selectedItemIds, selectedStrokeIds, updateCanvas]
+  );
+
+  const handleScaleSelection = useCallback(
+    (factor: number) => {
+      const itemSet = new Set(selectedItemIds);
+      updateCanvas((prev) => ({
+        ...prev,
+        items: prev.items.map((it) =>
+          itemSet.has(it.id)
+            ? {
+                ...it,
+                w: Math.max(120, Math.round(it.w * factor)),
+                h: Math.max(76, Math.round(it.h * factor)),
+              }
+            : it
+        ),
+      }));
+    },
+    [selectedItemIds, updateCanvas]
+  );
+
+  const handleDeleteSelection = useCallback(() => {
+    const itemSet = new Set(selectedItemIds);
+    const strokeSet = new Set(selectedStrokeIds);
+    updateCanvas((prev) => ({
+      ...prev,
+      items: prev.items.filter((it) => !itemSet.has(it.id)),
+      arrows: prev.arrows.filter(
+        (a) =>
+          (!a.fromItemId || !itemSet.has(a.fromItemId)) &&
+          (!a.toItemId || !itemSet.has(a.toItemId))
+      ),
+      strokes: prev.strokes.filter((st) => !strokeSet.has(st.id)),
+    }));
+    setSelectedItemIds([]);
+    setSelectedStrokeIds([]);
+  }, [selectedItemIds, selectedStrokeIds, updateCanvas]);
+
   const handleFitView = useCallback(() => {
     const rect = stageRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const b = computeInfiniteCanvasBounds(canvas, 40);
-    const z = Math.max(0.35, Math.min(1.15, Math.min(rect.width / b.width, rect.height / b.height)));
+    const b = computeInfiniteCanvasBounds(localCanvasRef.current, 48);
+    const z = Math.max(
+      0.25,
+      Math.min(1.5, Math.min(rect.width / b.width, rect.height / b.height))
+    );
     updateCanvas((prev) => ({
       ...prev,
       zoom: Number(z.toFixed(2)),
-      viewportX: Math.round(-b.minX * z + 16),
-      viewportY: Math.round(-b.minY * z + 16),
+      viewportX: Math.round(-b.minX * z + (rect.width - b.width * z) / 2),
+      viewportY: Math.round(-b.minY * z + (rect.height - b.height * z) / 2),
     }));
-  }, [canvas, updateCanvas]);
+    setZoomMenuOpen(false);
+  }, [updateCanvas]);
 
   const handleExportPdf = useCallback(
-    async (mode: 'region' | 'tiled') => {
+    async (mode: 'region' | 'tiled' | 'frames') => {
+      flushSave();
       setExporting(mode);
       try {
+        const current = localCanvasRef.current;
         const bytes = await exportInfiniteCanvasToPdf({
           title: title || 'Infinite Canvas',
-          state: canvas,
+          state: current,
           mode,
         });
         const blob = new Blob([bytes as unknown as BlobPart], {type: 'application/pdf'});
@@ -374,16 +949,110 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 4000);
+        const frameCount = current.items.filter((i) => i.kind === 'frame').length;
         onNotify?.(
-          mode === 'region'
-            ? 'Exported Infinite Canvas region PDF.'
-            : 'Exported Infinite Canvas tiled multi-page PDF.'
+          mode === 'frames'
+            ? frameCount > 0
+              ? `Exported ${frameCount} canvas frame${frameCount === 1 ? '' : 's'} as multi-page PDF.`
+              : 'No frames found — exported full canvas as PDF.'
+            : mode === 'region'
+              ? 'Exported Infinite Canvas region PDF.'
+              : 'Exported Infinite Canvas tiled multi-page PDF.'
         );
       } finally {
         setExporting(null);
       }
     },
-    [canvas, onNotify, title]
+    [flushSave, onNotify, title]
+  );
+
+  // Viewport Culling (only render objects intersecting visible screen + generous buffer)
+  const visibleBounds = useMemo(() => {
+    const buffer = 220;
+    const minX = -canvas.viewportX / canvas.zoom - buffer;
+    const minY = -canvas.viewportY / canvas.zoom - buffer;
+    const maxX = (stageSize.w - canvas.viewportX) / canvas.zoom + buffer;
+    const maxY = (stageSize.h - canvas.viewportY) / canvas.zoom + buffer;
+    return {minX, minY, maxX, maxY};
+  }, [canvas.viewportX, canvas.viewportY, canvas.zoom, stageSize.h, stageSize.w]);
+
+  const visibleItems = useMemo(() => {
+    const frames: CanvasBoardItem[] = [];
+    const regular: CanvasBoardItem[] = [];
+    for (const it of canvas.items) {
+      if (
+        it.x + it.w < visibleBounds.minX ||
+        it.x > visibleBounds.maxX ||
+        it.y + it.h < visibleBounds.minY ||
+        it.y > visibleBounds.maxY
+      ) {
+        continue;
+      }
+      if (it.kind === 'frame') frames.push(it);
+      else regular.push(it);
+    }
+    return [...frames, ...regular];
+  }, [canvas.items, visibleBounds]);
+
+  const visibleStrokes = useMemo(() => {
+    const all = draftStroke ? [...canvas.strokes, draftStroke] : canvas.strokes;
+    return all.filter((st) => {
+      if (st.points.length < 2) return false;
+      for (const p of st.points) {
+        if (
+          p.x >= visibleBounds.minX &&
+          p.x <= visibleBounds.maxX &&
+          p.y >= visibleBounds.minY &&
+          p.y <= visibleBounds.maxY
+        ) {
+          return true;
+        }
+      }
+      return false;
+    });
+  }, [canvas.strokes, draftStroke, visibleBounds]);
+
+  const visibleArrows = useMemo(() => {
+    return canvas.arrows.filter((arr) => {
+      const {x1, y1, x2, y2} = resolveCanvasArrowEndpoints(arr, canvas.items);
+      return !(
+        Math.max(x1, x2) < visibleBounds.minX ||
+        Math.min(x1, x2) > visibleBounds.maxX ||
+        Math.max(y1, y2) < visibleBounds.minY ||
+        Math.min(y1, y2) > visibleBounds.maxY
+      );
+    });
+  }, [canvas.arrows, canvas.items, visibleBounds]);
+
+  const frameCount = useMemo(
+    () => canvas.items.filter((i) => i.kind === 'frame').length,
+    [canvas.items]
+  );
+
+  // Minimap metrics
+  const minimapBounds = useMemo(() => computeInfiniteCanvasBounds(canvas, 60), [canvas]);
+  const minimapW = 148;
+  const minimapH = 98;
+  const minimapScale = Math.min(
+    minimapW / Math.max(200, minimapBounds.width),
+    minimapH / Math.max(200, minimapBounds.height)
+  );
+
+  const handleMinimapClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      e.stopPropagation();
+      const r = e.currentTarget.getBoundingClientRect();
+      const mx = e.clientX - r.left;
+      const my = e.clientY - r.top;
+      const wx = minimapBounds.minX + mx / minimapScale;
+      const wy = minimapBounds.minY + my / minimapScale;
+      updateCanvas((prev) => ({
+        ...prev,
+        viewportX: Math.round(stageSize.w / 2 - wx * prev.zoom),
+        viewportY: Math.round(stageSize.h / 2 - wy * prev.zoom),
+      }));
+    },
+    [minimapBounds.minX, minimapBounds.minY, minimapScale, stageSize.h, stageSize.w, updateCanvas]
   );
 
   const editingDiagramItem = useMemo(
@@ -391,11 +1060,16 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
     [canvas.items, editingDiagramItemId]
   );
 
-  const allStrokes = draftStroke ? [...canvas.strokes, draftStroke] : canvas.strokes;
+  const scaledStep = Math.max(10, gridSpacing * canvas.zoom);
+  const patternLineColor = hexToRgba(activeTheme.lineHex, gridOpacity);
 
-  const containerClass = expanded
-    ? 'fixed inset-x-3 top-14 bottom-12 z-40 flex flex-col overflow-hidden rounded-xl border border-[#CBD5E1] bg-white shadow-2xl dark:border-[#2C3548] dark:bg-[#111723]'
-    : 'flex h-[460px] flex-col overflow-hidden rounded-lg border border-[#DCE1EA] bg-white dark:border-[#2C3548] dark:bg-[#111723]';
+  const containerClass = fullPageMode
+    ? 'flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-white dark:bg-[#111723]'
+    : expanded
+      ? 'fixed inset-x-3 top-14 bottom-12 z-40 flex flex-col overflow-hidden rounded-xl border border-[#CBD5E1] bg-white shadow-2xl dark:border-[#2C3548] dark:bg-[#111723]'
+      : 'flex h-[500px] flex-col overflow-hidden rounded-lg border border-[#DCE1EA] bg-white dark:border-[#2C3548] dark:bg-[#111723]';
+
+  const hasSelection = selectedItemIds.length > 0 || selectedStrokeIds.length > 0;
 
   return (
     <div className={containerClass} data-infinite-canvas="true">
@@ -407,15 +1081,16 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
         onChange={handleImageFileChange}
       />
 
-      {/* Compact Canvas Toolbar */}
+      {/* Primary Top Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#E5E9F0] bg-[#F8FAFC] px-2.5 py-1.5 text-[11px] dark:border-[#252D3D] dark:bg-[#161D2B]">
         {/* Mode tools */}
         <div className="flex flex-wrap items-center gap-1">
           {[
             {id: 'select' as const, icon: MousePointer2, label: 'Select'},
+            {id: 'lasso' as const, icon: Lasso, label: 'Lasso'},
             {id: 'pan' as const, icon: Hand, label: 'Pan'},
             {id: 'pen' as const, icon: PenTool, label: 'Stylus'},
-            {id: 'eraser' as const, icon: Eraser, label: 'Erase ink'},
+            {id: 'eraser' as const, icon: Eraser, label: 'Erase'},
             {id: 'arrow' as const, icon: ArrowRight, label: 'Arrow'},
           ].map((t) => {
             const Icon = t.icon;
@@ -423,207 +1098,682 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
               <button
                 key={t.id}
                 type="button"
+                data-canvas-tool={t.id}
                 onClick={() => {
                   setTool(t.id);
                   setArrowStartItemId(null);
                 }}
                 title={t.label}
-                className={`flex items-center gap-1 rounded px-2 py-1 font-medium ${
+                className={`flex items-center gap-1 rounded px-2 py-1 font-medium cursor-pointer ${
                   tool === t.id
-                    ? 'bg-[#D93025] text-white'
+                    ? 'bg-emerald-600 text-white shadow-xs'
                     : 'text-[#334155] hover:bg-[#E2E8F0] dark:text-[#CBD5E1] dark:hover:bg-[#232C3F]'
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">{t.label}</span>
+                <span className="hidden md:inline">{t.label}</span>
               </button>
             );
           })}
-
-          {tool === 'pen' && (
-            <div className="ml-1 flex items-center gap-1">
-              {PEN_COLORS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => setPenColor(c)}
-                  aria-label={`Pen color ${c}`}
-                  className={`h-4 w-4 rounded-full border ${
-                    penColor === c ? 'scale-110 ring-2 ring-[#D93025]' : 'border-[#CBD5E1]'
-                  }`}
-                  style={{backgroundColor: c}}
-                />
-              ))}
-            </div>
-          )}
         </div>
 
-        {/* Add 8 placeable items */}
+        {/* Add placeable items + Frames */}
         <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            onClick={() => addItem('text')}
+            title="Add Text Box"
+            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
+          >
+            <Type className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Text</span>
+          </button>
           <button
             type="button"
             onClick={() => addItem('sticky')}
             title="Add Sticky Note"
-            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#FEF9C3] dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
+            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#FEF9C3] cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
           >
             <StickyNote className="h-3.5 w-3.5 text-[#CA8A04]" />
-            Sticky
+            <span className="hidden sm:inline">Sticky</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => triggerImageUpload('image')}
+            title="Add Image (or press Ctrl+V)"
+            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
+          >
+            <ImageIcon className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Img</span>
           </button>
           <button
             type="button"
             onClick={() => triggerImageUpload('snip')}
             title="Place PDF Snip image"
-            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#EFF6FF] dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
+            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#EFF6FF] cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
           >
             <Scissors className="h-3.5 w-3.5 text-[#2563EB]" />
-            Snip
-          </button>
-          <button
-            type="button"
-            onClick={() => triggerImageUpload('image')}
-            title="Place Image"
-            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
-          >
-            <ImageIcon className="h-3.5 w-3.5" />
-            Img
+            <span className="hidden lg:inline">Snip</span>
           </button>
           <button
             type="button"
             onClick={() => addItem('table')}
             title="Place Formula Table"
-            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
+            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
           >
             <Table2 className="h-3.5 w-3.5" />
-            Table
+            <span className="hidden lg:inline">Table</span>
           </button>
           <button
             type="button"
             onClick={() => addItem('chart')}
             title="Place Chart"
-            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
+            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
           >
             <BarChart3 className="h-3.5 w-3.5" />
-            Chart
+            <span className="hidden xl:inline">Chart</span>
           </button>
           <button
             type="button"
             onClick={() => addItem('code')}
             title="Place Code Block"
-            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
+            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
           >
             <Code2 className="h-3.5 w-3.5" />
-            Code
+            <span className="hidden xl:inline">Code</span>
           </button>
           <button
             type="button"
             onClick={() => addItem('diagram')}
             title="Place Vector Diagram"
-            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
+            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
           >
             <GitBranch className="h-3.5 w-3.5 text-[#D93025]" />
-            Diagram
+            <span className="hidden xl:inline">Diagram</span>
           </button>
+
+          {/* Add Export Frame Menu */}
+          <div className="relative">
+            <button
+              type="button"
+              data-canvas-add-frame="true"
+              onClick={() => setFrameMenuOpen((v) => !v)}
+              title="Add PDF Export Frame"
+              className="flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-1 font-medium text-emerald-700 hover:bg-emerald-500/20 cursor-pointer dark:text-emerald-300"
+            >
+              <Frame className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Frame</span>
+              {frameCount > 0 && (
+                <span className="rounded bg-emerald-600 px-1 text-[9px] text-white">
+                  {frameCount}
+                </span>
+              )}
+            </button>
+            {frameMenuOpen && (
+              <div className="absolute right-0 top-full z-40 mt-1 w-40 rounded-lg border border-[#CBD5E1] bg-white p-1 shadow-xl dark:border-[#334155] dark:bg-[#161D2B]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    addItem('frame', {frameOrientation: 'portrait'});
+                    setFrameMenuOpen(false);
+                  }}
+                  className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[11px] hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
+                >
+                  <span>A4 Portrait Frame</span>
+                  <span className="h-3.5 w-2.5 rounded-[1px] border border-emerald-600" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    addItem('frame', {frameOrientation: 'landscape'});
+                    setFrameMenuOpen(false);
+                  }}
+                  className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[11px] hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
+                >
+                  <span>A4 Landscape Frame</span>
+                  <span className="h-2.5 w-3.5 rounded-[1px] border border-emerald-600" />
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Zoom + Export + Expand */}
+        {/* Canvas Settings, Minimap, Zoom Presets, Export */}
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() =>
-              updateCanvas((p) => ({...p, zoom: Math.max(0.3, Number((p.zoom - 0.15).toFixed(2)))}))
-            }
-            className="rounded p-1 hover:bg-[#E2E8F0] dark:hover:bg-[#232C3F]"
-            title="Zoom out"
+            data-canvas-customize-toggle="true"
+            onClick={() => setCustomizeOpen((v) => !v)}
+            title="Canvas background, grid & theme settings"
+            className={`flex items-center gap-1 rounded px-2 py-1 font-medium cursor-pointer ${
+              customizeOpen
+                ? 'bg-emerald-600 text-white'
+                : 'border border-[#DCE1EA] bg-white text-[#334155] hover:bg-slate-100 dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]'
+            }`}
           >
-            <ZoomOut className="h-3.5 w-3.5" />
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Grid</span>
           </button>
+
           <button
             type="button"
-            onClick={handleFitView}
-            className="rounded px-1.5 py-0.5 font-mono text-[10px] hover:bg-[#E2E8F0] dark:hover:bg-[#232C3F]"
-            title="Fit all items"
-          >
-            {Math.round(canvas.zoom * 100)}%
-          </button>
-          <button
-            type="button"
+            data-canvas-minimap-toggle="true"
             onClick={() =>
-              updateCanvas((p) => ({...p, zoom: Math.min(2.4, Number((p.zoom + 0.15).toFixed(2)))}))
+              updateCanvas((p) => ({...p, showMinimap: !p.showMinimap}))
             }
-            className="rounded p-1 hover:bg-[#E2E8F0] dark:hover:bg-[#232C3F]"
-            title="Zoom in"
+            title="Toggle minimap"
+            className={`rounded p-1 cursor-pointer ${
+              showMinimap
+                ? 'bg-emerald-600 text-white'
+                : 'text-[#334155] hover:bg-[#E2E8F0] dark:text-[#CBD5E1] dark:hover:bg-[#232C3F]'
+            }`}
           >
-            <ZoomIn className="h-3.5 w-3.5" />
+            <MapIcon className="h-3.5 w-3.5" />
           </button>
+
+          <div className="flex items-center rounded border border-[#DCE1EA] bg-white dark:border-[#2C3548] dark:bg-[#1E2534]">
+            <button
+              type="button"
+              onClick={() => zoomAtPoint(canvas.zoom - 0.15)}
+              className="rounded-l p-1 hover:bg-[#E2E8F0] cursor-pointer dark:hover:bg-[#232C3F]"
+              title="Zoom out"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setZoomMenuOpen((v) => !v)}
+                className="px-1.5 py-0.5 font-mono text-[10px] hover:bg-[#E2E8F0] cursor-pointer dark:hover:bg-[#232C3F]"
+                title="Zoom presets"
+              >
+                {Math.round(canvas.zoom * 100)}%
+              </button>
+              {zoomMenuOpen && (
+                <div className="absolute right-0 top-full z-40 mt-1 w-28 rounded-lg border border-[#CBD5E1] bg-white p-1 shadow-xl dark:border-[#334155] dark:bg-[#161D2B]">
+                  {ZOOM_PRESETS.map((z) => (
+                    <button
+                      key={z}
+                      type="button"
+                      onClick={() => {
+                        zoomAtPoint(z);
+                        setZoomMenuOpen(false);
+                      }}
+                      className="flex w-full items-center justify-between rounded px-2 py-1 text-[11px] hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
+                    >
+                      <span>{Math.round(z * 100)}%</span>
+                      {Math.abs(canvas.zoom - z) < 0.03 && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
+                      )}
+                    </button>
+                  ))}
+                  <div className="my-0.5 border-t border-slate-200 dark:border-slate-700" />
+                  <button
+                    type="button"
+                    onClick={handleFitView}
+                    className="w-full rounded px-2 py-1 text-left text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50 cursor-pointer dark:text-emerald-300 dark:hover:bg-emerald-900/20"
+                  >
+                    Fit Content
+                  </button>
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => zoomAtPoint(canvas.zoom + 0.15)}
+              className="rounded-r p-1 hover:bg-[#E2E8F0] cursor-pointer dark:hover:bg-[#232C3F]"
+              title="Zoom in"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {frameCount > 0 && (
+            <button
+              type="button"
+              disabled={exporting !== null}
+              onClick={() => void handleExportPdf('frames')}
+              className="flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 font-medium text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+              title="Export each labeled Frame as an A4 PDF page"
+            >
+              <Download className="h-3 w-3" />
+              Frames PDF ({frameCount})
+            </button>
+          )}
           <button
             type="button"
             disabled={exporting !== null}
             onClick={() => void handleExportPdf('region')}
-            className="flex items-center gap-1 rounded bg-[#141B29] px-2 py-1 font-medium text-white hover:bg-[#1E293B] disabled:opacity-50 dark:bg-[#EDF1F7] dark:text-[#141B29]"
+            className="flex items-center gap-1 rounded bg-[#141B29] px-2 py-1 font-medium text-white hover:bg-[#1E293B] disabled:opacity-50 cursor-pointer dark:bg-[#EDF1F7] dark:text-[#141B29]"
             title="Export single-page Region PDF"
           >
             <Download className="h-3 w-3" />
-            Region PDF
+            <span className="hidden sm:inline">Region PDF</span>
           </button>
           <button
             type="button"
             disabled={exporting !== null}
             onClick={() => void handleExportPdf('tiled')}
-            className="flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-1 font-medium text-[#141B29] hover:bg-[#F1F5F9] disabled:opacity-50 dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#EDF1F7]"
+            className="flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-1 font-medium text-[#141B29] hover:bg-[#F1F5F9] disabled:opacity-50 cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#EDF1F7]"
             title="Export multi-page Tiled A4 PDF"
           >
             <Download className="h-3 w-3" />
-            Tiled PDF
+            <span className="hidden md:inline">Tiled PDF</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className="rounded p-1 hover:bg-[#E2E8F0] dark:hover:bg-[#232C3F]"
-            title={expanded ? 'Exit full canvas' : 'Expand canvas'}
-          >
-            {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-          </button>
+          {!fullPageMode && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="rounded p-1 hover:bg-[#E2E8F0] cursor-pointer dark:hover:bg-[#232C3F]"
+              title={expanded ? 'Exit full canvas' : 'Expand canvas'}
+            >
+              {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Live Canvas Customization Strip (Background, Grid Spacing, Opacity, Paper Theme, Snap) */}
+      {customizeOpen && (
+        <div
+          data-canvas-customize-bar="true"
+          className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-[#E5E9F0] bg-white px-3 py-2 text-[11px] dark:border-[#252D3D] dark:bg-[#121824]"
+        >
+          <div className="flex items-center gap-1">
+            <span className="font-semibold text-slate-500 dark:text-slate-400">Bg:</span>
+            {BG_OPTIONS.map((bg) => (
+              <button
+                key={bg.id}
+                type="button"
+                data-canvas-bg={bg.id}
+                onClick={() => updateCanvas((p) => ({...p, background: bg.id}))}
+                className={`rounded px-2 py-0.5 font-medium cursor-pointer ${
+                  bgStyle === bg.id
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
+                }`}
+              >
+                {bg.label}
+              </button>
+            ))}
+          </div>
+
+          <label className="flex items-center gap-1.5">
+            <span className="font-semibold text-slate-500 dark:text-slate-400">
+              Spacing {gridSpacing}px
+            </span>
+            <input
+              type="range"
+              min={12}
+              max={64}
+              step={2}
+              value={gridSpacing}
+              onChange={(e) =>
+                updateCanvas((p) => ({...p, gridSpacing: Number(e.target.value)}))
+              }
+              className="w-20 accent-emerald-600"
+            />
+          </label>
+
+          <label className="flex items-center gap-1.5">
+            <span className="font-semibold text-slate-500 dark:text-slate-400">
+              Opacity {Math.round(gridOpacity * 100)}%
+            </span>
+            <input
+              type="range"
+              min={0.05}
+              max={0.9}
+              step={0.05}
+              value={gridOpacity}
+              onChange={(e) =>
+                updateCanvas((p) => ({...p, gridOpacity: Number(e.target.value)}))
+              }
+              className="w-20 accent-emerald-600"
+            />
+          </label>
+
+          <div className="flex items-center gap-1">
+            <span className="font-semibold text-slate-500 dark:text-slate-400">Theme:</span>
+            {PAPER_THEMES.map((th) => (
+              <button
+                key={th.id}
+                type="button"
+                title={th.label}
+                data-canvas-theme={th.id}
+                onClick={() => updateCanvas((p) => ({...p, paperTheme: th.id}))}
+                style={{backgroundColor: th.bgHex}}
+                className={`h-5 w-5 rounded-full border cursor-pointer ${
+                  activeTheme.id === th.id
+                    ? 'scale-110 border-emerald-600 ring-2 ring-emerald-500/40'
+                    : 'border-slate-300 dark:border-slate-600'
+                }`}
+              />
+            ))}
+          </div>
+
+          <label className="flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer dark:text-slate-200">
+            <input
+              type="checkbox"
+              checked={snapToGrid}
+              onChange={(e) => updateCanvas((p) => ({...p, snapToGrid: e.target.checked}))}
+              className="accent-emerald-600"
+            />
+            <Grid3X3 className="h-3.5 w-3.5" />
+            <span>Snap</span>
+          </label>
+        </div>
+      )}
 
       {/* Pan & Zoom Infinite Stage */}
       <div
         ref={stageRef}
         onPointerDown={handleStagePointerDown}
+        onPointerMove={handleStagePointerMove}
+        onPointerUp={handleStagePointerUpOrCancel}
+        onPointerCancel={handleStagePointerUpOrCancel}
         onWheel={handleWheel}
         className="relative flex-1 overflow-hidden select-none touch-none"
         style={{
           cursor:
-            tool === 'pan'
+            spacePressed || tool === 'pan'
               ? 'grab'
-              : tool === 'pen'
+              : tool === 'pen' || tool === 'lasso'
                 ? 'crosshair'
                 : tool === 'arrow'
                   ? 'cell'
                   : 'default',
-          backgroundColor: darkMode ? '#0F1520' : '#F9FAFC',
-          backgroundImage: darkMode
-            ? 'radial-gradient(#263145 1px, transparent 1px)'
-            : 'radial-gradient(#CBD5E1 1px, transparent 1px)',
-          backgroundSize: `${Math.max(12, 24 * canvas.zoom)}px ${Math.max(12, 24 * canvas.zoom)}px`,
-          backgroundPosition: `${canvas.viewportX}px ${canvas.viewportY}px`,
+          backgroundColor: activeTheme.bgHex,
         }}
       >
+        {/* Dynamic Vector Background Pattern (Blank / Dots / Square Grid / Isometric / Lined) */}
+        {bgStyle !== 'blank' && (
+          <svg
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 h-full w-full"
+          >
+            <defs>
+              {bgStyle === 'dots' && (
+                <pattern
+                  id="ic-bg-dots"
+                  width={scaledStep}
+                  height={scaledStep}
+                  patternUnits="userSpaceOnUse"
+                  x={canvas.viewportX}
+                  y={canvas.viewportY}
+                >
+                  <circle
+                    cx={scaledStep / 2}
+                    cy={scaledStep / 2}
+                    r={Math.max(0.8, 1.15 * canvas.zoom)}
+                    fill={patternLineColor}
+                  />
+                </pattern>
+              )}
+              {bgStyle === 'grid' && (
+                <pattern
+                  id="ic-bg-grid"
+                  width={scaledStep}
+                  height={scaledStep}
+                  patternUnits="userSpaceOnUse"
+                  x={canvas.viewportX}
+                  y={canvas.viewportY}
+                >
+                  <path
+                    d={`M ${scaledStep} 0 L 0 0 0 ${scaledStep}`}
+                    fill="none"
+                    stroke={patternLineColor}
+                    strokeWidth={0.85}
+                  />
+                </pattern>
+              )}
+              {bgStyle === 'lined' && (
+                <pattern
+                  id="ic-bg-lined"
+                  width={scaledStep}
+                  height={scaledStep}
+                  patternUnits="userSpaceOnUse"
+                  x={canvas.viewportX}
+                  y={canvas.viewportY}
+                >
+                  <line
+                    x1={0}
+                    y1={scaledStep - 0.5}
+                    x2={scaledStep}
+                    y2={scaledStep - 0.5}
+                    stroke={patternLineColor}
+                    strokeWidth={0.9}
+                  />
+                </pattern>
+              )}
+              {bgStyle === 'isometric' && (
+                <pattern
+                  id="ic-bg-iso"
+                  width={scaledStep}
+                  height={scaledStep * 1.732}
+                  patternUnits="userSpaceOnUse"
+                  x={canvas.viewportX}
+                  y={canvas.viewportY}
+                >
+                  <path
+                    d={`M 0 0 L ${scaledStep} ${scaledStep * 1.732} M ${scaledStep} 0 L 0 ${scaledStep * 1.732} M 0 ${scaledStep * 0.866} L ${scaledStep} ${scaledStep * 0.866}`}
+                    fill="none"
+                    stroke={patternLineColor}
+                    strokeWidth={0.7}
+                  />
+                </pattern>
+              )}
+            </defs>
+            <rect
+              width="100%"
+              height="100%"
+              fill={
+                bgStyle === 'dots'
+                  ? 'url(#ic-bg-dots)'
+                  : bgStyle === 'grid'
+                    ? 'url(#ic-bg-grid)'
+                    : bgStyle === 'lined'
+                      ? 'url(#ic-bg-lined)'
+                      : 'url(#ic-bg-iso)'
+              }
+            />
+          </svg>
+        )}
+
+        {/* Contextual Hint Pill */}
         {tool === 'arrow' && (
-          <div className="pointer-events-none absolute top-2 left-2 z-20 rounded-md bg-[#D93025] px-2.5 py-1 text-xs font-medium text-white shadow">
+          <div className="pointer-events-none absolute left-3 top-3 z-20 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white shadow">
             {arrowStartItemId
-              ? 'Click destination item to complete arrow'
-              : 'Click source item to start connector arrow'}
+              ? 'Click destination card to complete arrow'
+              : 'Click source card to start connector arrow'}
+          </div>
+        )}
+        {tool === 'lasso' && !hasSelection && (
+          <div className="pointer-events-none absolute left-3 top-3 z-20 rounded-md bg-sky-600 px-2.5 py-1 text-xs font-medium text-white shadow">
+            Draw a loop around items or ink strokes to multi-select
           </div>
         )}
 
+        {/* Floating Selection Action Bar (Lasso / Multi-Select) */}
+        {hasSelection && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white/95 px-2.5 py-1.5 text-[11px] shadow-lg backdrop-blur dark:border-slate-700 dark:bg-[#161D2B]/95"
+          >
+            <span className="font-semibold text-slate-600 dark:text-slate-300">
+              {selectedItemIds.length + selectedStrokeIds.length} selected
+            </span>
+            <div className="h-4 w-px bg-slate-200 dark:bg-slate-700" />
+            <button
+              type="button"
+              onClick={handleDuplicateSelection}
+              className="flex items-center gap-1 rounded px-1.5 py-0.5 font-medium hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
+              title="Duplicate selection"
+            >
+              <Copy className="h-3 w-3" />
+              <span>Copy</span>
+            </button>
+            {selectedItemIds.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleScaleSelection(0.88)}
+                  className="rounded px-1.5 py-0.5 font-mono hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
+                  title="Shrink selected items"
+                >
+                  −Size
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleScaleSelection(1.14)}
+                  className="rounded px-1.5 py-0.5 font-mono hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
+                  title="Grow selected items"
+                >
+                  +Size
+                </button>
+              </>
+            )}
+            <div className="flex items-center gap-1">
+              {STICKY_COLORS.slice(0, 5).map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => handleRecolorSelection(c)}
+                  style={{backgroundColor: c}}
+                  className="h-4 w-4 rounded-full border border-slate-300 cursor-pointer"
+                  title="Recolor selection"
+                />
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={handleDeleteSelection}
+              className="flex items-center gap-1 rounded bg-red-600/12 px-1.5 py-0.5 font-semibold text-red-600 hover:bg-red-600/20 cursor-pointer dark:text-red-400"
+            >
+              <Trash2 className="h-3 w-3" />
+              <span>Delete</span>
+            </button>
+          </div>
+        )}
+
+        {/* Compact Collapsible Floating Stylus Toolbar */}
+        {tool === 'pen' && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            data-canvas-stylus-bar="true"
+            className="absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 flex-col items-center gap-1.5 rounded-2xl border border-slate-200 bg-white/95 px-3 py-2 text-[11px] shadow-xl backdrop-blur dark:border-slate-700 dark:bg-[#161D2B]/95"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1">
+                {penSwatches.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setPenColor(c)}
+                    aria-label={`Pen color ${c}`}
+                    style={{backgroundColor: c}}
+                    className={`h-5 w-5 rounded-full border cursor-pointer ${
+                      penColor === c
+                        ? 'scale-110 ring-2 ring-emerald-500'
+                        : 'border-slate-300 dark:border-slate-600'
+                    }`}
+                  />
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setStylusBarCollapsed((v) => !v)}
+                className="rounded p-0.5 text-slate-500 hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
+                title={stylusBarCollapsed ? 'Show stylus options' : 'Collapse stylus options'}
+              >
+                {stylusBarCollapsed ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+
+            {!stylusBarCollapsed && (
+              <div className="flex flex-wrap items-center justify-center gap-3 border-t border-slate-200/80 pt-1.5 dark:border-slate-700">
+                <div className="flex items-center gap-1">
+                  {PEN_WIDTHS.map((w) => (
+                    <button
+                      key={w}
+                      type="button"
+                      onClick={() => setPenWidth(w)}
+                      title={`${w}px`}
+                      className={`flex h-6 w-6 items-center justify-center rounded-md cursor-pointer ${
+                        penWidth === w
+                          ? 'bg-emerald-600/15 ring-1 ring-emerald-600'
+                          : 'hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <span
+                        className="rounded-full"
+                        style={{
+                          width: Math.max(3, Math.min(12, w + 2)),
+                          height: Math.max(3, Math.min(12, w + 2)),
+                          backgroundColor: penColor,
+                        }}
+                      />
+                    </button>
+                  ))}
+                </div>
+
+                <label className="flex items-center gap-1 font-medium text-slate-700 cursor-pointer dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={palmRejection}
+                    onChange={(e) =>
+                      updateCanvas((p) => ({...p, palmRejection: e.target.checked}))
+                    }
+                    className="accent-emerald-600"
+                  />
+                  <span>Palm Rejection</span>
+                </label>
+
+                <div className="flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
+                  <span className="px-1 text-[10px] font-semibold text-slate-500">Smooth</span>
+                  {SMOOTH_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => updateCanvas((p) => ({...p, smoothing: opt.id}))}
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                        smoothing === opt.id
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Empty State */}
         {canvas.items.length === 0 && canvas.strokes.length === 0 && (
           <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-4 text-center">
-            <p className="text-sm font-semibold text-[#475569] dark:text-[#CBD5E1]">
-              Infinite Canvas Whiteboard
+            <p
+              style={{color: activeTheme.textHex}}
+              className="text-sm font-semibold opacity-80"
+            >
+              Infinite Canvas Workspace
             </p>
-            <p className="mt-1 max-w-sm text-xs text-[#64748B] dark:text-[#94A3B8]">
-              Place PDF snips, sticky notes, tables, charts, code blocks, diagrams, or draw with stylus — connect with arrows and export as Region or Tiled PDF.
+            <p
+              style={{color: activeTheme.textHex}}
+              className="mt-1 max-w-md text-xs opacity-55"
+            >
+              Add text boxes, sticky notes, pasted screenshots (Ctrl+V), diagrams, tables, or draw with stylus. Drop A4 Export Frames anywhere to export multi-page PDFs.
+            </p>
+            <p
+              style={{color: activeTheme.textHex}}
+              className="mt-2 text-[10px] font-medium opacity-45"
+            >
+              Laptop: Wheel to pan · Ctrl+Wheel zoom · Space+Drag pan · Tablet: Two-finger pan &amp; pinch zoom
             </p>
           </div>
         )}
@@ -636,12 +1786,12 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
           }}
           className="absolute inset-0"
         >
-          {/* SVG Layer for Arrows & Freehand Stylus Strokes */}
+          {/* SVG Layer for Arrows, Culled Ink Strokes & Active Lasso Loop */}
           <svg
             className="pointer-events-none overflow-visible"
             width={1}
             height={1}
-            style={{position: 'absolute', left: 0, top: 0}}
+            style={{position: 'absolute', left: 0, top: 0, zIndex: 20}}
           >
             <defs>
               <marker
@@ -653,11 +1803,11 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                 markerHeight="6"
                 orient="auto-start-reverse"
               >
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="#D93025" />
+                <path d="M 0 1 L 10 5 L 0 9 z" fill={activeTheme.accentHex || '#D93025'} />
               </marker>
             </defs>
 
-            {canvas.arrows.map((arr) => {
+            {visibleArrows.map((arr) => {
               const {x1, y1, x2, y2} = resolveCanvasArrowEndpoints(arr, canvas.items);
               return (
                 <g key={arr.id}>
@@ -666,7 +1816,7 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                     y1={y1}
                     x2={x2}
                     y2={y2}
-                    stroke={arr.color || '#D93025'}
+                    stroke={arr.color || activeTheme.accentHex || '#D93025'}
                     strokeWidth={2}
                     markerEnd="url(#ic-arrow)"
                   />
@@ -676,7 +1826,7 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                       y={(y1 + y2) / 2 - 4}
                       fontSize="11"
                       fontWeight="600"
-                      fill={arr.color || '#D93025'}
+                      fill={arr.color || activeTheme.accentHex || '#D93025'}
                     >
                       {arr.label}
                     </text>
@@ -685,39 +1835,119 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
               );
             })}
 
-            {allStrokes.map((st) => {
-              if (st.points.length < 2) return null;
+            {visibleStrokes.map((st) => {
               const d = st.points
                 .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
                 .join(' ');
+              const isSel = selectedStrokeIds.includes(st.id);
               return (
-                <path
-                  key={st.id}
-                  d={d}
-                  fill="none"
-                  stroke={st.color}
-                  strokeWidth={st.width}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
+                <g key={st.id}>
+                  {isSel && (
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke="#2563EB"
+                      strokeOpacity={0.35}
+                      strokeWidth={st.width + 6}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke={st.color}
+                    strokeOpacity={st.opacity ?? 1}
+                    strokeWidth={st.width}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </g>
               );
             })}
+
+            {lassoPoly && lassoPoly.length >= 2 && (
+              <polygon
+                points={lassoPoly.map((p) => `${p.x},${p.y}`).join(' ')}
+                fill="rgba(37, 99, 235, 0.12)"
+                stroke="#2563EB"
+                strokeWidth={1.5 / canvas.zoom}
+                strokeDasharray="6 4"
+              />
+            )}
           </svg>
 
-          {/* Draggable Canvas Items */}
-          {canvas.items.map((item) => {
-            const isSel = item.id === selectedItemId;
+          {/* Culled Draggable Canvas Items & Export Frames */}
+          {visibleItems.map((item) => {
+            const isSel = selectedItemIds.includes(item.id);
             const isConn = item.id === arrowStartItemId;
+
+            if (item.kind === 'frame') {
+              return (
+                <div
+                  key={item.id}
+                  onPointerDown={(e) => handleItemDragStart(e, item)}
+                  style={{
+                    position: 'absolute',
+                    left: item.x,
+                    top: item.y,
+                    width: item.w,
+                    height: item.h,
+                    zIndex: 1,
+                  }}
+                  className={`rounded-lg border-2 border-dashed ${
+                    isSel
+                      ? 'border-emerald-600 bg-emerald-500/[0.04]'
+                      : 'border-emerald-600/55 bg-emerald-500/[0.02]'
+                  }`}
+                >
+                  <div className="flex -translate-y-7 items-center justify-between gap-1 px-0.5">
+                    <div className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white shadow-sm">
+                      <Frame className="h-3 w-3" />
+                      <input
+                        type="text"
+                        value={item.title ?? 'Frame'}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onChange={(e) => updateItem(item.id, {title: e.target.value})}
+                        className="w-24 bg-transparent text-[10px] font-semibold text-white focus:outline-none"
+                      />
+                      <span className="opacity-75">
+                        {item.frameOrientation === 'landscape' ? 'A4-L' : 'A4-P'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => deleteItem(item.id)}
+                      className="rounded bg-white/90 p-0.5 text-slate-600 hover:text-red-600 shadow-xs cursor-pointer"
+                      title="Delete frame"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                  <div
+                    onPointerDown={(e) => handleItemResizeStart(e, item)}
+                    className="absolute right-0 bottom-0 h-4 w-4 cursor-nwse-resize"
+                    title="Resize export frame"
+                  >
+                    <svg viewBox="0 0 12 12" className="h-full w-full text-emerald-600">
+                      <path d="M 4 11 L 11 4 M 8 11 L 11 8" stroke="currentColor" strokeWidth="1.6" />
+                    </svg>
+                  </div>
+                </div>
+              );
+            }
+
             const chartDataUri =
               item.kind === 'chart' && item.chartData
                 ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
-                    renderChartToSvg(item.chartData, Math.max(220, item.w - 12), Math.max(120, item.h - 32), darkMode)
+                    renderChartToSvg(item.chartData, Math.max(220, item.w - 12), Math.max(120, item.h - 32), isDarkStage)
                   )}`
                 : null;
             const diagramDataUri =
               item.kind === 'diagram' && item.diagramData
                 ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
-                    renderDiagramToSvg(item.diagramData, Math.max(240, item.w - 12), Math.max(130, item.h - 34), darkMode)
+                    renderDiagramToSvg(item.diagramData, Math.max(240, item.w - 12), Math.max(130, item.h - 34), isDarkStage)
                   )}`
                 : null;
 
@@ -731,12 +1961,14 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                   top: item.y,
                   width: item.w,
                   height: item.h,
+                  zIndex: item.zIndex ?? 10,
                   backgroundColor:
                     item.kind === 'sticky'
                       ? item.color || '#FEF08A'
-                      : darkMode
+                      : isDarkStage
                         ? '#1A2232'
                         : '#FFFFFF',
+                  color: item.kind === 'sticky' ? '#141B29' : isDarkStage ? '#F1F5F9' : '#141B29',
                 }}
                 className={`flex flex-col overflow-hidden rounded-lg border shadow-sm ${
                   isConn
@@ -746,7 +1978,6 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                       : 'border-[#CBD5E1] dark:border-[#334155]'
                 }`}
               >
-                {/* Item Header Bar */}
                 <div className="flex cursor-grab items-center justify-between gap-1 border-b border-black/10 px-2 py-1 text-[10px] font-semibold">
                   <input
                     type="text"
@@ -760,16 +1991,14 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                           : {title: e.target.value}
                       )
                     }
-                    className={`min-w-0 flex-1 bg-transparent text-[11px] font-semibold focus:outline-none ${
-                      item.kind === 'sticky' ? 'text-[#141B29]' : ''
-                    }`}
+                    className="min-w-0 flex-1 bg-transparent text-[11px] font-semibold focus:outline-none"
                   />
                   {item.pageNumber && onJumpToPage && (
                     <button
                       type="button"
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={() => onJumpToPage(item.pageNumber!)}
-                      className="rounded bg-[#2563EB]/15 px-1 text-[9px] font-semibold text-[#1D4ED8] hover:underline"
+                      className="rounded bg-[#2563EB]/15 px-1 text-[9px] font-semibold text-[#1D4ED8] hover:underline cursor-pointer"
                     >
                       p.{item.pageNumber}
                     </button>
@@ -779,7 +2008,7 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                       type="button"
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={() => setEditingDiagramItemId(item.id)}
-                      className="rounded bg-[#D93025]/15 px-1.5 py-0.5 text-[9px] font-semibold text-[#D93025]"
+                      className="rounded bg-[#D93025]/15 px-1.5 py-0.5 text-[9px] font-semibold text-[#D93025] cursor-pointer"
                     >
                       Edit
                     </button>
@@ -788,14 +2017,13 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                     type="button"
                     onPointerDown={(e) => e.stopPropagation()}
                     onClick={() => deleteItem(item.id)}
-                    className="rounded p-0.5 text-[#64748B] hover:text-[#D93025]"
+                    className="rounded p-0.5 text-[#64748B] hover:text-[#D93025] cursor-pointer"
                     title="Delete item"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
                 </div>
 
-                {/* Item Body */}
                 <div className="min-h-0 flex-1 overflow-auto p-1.5">
                   {item.kind === 'sticky' || item.kind === 'text' ? (
                     <textarea
@@ -803,9 +2031,8 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                       onPointerDown={(e) => e.stopPropagation()}
                       onChange={(e) => updateItem(item.id, {text: e.target.value})}
                       placeholder="Write note…"
-                      className={`h-full w-full resize-none bg-transparent text-xs focus:outline-none ${
-                        item.kind === 'sticky' ? 'text-[#141B29]' : ''
-                      }`}
+                      style={item.fontSize ? {fontSize: item.fontSize} : undefined}
+                      className="h-full w-full resize-none bg-transparent text-xs focus:outline-none"
                     />
                   ) : item.kind === 'code' ? (
                     <textarea
@@ -883,7 +2110,6 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                   )}
                 </div>
 
-                {/* Bottom-Right Resize Handle */}
                 <div
                   onPointerDown={(e) => handleItemResizeStart(e, item)}
                   className="absolute right-0 bottom-0 h-3.5 w-3.5 cursor-nwse-resize"
@@ -897,9 +2123,51 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
             );
           })}
         </div>
+
+        {/* Toggleable Corner Minimap */}
+        {showMinimap && (
+          <div
+            onClick={handleMinimapClick}
+            onPointerDown={(e) => e.stopPropagation()}
+            data-canvas-minimap="true"
+            style={{width: minimapW, height: minimapH}}
+            className="absolute right-3 bottom-3 z-30 overflow-hidden rounded-lg border border-slate-300/90 bg-white/85 shadow-lg backdrop-blur cursor-crosshair dark:border-slate-600 dark:bg-[#111723]/85"
+            title="Click to navigate"
+          >
+            {canvas.items.map((it) => (
+              <div
+                key={it.id}
+                style={{
+                  position: 'absolute',
+                  left: (it.x - minimapBounds.minX) * minimapScale,
+                  top: (it.y - minimapBounds.minY) * minimapScale,
+                  width: Math.max(3, it.w * minimapScale),
+                  height: Math.max(3, it.h * minimapScale),
+                  backgroundColor:
+                    it.kind === 'frame'
+                      ? 'rgba(5, 150, 105, 0.2)'
+                      : it.kind === 'sticky'
+                        ? it.color || '#FACC15'
+                        : '#64748B',
+                  border: it.kind === 'frame' ? '1px solid #059669' : undefined,
+                }}
+              />
+            ))}
+            <div
+              style={{
+                position: 'absolute',
+                left: (-canvas.viewportX / canvas.zoom - minimapBounds.minX) * minimapScale,
+                top: (-canvas.viewportY / canvas.zoom - minimapBounds.minY) * minimapScale,
+                width: Math.max(8, (stageSize.w / canvas.zoom) * minimapScale),
+                height: Math.max(8, (stageSize.h / canvas.zoom) * minimapScale),
+              }}
+              className="pointer-events-none border-[1.5px] border-emerald-600 bg-emerald-500/10"
+            />
+          </div>
+        )}
       </div>
 
-      {/* Nested Diagram Studio Editor for Diagram items on Infinite Canvas */}
+      {/* Nested Diagram Studio Editor */}
       <DiagramStudioModal
         open={Boolean(editingDiagramItem)}
         initialDiagram={editingDiagramItem?.diagramData ?? null}

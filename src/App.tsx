@@ -184,6 +184,8 @@ import {ToolsStudio, type ToolsSubMode} from './components/ToolsStudio';
 import {WorkingCopyBar} from './components/WorkingCopyBar';
 import {SyncSettingsModal} from './components/SyncSettingsModal';
 import {NewNotebookPdfModal} from './components/NewNotebookPdfModal';
+import {InfiniteCanvasView} from './components/InfiniteCanvasView';
+import {createEmptyInfiniteCanvas} from './engines/infiniteCanvasEngine';
 import {PictureFormatPanel} from './components/PictureFormatPanel';
 import {TableGridPickerModal} from './components/TableGridPicker';
 import {ChartStudioModal} from './components/ChartStudioModal';
@@ -225,6 +227,7 @@ import {
 } from './engines/insertExtrasEngine';
 import type {
   CalloutKind,
+  CanvasBackgroundStyle,
   ChartData,
   CustomStampPreset,
   DiagramData,
@@ -684,6 +687,7 @@ export default function App() {
   // v1.0 Persistent Session Restore, Recent Documents & New Notebook PDF Creator
   const [recentDocs, setRecentDocs] = useState<RecentDocumentRecord[]>([]);
   const [notebookModalMode, setNotebookModalMode] = useState<'none' | 'create' | 'append'>('none');
+  const [standaloneCanvasNotebookId, setStandaloneCanvasNotebookId] = useState<string | null>(null);
   const [newTabMenuOpen, setNewTabMenuOpen] = useState(false);
 
   // Run 3: Insert & Format Studio state
@@ -5231,6 +5235,52 @@ export default function App() {
       return next;
     });
   }, []);
+
+  const handleCreateInfiniteCanvas = useCallback(
+    async (config: {
+      title: string;
+      folderId?: string | null;
+      paperTheme: NotebookPaperThemeId;
+      background: CanvasBackgroundStyle;
+    }) => {
+      const docName = activeTab?.name ?? 'Infinite Canvas';
+      const docKey = activeTab
+        ? docPositionKey(activeTab.name, activeTab.bytes.byteLength)
+        : 'standalone';
+      const created: StudyNotebook = {
+        ...createEmptyNotebook({
+          docKey,
+          docName,
+          title: config.title.trim() || 'Infinite Canvas',
+          template: 'canvas',
+          font: preferences.notesFont,
+          initialPage: activeTab?.currentPage ?? 1,
+        }),
+        folderId: config.folderId ?? null,
+        canvasState: createEmptyInfiniteCanvas({
+          background: config.background,
+          paperTheme: config.paperTheme,
+        }),
+      };
+      setStudyNotebooks((prev) => {
+        const next = [created, ...prev];
+        void persistStudyNotebook(created, next, saveStudyNoteToDb);
+        return next;
+      });
+      setActiveNotebookId(created.id);
+      setStandaloneCanvasNotebookId(created.id);
+      setNotesSaveStatus('saved');
+      const targetFolderName = config.folderId
+        ? vaultLibraryFolders.find((f) => f.id === config.folderId)?.name
+        : null;
+      notify(
+        'success',
+        `Created Infinite Canvas "${created.title}"`,
+        `Saved offline${targetFolderName ? ` to "${targetFolderName}"` : ' to your workspace'}.`
+      );
+    },
+    [activeTab, notify, preferences.notesFont, vaultLibraryFolders]
+  );
 
   const handleDeleteNotebook = useCallback(
     (id: string) => {
@@ -12985,8 +13035,100 @@ export default function App() {
         folders={vaultLibraryFolders}
         onClose={() => setNotebookModalMode('none')}
         onCreateNotebookPdf={handleCreateNotebookPdf}
+        onCreateInfiniteCanvas={handleCreateInfiniteCanvas}
         onAppendPages={handleAppendTemplatePages}
       />
+
+      {/* Full-Screen Standalone Infinite Canvas Workspace */}
+      {(() => {
+        const activeCanvasNb = standaloneCanvasNotebookId
+          ? studyNotebooks.find((n) => n.id === standaloneCanvasNotebookId) ?? null
+          : null;
+        if (!activeCanvasNb) return null;
+        const folderName = activeCanvasNb.folderId
+          ? vaultLibraryFolders.find((f) => f.id === activeCanvasNb.folderId)?.name
+          : null;
+        return (
+          <div
+            className="fixed inset-0 z-[110] flex flex-col bg-white dark:bg-[#0F1520]"
+            data-standalone-infinite-canvas="true"
+          >
+            <div className="shrink-0 flex items-center justify-between gap-3 px-3 sm:px-4 py-2 border-b border-[#E2E8F0] dark:border-[#242F42] bg-[#F8FAFC] dark:bg-[#141B29]">
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <input
+                  type="text"
+                  value={activeCanvasNb.title}
+                  onChange={(e) =>
+                    handleUpdateNotebook({
+                      ...activeCanvasNb,
+                      title: e.target.value,
+                      updatedAt: Date.now(),
+                    })
+                  }
+                  aria-label="Infinite Canvas Title"
+                  className="min-w-0 max-w-sm flex-1 rounded-md border border-transparent hover:border-[#CBD5E1] focus:border-emerald-500 bg-transparent px-2 py-1 text-sm font-bold text-[#141B29] dark:text-slate-100 focus:outline-none"
+                />
+                {folderName && (
+                  <span className="hidden sm:inline-flex items-center rounded-md bg-emerald-500/12 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    {folderName}
+                  </span>
+                )}
+                <span className="hidden md:inline text-[11px] text-slate-500 dark:text-slate-400">
+                  {notesSaveStatus === 'saving' ? 'Saving…' : 'Saved offline'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveNotebookId(activeCanvasNb.id);
+                    setStandaloneCanvasNotebookId(null);
+                    setNotesOpen(true);
+                  }}
+                  className="h-8 px-2.5 rounded-lg border border-[#D4DCE8] dark:border-[#2C3950] text-[11px] font-medium text-[#334155] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Open in Side Panel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStandaloneCanvasNotebookId(null)}
+                  className="h-8 px-3 rounded-lg bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29] text-xs font-semibold cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+            <InfiniteCanvasView
+              title={activeCanvasNb.title}
+              state={activeCanvasNb.canvasState}
+              currentPdfPage={activeTab?.currentPage ?? 1}
+              darkMode={
+                typeof document !== 'undefined' &&
+                document.documentElement.classList.contains('dark')
+              }
+              fullPageMode
+              onChange={(nextCanvas) =>
+                handleUpdateNotebook({
+                  ...activeCanvasNb,
+                  canvasState: nextCanvas,
+                  updatedAt: Date.now(),
+                })
+              }
+              onJumpToPage={
+                activeTab
+                  ? (pageNumber) => {
+                      updateActiveTab({
+                        currentPage: Math.max(1, Math.min(activeTab.numPages, pageNumber)),
+                      });
+                      setStandaloneCanvasNotebookId(null);
+                    }
+                  : undefined
+              }
+              onNotify={(msg) => notify('info', msg)}
+            />
+          </div>
+        );
+      })()}
 
       {/* Run 3A: Contextual Picture Format Studio Floating Panel */}
       {selectedImageAnnotation && !isReadOnlyCanvas && (

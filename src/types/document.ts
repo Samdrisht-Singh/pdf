@@ -616,7 +616,17 @@ export type CanvasItemKind =
   | 'chart'
   | 'code'
   | 'diagram'
-  | 'text';
+  | 'text'
+  | 'frame';
+
+export type CanvasBackgroundStyle =
+  | 'blank'
+  | 'dots'
+  | 'grid'
+  | 'isometric'
+  | 'lined';
+
+export type CanvasSmoothingLevel = 'off' | 'low' | 'medium' | 'high';
 
 export interface CanvasBoardItem {
   id: string;
@@ -635,6 +645,14 @@ export interface CanvasBoardItem {
   diagramData?: DiagramData;
   codeLanguage?: CodeLanguage;
   codeFilename?: string;
+  /** Optional export frame orientation when kind === 'frame' */
+  frameOrientation?: 'portrait' | 'landscape';
+  /** Optional explicit export page ordering when kind === 'frame' */
+  frameOrder?: number;
+  /** Optional text font size override for text/sticky items */
+  fontSize?: number;
+  /** Optional stacking order */
+  zIndex?: number;
 }
 
 export interface CanvasArrow {
@@ -655,6 +673,8 @@ export interface CanvasInkStroke {
   color: string;
   width: number;
   points: Array<{x: number; y: number}>;
+  smoothing?: CanvasSmoothingLevel;
+  opacity?: number;
 }
 
 export interface InfiniteCanvasState {
@@ -664,6 +684,15 @@ export interface InfiniteCanvasState {
   items: CanvasBoardItem[];
   arrows: CanvasArrow[];
   strokes: CanvasInkStroke[];
+  /** Live canvas customization (all optional for backwards compatibility) */
+  background?: CanvasBackgroundStyle;
+  gridSpacing?: number;
+  gridOpacity?: number;
+  paperTheme?: string;
+  snapToGrid?: boolean;
+  palmRejection?: boolean;
+  smoothing?: CanvasSmoothingLevel;
+  showMinimap?: boolean;
 }
 
 export interface NotebookTocEntry {

@@ -3,6 +3,7 @@ import {
   Check,
   FilePlus2,
   FolderOpen,
+  Infinity as InfinityIcon,
   Keyboard,
   Minus,
   PenTool,
@@ -28,7 +29,7 @@ import {
   type NotebookPdfTemplateId,
 } from '../engines/notebookPdfCreatorEngine';
 import {BUILTIN_TEMPLATES} from '../engines/templatesEngine';
-import type {VaultFolder} from '../types/document';
+import type {CanvasBackgroundStyle, VaultFolder} from '../types/document';
 
 interface PreviewProps {
   templateId: NotebookPdfTemplateId;
@@ -597,6 +598,12 @@ interface NewNotebookPdfModalProps {
   folders?: VaultFolder[];
   onClose: () => void;
   onCreateNotebookPdf: (config: NotebookPdfConfig) => Promise<void>;
+  onCreateInfiniteCanvas?: (config: {
+    title: string;
+    folderId?: string | null;
+    paperTheme: NotebookPaperThemeId;
+    background: CanvasBackgroundStyle;
+  }) => Promise<void> | void;
   onAppendPages?: (options: {
     templateId: NotebookPdfTemplateId;
     pageSize?: NotebookPageSize;
@@ -607,6 +614,87 @@ interface NewNotebookPdfModalProps {
     lineSpacing?: NotebookLineSpacing;
   }) => Promise<void>;
 }
+
+const CANVAS_BG_OPTIONS: Array<{id: CanvasBackgroundStyle; label: string}> = [
+  {id: 'blank', label: 'Blank'},
+  {id: 'dots', label: 'Dots'},
+  {id: 'grid', label: 'Square Grid'},
+  {id: 'isometric', label: 'Isometric'},
+  {id: 'lined', label: 'Lined'},
+];
+
+const InfiniteCanvasLivePreview: React.FC<{
+  paperTheme: NotebookPaperTheme;
+  background: CanvasBackgroundStyle;
+}> = ({paperTheme, background}) => {
+  const isDark = paperTheme.isDark;
+  const lineCol = paperTheme.lineHex;
+  const accent = paperTheme.accentHex;
+  return (
+    <svg
+      viewBox="0 0 220 148"
+      className="w-full h-full block rounded-lg shadow-lg border border-black/15 dark:border-white/15"
+      aria-hidden="true"
+    >
+      <defs>
+        <pattern id="nc-dots" width="14" height="14" patternUnits="userSpaceOnUse">
+          <circle cx="7" cy="7" r="0.9" fill={lineCol} fillOpacity={isDark ? 0.65 : 0.72} />
+        </pattern>
+        <pattern id="nc-grid" width="14" height="14" patternUnits="userSpaceOnUse">
+          <path d="M 14 0 L 0 0 0 14" fill="none" stroke={lineCol} strokeWidth="0.6" strokeOpacity={isDark ? 0.45 : 0.55} />
+        </pattern>
+        <pattern id="nc-lined" width="14" height="14" patternUnits="userSpaceOnUse">
+          <line x1="0" y1="13.5" x2="14" y2="13.5" stroke={lineCol} strokeWidth="0.65" strokeOpacity={isDark ? 0.45 : 0.55} />
+        </pattern>
+        <pattern id="nc-iso" width="16" height="27.7" patternUnits="userSpaceOnUse">
+          <path d="M 0 0 L 16 27.7 M 16 0 L 0 27.7 M 0 13.85 L 16 13.85" fill="none" stroke={lineCol} strokeWidth="0.5" strokeOpacity={isDark ? 0.45 : 0.55} />
+        </pattern>
+      </defs>
+      <rect width="220" height="148" fill={paperTheme.bgHex} />
+      {background !== 'blank' && (
+        <rect
+          width="220"
+          height="148"
+          fill={
+            background === 'dots'
+              ? 'url(#nc-dots)'
+              : background === 'grid'
+                ? 'url(#nc-grid)'
+                : background === 'lined'
+                  ? 'url(#nc-lined)'
+                  : 'url(#nc-iso)'
+          }
+        />
+      )}
+      {/* Sample A4 Export Frame */}
+      <rect
+        x="18"
+        y="16"
+        width="184"
+        height="116"
+        rx="4"
+        fill="none"
+        stroke="#059669"
+        strokeWidth="1"
+        strokeDasharray="4 3"
+        strokeOpacity="0.65"
+      />
+      <rect x="18" y="8" width="44" height="9" rx="2" fill="#059669" />
+      <text x="23" y="14.5" fontSize="5" fill="#fff" fontWeight="700" fontFamily="sans-serif">
+        Frame 1 · A4
+      </text>
+      {/* Floating sticky + note cards + connector */}
+      <rect x="30" y="34" width="60" height="44" rx="3" fill="#FEF08A" stroke="#CA8A04" strokeWidth="0.6" />
+      <line x1="36" y1="45" x2="78" y2="45" stroke="#854D0E" strokeWidth="1" strokeOpacity="0.5" />
+      <line x1="36" y1="53" x2="72" y2="53" stroke="#854D0E" strokeWidth="0.8" strokeOpacity="0.4" />
+      <rect x="122" y="28" width="68" height="42" rx="3" fill={isDark ? '#1E293B' : '#FFFFFF'} stroke={lineCol} strokeWidth="0.7" />
+      <line x1="128" y1="39" x2="178" y2="39" stroke={paperTheme.textHex} strokeWidth="1" strokeOpacity="0.45" />
+      <line x1="128" y1="47" x2="168" y2="47" stroke={paperTheme.textHex} strokeWidth="0.8" strokeOpacity="0.3" />
+      <line x1="90" y1="56" x2="122" y2="49" stroke={accent} strokeWidth="1.2" />
+      <path d="M 48 98 Q 92 78 134 102 T 182 94" fill="none" stroke={accent} strokeWidth="1.6" strokeLinecap="round" strokeOpacity="0.8" />
+    </svg>
+  );
+};
 
 const COVER_STYLES: Array<{id: NotebookCoverStyle; label: string; dot: string}> = [
   {id: 'minimal', label: 'Minimal', dot: '#263A59'},
@@ -624,8 +712,11 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
   folders = [],
   onClose,
   onCreateNotebookPdf,
+  onCreateInfiniteCanvas,
   onAppendPages,
 }) => {
+  const [notebookKind, setNotebookKind] = useState<'pdf' | 'infinite-canvas'>('pdf');
+  const [canvasBackground, setCanvasBackground] = useState<CanvasBackgroundStyle>('dots');
   const [group, setGroup] = useState<'paper' | 'templates'>('paper');
   const [templateId, setTemplateId] = useState<NotebookPdfTemplateId>('ruled');
   const [paperThemeId, setPaperThemeId] = useState<NotebookPaperThemeId>('white');
@@ -717,7 +808,14 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
     if (busy) return;
     setBusy(true);
     try {
-      if (isAppend && onAppendPages) {
+      if (!isAppend && notebookKind === 'infinite-canvas' && onCreateInfiniteCanvas) {
+        await onCreateInfiniteCanvas({
+          title: title.trim() || 'Infinite Canvas',
+          folderId: folderId || null,
+          paperTheme: paperThemeId,
+          background: canvasBackground,
+        });
+      } else if (isAppend && onAppendPages) {
         await onAppendPages({
           templateId,
           pageSize,
@@ -803,18 +901,60 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
         {/* Body */}
         <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col">
           <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-3.5 space-y-3.5">
+            {/* Notebook Type Switcher (Create mode only) */}
+            {!isAppend && onCreateInfiniteCanvas && (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-notebook-mode="pdf"
+                  onClick={() => setNotebookKind('pdf')}
+                  className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-all cursor-pointer ${
+                    notebookKind === 'pdf'
+                      ? 'border-emerald-600 bg-emerald-500/[0.09] text-emerald-800 dark:text-emerald-200 ring-1 ring-emerald-500/30'
+                      : 'border-[#E2E8F0] dark:border-[#263245] text-[#475569] dark:text-slate-300 hover:border-slate-300'
+                  }`}
+                >
+                  <BookOpen className="w-4 h-4" />
+                  <span>Multi-Page Notebook</span>
+                  <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                    PDF + Templates
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-notebook-mode="infinite-canvas"
+                  onClick={() => setNotebookKind('infinite-canvas')}
+                  className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-all cursor-pointer ${
+                    notebookKind === 'infinite-canvas'
+                      ? 'border-emerald-600 bg-emerald-500/[0.09] text-emerald-800 dark:text-emerald-200 ring-1 ring-emerald-500/30'
+                      : 'border-[#E2E8F0] dark:border-[#263245] text-[#475569] dark:text-slate-300 hover:border-slate-300'
+                  }`}
+                >
+                  <InfinityIcon className="w-4 h-4" />
+                  <span>Infinite Canvas</span>
+                  <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                    Tablet + Laptop
+                  </span>
+                </button>
+              </div>
+            )}
+
             {/* Top Row: Title + Save to Folder (create mode) */}
             {!isAppend && (
               <div className="grid grid-cols-1 sm:grid-cols-[1.45fr_0.55fr] gap-2.5">
                 <label className="block">
                   <span className="block text-[11px] font-semibold text-[#334155] dark:text-slate-300 mb-1">
-                    Notebook Title
+                    {notebookKind === 'infinite-canvas' ? 'Canvas Title' : 'Notebook Title'}
                   </span>
                   <input
                     type="text"
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
-                    placeholder="e.g. Anatomy Lectures, Physics Notes..."
+                    placeholder={
+                      notebookKind === 'infinite-canvas'
+                        ? 'e.g. System Architecture Board, Exam Mindmap...'
+                        : 'e.g. Anatomy Lectures, Physics Notes...'
+                    }
                     data-notebook-title-input="true"
                     className="w-full h-9 rounded-lg border border-[#D4DCE8] dark:border-[#2C3950] bg-white dark:bg-[#0E141E] px-3 text-xs text-[#141B29] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/35"
                   />
@@ -842,7 +982,104 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
               </div>
             )}
 
-            {/* 2-Column Split: Left Controls & Grid | Right Live Preview */}
+            {/* Infinite Canvas Configuration View */}
+            {!isAppend && notebookKind === 'infinite-canvas' ? (
+              <div className="grid grid-cols-1 lg:grid-cols-[1.2fr_0.8fr] gap-4 items-start">
+                <div className="space-y-3">
+                  <div className="rounded-xl border border-[#E2E8F0] dark:border-[#263245] bg-slate-50/75 dark:bg-[#0F1520] p-3 space-y-2.5">
+                    <span className="block text-[10.5px] font-bold uppercase tracking-wide text-[#475569] dark:text-slate-300">
+                      Canvas Background Pattern
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {CANVAS_BG_OPTIONS.map((bg) => (
+                        <button
+                          key={bg.id}
+                          type="button"
+                          onClick={() => setCanvasBackground(bg.id)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition-colors ${
+                            canvasBackground === bg.id
+                              ? 'border-emerald-600 bg-emerald-600 text-white'
+                              : 'border-[#D4DCE8] dark:border-[#2C3950] bg-white dark:bg-[#151C28] text-[#334155] dark:text-slate-200'
+                          }`}
+                        >
+                          {bg.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-[#E2E8F0] dark:border-[#263245] bg-slate-50/75 dark:bg-[#0F1520] p-3 space-y-2">
+                    <span className="block text-[10.5px] font-bold uppercase tracking-wide text-[#475569] dark:text-slate-300">
+                      Paper Theme ·{' '}
+                      <span className="normal-case font-semibold text-emerald-700 dark:text-emerald-300">
+                        {activeTheme.label}
+                      </span>
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Canvas theme">
+                      {PAPER_THEMES.map((th) => {
+                        const selected = th.id === paperThemeId;
+                        return (
+                          <button
+                            key={th.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            title={th.label}
+                            onClick={() => setPaperThemeId(th.id)}
+                            style={{backgroundColor: th.bgHex}}
+                            className={`w-7 h-7 rounded-full border cursor-pointer flex items-center justify-center transition-transform ${
+                              selected
+                                ? 'border-emerald-600 ring-2 ring-emerald-500/40 scale-110'
+                                : 'border-slate-300 dark:border-slate-600 hover:scale-105'
+                            }`}
+                          >
+                            {selected && (
+                              <Check className={`w-3.5 h-3.5 stroke-[3] ${th.isDark ? 'text-white' : 'text-emerald-700'}`} />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-[#E2E8F0] dark:border-[#263245] bg-white dark:bg-[#111722] p-3 space-y-1.5 text-[11px] text-[#475569] dark:text-slate-300">
+                    <div className="font-bold text-[#141B29] dark:text-slate-100">
+                      Included in your Infinite Canvas:
+                    </div>
+                    <p>
+                      • Smooth pan/zoom (Space+Drag, mouse wheel, two-finger pinch) + corner Minimap
+                    </p>
+                    <p>
+                      • Freehand stylus ink with palm rejection &amp; smoothing, lasso multi-select, text, sticky notes, Ctrl+V screenshots, diagrams &amp; arrows
+                    </p>
+                    <p>
+                      • Live grid spacing, opacity, snap-to-grid &amp; A4 Export Frames for multi-page PDF export
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border border-[#E2E8F0] dark:border-[#263245] bg-slate-100/75 dark:bg-[#0D121B] p-3.5 flex flex-col items-center gap-3">
+                  <div className="w-full flex items-center justify-between text-[11px]">
+                    <span className="font-bold uppercase tracking-wide text-[#475569] dark:text-slate-300">
+                      Canvas Preview
+                    </span>
+                    <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      Unbounded · Offline
+                    </span>
+                  </div>
+                  <div className="w-full max-w-[290px]">
+                    <InfiniteCanvasLivePreview
+                      paperTheme={activeTheme}
+                      background={canvasBackground}
+                    />
+                  </div>
+                  <div className="w-full rounded-xl bg-white dark:bg-[#151C28] border border-slate-200/80 dark:border-[#242F42] p-2.5 text-[10.5px] text-[#5A6578] dark:text-slate-400">
+                    Saves continuously to IndexedDB in <strong className="text-[#141B29] dark:text-slate-200">{selectedFolderName}</strong>. Customize background, spacing, opacity &amp; stylus settings anytime while working.
+                  </div>
+                </div>
+              </div>
+            ) : (
+            /* 2-Column Split: Left Controls & Grid | Right Live Preview */
             <div className="grid grid-cols-1 lg:grid-cols-[1.24fr_0.76fr] gap-4 items-start">
               {/* LEFT PANE */}
               <div className="space-y-3 min-w-0">
@@ -1289,6 +1526,7 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
                 </div>
               </div>
             </div>
+            )}
           </div>
 
           {/* Bottom Summary Bar & Actions */}
@@ -1298,13 +1536,25 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
               className="text-[11px] text-[#475569] dark:text-slate-300"
             >
               Selected:{' '}
-              <strong className="text-emerald-700 dark:text-emerald-300">
-                {selectedMeta.name}
-              </strong>{' '}
-              · {activeTheme.label} · {pageSize} {orientation} · {clampedCount}{' '}
-              page{clampedCount === 1 ? '' : 's'}
-              {!isAppend && includeCoverPage ? ' + cover' : ''}
-              {!isAppend ? ` · ${selectedFolderName}` : ''}
+              {!isAppend && notebookKind === 'infinite-canvas' ? (
+                <>
+                  <strong className="text-emerald-700 dark:text-emerald-300">
+                    Infinite Canvas
+                  </strong>{' '}
+                  · {CANVAS_BG_OPTIONS.find((b) => b.id === canvasBackground)?.label ?? canvasBackground} ·{' '}
+                  {activeTheme.label} · {selectedFolderName}
+                </>
+              ) : (
+                <>
+                  <strong className="text-emerald-700 dark:text-emerald-300">
+                    {selectedMeta.name}
+                  </strong>{' '}
+                  · {activeTheme.label} · {pageSize} {orientation} · {clampedCount}{' '}
+                  page{clampedCount === 1 ? '' : 's'}
+                  {!isAppend && includeCoverPage ? ' + cover' : ''}
+                  {!isAppend ? ` · ${selectedFolderName}` : ''}
+                </>
+              )}
             </span>
             <div className="flex items-center gap-2 ml-auto">
               <button
@@ -1321,10 +1571,12 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
                 className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold shadow-sm cursor-pointer"
               >
                 {busy
-                  ? 'Building PDF…'
+                  ? 'Building…'
                   : isAppend
                     ? `Insert ${clampedCount} Page${clampedCount === 1 ? '' : 's'}`
-                    : 'Create Notebook'}
+                    : notebookKind === 'infinite-canvas'
+                      ? 'Create Infinite Canvas'
+                      : 'Create Notebook'}
               </button>
             </div>
           </div>

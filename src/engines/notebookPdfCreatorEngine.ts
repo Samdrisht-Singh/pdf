@@ -207,10 +207,28 @@ const DEFAULT_STUDY_DEVICE_MODE: Record<string, DeviceModeBadge> = {
   revisionplanner: 'typing',
   'annotated-diagram': 'hybrid',
   'visual-lecture-split': 'hybrid',
-  'cheat-sheet': 'typing',
+  'cheat-sheet': 'hybrid',
   'worked-example': 'hybrid',
   'concept-card-grid': 'hybrid',
   'error-log-recall': 'typing',
+  'zettelkasten-card': 'typing',
+  'literature-matrix': 'typing',
+  'weekly-study-os': 'typing',
+  'lab-protocol': 'hybrid',
+  'vocab-immersion': 'hybrid',
+  'algorithm-trace': 'hybrid',
+  'reading-log': 'typing',
+  'exam-heatmap': 'typing',
+  'editorial-doc': 'typing',
+  'lecture-hub': 'typing',
+  'split-brief': 'typing',
+  'dark-academia-cornell': 'typing',
+  'callout-bento': 'typing',
+  'terminology-glossary': 'typing',
+  'timeline-sequence': 'typing',
+  'code-concept-split': 'typing',
+  'syllabus-tracker': 'typing',
+  'qa-study-guide': 'typing',
 };
 
 export const NOTEBOOK_TEMPLATE_OPTIONS: NotebookTemplateOption[] = [
@@ -344,8 +362,8 @@ export const NOTEBOOK_TEMPLATE_OPTIONS: NotebookTemplateOption[] = [
     hidden: true,
     tagline: 'Deep charcoal dot grid with crisp subtle guide dots for night notes',
   },
-  // Study Templates (24 clean visible cards — 2x12 grid, zero orphan cards)
-  // Visual-first templates first for immediate discovery
+  // Study Templates (42 clean visible cards — 2x21 grid, zero orphan cards)
+  // All 24 new visual-first, research & laptop-first templates featured first
   ...BUILTIN_TEMPLATES.filter((t) =>
     [
       'annotated-diagram',
@@ -354,6 +372,24 @@ export const NOTEBOOK_TEMPLATE_OPTIONS: NotebookTemplateOption[] = [
       'worked-example',
       'concept-card-grid',
       'error-log-recall',
+      'zettelkasten-card',
+      'literature-matrix',
+      'weekly-study-os',
+      'lab-protocol',
+      'vocab-immersion',
+      'algorithm-trace',
+      'reading-log',
+      'exam-heatmap',
+      'editorial-doc',
+      'lecture-hub',
+      'split-brief',
+      'dark-academia-cornell',
+      'callout-bento',
+      'terminology-glossary',
+      'timeline-sequence',
+      'code-concept-split',
+      'syllabus-tracker',
+      'qa-study-guide',
     ].includes(t.id)
   ).map((tpl) => ({
     id: tpl.id as BuiltinTemplateId,
@@ -386,6 +422,24 @@ export const NOTEBOOK_TEMPLATE_OPTIONS: NotebookTemplateOption[] = [
         'worked-example',
         'concept-card-grid',
         'error-log-recall',
+        'zettelkasten-card',
+        'literature-matrix',
+        'weekly-study-os',
+        'lab-protocol',
+        'vocab-immersion',
+        'algorithm-trace',
+        'reading-log',
+        'exam-heatmap',
+        'editorial-doc',
+        'lecture-hub',
+        'split-brief',
+        'dark-academia-cornell',
+        'callout-bento',
+        'terminology-glossary',
+        'timeline-sequence',
+        'code-concept-split',
+        'syllabus-tracker',
+        'qa-study-guide',
       ].includes(t.id)
   ).map((tpl) => ({
     id: tpl.id as BuiltinTemplateId,
@@ -1184,13 +1238,14 @@ function drawBuiltinStudyTemplate(
     }
   }
 
-  const isVisualNewTemplate =
-    def.id === 'annotated-diagram' ||
-    def.id === 'visual-lecture-split' ||
-    def.id === 'cheat-sheet' ||
-    def.id === 'worked-example' ||
-    def.id === 'concept-card-grid' ||
-    def.id === 'error-log-recall';
+  const isVisualNewTemplate = def.zones.some(
+    (z) =>
+      Boolean(z.pillColor) ||
+      Boolean(z.bgMode) ||
+      Boolean(z.checkboxStrip?.length) ||
+      Boolean(z.tagOptions?.length) ||
+      z.shape === 'rounded'
+  );
 
   for (const zone of def.zones) {
     const zx = zone.x * width;
@@ -1283,30 +1338,31 @@ function drawBuiltinStudyTemplate(
       }
     }
 
-    // Draw mini spaced-recall checkboxes (Day 1 / Day 3 / Day 7)
+    // Draw mini spaced-recall checkboxes (Day 1 / Day 3 / Day 7, Got it / Revisit, etc.)
     if (zone.checkboxStrip && zone.checkboxStrip.length > 0 && isVisualNewTemplate) {
       let cx = zx + zw - 8;
       for (let ci = zone.checkboxStrip.length - 1; ci >= 0; ci--) {
         const lbl = safePdfText(zone.checkboxStrip[ci]);
-        const lw = fontBold.widthOfTextAtSize(lbl, 6.6);
+        const lw = fontBold.widthOfTextAtSize(lbl, 6.2);
         cx -= lw;
+        if (cx < zx + 26) break;
         page.drawText(lbl, {
           x: cx,
           y: zyTop - headerBandH + 6,
-          size: 6.6,
+          size: 6.2,
           font: fontBold,
           color: labelTextCol,
         });
-        cx -= 11;
+        cx -= 10;
         page.drawRectangle({
           x: cx,
           y: zyTop - headerBandH + 5.2,
-          width: 7.5,
-          height: 7.5,
+          width: 7,
+          height: 7,
           borderColor: accentCol,
           borderWidth: 0.7,
         });
-        cx -= 10;
+        cx -= 8;
       }
     }
 

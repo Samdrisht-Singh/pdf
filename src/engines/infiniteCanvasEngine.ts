@@ -10,16 +10,24 @@ import {createDefaultChart, drawVectorChartOnPdfPage} from './chartEngine';
 import {createDefaultDiagram, drawVectorDiagramOnPdfPage} from './diagramEngine';
 import {createEmptyTable} from './tableFormulaEngine';
 import {drawVectorTableOnPdfPage} from './tablePasteEngine';
+import {getPaperThemeById} from './notebookPdfCreatorEngine';
 import type {
   CanvasArrow,
+  CanvasBackgroundStyle,
   CanvasBoardItem,
   CanvasInkStroke,
   CanvasItemKind,
+  CanvasSmoothingLevel,
   CodeLanguage,
   InfiniteCanvasState,
 } from '../types/document';
 
-export function createEmptyInfiniteCanvas(): InfiniteCanvasState {
+export function createEmptyInfiniteCanvas(opts?: {
+  background?: CanvasBackgroundStyle;
+  paperTheme?: string;
+  gridSpacing?: number;
+  gridOpacity?: number;
+}): InfiniteCanvasState {
   return {
     viewportX: 40,
     viewportY: 40,
@@ -27,7 +35,69 @@ export function createEmptyInfiniteCanvas(): InfiniteCanvasState {
     items: [],
     arrows: [],
     strokes: [],
+    background: opts?.background ?? 'dots',
+    gridSpacing: opts?.gridSpacing ?? 24,
+    gridOpacity: opts?.gridOpacity ?? 0.35,
+    paperTheme: opts?.paperTheme ?? 'white',
+    snapToGrid: false,
+    palmRejection: false,
+    smoothing: 'medium',
+    showMinimap: false,
   };
+}
+
+export function snapValueToGrid(
+  value: number,
+  gridSpacing = 24,
+  enabled = false
+): number {
+  if (!enabled) return Math.round(value);
+  const step = Math.max(8, gridSpacing || 24);
+  return Math.round(value / step) * step;
+}
+
+/**
+ * Smooths raw freehand stylus points using moving-average passes and optional Chaikin corner-cutting.
+ */
+export function smoothStrokePoints(
+  points: Array<{x: number; y: number}>,
+  level: CanvasSmoothingLevel = 'medium'
+): Array<{x: number; y: number}> {
+  if (level === 'off' || points.length < 3) return points;
+  const passes = level === 'high' ? 2 : 1;
+  const weight = level === 'low' ? 0.25 : level === 'medium' ? 0.45 : 0.6;
+  let current = points;
+
+  for (let pass = 0; pass < passes; pass++) {
+    const next: Array<{x: number; y: number}> = [current[0]];
+    for (let i = 1; i < current.length - 1; i++) {
+      const prev = current[i - 1];
+      const pt = current[i];
+      const nxt = current[i + 1];
+      const avgX = (prev.x + nxt.x) * 0.5;
+      const avgY = (prev.y + nxt.y) * 0.5;
+      next.push({
+        x: pt.x * (1 - weight) + avgX * weight,
+        y: pt.y * (1 - weight) + avgY * weight,
+      });
+    }
+    next.push(current[current.length - 1]);
+    current = next;
+  }
+
+  if (level === 'high' && current.length >= 3 && current.length <= 220) {
+    const chaikin: Array<{x: number; y: number}> = [current[0]];
+    for (let i = 0; i < current.length - 1; i++) {
+      const a = current[i];
+      const b = current[i + 1];
+      chaikin.push({x: a.x * 0.75 + b.x * 0.25, y: a.y * 0.75 + b.y * 0.25});
+      chaikin.push({x: a.x * 0.25 + b.x * 0.75, y: a.y * 0.25 + b.y * 0.75});
+    }
+    chaikin.push(current[current.length - 1]);
+    return chaikin;
+  }
+
+  return current;
 }
 
 export function makeCanvasId(prefix = 'ci'): string {
@@ -46,6 +116,8 @@ export function createCanvasItem(
     imageDataUrl?: string;
     codeLanguage?: CodeLanguage;
     codeFilename?: string;
+    frameOrientation?: 'portrait' | 'landscape';
+    frameOrder?: number;
   }
 ): CanvasBoardItem {
   const x = opts?.x ?? 80;
@@ -134,6 +206,21 @@ export function createCanvasItem(
         title: opts?.title ?? 'Diagram',
         diagramData: createDefaultDiagram('flowchart'),
       };
+    case 'frame': {
+      const isLandscape = opts?.frameOrientation === 'landscape';
+      return {
+        id: makeCanvasId('frm'),
+        kind: 'frame',
+        x,
+        y,
+        w: isLandscape ? 594 : 420,
+        h: isLandscape ? 420 : 594,
+        title: opts?.title ?? `Frame ${opts?.frameOrder ?? 1}`,
+        frameOrientation: isLandscape ? 'landscape' : 'portrait',
+        frameOrder: opts?.frameOrder ?? 1,
+        zIndex: -10,
+      };
+    }
     case 'text':
     default:
       return {
@@ -284,14 +371,15 @@ function decodeDataUrl(dataUrl: string): {bytes: Uint8Array; isPng: boolean} | n
 }
 
 /**
- * Exports an Infinite Canvas note to a crisp PDF in either:
+ * Exports an Infinite Canvas note to a crisp PDF in one of three modes:
  *   - `'region'` mode: fits full content (or a user-defined crop rect) onto 1 clean page
  *   - `'tiled'` mode: tiles large canvases across A4 pages (`Tile R1·C1`, `Tile R1·C2`, …)
+ *   - `'frames'` mode: exports each labeled Export Frame (`kind === 'frame'`) as its own A4 page
  */
 export async function exportInfiniteCanvasToPdf(opts: {
   title: string;
   state: InfiniteCanvasState;
-  mode: 'region' | 'tiled';
+  mode: 'region' | 'tiled' | 'frames';
   region?: {x: number; y: number; w: number; h: number};
 }): Promise<Uint8Array> {
   const {title, state, mode, region} = opts;
@@ -302,6 +390,20 @@ export async function exportInfiniteCanvasToPdf(opts: {
   const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
   const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
   const fontMono = await doc.embedFont(StandardFonts.Courier);
+
+  const pTheme = getPaperThemeById(state.paperTheme ?? 'white');
+  const pageBgRgb = hexToRgb(pTheme.bgHex);
+  const pageLabelRgb = pTheme.isDark ? rgb(0.75, 0.8, 0.88) : rgb(0.28, 0.34, 0.43);
+
+  const frames = state.items
+    .filter((i) => i.kind === 'frame')
+    .sort((a, b) => {
+      const ao = a.frameOrder ?? 9999;
+      const bo = b.frameOrder ?? 9999;
+      if (ao !== bo) return ao - bo;
+      if (Math.abs(a.y - b.y) > 40) return a.y - b.y;
+      return a.x - b.x;
+    });
 
   const bounds = region
     ? {
@@ -314,34 +416,64 @@ export async function exportInfiniteCanvasToPdf(opts: {
       }
     : computeInfiniteCanvasBounds(state, 36);
 
-  // Landscape A4 for spacious whiteboard layouts
-  const pageW = 842;
-  const pageH = 595;
-  const margin = 32;
-  const usableW = pageW - margin * 2;
-  const usableH = pageH - margin * 2 - 22;
-
   const tiles: Array<{
     worldX: number;
     worldY: number;
     worldW: number;
     worldH: number;
+    pageW: number;
+    pageH: number;
+    margin: number;
     scale: number;
     label: string;
   }> = [];
 
-  if (mode === 'region') {
+  if (mode === 'frames' && frames.length > 0) {
+    frames.forEach((frm, idx) => {
+      const isLandscape = frm.frameOrientation === 'landscape' || frm.w > frm.h;
+      const pageW = isLandscape ? 842 : 595;
+      const pageH = isLandscape ? 595 : 842;
+      const margin = 24;
+      const usableW = pageW - margin * 2;
+      const usableH = pageH - margin * 2 - 18;
+      const scale = Math.min(usableW / Math.max(80, frm.w), usableH / Math.max(80, frm.h));
+      tiles.push({
+        worldX: frm.x,
+        worldY: frm.y,
+        worldW: frm.w,
+        worldH: frm.h,
+        pageW,
+        pageH,
+        margin,
+        scale,
+        label: `${title || 'Infinite Canvas'} · ${frm.title || `Frame ${idx + 1}`} (${idx + 1}/${frames.length})`,
+      });
+    });
+  } else if (mode === 'region' || (mode === 'frames' && frames.length === 0)) {
+    const pageW = 842;
+    const pageH = 595;
+    const margin = 32;
+    const usableW = pageW - margin * 2;
+    const usableH = pageH - margin * 2 - 22;
     const scale = Math.min(1.2, usableW / bounds.width, usableH / bounds.height);
     tiles.push({
       worldX: bounds.minX,
       worldY: bounds.minY,
       worldW: bounds.width,
       worldH: bounds.height,
+      pageW,
+      pageH,
+      margin,
       scale,
       label: title || 'Infinite Canvas',
     });
   } else {
-    // Tiled multi-page export at 1:1.15 readable scale
+    // Tiled multi-page export at readable scale
+    const pageW = 842;
+    const pageH = 595;
+    const margin = 32;
+    const usableW = pageW - margin * 2;
+    const usableH = pageH - margin * 2 - 22;
     const tileScale = 0.72;
     const tileWorldW = usableW / tileScale;
     const tileWorldH = usableH / tileScale;
@@ -354,6 +486,9 @@ export async function exportInfiniteCanvasToPdf(opts: {
           worldY: bounds.minY + r * tileWorldH,
           worldW: tileWorldW,
           worldH: tileWorldH,
+          pageW,
+          pageH,
+          margin,
           scale: tileScale,
           label: `${title || 'Infinite Canvas'} · Tile R${r + 1} C${c + 1} (${rows}x${cols})`,
         });
@@ -362,25 +497,26 @@ export async function exportInfiniteCanvasToPdf(opts: {
   }
 
   for (const tile of tiles) {
+    const {pageW, pageH, margin} = tile;
     const page = doc.addPage([pageW, pageH]);
     page.drawRectangle({
       x: 0,
       y: 0,
       width: pageW,
       height: pageH,
-      color: rgb(0.99, 0.99, 1),
+      color: pageBgRgb,
     });
     page.drawText(cleanPdfStr(tile.label), {
       x: margin,
-      y: pageH - 22,
-      size: 10,
+      y: pageH - 18,
+      size: 9.5,
       font: fontBold,
-      color: rgb(0.28, 0.34, 0.43),
+      color: pageLabelRgb,
     });
 
     const mapX = (wx: number) => margin + (wx - tile.worldX) * tile.scale;
     const mapY = (wy: number) =>
-      pageH - margin - 18 - (wy - tile.worldY) * tile.scale;
+      pageH - margin - 16 - (wy - tile.worldY) * tile.scale;
 
     const inTile = (x: number, y: number, w: number, h: number) =>
       x + w >= tile.worldX &&
@@ -427,8 +563,9 @@ export async function exportInfiniteCanvasToPdf(opts: {
       }
     }
 
-    // 2. Render canvas items
+    // 2. Render canvas items (skip frame container chrome in PDF export)
     for (const item of state.items) {
+      if (item.kind === 'frame') continue;
       if (!inTile(item.x, item.y, item.w, item.h)) continue;
       const px = mapX(item.x);
       const pyTop = mapY(item.y);
