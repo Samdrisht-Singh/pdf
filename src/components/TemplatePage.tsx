@@ -373,22 +373,39 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
   }, [instance.id]);
 
   const isMindMap = def.id === 'mindmap';
-  const darkPaper = isHexDark(theme.paperColor);
+  const isDarkTemplatePage =
+    def.id === 'grid-dark-charcoal' ||
+    def.id === 'grid-dark-black' ||
+    def.id === 'lined-dark-charcoal' ||
+    def.id === 'dotted-dark-charcoal';
+  const effectivePaperSurfaceColor = isDarkTemplatePage
+    ? def.id === 'grid-dark-black'
+      ? '#0E0F13'
+      : '#1E2128'
+    : theme.paperColor;
+  const darkPaper = isDarkTemplatePage || isHexDark(theme.paperColor);
 
   const writingStyle = useMemo(
     () => getWritingStyleForTemplate(theme, def.id, defaultWritingFont),
     [theme, def.id, defaultWritingFont]
   );
 
-  const resolvedInkColor = useMemo(
-    () =>
-      resolveEffectiveInkColor({
-        paperColor: theme.paperColor,
-        inkColor: writingStyle.inkColor,
-        inkStyleId: writingStyle.inkStyleId,
-      }),
-    [theme.paperColor, writingStyle.inkColor, writingStyle.inkStyleId]
-  );
+  const resolvedInkColor = useMemo(() => {
+    const base = resolveEffectiveInkColor({
+      paperColor: effectivePaperSurfaceColor,
+      inkColor: writingStyle.inkColor,
+      inkStyleId: writingStyle.inkStyleId,
+    });
+    if (isDarkTemplatePage && isHexDark(base)) {
+      return '#F1F5F9';
+    }
+    return base;
+  }, [
+    isDarkTemplatePage,
+    effectivePaperSurfaceColor,
+    writingStyle.inkColor,
+    writingStyle.inkStyleId,
+  ]);
 
   const effectiveThemeForRender: NotebookCustomTheme = useMemo(
     () => ({
@@ -952,7 +969,13 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                   height: `${zoneGrid.labelBandPx}px`,
                   minHeight: `${zoneGrid.labelBandPx}px`,
                   lineHeight: `${zoneGrid.labelBandPx}px`,
-                  color: z.accent ? theme.marginColor : theme.inkColor,
+                  color: isDarkTemplatePage
+                    ? z.accent
+                      ? '#FCA5A5'
+                      : '#CBD5E1'
+                    : z.accent
+                      ? theme.marginColor
+                      : theme.inkColor,
                 }}
                 className={`shrink-0 px-1.5 flex items-center justify-between gap-1 select-none transition-colors ${
                   isMindMap

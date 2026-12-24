@@ -871,6 +871,11 @@ function drawPaperTemplate(
   }
 
   if (pageNumberLabel) {
+    const isDarkPage =
+      templateId === 'grid-dark-charcoal' ||
+      templateId === 'grid-dark-black' ||
+      templateId === 'lined-dark-charcoal' ||
+      templateId === 'dotted-dark-charcoal';
     const label = safePdfText(pageNumberLabel);
     const lw = fontRegular.widthOfTextAtSize(label, 8);
     page.drawText(label, {
@@ -878,7 +883,7 @@ function drawPaperTemplate(
       y: 12,
       size: 8,
       font: fontRegular,
-      color: rgb(0.5, 0.55, 0.62),
+      color: isDarkPage ? rgb(0.72, 0.77, 0.85) : rgb(0.5, 0.55, 0.62),
     });
   }
 }
@@ -1014,6 +1019,15 @@ function drawTemplateOnPage(
     'grid',
     'graph',
     'dotted',
+    'grid-light-pastel',
+    'grid-pastel-pink',
+    'grid-neutral',
+    'grid-dark-charcoal',
+    'grid-dark-black',
+    'lined-pastel-pink',
+    'lined-dark-charcoal',
+    'dotted-pastel-sage',
+    'dotted-dark-charcoal',
     'school-copy',
     'visual-cornell',
     'visual-sketch',

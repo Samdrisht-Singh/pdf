@@ -7,6 +7,305 @@ import {
   type NotebookPdfConfig,
   type NotebookPdfTemplateId,
 } from '../engines/notebookPdfCreatorEngine';
+import {BUILTIN_TEMPLATES} from '../engines/templatesEngine';
+
+function TemplateMiniPreview({
+  id,
+  group,
+}: {
+  id: NotebookPdfTemplateId;
+  group: 'paper' | 'featured' | 'templates';
+}) {
+  const w = 36;
+  const h = 48;
+
+  // Color + pattern config for all Paper Styles & Featured pages
+  let bg = '#FFFFFF';
+  let border = '#CBD5E1';
+  let lineCol = '#94A3B8';
+  let marginCol = '#EF4444';
+  let mode:
+    | 'blank'
+    | 'ruled'
+    | 'school-copy'
+    | 'double-line'
+    | 'four-line'
+    | 'grid'
+    | 'graph'
+    | 'dots'
+    | 'cornell'
+    | 'sketch'
+    | 'zones' = 'ruled';
+
+  switch (id) {
+    case 'blank':
+      mode = 'blank';
+      break;
+    case 'ruled':
+      lineCol = '#8FB0D9';
+      mode = 'ruled';
+      break;
+    case 'school-copy':
+      bg = '#FDF9EC';
+      lineCol = '#6B9ED6';
+      marginCol = '#DC2626';
+      mode = 'school-copy';
+      break;
+    case 'double-line':
+      bg = '#FEFDF6';
+      lineCol = '#6B9ED6';
+      marginCol = '#DC2626';
+      mode = 'double-line';
+      break;
+    case 'four-line':
+      bg = '#FFFDF9';
+      lineCol = '#6093D6';
+      marginCol = '#DC2626';
+      mode = 'four-line';
+      break;
+    case 'grid':
+      lineCol = '#94B4D4';
+      mode = 'grid';
+      break;
+    case 'graph':
+      bg = '#FDFFFD';
+      lineCol = '#47A370';
+      mode = 'graph';
+      break;
+    case 'dotted':
+      lineCol = '#8899AE';
+      mode = 'dots';
+      break;
+    case 'grid-light-pastel':
+      bg = '#F8F7F3';
+      lineCol = '#A8B2BF';
+      mode = 'grid';
+      break;
+    case 'grid-pastel-pink':
+      bg = '#FDF1F4';
+      lineCol = '#E38FAC';
+      border = '#E9B9C8';
+      mode = 'grid';
+      break;
+    case 'grid-neutral':
+      bg = '#EDEBE8';
+      lineCol = '#949CA6';
+      border = '#CFCAC3';
+      mode = 'grid';
+      break;
+    case 'grid-dark-charcoal':
+      bg = '#1E2128';
+      lineCol = '#64748B';
+      border = '#334155';
+      mode = 'grid';
+      break;
+    case 'grid-dark-black':
+      bg = '#0E0F13';
+      lineCol = '#525E70';
+      border = '#272E3B';
+      mode = 'grid';
+      break;
+    case 'lined-pastel-pink':
+      bg = '#FDF1F4';
+      lineCol = '#E38AA8';
+      marginCol = '#D13D70';
+      border = '#E9B9C8';
+      mode = 'ruled';
+      break;
+    case 'lined-dark-charcoal':
+      bg = '#1E2128';
+      lineCol = '#64748B';
+      marginCol = '#F4728A';
+      border = '#334155';
+      mode = 'ruled';
+      break;
+    case 'dotted-pastel-sage':
+      bg = '#EDF7F0';
+      lineCol = '#479473';
+      border = '#B8DEC6';
+      mode = 'dots';
+      break;
+    case 'dotted-dark-charcoal':
+      bg = '#1E2128';
+      lineCol = '#7B8A9E';
+      border = '#334155';
+      mode = 'dots';
+      break;
+    case 'visual-cornell':
+      bg = '#FEFDF8';
+      border = '#CBD5E1';
+      mode = 'cornell';
+      break;
+    case 'visual-sketch':
+      bg = '#FFFFFF';
+      border = '#94A3B8';
+      mode = 'sketch';
+      break;
+    default:
+      if (group === 'templates') mode = 'zones';
+      break;
+  }
+
+  const builtin =
+    mode === 'zones' ? BUILTIN_TEMPLATES.find((t) => t.id === id) : undefined;
+
+  return (
+    <svg
+      width={w}
+      height={h}
+      viewBox={`0 0 ${w} ${h}`}
+      aria-hidden="true"
+      data-template-preview={id}
+      className="rounded-[5px] shadow-xs shrink-0 block"
+      style={{border: `1px solid ${border}`}}
+    >
+      <rect x={0} y={0} width={w} height={h} fill={bg} />
+
+      {mode === 'ruled' && (
+        <>
+          <line x1={6} y1={0} x2={6} y2={h} stroke={marginCol} strokeWidth={0.8} strokeOpacity={0.75} />
+          {[9, 15, 21, 27, 33, 39, 44].map((y) => (
+            <line key={y} x1={0} y1={y} x2={w} y2={y} stroke={lineCol} strokeWidth={0.65} strokeOpacity={0.72} />
+          ))}
+        </>
+      )}
+
+      {mode === 'school-copy' && (
+        <>
+          <line x1={0} y1={6} x2={w} y2={6} stroke={marginCol} strokeWidth={0.75} />
+          <line x1={0} y1={7.8} x2={w} y2={7.8} stroke={marginCol} strokeWidth={0.55} />
+          <line x1={6.5} y1={0} x2={6.5} y2={h} stroke={marginCol} strokeWidth={0.75} />
+          <line x1={8.3} y1={0} x2={8.3} y2={h} stroke={marginCol} strokeWidth={0.55} />
+          {[13, 18.5, 24, 29.5, 35, 40.5, 45.5].map((y) => (
+            <line key={y} x1={0} y1={y} x2={w} y2={y} stroke={lineCol} strokeWidth={0.65} strokeOpacity={0.78} />
+          ))}
+        </>
+      )}
+
+      {mode === 'double-line' && (
+        <>
+          <line x1={6} y1={0} x2={6} y2={h} stroke={marginCol} strokeWidth={0.75} strokeOpacity={0.7} />
+          <line x1={0} y1={6} x2={w} y2={6} stroke={marginCol} strokeWidth={0.75} strokeOpacity={0.7} />
+          {[11, 19, 27, 35, 43].map((y) => (
+            <g key={y}>
+              <line x1={0} y1={y} x2={w} y2={y} stroke={lineCol} strokeWidth={0.6} strokeOpacity={0.75} />
+              <line x1={0} y1={y + 2.4} x2={w} y2={y + 2.4} stroke={lineCol} strokeWidth={0.6} strokeOpacity={0.75} />
+            </g>
+          ))}
+        </>
+      )}
+
+      {mode === 'four-line' && (
+        <>
+          <line x1={6} y1={0} x2={6} y2={h} stroke={marginCol} strokeWidth={0.75} strokeOpacity={0.7} />
+          {[10, 21, 32, 42].map((y) => (
+            <g key={y}>
+              <line x1={0} y1={y} x2={w} y2={y} stroke={marginCol} strokeWidth={0.5} strokeOpacity={0.65} />
+              <line x1={0} y1={y + 2.2} x2={w} y2={y + 2.2} stroke={lineCol} strokeWidth={0.5} strokeOpacity={0.78} />
+              <line x1={0} y1={y + 4.4} x2={w} y2={y + 4.4} stroke={lineCol} strokeWidth={0.5} strokeOpacity={0.78} />
+              <line x1={0} y1={y + 6.6} x2={w} y2={y + 6.6} stroke={marginCol} strokeWidth={0.5} strokeOpacity={0.65} />
+            </g>
+          ))}
+        </>
+      )}
+
+      {mode === 'grid' && (
+        <>
+          {[6, 12, 18, 24, 30].map((x) => (
+            <line key={`v-${x}`} x1={x} y1={3} x2={x} y2={h - 3} stroke={lineCol} strokeWidth={0.55} strokeOpacity={0.68} />
+          ))}
+          {[6, 12, 18, 24, 30, 36, 42].map((y) => (
+            <line key={`h-${y}`} x1={3} y1={y} x2={w - 3} y2={y} stroke={lineCol} strokeWidth={0.55} strokeOpacity={0.68} />
+          ))}
+        </>
+      )}
+
+      {mode === 'graph' && (
+        <>
+          {[3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33].map((x, idx) => (
+            <line
+              key={`gv-${x}`}
+              x1={x}
+              y1={3}
+              x2={x}
+              y2={h - 3}
+              stroke={lineCol}
+              strokeWidth={idx % 3 === 0 ? 0.65 : 0.25}
+              strokeOpacity={idx % 3 === 0 ? 0.72 : 0.36}
+            />
+          ))}
+          {[3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45].map((y, idx) => (
+            <line
+              key={`gh-${y}`}
+              x1={3}
+              y1={y}
+              x2={w - 3}
+              y2={y}
+              stroke={lineCol}
+              strokeWidth={idx % 3 === 0 ? 0.65 : 0.25}
+              strokeOpacity={idx % 3 === 0 ? 0.72 : 0.36}
+            />
+          ))}
+        </>
+      )}
+
+      {mode === 'dots' && (
+        <>
+          {[7, 13, 19, 25, 31, 37, 43].map((y) =>
+            [6, 12, 18, 24, 30].map((x) => (
+              <circle
+                key={`${x}-${y}`}
+                cx={x}
+                cy={y}
+                r={0.85}
+                fill={lineCol}
+                fillOpacity={0.82}
+              />
+            ))
+          )}
+        </>
+      )}
+
+      {mode === 'cornell' && (
+        <>
+          <rect x={3} y={3} width={w - 6} height={5} rx={0.8} fill="#FDE68A" fillOpacity={0.55} stroke="#D97706" strokeWidth={0.45} />
+          <line x1={12} y1={9.5} x2={12} y2={37} stroke="#DC2626" strokeWidth={0.75} strokeOpacity={0.72} />
+          <line x1={3} y1={37} x2={w - 3} y2={37} stroke="#DC2626" strokeWidth={0.75} strokeOpacity={0.72} />
+          {[14, 19, 24, 29, 34].map((y) => (
+            <line key={y} x1={14} y1={y} x2={w - 4} y2={y} stroke="#94A3B8" strokeWidth={0.55} strokeOpacity={0.65} />
+          ))}
+        </>
+      )}
+
+      {mode === 'sketch' && (
+        <>
+          <rect x={3.5} y={3.5} width={w - 7} height={h - 7} rx={1.5} fill="none" stroke="#94A3B8" strokeWidth={0.7} strokeDasharray="2 1.5" />
+          <circle cx={14} cy={22} r={5} fill="none" stroke="#64748B" strokeWidth={0.7} />
+          <path d="M18 28 L27 17 L29 29 Z" fill="none" stroke="#D93025" strokeWidth={0.7} strokeOpacity={0.8} />
+        </>
+      )}
+
+      {mode === 'zones' && builtin && (
+        <>
+          {builtin.zones.map((z) => (
+            <rect
+              key={z.id}
+              x={z.x * w}
+              y={z.y * h}
+              width={Math.max(2, z.w * w)}
+              height={Math.max(2, z.h * h)}
+              rx={0.6}
+              fill={z.accent ? '#FEE2E2' : '#F1F5F9'}
+              stroke={z.accent ? '#DC2626' : '#94A3B8'}
+              strokeWidth={0.5}
+              strokeOpacity={0.85}
+            />
+          ))}
+        </>
+      )}
+    </svg>
+  );
+}
 
 interface NewNotebookPdfModalProps {
   open: boolean;
@@ -249,14 +548,15 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
                   <button
                     key={opt.id}
                     type="button"
+                    data-template-option={opt.id}
                     onClick={() => setTemplateId(opt.id)}
-                    className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer flex items-start justify-between gap-2 ${
+                    className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-2.5 ${
                       active
                         ? 'border-[#D93025] bg-[#D93025]/8'
                         : 'border-[#E2E8F0] dark:border-[#243044] hover:border-[#94A3B8] dark:hover:border-slate-500 bg-white dark:bg-[#111723]'
                     }`}
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="text-xs font-semibold flex items-center gap-1.5">
                         {opt.group === 'featured' && (
                           <Sparkles className="w-3 h-3 text-[#D93025] shrink-0" />
@@ -266,13 +566,18 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
                         )}
                         <span className="truncate">{opt.name}</span>
                       </div>
-                      <p className="text-[10.5px] text-[#64748B] dark:text-slate-400 mt-0.5 leading-snug">
+                      <p className="text-[10.5px] text-[#64748B] dark:text-slate-400 mt-0.5 leading-snug line-clamp-2">
                         {opt.tagline}
                       </p>
                     </div>
-                    {active && (
-                      <Check className="w-4 h-4 text-[#D93025] shrink-0 mt-0.5" />
-                    )}
+                    <div className="relative shrink-0">
+                      <TemplateMiniPreview id={opt.id} group={opt.group} />
+                      {active && (
+                        <span className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-[#D93025] text-white flex items-center justify-center shadow-sm">
+                          <Check className="w-2.5 h-2.5 stroke-[3]" />
+                        </span>
+                      )}
+                    </div>
                   </button>
                 );
               })}

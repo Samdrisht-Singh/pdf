@@ -793,6 +793,106 @@ export const PAPER_TEMPLATES: TemplateDefinition[] = [
       {id: 'body', label: 'Sketch & Notes Canvas', placeholder: 'Sketch with stylus or click to type annotations...', x: 0.05, y: 0.088, w: 0.90, h: 0.872, shape: 'rounded'},
     ],
   },
+  // Aesthetic Pastel, Neutral & Dark-Mode Paper Variants
+  {
+    id: 'grid-light-pastel',
+    name: 'Soft Off-White Grid',
+    category: 'visual',
+    tagline: 'Warm off-white paper with crisp thin neutral grid for neat science notes',
+    zones: [
+      {id: 'topic', label: 'Title', placeholder: 'Notes title...', x: 0.05, y: 0.015, w: 0.63, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.015, w: 0.25, h: 0.058, accent: true, shape: 'box'},
+      {id: 'body', label: 'Grid Notes', placeholder: 'Type notes, label diagrams, or sketch on the off-white grid…', x: 0.05, y: 0.088, w: 0.90, h: 0.872, shape: 'box'},
+    ],
+  },
+  {
+    id: 'grid-pastel-pink',
+    name: 'Pastel Pink Grid',
+    category: 'visual',
+    tagline: 'Aesthetic blush pink paper with fine rose grid for anatomy & study sheets',
+    zones: [
+      {id: 'topic', label: 'Title', placeholder: 'Topic or chapter...', x: 0.05, y: 0.015, w: 0.63, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.015, w: 0.25, h: 0.058, accent: true, shape: 'box'},
+      {id: 'body', label: 'Pastel Pink Grid', placeholder: 'Type notes, label diagrams, or draw on the pastel pink grid…', x: 0.05, y: 0.088, w: 0.90, h: 0.872, shape: 'box'},
+    ],
+  },
+  {
+    id: 'grid-neutral',
+    name: 'Warm Neutral Grid',
+    category: 'visual',
+    tagline: 'Soft stone-grey neutral tone with balanced low-glare grid lines',
+    zones: [
+      {id: 'topic', label: 'Title', placeholder: 'Notes title...', x: 0.05, y: 0.015, w: 0.63, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.015, w: 0.25, h: 0.058, accent: true, shape: 'box'},
+      {id: 'body', label: 'Neutral Grid', placeholder: 'Type notes, formulas, or sketch on the warm neutral grid…', x: 0.05, y: 0.088, w: 0.90, h: 0.872, shape: 'box'},
+    ],
+  },
+  {
+    id: 'grid-dark-charcoal',
+    name: 'Dark-Mode Charcoal Grid',
+    category: 'visual',
+    tagline: 'Deep charcoal page with subtle low-contrast grid — pairs with light ink',
+    zones: [
+      {id: 'topic', label: 'Title', placeholder: 'Night study topic...', x: 0.05, y: 0.015, w: 0.63, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.015, w: 0.25, h: 0.058, accent: true, shape: 'box'},
+      {id: 'body', label: 'Charcoal Grid', placeholder: 'Type in crisp light ink or draw on the dark charcoal grid…', x: 0.05, y: 0.088, w: 0.90, h: 0.872, shape: 'box'},
+    ],
+  },
+  {
+    id: 'grid-dark-black',
+    name: 'Dark-Mode Obsidian Grid',
+    category: 'visual',
+    tagline: 'Deep black OLED-friendly grid for night study with bright ink contrast',
+    zones: [
+      {id: 'topic', label: 'Title', placeholder: 'Night study topic...', x: 0.05, y: 0.015, w: 0.63, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.015, w: 0.25, h: 0.058, accent: true, shape: 'box'},
+      {id: 'body', label: 'Obsidian Grid', placeholder: 'Type in crisp light ink or draw on the black obsidian grid…', x: 0.05, y: 0.088, w: 0.90, h: 0.872, shape: 'box'},
+    ],
+  },
+  {
+    id: 'lined-pastel-pink',
+    name: 'Pastel Pink Lined',
+    category: 'structured',
+    tagline: 'Blush pastel ruled lines with matching accent margin',
+    zones: [
+      {id: 'topic', label: 'Topic / Subject', placeholder: 'Chapter or topic...', x: 0.12, y: 0.015, w: 0.56, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YYYY', x: 0.70, y: 0.015, w: 0.25, h: 0.058, accent: true, shape: 'box'},
+      {id: 'body', label: 'Pastel Pink Lined', placeholder: 'Click anywhere to type on the pastel pink lines, or draw with stylus…', x: 0.12, y: 0.088, w: 0.84, h: 0.872, shape: 'box'},
+    ],
+  },
+  {
+    id: 'lined-dark-charcoal',
+    name: 'Dark-Mode Charcoal Lined',
+    category: 'structured',
+    tagline: 'Dark charcoal ruled paper with gentle low-glare lines for evening study',
+    zones: [
+      {id: 'topic', label: 'Topic / Subject', placeholder: 'Chapter or topic...', x: 0.12, y: 0.015, w: 0.56, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YYYY', x: 0.70, y: 0.015, w: 0.25, h: 0.058, accent: true, shape: 'box'},
+      {id: 'body', label: 'Charcoal Lined', placeholder: 'Type in light ink on the dark charcoal lines, or draw with stylus…', x: 0.12, y: 0.088, w: 0.84, h: 0.872, shape: 'box'},
+    ],
+  },
+  {
+    id: 'dotted-pastel-sage',
+    name: 'Pastel Sage Dot Grid',
+    category: 'visual',
+    tagline: 'Calming sage-mint dotted paper for diagrams and bullet journaling',
+    zones: [
+      {id: 'topic', label: 'Title', placeholder: 'Page title...', x: 0.05, y: 0.015, w: 0.63, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.015, w: 0.25, h: 0.058, accent: true, shape: 'box'},
+      {id: 'body', label: 'Sage Dot Grid', placeholder: 'Type notes, checklists, or sketch on the sage dot grid…', x: 0.05, y: 0.088, w: 0.90, h: 0.872, shape: 'box'},
+    ],
+  },
+  {
+    id: 'dotted-dark-charcoal',
+    name: 'Dark-Mode Charcoal Dot Grid',
+    category: 'visual',
+    tagline: 'Deep charcoal dot grid with crisp subtle guide dots for night notes',
+    zones: [
+      {id: 'topic', label: 'Title', placeholder: 'Night study title...', x: 0.05, y: 0.015, w: 0.63, h: 0.058, accent: true, shape: 'underline'},
+      {id: 'date', label: 'Date', placeholder: 'DD/MM/YY', x: 0.70, y: 0.015, w: 0.25, h: 0.058, accent: true, shape: 'box'},
+      {id: 'body', label: 'Charcoal Dot Grid', placeholder: 'Type in crisp light ink or sketch on the dark dot grid…', x: 0.05, y: 0.088, w: 0.90, h: 0.872, shape: 'box'},
+    ],
+  },
 ];
 
 export const PAPER_TEMPLATE_IDS = new Set(PAPER_TEMPLATES.map((t) => t.id));
@@ -805,6 +905,15 @@ export const PDF_DRAWN_RULE_TEMPLATE_IDS = new Set([
   'grid',
   'graph',
   'dotted',
+  'grid-light-pastel',
+  'grid-pastel-pink',
+  'grid-neutral',
+  'grid-dark-charcoal',
+  'grid-dark-black',
+  'lined-pastel-pink',
+  'lined-dark-charcoal',
+  'dotted-pastel-sage',
+  'dotted-dark-charcoal',
   'visual-cornell',
   'visual-sketch',
 ]);
