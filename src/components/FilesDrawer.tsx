@@ -2689,11 +2689,12 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                             : 'text-[#141B29] dark:text-slate-200'
                       }`}
                     >
-                      <span
+                        <span
                         className={`w-2 h-2 rounded-full shrink-0 ${
                           updateState.status === 'update-ready'
                             ? 'bg-emerald-500'
-                            : updateState.status === 'checking'
+                            : updateState.status === 'checking' ||
+                                updateState.status === 'downloading'
                               ? 'bg-amber-500 animate-pulse'
                               : updateState.status === 'error'
                                 ? 'bg-[#D93025]'
@@ -2709,9 +2710,11 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                         data-testid="about-check-updates-btn"
                         disabled={updateState.status === 'checking' || forceRefreshing}
                         onClick={() => {
-                          void checkForAppUpdate().then((st) => {
+                          void checkForAppUpdate({force: true}).then((st) => {
                             if (st.status === 'update-ready') {
                               onNotify('success', 'Update ready — tap Reload in the banner to apply.');
+                            } else if (st.status === 'downloading') {
+                              onNotify('info', 'Update found — downloading in the background.');
                             } else if (st.status === 'up-to-date') {
                               onNotify('info', 'You are on the latest version.');
                             } else if (st.status === 'offline') {

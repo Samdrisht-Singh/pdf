@@ -3,6 +3,7 @@ import {registerSW} from 'virtual:pwa-register';
 export type AppUpdateStatus =
   | 'idle'
   | 'checking'
+  | 'downloading'
   | 'up-to-date'
   | 'update-ready'
   | 'offline'
@@ -17,7 +18,26 @@ export interface AppUpdateState {
   swActive: boolean;
 }
 
+export interface CheckForUpdateOptions {
+  /** Skip the background cooldown when triggered manually by the user. */
+  force?: boolean;
+}
+
 const UPDATE_POLL_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes while app stays open
+const AUTO_CHECK_COOLDOWN_MS = 20 * 1000; // Avoid hammering reg.update() on rapid tab switches
+const GET_REG_TIMEOUT_MS = 1500;
+const SW_UPDATE_TIMEOUT_MS = 4000;
+const INSTALL_SETTLE_FAST_MS = 250;
+const APPLY_UPDATE_TIMEOUT_MS = 800;
+const FORCE_REFRESH_CLEAR_TIMEOUT_MS = 1500;
+const HTML_PRIME_TIMEOUT_MS = 900;
+
+/** Caches preserved across "Force refresh (keep my data)" so offline packs and static vendor assets don't re-download. */
+export const PRESERVED_CACHE_NAMES = new Set([
+  'folioforge-handwriting-packs-v1',
+  'transformers-cache',
+  'folioforge-vendor-assets-v1',
+]);
 
 let currentState: AppUpdateState = {
   status: 'idle',
@@ -28,6 +48,8 @@ let currentState: AppUpdateState = {
 };
 
 const listeners = new Set<(state: AppUpdateState) => void>();
+const watchedRegistrations = new WeakSet<ServiceWorkerRegistration>();
+const watchedWorkers = new WeakSet<ServiceWorker>();
 let initialized = false;
 let registrationRef: ServiceWorkerRegistration | null = null;
 let updateSwFn: ((reloadPage?: boolean) => Promise<void>) | null = null;
@@ -35,6 +57,25 @@ let pollTimer: number | null = null;
 let checkingPromise: Promise<AppUpdateState> | null = null;
 let hadControllerOnInit = false;
 let pendingReloadOnNextController = false;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, errorMessage: string): Promise<T> {
+  let timer: number | undefined;
+  return new Promise<T>((resolve, reject) => {
+    timer = window.setTimeout(() => {
+      reject(new Error(errorMessage));
+    }, ms);
+    promise.then(
+      (value) => {
+        if (timer !== undefined) window.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        if (timer !== undefined) window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
 
 function emit(patch: Partial<AppUpdateState>): void {
   currentState = {...currentState, ...patch};
@@ -57,6 +98,40 @@ export function subscribeAppUpdateState(
   };
 }
 
+function attachWorkerWatcher(worker: ServiceWorker): void {
+  if (watchedWorkers.has(worker)) return;
+  watchedWorkers.add(worker);
+  worker.addEventListener('statechange', () => {
+    if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+      emit({
+        status: 'update-ready',
+        updateDetectedAt: Date.now(),
+        lastCheckedAt: Date.now(),
+        errorMessage: null,
+        swActive: true,
+      });
+    } else if (worker.state === 'activated') {
+      emit({swActive: true});
+      if (hadControllerOnInit && !pendingReloadOnNextController) {
+        emit({
+          status: 'update-ready',
+          updateDetectedAt: currentState.updateDetectedAt ?? Date.now(),
+          lastCheckedAt: Date.now(),
+          errorMessage: null,
+          swActive: true,
+        });
+      }
+    } else if (worker.state === 'redundant' && currentState.status === 'downloading') {
+      emit({
+        status: 'up-to-date',
+        lastCheckedAt: Date.now(),
+        errorMessage: null,
+        swActive: Boolean(registrationRef?.active || navigator.serviceWorker.controller),
+      });
+    }
+  });
+}
+
 function attachRegistrationWatcher(reg: ServiceWorkerRegistration): void {
   registrationRef = reg;
   if (reg.active) {
@@ -71,43 +146,27 @@ function attachRegistrationWatcher(reg: ServiceWorkerRegistration): void {
       swActive: true,
     });
   }
+  if (reg.installing) {
+    attachWorkerWatcher(reg.installing);
+  }
+  if (watchedRegistrations.has(reg)) return;
+  watchedRegistrations.add(reg);
 
   reg.addEventListener('updatefound', () => {
-    const installing = reg.installing;
-    if (!installing) return;
-    installing.addEventListener('statechange', () => {
-      if (
-        installing.state === 'installed' &&
-        navigator.serviceWorker.controller
-      ) {
-        emit({
-          status: 'update-ready',
-          updateDetectedAt: Date.now(),
-          lastCheckedAt: Date.now(),
-          errorMessage: null,
-          swActive: true,
-        });
-      } else if (installing.state === 'activated') {
-        emit({swActive: true});
-        if (hadControllerOnInit && !pendingReloadOnNextController) {
-          emit({
-            status: 'update-ready',
-            updateDetectedAt: currentState.updateDetectedAt ?? Date.now(),
-            lastCheckedAt: Date.now(),
-            errorMessage: null,
-            swActive: true,
-          });
-        }
-      }
-    });
+    if (reg.installing) {
+      attachWorkerWatcher(reg.installing);
+    }
   });
 }
 
 /**
- * Checks for a new Service Worker version using `registration.update()`.
+ * Checks for a new Service Worker version using `registration.update()` without
+ * blocking the UI while a new bundle downloads in the background.
  * Safe when offline (sets status to 'offline' without throwing).
  */
-export async function checkForAppUpdate(): Promise<AppUpdateState> {
+export async function checkForAppUpdate(
+  options?: CheckForUpdateOptions
+): Promise<AppUpdateState> {
   if (checkingPromise) return checkingPromise;
 
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
@@ -124,13 +183,39 @@ export async function checkForAppUpdate(): Promise<AppUpdateState> {
     return currentState;
   }
 
+  // Fast path: if an update is already staged and ready, report immediately.
+  if (registrationRef?.waiting && navigator.serviceWorker.controller) {
+    emit({
+      status: 'update-ready',
+      updateDetectedAt: currentState.updateDetectedAt ?? Date.now(),
+      lastCheckedAt: Date.now(),
+      swActive: true,
+      errorMessage: null,
+    });
+    return currentState;
+  }
+
+  // Skip repeated automatic background checks within the cooldown window.
+  if (
+    !options?.force &&
+    currentState.lastCheckedAt !== null &&
+    (currentState.status === 'up-to-date' || currentState.status === 'downloading') &&
+    Date.now() - currentState.lastCheckedAt < AUTO_CHECK_COOLDOWN_MS
+  ) {
+    return currentState;
+  }
+
   emit({status: 'checking', errorMessage: null});
 
   checkingPromise = (async () => {
     try {
       const reg =
         registrationRef ??
-        (await navigator.serviceWorker.getRegistration().catch(() => null)) ??
+        (await withTimeout(
+          navigator.serviceWorker.getRegistration(),
+          GET_REG_TIMEOUT_MS,
+          'Service worker lookup timed out.'
+        ).catch(() => null)) ??
         null;
 
       if (!reg) {
@@ -145,10 +230,14 @@ export async function checkForAppUpdate(): Promise<AppUpdateState> {
         return currentState;
       }
 
-      registrationRef = reg;
-      await reg.update();
+      attachRegistrationWatcher(reg);
 
-      // Give a newly discovered installing worker a brief chance to settle to installed/activated
+      await withTimeout(
+        reg.update(),
+        SW_UPDATE_TIMEOUT_MS,
+        'Update check timed out — please try again on a stronger connection.'
+      );
+
       if (reg.waiting && navigator.serviceWorker.controller) {
         emit({
           status: 'update-ready',
@@ -159,15 +248,25 @@ export async function checkForAppUpdate(): Promise<AppUpdateState> {
         });
       } else if (reg.installing) {
         const sw = reg.installing;
+        attachWorkerWatcher(sw);
+        // Wait only briefly for already-cached/tiny updates to settle.
+        // Larger downloads continue in the background and flip to 'update-ready' via statechange.
         await new Promise<void>((resolve) => {
-          const timeout = window.setTimeout(resolve, 6000);
-          sw.addEventListener('statechange', () => {
-            if (sw.state === 'installed' || sw.state === 'activated' || sw.state === 'redundant') {
+          const timeout = window.setTimeout(resolve, INSTALL_SETTLE_FAST_MS);
+          const onChange = () => {
+            if (
+              sw.state === 'installed' ||
+              sw.state === 'activated' ||
+              sw.state === 'redundant'
+            ) {
               window.clearTimeout(timeout);
+              sw.removeEventListener('statechange', onChange);
               resolve();
             }
-          });
+          };
+          sw.addEventListener('statechange', onChange);
         });
+
         if (
           (reg.waiting || currentState.status === 'update-ready') &&
           navigator.serviceWorker.controller
@@ -177,6 +276,16 @@ export async function checkForAppUpdate(): Promise<AppUpdateState> {
             updateDetectedAt: currentState.updateDetectedAt ?? Date.now(),
             lastCheckedAt: Date.now(),
             swActive: true,
+            errorMessage: null,
+          });
+        } else if (
+          sw.state === 'installing' ||
+          (sw.state === 'installed' && !navigator.serviceWorker.controller)
+        ) {
+          emit({
+            status: 'downloading',
+            lastCheckedAt: Date.now(),
+            swActive: Boolean(reg.active || navigator.serviceWorker.controller),
             errorMessage: null,
           });
         } else {
@@ -214,16 +323,29 @@ export async function checkForAppUpdate(): Promise<AppUpdateState> {
 
 /**
  * Activates any waiting SW (if present) and reloads the page cleanly.
+ * Bounds the controller swap wait so the reload never stalls indefinitely.
  * Callers MUST flush autosave and record a Safety Vault checkpoint first.
  */
 export async function applyPendingUpdateAndReload(): Promise<void> {
   pendingReloadOnNextController = true;
   try {
-    if (registrationRef?.waiting) {
-      registrationRef.waiting.postMessage({type: 'SKIP_WAITING'});
-    }
-    if (updateSwFn) {
-      await updateSwFn(true);
+    const waiting = registrationRef?.waiting;
+    if (waiting && 'serviceWorker' in navigator) {
+      const controllerSwapped = new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, APPLY_UPDATE_TIMEOUT_MS);
+        const onSwap = () => {
+          window.clearTimeout(timer);
+          navigator.serviceWorker.removeEventListener('controllerchange', onSwap);
+          resolve();
+        };
+        navigator.serviceWorker.addEventListener('controllerchange', onSwap);
+      });
+      waiting.postMessage({type: 'SKIP_WAITING'});
+      await controllerSwapped;
+    } else if (updateSwFn) {
+      await withTimeout(updateSwFn(true), APPLY_UPDATE_TIMEOUT_MS, 'Update apply timed out.').catch(
+        () => undefined
+      );
     }
   } catch {
     // Fall back to direct reload below
@@ -232,29 +354,53 @@ export async function applyPendingUpdateAndReload(): Promise<void> {
 }
 
 /**
- * Safely unregisters service workers and clears ONLY app code Cache Storage entries.
- * NEVER touches IndexedDB (notes, PDFs, working copies, Safety Vault) or localStorage!
+ * Safely unregisters service workers and clears ONLY app-shell Cache Storage entries in parallel.
+ * Preserves immutable offline vendor packs (Tesseract/dictionary/cMaps/subsets), handwriting packs,
+ * and NEVER touches IndexedDB (notes, PDFs, working copies, Safety Vault) or localStorage.
  */
 export async function forceRefreshKeepData(): Promise<void> {
   try {
+    const tasks: Promise<unknown>[] = [];
     if ('serviceWorker' in navigator) {
-      const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.all(regs.map((r) => r.unregister().catch(() => false)));
+      tasks.push(
+        navigator.serviceWorker
+          .getRegistrations()
+          .then((regs) => Promise.all(regs.map((r) => r.unregister().catch(() => false))))
+          .catch(() => undefined)
+      );
     }
     if ('caches' in window) {
-      const preserved = new Set([
-        'folioforge-handwriting-packs-v1',
-        'transformers-cache',
-      ]);
-      const cacheNames = await caches.keys();
-      await Promise.all(
-        cacheNames
-          .filter(
-            (name) =>
-              !preserved.has(name) && !name.startsWith('folioforge-dict-')
+      tasks.push(
+        caches
+          .keys()
+          .then((cacheNames) =>
+            Promise.all(
+              cacheNames
+                .filter(
+                  (name) =>
+                    !PRESERVED_CACHE_NAMES.has(name) && !name.startsWith('folioforge-dict-')
+                )
+                .map((name) => caches.delete(name).catch(() => false))
+            )
           )
-          .map((name) => caches.delete(name).catch(() => false))
+          .catch(() => undefined)
       );
+    }
+
+    await withTimeout(
+      Promise.all(tasks),
+      FORCE_REFRESH_CLEAR_TIMEOUT_MS,
+      'Cache cleanup timed out.'
+    ).catch(() => undefined);
+
+    // Prime the HTTP cache for the current HTML after SW unregister so stale disk cache isn't reused.
+    if (navigator.onLine) {
+      const cleanHref = window.location.href.split('#')[0];
+      await withTimeout(
+        fetch(cleanHref, {cache: 'reload', credentials: 'same-origin'}),
+        HTML_PRIME_TIMEOUT_MS,
+        'HTML refresh timed out.'
+      ).catch(() => undefined);
     }
   } finally {
     window.location.reload();
@@ -386,6 +532,8 @@ export function formatUpdateStatusLine(state: AppUpdateState): string {
   switch (state.status) {
     case 'checking':
       return 'Checking for updates…';
+    case 'downloading':
+      return 'Update found — downloading in background…';
     case 'update-ready':
       return 'Update ready — reload to apply latest version';
     case 'up-to-date':

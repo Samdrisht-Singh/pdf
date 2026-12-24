@@ -140,16 +140,30 @@ export default defineConfig(() => {
         workbox: {
           skipWaiting: true,
           clientsClaim: true,
-          // Precache every app asset, self-hosted font (incl. Devanagari & Gurmukhi),
-          // PDF.js worker/cMaps, Tesseract OCR models, and offline dictionary packs/manifest.
-          // index.html is handled via NetworkFirst below so online reloads pick up updates immediately.
+          // Precache core app shell, self-hosted Latin/Devanagari/Gurmukhi fonts,
+          // PDF.js worker, Tesseract worker, and dictionary manifest.
+          // Heavy immutable vendor assets (Tesseract WASM cores/lang, dictionary .gz packs,
+          // PDF.js cMaps/standard_fonts, Korean font subsets) use a long-lived CacheFirst
+          // bucket preserved across Force Refresh so updates and reloads stay fast.
           globPatterns: [
             '**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,bcmap,pfb,ttf,otf,wasm,gz,json}',
           ],
-          globIgnores: ['assets/aistudio/**', '404.html', 'handwriting/**', 'assets/*.woff'],
+          globIgnores: [
+            'assets/aistudio/**',
+            '404.html',
+            'handwriting/**',
+            'assets/*.woff',
+            'assets/KaTeX_*.ttf',
+            'assets/nanum-pen-script-[0-9]*.woff2',
+            'tesseract/core/**',
+            'tesseract/lang/**',
+            'dictionary/*.gz',
+            'pdfjs/cmaps/**',
+            'pdfjs/standard_fonts/**',
+          ],
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [/\/sw\.js$/, /\/registerSW\.js$/, /\/workbox-/],
-          // Raise cache ceiling to 12 MiB so large worker/WASM/model files are never skipped.
+          // Raise cache ceiling to 12 MiB so large worker/bundle files are never skipped.
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           runtimeCaching: [
@@ -158,10 +172,27 @@ export default defineConfig(() => {
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'folioforge-html-nav',
-                networkTimeoutSeconds: 3,
+                networkTimeoutSeconds: 2,
                 expiration: {
                   maxEntries: 8,
                   maxAgeSeconds: 60 * 60 * 24,
+                },
+              },
+            },
+            {
+              urlPattern: ({url}) =>
+                /(?:^|\/)(?:tesseract\/(?:core|lang)\/|dictionary\/[^/]+\.gz$|pdfjs\/(?:cmaps|standard_fonts)\/|assets\/nanum-pen-script-\d+-)/i.test(
+                  url.pathname
+                ),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'folioforge-vendor-assets-v1',
+                expiration: {
+                  maxEntries: 400,
+                  maxAgeSeconds: 60 * 60 * 24 * 180,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
                 },
               },
             },
