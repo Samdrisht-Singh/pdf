@@ -1089,12 +1089,13 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                 {showFontPicker &&
                   createPortal(
                     <div
-                      className="fixed inset-0 z-[120] flex items-center justify-center p-3 bg-black/20"
+                      className="fixed inset-0 z-[120] flex items-center justify-center p-2 sm:p-3 bg-black/20 max-h-[100dvh]"
                       onClick={() => setShowFontPicker(false)}
                     >
-                    <div onClick={(e) => e.stopPropagation()}>
+                    <div className="flex flex-col max-h-full max-w-full min-h-0" onClick={(e) => e.stopPropagation()}>
                       <FontPicker
                         mode="popover"
+                        className="min-h-0 max-h-full"
                         title="Sticky Note & Sticker Font"
                         contextLabel={
                           applyScope === 'selection'

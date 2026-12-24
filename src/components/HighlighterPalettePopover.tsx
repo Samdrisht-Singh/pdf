@@ -1,6 +1,7 @@
 import {Check, Plus, Trash2, X} from 'lucide-react';
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
+import {clampPopoverPosition, useViewportChange} from '../utils/viewportPopover';
 import {
   addCustomHighlighterSwatch,
   removeCustomHighlighterSwatch,
@@ -37,6 +38,9 @@ export const HighlighterPalettePopover: React.FC<
   const [customLabel, setCustomLabel] = useState('');
   const [editingMeaningId, setEditingMeaningId] = useState<string | null>(null);
   const [meaningDraft, setMeaningDraft] = useState('');
+  const [, setViewportTick] = useState(0);
+  const bumpViewport = useCallback(() => setViewportTick((t) => t + 1), []);
+  useViewportChange(true, bumpViewport);
 
   // Dismiss immediately when tapping outside or pressing Escape so user goes straight back to highlighting
   useEffect(() => {
@@ -68,25 +72,31 @@ export const HighlighterPalettePopover: React.FC<
     ? settings.customMeanings[activePreset.id] || activePreset.meaning
     : activeCustom?.label;
 
-  // Anchor cleanly right below the "+" trigger button, clamped inside viewport, always above every top bar
-  const popoverWidth = 276;
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-  const rawLeft = anchorRect
-    ? Math.round(anchorRect.left - popoverWidth / 2 + 8)
-    : Math.round((vw - popoverWidth) / 2);
-  const clampedLeft = Math.max(12, Math.min(rawLeft, vw - popoverWidth - 12));
-  const rawTop = anchorRect ? Math.round(anchorRect.bottom + 8) : 92;
-  const clampedTop = Math.max(48, Math.min(rawTop, vh - 320));
+  // Anchor cleanly right below the "+" trigger button, clamped inside visible viewport (incl. soft keyboard)
+  const clamped = clampPopoverPosition({
+    anchorRect: anchorRect ?? null,
+    popoverWidth: 276,
+    estimatedHeight: 360,
+    margin: 10,
+    gap: 8,
+    bottomReserve: 12,
+    align: 'center',
+    fallbackTop: 88,
+    maxHeightCap: 540,
+  });
 
   const content = (
     <div
       ref={popoverRef}
       data-highlighter-palette-popover="true"
-      style={{top: clampedTop, left: clampedLeft}}
+      style={{
+        top: clamped.top,
+        left: clamped.left,
+        maxHeight: clamped.maxHeight,
+      }}
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
-      className="fixed w-[276px] max-w-[calc(100vw-24px)] rounded-xl border border-[#DDE2EA] dark:border-[#2A374E] bg-white dark:bg-[#151C28] shadow-2xl p-3 space-y-2.5 text-xs select-none z-[95]"
+      className="fixed w-[276px] max-w-[calc(100vw-20px)] overflow-y-auto rounded-xl border border-[#DDE2EA] dark:border-[#2A374E] bg-white dark:bg-[#151C28] shadow-2xl p-3 space-y-2.5 text-xs select-none z-[95]"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">

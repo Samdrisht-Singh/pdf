@@ -14,8 +14,9 @@ import {
   Package,
   ShieldCheck,
 } from 'lucide-react';
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
+import {clampPopoverPosition, useViewportChange} from '../utils/viewportPopover';
 import type {
   StorageQuotaStatus,
   WorkingCopyRecord,
@@ -68,13 +69,35 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
   onOpenSyncSettings,
 }) => {
   const [copyMenuOpen, setCopyMenuOpen] = useState(false);
-  const [menuPos, setMenuPos] = useState<{top: number; left: number}>({
+  const [menuPos, setMenuPos] = useState<{
+    top: number;
+    left: number;
+    maxHeight: number;
+  }>({
     top: 42,
     left: 16,
+    maxHeight: 420,
   });
   const menuRef = useRef<HTMLDivElement | null>(null);
   const copyBtnRef = useRef<HTMLButtonElement | null>(null);
   const copyMenuPortalRef = useRef<HTMLDivElement | null>(null);
+
+  const updateMenuPosition = useCallback(() => {
+    const rect = copyBtnRef.current?.getBoundingClientRect();
+    const p = clampPopoverPosition({
+      anchorRect: rect ?? null,
+      popoverWidth: 244,
+      estimatedHeight: 380,
+      margin: 8,
+      gap: 6,
+      bottomReserve: 12,
+      align: 'end',
+      maxHeightCap: 520,
+    });
+    setMenuPos({top: p.top, left: p.left, maxHeight: p.maxHeight});
+  }, []);
+
+  useViewportChange(copyMenuOpen, updateMenuPosition);
 
   useEffect(() => {
     if (!copyMenuOpen) return;
@@ -216,18 +239,7 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
           type="button"
           onClick={() => {
             if (!copyMenuOpen && copyBtnRef.current) {
-              const rect = copyBtnRef.current.getBoundingClientRect();
-              const menuW = 244;
-              setMenuPos({
-                top: Math.round(rect.bottom + 6),
-                left: Math.max(
-                  8,
-                  Math.min(
-                    Math.round(rect.right - menuW),
-                    window.innerWidth - menuW - 8
-                  )
-                ),
-              });
+              updateMenuPosition();
             }
             setCopyMenuOpen((v) => !v);
           }}
@@ -252,8 +264,12 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
           createPortal(
             <div
               ref={copyMenuPortalRef}
-              style={{top: menuPos.top, left: menuPos.left}}
-              className="fixed w-60 rounded-xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 z-[90] space-y-0.5 text-[#141B29] dark:text-slate-100"
+              style={{
+                top: menuPos.top,
+                left: menuPos.left,
+                maxHeight: menuPos.maxHeight,
+              }}
+              className="fixed w-60 max-w-[calc(100vw-16px)] overflow-y-auto rounded-xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 z-[90] space-y-0.5 text-[#141B29] dark:text-slate-100"
             >
               <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10.5px] text-[#64748B] dark:text-slate-400">
                 <span className="truncate font-semibold text-[#141B29] dark:text-slate-200">

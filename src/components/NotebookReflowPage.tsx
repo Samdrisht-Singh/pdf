@@ -2146,13 +2146,13 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
         setActiveMarkup({
           ann,
           x: Math.max(
-            12,
+            8,
             Math.min(
-              sRect.width - 210,
-              mRect.left - sRect.left + mRect.width / 2 - 96
+              Math.max(8, sRect.width - 270),
+              mRect.left - sRect.left + mRect.width / 2 - 120
             )
           ),
-          y: Math.max(12, mRect.top - sRect.top - 48),
+          y: Math.max(8, mRect.top - sRect.top - 48),
         });
       };
 

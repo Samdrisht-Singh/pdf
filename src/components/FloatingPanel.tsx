@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {getVisibleViewport} from '../utils/viewportPopover';
 
 export interface FloatingPanelRect {
   x: number;
@@ -92,33 +93,35 @@ export function getReservedViewportBounds(): {
   if (typeof window === 'undefined') {
     return {minX: 8, maxX: 1272, minY: 84, maxY: 750};
   }
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
+  const vv = getVisibleViewport();
+  const minX = vv.offsetLeft + 8;
+  const maxX = Math.max(minX + 200, vv.right - 8);
+  const vh = vv.height;
 
-  let minY = 8;
+  let minY = vv.offsetTop + 8;
   const topBars = document.querySelectorAll('[data-locked-top-bar="true"]');
   topBars.forEach((el) => {
     const r = el.getBoundingClientRect();
-    if (r.height > 0 && r.bottom > minY && r.top < vh * 0.5) {
+    if (r.height > 0 && r.bottom > minY && r.top < vv.offsetTop + vh * 0.5) {
       minY = Math.max(minY, Math.ceil(r.bottom) + 6);
     }
   });
 
-  let maxY = vh - 8;
+  let maxY = vv.bottom - 8;
   const bottomBars = document.querySelectorAll(
     '[data-locked-bottom-bar="true"], [data-mobile-bottom-bar="true"]'
   );
   bottomBars.forEach((el) => {
     const r = el.getBoundingClientRect();
-    if (r.height > 0 && r.top < maxY && r.top > vh * 0.4) {
+    if (r.height > 0 && r.top < maxY && r.top > vv.offsetTop + vh * 0.4) {
       maxY = Math.min(maxY, Math.floor(r.top) - 6);
     }
   });
 
   return {
-    minX: 8,
-    maxX: Math.max(240, vw - 8),
-    minY: Math.min(minY, Math.max(8, vh - 120)),
+    minX,
+    maxX,
+    minY: Math.min(minY, Math.max(vv.offsetTop + 8, vv.bottom - 120)),
     maxY: Math.max(minY + 80, maxY),
   };
 }

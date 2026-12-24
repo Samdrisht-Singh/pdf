@@ -251,6 +251,12 @@ import {
   type HighlighterPaletteSettings,
 } from './engines/highlighterPaletteEngine';
 import {
+  clampPopoverPosition,
+  useViewportChange,
+  type ClampedPopoverPosition,
+  type PopoverAnchorRect,
+} from './utils/viewportPopover';
+import {
   extractBookmarkPageNumbers,
   reconcileBookmarkItems,
   removeNotebookBookmark,
@@ -633,26 +639,33 @@ export default function App() {
   const [fontPickerOpen, setFontPickerOpen] = useState(false);
   const [customFontsVersion, setCustomFontsVersion] = useState(0);
   void customFontsVersion;
-  const [fontPickerPos, setFontPickerPos] = useState<{
-    top: number;
-    left: number;
-  }>({top: 84, left: 200});
+  const fontPickerAnchorRef = useRef<PopoverAnchorRect | null>(null);
+  const [fontPickerPos, setFontPickerPos] = useState<ClampedPopoverPosition>(() => ({
+    top: 84,
+    left: 200,
+    right: 16,
+    maxHeight: 620,
+    maxWidth: 560,
+  }));
   const [insertSearch, setInsertSearch] = useState('');
   const [insertMenuPos, setInsertMenuPos] = useState<{
     top: number;
     left: number;
-  }>({top: 84, left: 240});
+    maxHeight: number;
+  }>({top: 84, left: 240, maxHeight: 480});
   const [signFormsMenuOpen, setSignFormsMenuOpen] = useState(false);
   const [signFormsMenuPos, setSignFormsMenuPos] = useState<{
     top: number;
     left: number;
-  }>({top: 84, left: 320});
+    maxHeight: number;
+  }>({top: 84, left: 320, maxHeight: 480});
   const [flattenConfirmOpen, setFlattenConfirmOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [moreMenuPos, setMoreMenuPos] = useState<{
     top: number;
     right: number;
-  }>({top: 84, right: 12});
+    maxHeight: number;
+  }>({top: 84, right: 12, maxHeight: 520});
   const [toolbarWidth, setToolbarWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280
   );
@@ -3575,6 +3588,87 @@ export default function App() {
     };
   }, [moreMenuOpen]);
 
+  // Re-clamp Font & Text Style popover and toolbar dropdowns live on rotate, resize, or soft keyboard
+  const recomputeFontPickerPos = useCallback((anchorRect?: PopoverAnchorRect | null) => {
+    const resolvedAnchor =
+      anchorRect !== undefined
+        ? anchorRect
+        : (document
+            .querySelector('[data-toolbar-font-button="true"]')
+            ?.getBoundingClientRect() ?? fontPickerAnchorRef.current);
+    fontPickerAnchorRef.current = resolvedAnchor
+      ? {
+          left: resolvedAnchor.left,
+          top: resolvedAnchor.top,
+          right: resolvedAnchor.right,
+          bottom: resolvedAnchor.bottom,
+        }
+      : null;
+    setFontPickerPos(
+      clampPopoverPosition({
+        anchorRect: fontPickerAnchorRef.current,
+        popoverWidth: 560,
+        estimatedHeight: 560,
+        margin: 8,
+        gap: 6,
+        bottomReserve: 8,
+        centerBelowWidth: 960,
+        fallbackTop: 72,
+        maxHeightCap: 680,
+      })
+    );
+  }, []);
+
+  useViewportChange(fontPickerOpen, () => {
+    recomputeFontPickerPos();
+  });
+
+  useViewportChange(insertMenuOpen, () => {
+    const rect = insertMenuRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const p = clampPopoverPosition({
+      anchorRect: rect,
+      popoverWidth: 288,
+      estimatedHeight: 420,
+      margin: 8,
+      gap: 6,
+      bottomReserve: 12,
+      maxHeightCap: 520,
+    });
+    setInsertMenuPos({top: p.top, left: p.left, maxHeight: p.maxHeight});
+  });
+
+  useViewportChange(signFormsMenuOpen, () => {
+    const rect = signFormsMenuRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const p = clampPopoverPosition({
+      anchorRect: rect,
+      popoverWidth: 240,
+      estimatedHeight: 360,
+      margin: 8,
+      gap: 6,
+      bottomReserve: 12,
+      maxHeightCap: 460,
+    });
+    setSignFormsMenuPos({top: p.top, left: p.left, maxHeight: p.maxHeight});
+  });
+
+  useViewportChange(moreMenuOpen, () => {
+    const rect = moreMenuRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const p = clampPopoverPosition({
+      anchorRect: rect,
+      popoverWidth: 288,
+      estimatedHeight: 420,
+      margin: 8,
+      gap: 6,
+      bottomReserve: 12,
+      align: 'end',
+      maxHeightCap: 520,
+    });
+    setMoreMenuPos({top: p.top, right: p.right, maxHeight: p.maxHeight});
+  });
+
   // Measure desktop toolbar container width so overflow items move cleanly into "More" with zero clipping
   useEffect(() => {
     const applyWidth = (raw: number) => {
@@ -3754,10 +3848,7 @@ export default function App() {
         setInsertMenuOpen(false);
         setMoreMenuOpen(false);
         setSignFormsMenuOpen(false);
-        setFontPickerPos({
-          top: 90,
-          left: Math.max(8, Math.min(window.innerWidth - 576, Math.round(window.innerWidth / 2 - 280))),
-        });
+        recomputeFontPickerPos(null);
         setFontPickerOpen((v) => !v);
       } else if (hit('focus-mode')) {
         if (activeTab && !showStartScreen) {
@@ -9020,16 +9111,7 @@ export default function App() {
                     data-toolbar-font-button="true"
                     onClick={(e) => {
                       if (!fontPickerOpen) {
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const pickerW = Math.min(420, window.innerWidth - 16);
-                        const clampedLeft = Math.max(
-                          8,
-                          Math.min(rect.left, window.innerWidth - pickerW - 8)
-                        );
-                        setFontPickerPos({
-                          top: Math.min(rect.bottom + 6, Math.max(8, window.innerHeight - 520)),
-                          left: clampedLeft,
-                        });
+                        recomputeFontPickerPos(e.currentTarget.getBoundingClientRect());
                       }
                       setInsertMenuOpen(false);
                       setMoreMenuOpen(false);
@@ -9073,18 +9155,19 @@ export default function App() {
                         type="button"
                         onClick={(e) => {
                           if (!insertMenuOpen) {
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            const menuWidth = 288;
-                            const clampedLeft = Math.max(
-                              8,
-                              Math.min(
-                                rect.left,
-                                window.innerWidth - menuWidth - 8
-                              )
-                            );
+                            const p = clampPopoverPosition({
+                              anchorRect: e.currentTarget.getBoundingClientRect(),
+                              popoverWidth: 288,
+                              estimatedHeight: 420,
+                              margin: 8,
+                              gap: 6,
+                              bottomReserve: 12,
+                              maxHeightCap: 520,
+                            });
                             setInsertMenuPos({
-                              top: rect.bottom + 6,
-                              left: clampedLeft,
+                              top: p.top,
+                              left: p.left,
+                              maxHeight: p.maxHeight,
                             });
                           }
                           setMoreMenuOpen(false);
@@ -9124,7 +9207,8 @@ export default function App() {
                           style={{
                             top: `${insertMenuPos.top}px`,
                             left: `${insertMenuPos.left}px`,
-                            maxHeight: `min(70vh, calc(100vh - ${insertMenuPos.top + 48}px))`,
+                            maxHeight: `${insertMenuPos.maxHeight}px`,
+                            maxWidth: 'calc(100vw - 16px)',
                           }}
                           className="fixed z-50 w-72 overflow-y-auto rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-2 text-xs ff-popup-enter space-y-1.5"
                         >
@@ -9393,18 +9477,19 @@ export default function App() {
                         type="button"
                         onClick={(e) => {
                           if (!signFormsMenuOpen) {
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            const menuWidth = 240;
-                            const clampedLeft = Math.max(
-                              8,
-                              Math.min(
-                                rect.left,
-                                window.innerWidth - menuWidth - 8
-                              )
-                            );
+                            const p = clampPopoverPosition({
+                              anchorRect: e.currentTarget.getBoundingClientRect(),
+                              popoverWidth: 240,
+                              estimatedHeight: 360,
+                              margin: 8,
+                              gap: 6,
+                              bottomReserve: 12,
+                              maxHeightCap: 460,
+                            });
                             setSignFormsMenuPos({
-                              top: rect.bottom + 6,
-                              left: clampedLeft,
+                              top: p.top,
+                              left: p.left,
+                              maxHeight: p.maxHeight,
                             });
                           }
                           setInsertMenuOpen(false);
@@ -9432,7 +9517,8 @@ export default function App() {
                           style={{
                             top: `${signFormsMenuPos.top}px`,
                             left: `${signFormsMenuPos.left}px`,
-                            maxHeight: `calc(100vh - ${signFormsMenuPos.top + 48}px)`,
+                            maxHeight: `${signFormsMenuPos.maxHeight}px`,
+                            maxWidth: 'calc(100vw - 16px)',
                           }}
                           className="fixed z-50 w-60 overflow-y-auto rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 text-xs ff-popup-enter space-y-0.5"
                         >
@@ -9959,16 +10045,20 @@ export default function App() {
                     data-toolbar-more-button="true"
                     onClick={(e) => {
                       if (!moreMenuOpen) {
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const menuW = Math.min(288, window.innerWidth - 16);
-                        const idealRight = Math.max(8, window.innerWidth - rect.right);
-                        const clampedRight = Math.min(
-                          idealRight,
-                          Math.max(8, window.innerWidth - menuW - 8)
-                        );
+                        const p = clampPopoverPosition({
+                          anchorRect: e.currentTarget.getBoundingClientRect(),
+                          popoverWidth: 288,
+                          estimatedHeight: 420,
+                          margin: 8,
+                          gap: 6,
+                          bottomReserve: 12,
+                          align: 'end',
+                          maxHeightCap: 520,
+                        });
                         setMoreMenuPos({
-                          top: Math.min(rect.bottom + 6, Math.max(48, window.innerHeight - 160)),
-                          right: clampedRight,
+                          top: p.top,
+                          right: p.right,
+                          maxHeight: p.maxHeight,
                         });
                       }
                       setInsertMenuOpen(false);
@@ -9995,7 +10085,7 @@ export default function App() {
                         top: `${moreMenuPos.top}px`,
                         right: `${moreMenuPos.right}px`,
                         maxWidth: 'calc(100vw - 16px)',
-                        maxHeight: `min(520px, calc(100vh - ${moreMenuPos.top + 48}px))`,
+                        maxHeight: `${moreMenuPos.maxHeight}px`,
                       }}
                       className="fixed z-50 w-72 overflow-y-auto rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-2 text-xs ff-popup-enter space-y-2"
                     >
@@ -11561,10 +11651,7 @@ export default function App() {
           canUndo={Boolean(activeTab && activeTab.undoStack.length > 0)}
           onUndo={handleUndo}
           onOpenFontPicker={() => {
-            setFontPickerPos({
-              top: 64,
-              left: Math.max(8, Math.round((window.innerWidth - Math.min(390, window.innerWidth - 16)) / 2)),
-            });
+            recomputeFontPickerPos(null);
             setFontPickerOpen(true);
           }}
           onOpenStylus={() => {
@@ -11774,12 +11861,19 @@ export default function App() {
           onClick={() => setFontPickerOpen(false)}
         >
           <div
-            className="fixed"
-            style={{top: `${fontPickerPos.top}px`, left: `${fontPickerPos.left}px`}}
+            data-toolbar-font-popover-panel="true"
+            className="fixed flex flex-col"
+            style={{
+              top: `${fontPickerPos.top}px`,
+              left: `${fontPickerPos.left}px`,
+              maxHeight: `${fontPickerPos.maxHeight}px`,
+              maxWidth: `${fontPickerPos.maxWidth}px`,
+            }}
             onClick={(e) => e.stopPropagation()}
           >
             <FontPicker
               mode="popover"
+              className="min-h-0 max-h-full"
               title="Font & Text Style"
               contextLabel="Alt+Shift+F · Bundled & imported fonts"
               value={{
@@ -12825,10 +12919,7 @@ export default function App() {
               break;
             case 'tool-font-picker':
             case 'tool-text-style':
-              setFontPickerPos({
-                top: 90,
-                left: Math.max(8, Math.min(window.innerWidth - 432, Math.round(window.innerWidth / 2 - 210))),
-              });
+              recomputeFontPickerPos(null);
               setFontPickerOpen(true);
               break;
             case 'tool-changes-panel':

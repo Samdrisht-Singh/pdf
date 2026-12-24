@@ -582,7 +582,7 @@ export const FontPicker: React.FC<FontPickerProps> = ({
       data-font-picker-mode={mode}
       className={`text-[#141B29] dark:text-slate-100 select-none ${
         mode === 'popover'
-          ? 'w-[min(96vw,560px)] max-h-[min(88vh,680px)] rounded-xl border border-[#CBD5E1] dark:border-[#2E3A50] bg-[#F3F4F6] dark:bg-[#151C28] shadow-2xl flex flex-col overflow-hidden'
+          ? 'w-[min(96vw,560px)] max-w-full max-h-[min(88dvh,680px)] min-h-0 rounded-xl border border-[#CBD5E1] dark:border-[#2E3A50] bg-[#F3F4F6] dark:bg-[#151C28] shadow-2xl flex flex-col overflow-hidden'
           : 'w-full rounded-xl border border-[#CBD5E1] dark:border-[#2E3A50] bg-[#F3F4F6] dark:bg-[#111723] flex flex-col overflow-hidden'
       } ${className}`}
       onClick={(e) => e.stopPropagation()}
@@ -996,7 +996,7 @@ export const FontPicker: React.FC<FontPickerProps> = ({
                     <ChevronDown className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
                   </button>
                   {colorMenuOpen && (
-                    <div className="absolute left-0 top-full mt-1 z-30 w-52 rounded-md border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#1A2232] shadow-xl p-2 space-y-2">
+                    <div className="absolute left-0 top-full mt-1 z-30 w-52 max-w-[calc(100vw-40px)] rounded-md border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#1A2232] shadow-xl p-2 space-y-2">
                       <div className="grid grid-cols-4 gap-1.5">
                         {FONT_COLOR_PRESETS.map((swatch) => {
                           const active =

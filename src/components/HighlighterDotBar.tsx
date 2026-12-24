@@ -1,6 +1,7 @@
 import {Pin, PinOff, RotateCcw, Trash2} from 'lucide-react';
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
+import {getVisibleViewport, useViewportChange} from '../utils/viewportPopover';
 import {
   removeToolbarDot,
   reorderToolbarDots,
@@ -64,15 +65,35 @@ export const HighlighterDotBar: React.FC<HighlighterDotBarProps> = ({
   const dots = settings.toolbarDots;
   const dotDim = size === 'md' ? 'w-5 h-5' : 'w-4 h-4';
 
+  const clampMenuPoint = useCallback((x: number, y: number) => {
+    const vv = getVisibleViewport();
+    const menuW = 176;
+    const menuH = 180;
+    return {
+      x: Math.max(
+        vv.offsetLeft + 8,
+        Math.min(Math.round(x), vv.right - menuW - 8)
+      ),
+      y: Math.max(
+        vv.offsetTop + 8,
+        Math.min(Math.round(y), vv.bottom - menuH - 8)
+      ),
+    };
+  }, []);
+
+  useViewportChange(Boolean(menuState), () => {
+    setMenuState((prev) => {
+      if (!prev) return null;
+      const clamped = clampMenuPoint(prev.x, prev.y);
+      if (clamped.x === prev.x && clamped.y === prev.y) return prev;
+      return {...prev, x: clamped.x, y: clamped.y};
+    });
+  });
+
   const openMenuAt = (dot: ToolbarHighlighterDot, clientX: number, clientY: number) => {
     if (!editable) return;
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-    setMenuState({
-      dot,
-      x: Math.max(10, Math.min(clientX, vw - 188)),
-      y: Math.max(48, Math.min(clientY + 8, vh - 190)),
-    });
+    const clamped = clampMenuPoint(clientX, clientY + 8);
+    setMenuState({dot, x: clamped.x, y: clamped.y});
   };
 
   return (
@@ -178,10 +199,14 @@ export const HighlighterDotBar: React.FC<HighlighterDotBarProps> = ({
           <div
             ref={menuRef}
             data-highlighter-dot-menu="true"
-            style={{left: menuState.x, top: menuState.y}}
+            style={{
+              left: menuState.x,
+              top: menuState.y,
+              maxHeight: `${Math.max(140, getVisibleViewport().height - 16)}px`,
+            }}
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
-            className="fixed z-[110] w-44 rounded-xl border border-[#DDE2EA] dark:border-[#2A374E] bg-white dark:bg-[#151C28] shadow-2xl p-1.5 text-xs text-[#141B29] dark:text-slate-100 space-y-0.5 select-none"
+            className="fixed z-[110] w-44 overflow-y-auto rounded-xl border border-[#DDE2EA] dark:border-[#2A374E] bg-white dark:bg-[#151C28] shadow-2xl p-1.5 text-xs text-[#141B29] dark:text-slate-100 space-y-0.5 select-none"
           >
             <button
               type="button"

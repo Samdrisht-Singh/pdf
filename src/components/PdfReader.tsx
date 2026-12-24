@@ -901,6 +901,34 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     }
   }, [nbToolbarPos]);
   useEffect(() => {
+    const clampToDesk = () => {
+      const deskRect = nbDeskRef.current?.getBoundingClientRect();
+      const barRect = nbToolbarRef.current?.getBoundingClientRect();
+      if (!deskRect || deskRect.width <= 0 || deskRect.height <= 0) return;
+      const barW = barRect?.width || 48;
+      const barH = barRect?.height || 160;
+      const maxRight = Math.max(8, Math.floor(deskRect.width - barW - 8));
+      const maxTop = Math.max(8, Math.floor(deskRect.height - barH - 8));
+      setNbToolbarPos((prev) => {
+        const nextTop = Math.max(8, Math.min(maxTop, prev.top));
+        const nextRight = Math.max(8, Math.min(maxRight, prev.right));
+        if (nextTop === prev.top && nextRight === prev.right) return prev;
+        return {top: nextTop, right: nextRight};
+      });
+    };
+    clampToDesk();
+    window.addEventListener('resize', clampToDesk, {passive: true});
+    window.addEventListener('orientationchange', clampToDesk, {passive: true});
+    window.visualViewport?.addEventListener('resize', clampToDesk, {
+      passive: true,
+    });
+    return () => {
+      window.removeEventListener('resize', clampToDesk);
+      window.removeEventListener('orientationchange', clampToDesk);
+      window.visualViewport?.removeEventListener('resize', clampToDesk);
+    };
+  }, []);
+  useEffect(() => {
     try {
       localStorage.setItem(
         'ff_nb_toolbar_collapsed_v1',
