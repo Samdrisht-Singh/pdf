@@ -196,8 +196,14 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
 }) => {
   const rect = getStickyRectForZoom(note, zoom);
   const isCollapsed = note.pinnedOpen ? false : Boolean(note.collapsed);
-  const cardWidth = Math.max(210, Math.min(pageWidth - 16, rect.w * pageWidth));
-  const cardHeight = Math.max(150, Math.min(pageHeight - 24, rect.h * pageHeight));
+  const stickyVariant = note.stickyVariant ?? 'note';
+  const isArrowFlag = stickyVariant === 'arrow-flag';
+  const isIndexTab = stickyVariant === 'index-tab';
+  const minW = isIndexTab ? 40 : isArrowFlag ? 54 : 48;
+  const minH = isIndexTab ? 24 : isArrowFlag ? 24 : 26;
+  const cardWidth = Math.max(minW, Math.min(Math.max(minW, pageWidth - 8), rect.w * pageWidth));
+  const cardHeight = Math.max(minH, Math.min(Math.max(minH, pageHeight - 8), rect.h * pageHeight));
+  const isStripNote = cardHeight < 64 || cardWidth < 110 || isArrowFlag || isIndexTab;
   const maxLeft = isCollapsed
     ? Math.max(4, pageWidth - 44)
     : Math.max(4, pageWidth - cardWidth - 4);
@@ -212,6 +218,7 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
   const showShadow = (note.shadow ?? true) && defaultAllowShadowTilt;
   const showTilt = Boolean(note.tilt) && defaultAllowShadowTilt;
 
+  const [showTools, setShowTools] = useState(false);
   const [showStyleMenu, setShowStyleMenu] = useState(false);
   const [showFontPicker, setShowFontPicker] = useState(false);
   const [showInkPad, setShowInkPad] = useState(false);
@@ -306,7 +313,7 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
     ? computeFitStickyFontSizePx(
         note.text ?? '',
         cardWidth,
-        Math.max(68, cardHeight - 96),
+        Math.max(18, cardHeight - (isStripNote ? 8 : 30)),
         stickyLineHeight,
         chosenFontSizePx
       )
@@ -326,7 +333,7 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
     note.stickyRichSegments.map((s) => s.text).join('') === (note.text ?? '');
 
   const dragStateRef = useRef<{
-    mode: 'move' | 'resize';
+    mode: 'move' | 'resize' | 'resize-x' | 'resize-y';
     startX: number;
     startY: number;
     origLeft: number;
@@ -407,7 +414,7 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
   };
 
   const handleDragPointerDown = (
-    mode: 'move' | 'resize',
+    mode: 'move' | 'resize' | 'resize-x' | 'resize-y',
     e: React.PointerEvent
   ) => {
     if (!interactive || note.locked || e.button !== 0) return;
@@ -430,12 +437,12 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
       const dy = ev.clientY - ds.startY;
       if (ds.mode === 'move') {
         const nextX = Math.max(
-          0.01,
-          Math.min(0.95, (ds.origLeft + dx) / Math.max(1, pageWidth))
+          0.005,
+          Math.min(0.96, (ds.origLeft + dx) / Math.max(1, pageWidth))
         );
         const nextY = Math.max(
-          0.01,
-          Math.min(0.95, (ds.origTop + dy) / Math.max(1, pageHeight))
+          0.005,
+          Math.min(0.96, (ds.origTop + dy) / Math.max(1, pageHeight))
         );
         const nextRect: StickyZoomRect = {
           x: nextX,
@@ -450,14 +457,20 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
           updatedAt: Date.now(),
         });
       } else {
-        const nextW = Math.max(
-          210 / Math.max(1, pageWidth),
-          Math.min(0.8, (ds.origW + dx) / Math.max(1, pageWidth))
-        );
-        const nextH = Math.max(
-          150 / Math.max(1, pageHeight),
-          Math.min(0.8, (ds.origH + dy) / Math.max(1, pageHeight))
-        );
+        const nextW =
+          ds.mode === 'resize-y'
+            ? rect.w
+            : Math.max(
+                minW / Math.max(1, pageWidth),
+                Math.min(0.95, (ds.origW + dx) / Math.max(1, pageWidth))
+              );
+        const nextH =
+          ds.mode === 'resize-x'
+            ? rect.h
+            : Math.max(
+                minH / Math.max(1, pageHeight),
+                Math.min(0.95, (ds.origH + dy) / Math.max(1, pageHeight))
+              );
         const nextRect: StickyZoomRect = {
           x: rect.x,
           y: rect.y,
@@ -772,8 +785,8 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                 : undefined,
             top,
             width: cardWidth,
-            minHeight: cardHeight,
-            zIndex: note.zOrder ? 30 + note.zOrder : 30,
+            height: cardHeight,
+            zIndex: showTools || showStyleMenu ? 55 : note.zOrder ? 30 + note.zOrder : 30,
             transform:
               typeof note.rotation === 'number' && note.rotation !== 0
                 ? `rotate(${note.rotation}deg)`
@@ -782,113 +795,233 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                   : undefined,
             ...paperBackgroundStyle,
           }}
-          className={`absolute flex flex-col border ${
-            note.stickyVariant === 'arrow-flag'
+          className={`group/sticky absolute flex flex-col border ${
+            isArrowFlag
               ? note.edgeSide === 'left'
-                ? 'rounded-r-lg rounded-l-none border-l-4'
-                : 'rounded-l-lg rounded-r-none border-r-4'
-              : paperStyle === 'torn'
-                ? 'rounded-t-md rounded-b-none border-b-2 border-dashed'
-                : 'rounded-lg'
-          } ${showShadow ? 'shadow-[0_10px_28px_rgba(15,23,42,0.18)]' : 'shadow-xs'} ${
+                ? 'rounded-r-md rounded-l-none border-l-[3px]'
+                : 'rounded-l-md rounded-r-none border-r-[3px]'
+              : isIndexTab
+                ? (note.edgeSide ?? 'right') === 'left'
+                  ? 'rounded-r-lg border-l-0'
+                  : 'rounded-l-lg border-r-0'
+                : paperStyle === 'torn'
+                  ? 'rounded-t-md rounded-b-none border-b-2 border-dashed'
+                  : 'rounded-md'
+          } ${showShadow ? 'shadow-[0_4px_14px_rgba(15,23,42,0.14)]' : 'shadow-xs'} ${
             interactive ? 'pointer-events-auto' : 'pointer-events-none'
           } ${highlighted ? 'ff-change-flash' : ''}`}
         >
+          {/* Decorative arrow tip for expanded Arrow Flags */}
+          {isArrowFlag && (
+            <div
+              aria-hidden="true"
+              style={{
+                backgroundColor: palette.bg,
+                clipPath:
+                  (note.edgeSide ?? 'right') === 'right'
+                    ? 'polygon(0 0, 100% 50%, 0 100%)'
+                    : 'polygon(100% 0, 0 50%, 100% 100%)',
+                width: Math.min(18, Math.max(10, Math.round(cardHeight * 0.45))),
+              }}
+              className={`pointer-events-none absolute top-0 bottom-0 ${
+                (note.edgeSide ?? 'right') === 'right' ? '-right-[11px]' : '-left-[11px]'
+              }`}
+            />
+          )}
+
           {/* Tape-on-top decorative strip */}
           {paperStyle === 'tape' && (
             <div
               aria-hidden="true"
-              className="mx-auto -mt-2 mb-0.5 w-14 h-3 rounded-xs bg-amber-100/75 dark:bg-amber-200/30 border border-black/10 pointer-events-none"
+              className="mx-auto -mt-2 mb-0.5 w-12 h-2.5 rounded-xs bg-amber-100/75 dark:bg-amber-200/30 border border-black/10 pointer-events-none"
             />
           )}
 
-          {/* Part 1: Short TITLE row (one line, bold) + drag handle & controls */}
-          <div
-            onPointerDown={(e) => handleDragPointerDown('move', e)}
-            className="flex items-center gap-1 px-2 py-1 border-b border-black/10 dark:border-white/10 cursor-move select-none shrink-0"
-            title="Drag title to move"
-          >
-            <NoteTypeIcon type={noteType} className="w-3.5 h-3.5 shrink-0" />
-            <input
-              type="text"
-              value={note.title ?? ''}
-              placeholder={isCommentCard ? 'Comment title…' : 'Title…'}
+          {/* Hover / active floating micro action bar for compact strips & tabs */}
+          {isStripNote ? (
+            <div
+              onPointerDown={(e) => handleDragPointerDown('move', e)}
+              className={`absolute ${
+                top < 30 ? 'top-full mt-1' : '-top-6'
+              } ${
+                isIndexTab && (note.edgeSide ?? 'right') === 'right' ? 'right-0' : 'left-0'
+              } z-30 flex items-center gap-0.5 rounded-md border border-slate-200/90 dark:border-slate-700 bg-white/95 dark:bg-[#18202F]/95 px-1 py-0.5 shadow-sm text-slate-700 dark:text-slate-200 cursor-move select-none transition-opacity ${
+                showTools || showStyleMenu
+                  ? 'opacity-100 pointer-events-auto'
+                  : 'opacity-0 group-hover/sticky:opacity-100 group-focus-within/sticky:opacity-100 pointer-events-none group-hover/sticky:pointer-events-auto group-focus-within/sticky:pointer-events-auto'
+              }`}
+              title="Drag to move"
+            >
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => setShowTools((v) => !v)}
+                className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${
+                  showTools ? 'text-[#D93025]' : ''
+                }`}
+                title="Customize colour, font & style"
+                aria-label="Customize sticky note"
+              >
+                <Palette className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() =>
+                  onUpdate({
+                    locked: !note.locked,
+                    updatedAt: Date.now(),
+                  })
+                }
+                className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${
+                  note.locked ? 'text-[#D93025]' : ''
+                }`}
+                title={note.locked ? 'Unlock' : 'Lock in place'}
+                aria-label={note.locked ? 'Unlock note' : 'Lock note'}
+              >
+                {note.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => {
+                  if (!note.locked) onDelete();
+                }}
+                disabled={Boolean(note.locked)}
+                className="p-0.5 rounded hover:bg-red-500/20 hover:text-[#DC2626] cursor-pointer disabled:opacity-30"
+                title={note.locked ? 'Unlock before deleting' : 'Delete'}
+                aria-label="Delete note"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          ) : (
+            /* Slim 1-line TITLE row (minimal chrome — drag title to move) */
+            <div
+              onPointerDown={(e) => handleDragPointerDown('move', e)}
+              className="flex items-center gap-1 px-1.5 py-0.5 border-b border-black/[0.08] dark:border-white/10 cursor-move select-none shrink-0"
+              title="Drag title to move"
+            >
+              <NoteTypeIcon type={noteType} className="w-3 h-3 shrink-0 opacity-75" />
+              <input
+                type="text"
+                value={note.title ?? ''}
+                placeholder={isCommentCard ? 'Comment…' : 'Title…'}
+                onPointerDown={(e) => e.stopPropagation()}
+                onFocus={pushUndo}
+                onChange={(e) =>
+                  onUpdate({title: e.target.value, updatedAt: Date.now()})
+                }
+                className="flex-1 min-w-0 bg-transparent text-[11px] font-bold focus:outline-none placeholder:opacity-45 truncate"
+              />
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => setShowTools((v) => !v)}
+                className={`p-0.5 rounded hover:bg-black/10 cursor-pointer shrink-0 ${
+                  showTools ? 'bg-[#D93025] text-white' : 'opacity-70 hover:opacity-100'
+                }`}
+                title="Formatting, colours & options"
+                aria-label="Customize sticky note"
+              >
+                <Palette className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() =>
+                  onUpdate({
+                    collapsed: true,
+                    pinnedOpen: false,
+                    updatedAt: Date.now(),
+                  })
+                }
+                className="p-0.5 rounded hover:bg-black/10 opacity-65 hover:opacity-100 cursor-pointer shrink-0"
+                title="Minimize to pin"
+                aria-label="Minimize note"
+              >
+                <Minimize2 className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => {
+                  if (!note.locked) onDelete();
+                }}
+                disabled={Boolean(note.locked)}
+                className="p-0.5 rounded hover:bg-red-500/20 hover:text-[#DC2626] opacity-65 hover:opacity-100 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed shrink-0"
+                title={note.locked ? 'Unlock before deleting' : 'Delete'}
+                aria-label="Delete note"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          {/* Floating Customize & Formatting Panel (toggled via Palette button so the note itself stays compact & clean!) */}
+          {showTools && (
+            <div
               onPointerDown={(e) => e.stopPropagation()}
-              onFocus={pushUndo}
-              onChange={(e) =>
-                onUpdate({title: e.target.value, updatedAt: Date.now()})
-              }
-              className="flex-1 min-w-0 bg-transparent text-xs font-bold focus:outline-none placeholder:opacity-55 truncate"
-            />
-            <button
-              type="button"
-              onClick={() =>
-                onUpdate({
-                  locked: !note.locked,
-                  updatedAt: Date.now(),
-                })
-              }
-              className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${
-                note.locked ? 'text-[#D93025]' : 'opacity-65'
-              }`}
-              title={note.locked ? 'Unlock note' : 'Lock note in place'}
-              aria-label={note.locked ? 'Unlock note' : 'Lock note'}
-            >
-              {note.locked ? (
-                <Lock className="w-3 h-3" />
-              ) : (
-                <Unlock className="w-3 h-3" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onUpdate({
-                  pinnedOpen: !note.pinnedOpen,
-                  collapsed: false,
-                  updatedAt: Date.now(),
-                })
-              }
-              className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${
-                note.pinnedOpen ? 'text-[#D93025]' : 'opacity-65'
-              }`}
-              title={note.pinnedOpen ? 'Unpin open' : 'Pin open'}
-              aria-label="Pin open"
-            >
-              {note.pinnedOpen ? (
-                <Pin className="w-3 h-3" />
-              ) : (
-                <PinOff className="w-3 h-3" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                onUpdate({
-                  collapsed: true,
-                  pinnedOpen: false,
-                  updatedAt: Date.now(),
-                })
-              }
-              className="p-0.5 rounded hover:bg-black/10 opacity-75 cursor-pointer"
-              title="Minimize to tab"
-              aria-label="Minimize note"
-            >
-              <Minimize2 className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (!note.locked) onDelete();
+              style={{
+                backgroundColor: readingFilter === 'dark' ? '#18202F' : '#FFFFFF',
+                width: Math.min(280, Math.max(228, pageWidth - 16)),
+                maxHeight: Math.min(340, Math.max(220, pageHeight - 40)),
+                ...(top + cardHeight + 280 < pageHeight
+                  ? {top: 'calc(100% + 6px)'}
+                  : {bottom: 'calc(100% + 6px)'}),
+                ...(left + 260 > pageWidth ? {right: 0} : {left: 0}),
               }}
-              disabled={Boolean(note.locked)}
-              className="p-0.5 rounded hover:bg-red-500/20 hover:text-[#DC2626] opacity-75 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
-              title={note.locked ? 'Unlock before deleting' : 'Delete'}
-              aria-label="Delete note"
+              className="absolute z-[90] flex flex-col rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xl overflow-y-auto text-[10.5px] text-slate-800 dark:text-slate-100 font-sans"
             >
-              <Trash2 className="w-3 h-3" />
-            </button>
-          </div>
+              <div className="flex items-center justify-between gap-1 px-2 py-1 border-b border-slate-200 dark:border-slate-700 shrink-0">
+                <span className="font-semibold text-[10.5px]">Note Options</span>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdate({
+                        locked: !note.locked,
+                        updatedAt: Date.now(),
+                      })
+                    }
+                    className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${
+                      note.locked ? 'text-[#D93025]' : 'opacity-70'
+                    }`}
+                    title={note.locked ? 'Unlock note' : 'Lock note in place'}
+                    aria-label={note.locked ? 'Unlock note' : 'Lock note'}
+                  >
+                    {note.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdate({
+                        pinnedOpen: !note.pinnedOpen,
+                        collapsed: false,
+                        updatedAt: Date.now(),
+                      })
+                    }
+                    className={`p-0.5 rounded hover:bg-black/10 cursor-pointer ${
+                      note.pinnedOpen ? 'text-[#D93025]' : 'opacity-70'
+                    }`}
+                    title={note.pinnedOpen ? 'Unpin open' : 'Pin open'}
+                    aria-label="Pin open"
+                  >
+                    {note.pinnedOpen ? <Pin className="w-3 h-3" /> : <PinOff className="w-3 h-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowTools(false);
+                      setShowStyleMenu(false);
+                    }}
+                    className="p-0.5 rounded hover:bg-black/10 cursor-pointer"
+                    aria-label="Close options"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
 
           {/* Compact rich-text & options bar */}
           <div className="flex flex-wrap items-center gap-0.5 px-1.5 py-1 border-b border-black/10 dark:border-white/10 text-[10px]">
@@ -1755,10 +1888,12 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
               </div>
             </div>
           )}
+            </div>
+          )}
 
-          {/* Part 2: Larger BODY area */}
-          <div className="flex-1 flex flex-col p-2 gap-1.5 min-h-0">
-            <div className="relative flex-1 min-h-[68px]">
+          {/* Part 2: Clean Paper BODY area (fills exact resized box size!) */}
+          <div className={`flex-1 flex flex-col min-h-0 overflow-hidden ${isStripNote ? 'px-1.5 py-0.5 gap-0.5' : 'p-1.5 gap-1'}`}>
+            <div className="relative flex-1 min-h-0">
               {hasValidRichSegments && (
                 <div
                   ref={mirrorRef}
@@ -1834,23 +1969,29 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                   });
                 }}
                 placeholder={
-                  isCommentCard
-                    ? 'Write comment…'
-                    : 'Write note… (- [ ] checklist, [[p.2]] link)'
+                  isStripNote
+                    ? isIndexTab
+                      ? 'Tab…'
+                      : isArrowFlag
+                        ? 'Flag…'
+                        : 'Note…'
+                    : isCommentCard
+                      ? 'Write comment…'
+                      : 'Write note…'
                 }
                 style={{
                   fontFamily: stickyFontSpec.cssFamily,
                   fontSize: `${displayFontSizePx}px`,
-                  fontWeight: note.stickyBold ? 700 : 400,
+                  fontWeight: note.stickyBold ? 700 : isArrowFlag || isIndexTab ? 600 : 400,
                   fontStyle: note.stickyItalic ? 'italic' : 'normal',
-                  textAlign: stickyTextAlign,
+                  textAlign: isArrowFlag || isIndexTab ? 'center' : stickyTextAlign,
                   lineHeight: stickyLineHeight,
                   color: hasValidRichSegments
                     ? 'transparent'
                     : note.textColor || palette.text,
                   caretColor: note.textColor || palette.text,
                 }}
-                className="relative z-10 w-full h-full min-h-[68px] resize-none bg-transparent focus:outline-none"
+                className="relative z-10 w-full h-full min-h-0 resize-none bg-transparent focus:outline-none overflow-y-auto"
               />
             </div>
 
@@ -2094,78 +2235,99 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
             )}
           </div>
 
-          {/* Footer: tags, resolved checkbox, corner resize handle */}
-          <div className="flex items-center justify-between gap-1 px-2 py-1 border-t border-black/10 dark:border-white/10 text-[10px]">
-            <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto">
-              <Tag className="w-2.5 h-2.5 shrink-0 opacity-60" />
-              {(note.tags ?? []).map((t) => (
-                <span
-                  key={t}
-                  className="inline-flex items-center gap-0.5 px-1 rounded bg-black/10 shrink-0"
-                >
-                  #{t}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdate({
-                        tags: (note.tags ?? []).filter((x) => x !== t),
-                        updatedAt: Date.now(),
-                      })
-                    }
-                    className="cursor-pointer"
+          {/* Footer: tags & done checkbox shown when Options open or explicitly present (never bloats small notes!) */}
+          {(showTools || (note.tags && note.tags.length > 0)) && !isStripNote && (
+            <div className="flex items-center justify-between gap-1 px-1.5 py-0.5 border-t border-black/[0.08] dark:border-white/10 text-[9.5px] shrink-0">
+              <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto">
+                <Tag className="w-2.5 h-2.5 shrink-0 opacity-60" />
+                {(note.tags ?? []).map((t) => (
+                  <span
+                    key={t}
+                    className="inline-flex items-center gap-0.5 px-1 rounded bg-black/10 shrink-0"
                   >
-                    ×
-                  </button>
-                </span>
-              ))}
-              <input
-                type="text"
-                value={tagInput}
-                onChange={(e) => setTagInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && tagInput.trim()) {
-                    e.preventDefault();
-                    const clean = tagInput.trim().replace(/^#/, '');
-                    const nextTags = Array.from(
-                      new Set([...(note.tags ?? []), clean])
-                    );
-                    onUpdate({tags: nextTags, updatedAt: Date.now()});
-                    setTagInput('');
-                  }
-                }}
-                placeholder="+tag"
-                className="w-12 bg-transparent focus:outline-none placeholder:opacity-50"
-              />
+                    #{t}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdate({
+                          tags: (note.tags ?? []).filter((x) => x !== t),
+                          updatedAt: Date.now(),
+                        })
+                      }
+                      className="cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                {showTools && (
+                  <input
+                    type="text"
+                    value={tagInput}
+                    onChange={(e) => setTagInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && tagInput.trim()) {
+                        e.preventDefault();
+                        const clean = tagInput.trim().replace(/^#/, '');
+                        const nextTags = Array.from(
+                          new Set([...(note.tags ?? []), clean])
+                        );
+                        onUpdate({tags: nextTags, updatedAt: Date.now()});
+                        setTagInput('');
+                      }
+                    }}
+                    placeholder="+tag"
+                    className="w-12 bg-transparent focus:outline-none placeholder:opacity-50"
+                  />
+                )}
+              </div>
+
+              {showTools && (
+                <label className="inline-flex items-center gap-1 shrink-0 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(note.resolved)}
+                    onChange={(e) =>
+                      onUpdate({resolved: e.target.checked, updatedAt: Date.now()})
+                    }
+                  />
+                  <span>Done</span>
+                </label>
+              )}
             </div>
+          )}
 
-            <label className="inline-flex items-center gap-1 shrink-0 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={Boolean(note.resolved)}
-                onChange={(e) =>
-                  onUpdate({resolved: e.target.checked, updatedAt: Date.now()})
-                }
-              />
-              <span>Done</span>
-            </label>
-
-            {/* Corner resize handle */}
-            {interactive && (
+          {/* Free multi-edge resize handles (bottom-right corner + right edge + bottom edge) */}
+          {interactive && !note.locked && (
+            <>
               <div
+                onPointerDown={(e) => handleDragPointerDown('resize-x', e)}
+                className="absolute top-1 bottom-2 -right-1 w-2.5 cursor-ew-resize touch-none opacity-0 group-hover/sticky:opacity-100"
+                title="Drag edge to resize width"
+                aria-hidden="true"
+              />
+              <div
+                onPointerDown={(e) => handleDragPointerDown('resize-y', e)}
+                className="absolute left-1 right-2 -bottom-1 h-2.5 cursor-ns-resize touch-none opacity-0 group-hover/sticky:opacity-100"
+                title="Drag edge to resize height"
+                aria-hidden="true"
+              />
+              <div
+                data-sticky-resize-handle="true"
                 onPointerDown={(e) => handleDragPointerDown('resize', e)}
-                className="w-3.5 h-3.5 cursor-nwse-resize shrink-0 flex items-end justify-end opacity-60 hover:opacity-100"
-                title="Drag corner to resize"
+                className="absolute -bottom-1 -right-1 w-4 h-4 cursor-nwse-resize touch-none flex items-end justify-end p-0.5 opacity-55 hover:opacity-100 transition-opacity"
+                title="Drag corner to resize freely"
               >
-                <svg width="10" height="10" viewBox="0 0 10 10">
+                <svg width="9" height="9" viewBox="0 0 10 10">
                   <path
                     d="M9 1L1 9M9 5L5 9"
                     stroke="currentColor"
-                    strokeWidth="1.4"
+                    strokeWidth="1.5"
                   />
                 </svg>
               </div>
-            )}
-          </div>
+            </>
+          )}
         </div>
       )}
       {contextMenu &&

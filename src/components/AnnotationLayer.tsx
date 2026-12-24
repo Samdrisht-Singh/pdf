@@ -1312,8 +1312,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         const dw = (ev.clientX - resizing.startClientX) / Math.max(width, 1);
         const dh = (ev.clientY - resizing.startClientY) / Math.max(height, 1);
         const targetAnn = pageAnnsRef.current.find((a) => a.id === resizing.id);
-        const nextW = Math.max(0.06, Math.min(0.96, resizing.origW + dw));
-        let nextH = Math.max(0.025, Math.min(0.85, resizing.origH + dh));
+        const nextW = Math.max(0.02, Math.min(0.96, resizing.origW + dw));
+        let nextH = Math.max(0.015, Math.min(0.95, resizing.origH + dh));
         if (
           targetAnn?.tool === 'image' &&
           (targetAnn.imageFormat?.lockAspectRatio ?? true)
@@ -1325,7 +1325,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             nextW,
             true
           );
-          nextH = Math.max(0.025, Math.min(0.85, locked.h));
+          nextH = Math.max(0.015, Math.min(0.95, locked.h));
         }
         schedulePreview({id: resizing.id, w: nextW, h: nextH});
         return;
@@ -3907,11 +3907,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                           id: ann.id,
                           startClientX: e.clientX,
                           startClientY: e.clientY,
-                          origW: Math.max(0.08, ann.w),
-                          origH: Math.max(0.05, ann.h),
+                          origW: Math.max(0.02, ann.w),
+                          origH: Math.max(0.015, ann.h),
                         });
                       }}
-                      title="Drag to resize image"
+                      title="Drag to resize"
                       className="pointer-events-auto absolute -bottom-2 -right-2 w-4 h-4 rounded-xs bg-[#D93025] border-2 border-white shadow cursor-nwse-resize touch-none"
                     />
                   </>

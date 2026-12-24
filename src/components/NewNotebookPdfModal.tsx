@@ -1,311 +1,592 @@
-import {BookPlus, Check, FilePlus2, Layers, Sparkles, X} from 'lucide-react';
-import React, {useMemo, useState} from 'react';
 import {
+  BookOpen,
+  Check,
+  FilePlus2,
+  FolderOpen,
+  Keyboard,
+  Minus,
+  PenTool,
+  Plus,
+  Search,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import React, {useEffect, useMemo, useState} from 'react';
+import {
+  getPaperThemeById,
+  LINE_SPACING_PX,
   NOTEBOOK_TEMPLATE_OPTIONS,
+  PAPER_THEMES,
+  type DeviceModeBadge,
+  type NotebookCoverStyle,
+  type NotebookLineSpacing,
   type NotebookOrientation,
   type NotebookPageSize,
+  type NotebookPaperTheme,
+  type NotebookPaperThemeId,
   type NotebookPdfConfig,
   type NotebookPdfTemplateId,
 } from '../engines/notebookPdfCreatorEngine';
 import {BUILTIN_TEMPLATES} from '../engines/templatesEngine';
+import type {VaultFolder} from '../types/document';
 
-function TemplateMiniPreview({
-  id,
-  group,
-}: {
-  id: NotebookPdfTemplateId;
-  group: 'paper' | 'featured' | 'templates';
-}) {
-  const w = 36;
-  const h = 48;
+interface PreviewProps {
+  templateId: NotebookPdfTemplateId;
+  paperTheme: NotebookPaperTheme;
+  lineSpacing: NotebookLineSpacing;
+  orientation?: NotebookOrientation;
+  large?: boolean;
+}
 
-  // Color + pattern config for all Paper Styles & Featured pages
-  let bg = '#FFFFFF';
-  let border = '#CBD5E1';
-  let lineCol = '#94A3B8';
-  let marginCol = '#EF4444';
-  let mode:
-    | 'blank'
-    | 'ruled'
-    | 'school-copy'
-    | 'double-line'
-    | 'four-line'
-    | 'grid'
-    | 'graph'
-    | 'dots'
-    | 'cornell'
-    | 'sketch'
-    | 'zones' = 'ruled';
+const MiniPagePreview: React.FC<PreviewProps> = ({
+  templateId,
+  paperTheme,
+  lineSpacing,
+  orientation = 'portrait',
+  large = false,
+}) => {
+  const isLandscape = large && orientation === 'landscape';
+  const vw = isLandscape ? 160 : 112;
+  const vh = isLandscape ? 112 : 148;
+  const bg = paperTheme.bgHex;
+  const line = paperTheme.lineHex;
+  const margin = paperTheme.marginHex;
+  const accent = paperTheme.accentHex;
+  const isDark = paperTheme.isDark;
+  const lineOp = isDark ? 0.55 : 0.72;
+  const spacingMult =
+    lineSpacing === 'narrow' ? 0.78 : lineSpacing === 'wide' ? 1.28 : 1;
 
-  switch (id) {
-    case 'blank':
-      mode = 'blank';
-      break;
-    case 'ruled':
-      lineCol = '#8FB0D9';
-      mode = 'ruled';
-      break;
-    case 'school-copy':
-      bg = '#FDF9EC';
-      lineCol = '#6B9ED6';
-      marginCol = '#DC2626';
-      mode = 'school-copy';
-      break;
-    case 'double-line':
-      bg = '#FEFDF6';
-      lineCol = '#6B9ED6';
-      marginCol = '#DC2626';
-      mode = 'double-line';
-      break;
-    case 'four-line':
-      bg = '#FFFDF9';
-      lineCol = '#6093D6';
-      marginCol = '#DC2626';
-      mode = 'four-line';
-      break;
-    case 'grid':
-      lineCol = '#94B4D4';
-      mode = 'grid';
-      break;
-    case 'graph':
-      bg = '#FDFFFD';
-      lineCol = '#47A370';
-      mode = 'graph';
-      break;
-    case 'dotted':
-      lineCol = '#8899AE';
-      mode = 'dots';
-      break;
-    case 'grid-light-pastel':
-      bg = '#F8F7F3';
-      lineCol = '#A8B2BF';
-      mode = 'grid';
-      break;
-    case 'grid-pastel-pink':
-      bg = '#FDF1F4';
-      lineCol = '#E38FAC';
-      border = '#E9B9C8';
-      mode = 'grid';
-      break;
-    case 'grid-neutral':
-      bg = '#EDEBE8';
-      lineCol = '#949CA6';
-      border = '#CFCAC3';
-      mode = 'grid';
-      break;
-    case 'grid-dark-charcoal':
-      bg = '#1E2128';
-      lineCol = '#64748B';
-      border = '#334155';
-      mode = 'grid';
-      break;
-    case 'grid-dark-black':
-      bg = '#0E0F13';
-      lineCol = '#525E70';
-      border = '#272E3B';
-      mode = 'grid';
-      break;
-    case 'lined-pastel-pink':
-      bg = '#FDF1F4';
-      lineCol = '#E38AA8';
-      marginCol = '#D13D70';
-      border = '#E9B9C8';
-      mode = 'ruled';
-      break;
-    case 'lined-dark-charcoal':
-      bg = '#1E2128';
-      lineCol = '#64748B';
-      marginCol = '#F4728A';
-      border = '#334155';
-      mode = 'ruled';
-      break;
-    case 'dotted-pastel-sage':
-      bg = '#EDF7F0';
-      lineCol = '#479473';
-      border = '#B8DEC6';
-      mode = 'dots';
-      break;
-    case 'dotted-dark-charcoal':
-      bg = '#1E2128';
-      lineCol = '#7B8A9E';
-      border = '#334155';
-      mode = 'dots';
-      break;
-    case 'visual-cornell':
-      bg = '#FEFDF8';
-      border = '#CBD5E1';
-      mode = 'cornell';
-      break;
-    case 'visual-sketch':
-      bg = '#FFFFFF';
-      border = '#94A3B8';
-      mode = 'sketch';
-      break;
-    default:
-      if (group === 'templates') mode = 'zones';
-      break;
-  }
+  const studyTpl = useMemo(
+    () => BUILTIN_TEMPLATES.find((t) => t.id === templateId),
+    [templateId]
+  );
 
-  const builtin =
-    mode === 'zones' ? BUILTIN_TEMPLATES.find((t) => t.id === id) : undefined;
+  const renderLines = (
+    x1: number,
+    x2: number,
+    yStart: number,
+    yEnd: number,
+    baseGap: number,
+    col = line,
+    op = lineOp
+  ) => {
+    const gap = Math.max(4.5, baseGap * spacingMult);
+    const out: React.ReactNode[] = [];
+    for (let y = yStart, idx = 0; y <= yEnd; y += gap, idx++) {
+      out.push(
+        <line
+          key={idx}
+          x1={x1}
+          y1={y}
+          x2={x2}
+          y2={y}
+          stroke={col}
+          strokeWidth={large ? 0.65 : 0.5}
+          strokeOpacity={op}
+        />
+      );
+    }
+    return out;
+  };
+
+  const renderDots = (
+    x1: number,
+    x2: number,
+    y1: number,
+    y2: number,
+    baseGap: number,
+    r = large ? 0.85 : 0.65
+  ) => {
+    const gap = Math.max(6, baseGap * spacingMult);
+    const out: React.ReactNode[] = [];
+    let k = 0;
+    for (let y = y1; y <= y2; y += gap) {
+      for (let x = x1; x <= x2; x += gap) {
+        out.push(
+          <circle
+            key={k++}
+            cx={x}
+            cy={y}
+            r={r}
+            fill={line}
+            fillOpacity={isDark ? 0.65 : 0.78}
+          />
+        );
+      }
+    }
+    return out;
+  };
+
+  const renderPaper = () => {
+    const mX = Math.round(vw * 0.14);
+    const hdrY = Math.round(vh * 0.1);
+    const botY = vh - 6;
+
+    if (templateId === 'blank') {
+      return (
+        <g>
+          <rect
+            x={8}
+            y={8}
+            width={vw - 16}
+            height={vh - 16}
+            rx={2}
+            fill="none"
+            stroke={line}
+            strokeWidth={0.5}
+            strokeDasharray="2.5 2.5"
+            strokeOpacity={0.35}
+          />
+          {large && (
+            <text
+              x={vw / 2}
+              y={vh / 2}
+              textAnchor="middle"
+              fill={paperTheme.textHex}
+              fillOpacity={0.35}
+              fontSize={7}
+              fontFamily="sans-serif"
+            >
+              Unruled Canvas
+            </text>
+          )}
+        </g>
+      );
+    }
+
+    if (templateId === 'ruled' || templateId === 'lined-pastel-pink' || templateId === 'lined-dark-charcoal') {
+      return (
+        <g>
+          <line x1={0} y1={hdrY} x2={vw} y2={hdrY} stroke={margin} strokeWidth={0.9} strokeOpacity={0.78} />
+          <line x1={mX} y1={0} x2={mX} y2={vh} stroke={margin} strokeWidth={0.85} strokeOpacity={0.7} />
+          {renderLines(0, vw, hdrY + 8, botY, large ? 9 : 8)}
+        </g>
+      );
+    }
+
+    if (templateId === 'school-copy') {
+      const regBg = paperTheme.id === 'white' ? '#FDF8EC' : bg;
+      return (
+        <g>
+          <rect x={0} y={0} width={vw} height={vh} fill={regBg} />
+          <line x1={0} y1={hdrY} x2={vw} y2={hdrY} stroke={margin} strokeWidth={0.9} strokeOpacity={0.8} />
+          <line x1={0} y1={hdrY + 2.5} x2={vw} y2={hdrY + 2.5} stroke={margin} strokeWidth={0.6} strokeOpacity={0.6} />
+          <line x1={mX} y1={0} x2={mX} y2={vh} stroke={margin} strokeWidth={0.9} strokeOpacity={0.8} />
+          <line x1={mX + 2.5} y1={0} x2={mX + 2.5} y2={vh} stroke={margin} strokeWidth={0.6} strokeOpacity={0.6} />
+          <rect x={vw - 24} y={3} width={20} height={8} rx={1} fill="none" stroke={margin} strokeWidth={0.6} strokeOpacity={0.65} />
+          {renderLines(0, vw, hdrY + 10, botY, large ? 9 : 8)}
+        </g>
+      );
+    }
+
+    if (templateId === 'double-line') {
+      const gap = Math.max(8, (large ? 11 : 10) * spacingMult);
+      const pairs: React.ReactNode[] = [];
+      for (let y = hdrY + 6, i = 0; y < botY - 2; y += gap, i++) {
+        pairs.push(
+          <g key={i}>
+            <line x1={0} y1={y} x2={vw} y2={y} stroke={line} strokeWidth={0.55} strokeOpacity={lineOp} />
+            <line x1={0} y1={y + 3.2} x2={vw} y2={y + 3.2} stroke={line} strokeWidth={0.65} strokeOpacity={Math.min(0.95, lineOp + 0.12)} />
+          </g>
+        );
+      }
+      return (
+        <g>
+          <line x1={0} y1={hdrY} x2={vw} y2={hdrY} stroke={margin} strokeWidth={0.9} strokeOpacity={0.78} />
+          <line x1={mX} y1={0} x2={mX} y2={vh} stroke={margin} strokeWidth={0.85} strokeOpacity={0.72} />
+          {pairs}
+        </g>
+      );
+    }
+
+    if (templateId === 'four-line') {
+      const gap = Math.max(11, (large ? 15 : 13) * spacingMult);
+      const blue = isDark ? '#6BA3EA' : '#5E92D4';
+      const rows: React.ReactNode[] = [];
+      for (let y = hdrY + 5, i = 0; y < botY - 5; y += gap, i++) {
+        rows.push(
+          <g key={i}>
+            <line x1={0} y1={y} x2={vw} y2={y} stroke={margin} strokeWidth={0.45} strokeOpacity={0.72} />
+            <line x1={0} y1={y + 2.8} x2={vw} y2={y + 2.8} stroke={blue} strokeWidth={0.45} strokeOpacity={0.75} />
+            <line x1={0} y1={y + 5.6} x2={vw} y2={y + 5.6} stroke={blue} strokeWidth={0.5} strokeOpacity={0.8} />
+            <line x1={0} y1={y + 8.4} x2={vw} y2={y + 8.4} stroke={margin} strokeWidth={0.45} strokeOpacity={0.72} />
+          </g>
+        );
+      }
+      return (
+        <g>
+          <line x1={0} y1={hdrY} x2={vw} y2={hdrY} stroke={margin} strokeWidth={0.8} strokeOpacity={0.72} />
+          <line x1={mX} y1={0} x2={mX} y2={vh} stroke={margin} strokeWidth={0.8} strokeOpacity={0.72} />
+          {rows}
+        </g>
+      );
+    }
+
+    if (
+      templateId === 'grid' ||
+      templateId === 'grid-light-pastel' ||
+      templateId === 'grid-pastel-pink' ||
+      templateId === 'grid-neutral' ||
+      templateId === 'grid-dark-charcoal' ||
+      templateId === 'grid-dark-black'
+    ) {
+      const gap = Math.max(6, (large ? 9 : 8) * spacingMult);
+      const els: React.ReactNode[] = [];
+      for (let x = 6, i = 0; x <= vw - 6; x += gap, i++) {
+        els.push(<line key={`v${i}`} x1={x} y1={6} x2={x} y2={vh - 6} stroke={line} strokeWidth={0.45} strokeOpacity={lineOp} />);
+      }
+      for (let y = 6, i = 0; y <= vh - 6; y += gap, i++) {
+        els.push(<line key={`h${i}`} x1={6} y1={y} x2={vw - 6} y2={y} stroke={line} strokeWidth={0.45} strokeOpacity={lineOp} />);
+      }
+      return <g>{els}</g>;
+    }
+
+    if (templateId === 'graph') {
+      const minor = Math.max(3.2, (large ? 4.4 : 4) * (0.85 + (spacingMult - 1) * 0.4));
+      const gCol = paperTheme.id === 'white' || paperTheme.id === 'cream' ? '#43A36F' : isDark ? '#52B88A' : line;
+      const els: React.ReactNode[] = [];
+      let idx = 0;
+      for (let x = 6; x <= vw - 6; x += minor, idx++) {
+        const major = idx % 5 === 0;
+        els.push(<line key={`gx${idx}`} x1={x} y1={6} x2={x} y2={vh - 6} stroke={gCol} strokeWidth={major ? 0.65 : 0.25} strokeOpacity={major ? 0.68 : 0.34} />);
+      }
+      let yIdx = 0;
+      for (let y = 6; y <= vh - 6; y += minor, yIdx++) {
+        const major = yIdx % 5 === 0;
+        els.push(<line key={`gy${yIdx}`} x1={6} y1={y} x2={vw - 6} y2={y} stroke={gCol} strokeWidth={major ? 0.65 : 0.25} strokeOpacity={major ? 0.68 : 0.34} />);
+      }
+      return <g>{els}</g>;
+    }
+
+    if (
+      templateId === 'dotted' ||
+      templateId === 'dotted-pastel-sage' ||
+      templateId === 'dotted-dark-charcoal'
+    ) {
+      return <g>{renderDots(8, vw - 8, 8, vh - 8, large ? 9 : 8.5)}</g>;
+    }
+
+    if (templateId === 'visual-cornell') {
+      const pad = 6;
+      const hY = Math.round(vh * 0.14);
+      const sY = Math.round(vh * 0.78);
+      const divX = Math.round(vw * 0.34);
+      return (
+        <g>
+          <rect x={pad} y={pad} width={vw - pad * 2} height={vh - pad * 2} fill="none" stroke={line} strokeWidth={0.85} />
+          <line x1={pad} y1={hY} x2={vw - pad} y2={hY} stroke={accent} strokeWidth={1.0} strokeOpacity={0.85} />
+          <line x1={divX} y1={hY} x2={divX} y2={sY} stroke={accent} strokeWidth={0.9} strokeOpacity={0.8} />
+          <line x1={pad} y1={sY} x2={vw - pad} y2={sY} stroke={accent} strokeWidth={1.0} strokeOpacity={0.85} />
+          {renderLines(pad + 3, vw - pad - 3, hY + 8, sY - 3, 8)}
+          {renderLines(pad + 3, vw - pad - 3, sY + 7, vh - pad - 3, 7)}
+        </g>
+      );
+    }
+
+    if (templateId === 'visual-sketch') {
+      const pad = 6;
+      return (
+        <g>
+          <rect x={pad} y={pad} width={vw - pad * 2} height={vh - pad * 2} rx={3} fill="none" stroke={line} strokeWidth={0.9} strokeOpacity={0.8} />
+          {renderDots(pad + 7, vw - pad - 7, pad + 12, vh - pad - 7, 10, large ? 0.75 : 0.55)}
+        </g>
+      );
+    }
+
+    // Study Templates (built-in + 6 new visual-first templates)
+    if (studyTpl) {
+      return (
+        <g>
+          {studyTpl.connectors?.map((c, idx) => (
+            <line
+              key={`c${idx}`}
+              x1={c.x1 * vw}
+              y1={c.y1 * vh}
+              x2={c.x2 * vw}
+              y2={c.y2 * vh}
+              stroke={accent}
+              strokeWidth={large ? 1.1 : 0.85}
+              strokeOpacity={0.78}
+            />
+          ))}
+          {studyTpl.zones.map((z) => {
+            const x = z.x * vw;
+            const y = z.y * vh;
+            const w = z.w * vw;
+            const h = z.h * vh;
+            const pillH = Math.min(large ? 9 : 6, h * 0.42);
+            return (
+              <g key={z.id}>
+                {z.shape === 'underline' ? (
+                  <line
+                    x1={x}
+                    y1={y + h}
+                    x2={x + w}
+                    y2={y + h}
+                    stroke={z.accent ? accent : line}
+                    strokeWidth={z.accent ? 1.15 : 0.7}
+                    strokeOpacity={0.85}
+                  />
+                ) : (
+                  <rect
+                    x={x}
+                    y={y}
+                    width={w}
+                    height={h}
+                    rx={z.shape === 'rounded' ? 2.2 : 0.8}
+                    fill={
+                      z.bgMode === 'shaded'
+                        ? isDark
+                          ? '#2A3342'
+                          : '#F3F6FA'
+                        : 'none'
+                    }
+                    fillOpacity={isDark ? 0.72 : 0.85}
+                    stroke={z.accent ? accent : line}
+                    strokeWidth={large ? 0.85 : 0.65}
+                    strokeOpacity={0.75}
+                  />
+                )}
+                {z.pillColor && z.shape !== 'underline' && (
+                  <rect
+                    x={x + 0.4}
+                    y={y + 0.4}
+                    width={Math.max(1, w - 0.8)}
+                    height={pillH}
+                    rx={1}
+                    fill={z.pillColor}
+                    fillOpacity={isDark ? 0.32 : 0.9}
+                  />
+                )}
+                {z.bgMode === 'dot-grid' && h > 12 &&
+                  renderDots(x + 4, x + w - 4, y + pillH + 5, y + h - 4, large ? 8 : 7, large ? 0.65 : 0.45)}
+                {z.bgMode === 'grid' && h > 12 && (
+                  <g>
+                    {renderLines(x + 1, x + w - 1, y + pillH + 5, y + h - 2, large ? 7 : 6, line, lineOp * 0.65)}
+                    {Array.from({length: Math.max(1, Math.floor((w - 6) / (large ? 7 : 6)))}).map((_, vi) => (
+                      <line
+                        key={vi}
+                        x1={x + (vi + 1) * (large ? 7 : 6)}
+                        y1={y + pillH + 1}
+                        x2={x + (vi + 1) * (large ? 7 : 6)}
+                        y2={y + h - 1}
+                        stroke={line}
+                        strokeWidth={0.4}
+                        strokeOpacity={lineOp * 0.55}
+                      />
+                    ))}
+                  </g>
+                )}
+                {(!z.bgMode || z.bgMode === 'ruled') &&
+                  z.shape !== 'underline' &&
+                  studyTpl.id !== 'mindmap' &&
+                  h > 14 &&
+                  renderLines(x + 2, x + w - 2, y + pillH + 6, y + h - 3, large ? 7.5 : 7, line, lineOp * 0.68)}
+                {z.checkboxStrip && large && (
+                  <g>
+                    {z.checkboxStrip.map((lbl, ci) => {
+                      const cx = x + w - 22 - (z.checkboxStrip!.length - 1 - ci) * 26;
+                      return (
+                        <g key={lbl}>
+                          <rect x={cx} y={y + 2.5} width={4.2} height={4.2} rx={0.6} fill="none" stroke={accent} strokeWidth={0.6} />
+                          <text x={cx + 5.8} y={y + 6.1} fontSize={3.6} fill={paperTheme.textHex} fontFamily="sans-serif">
+                            {lbl}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </g>
+                )}
+                {z.tagOptions && large && (
+                  <g>
+                    {z.tagOptions.map((tg, ti) => {
+                      const tx = x + w - 18 - (z.tagOptions!.length - 1 - ti) * 22;
+                      return (
+                        <rect
+                          key={tg}
+                          x={tx}
+                          y={y + 1.5}
+                          width={19}
+                          height={5.2}
+                          rx={1.5}
+                          fill={isDark ? '#334155' : '#EEF2F7'}
+                          stroke={line}
+                          strokeWidth={0.4}
+                        />
+                      );
+                    })}
+                  </g>
+                )}
+              </g>
+            );
+          })}
+        </g>
+      );
+    }
+
+    return null;
+  };
 
   return (
     <svg
-      width={w}
-      height={h}
-      viewBox={`0 0 ${w} ${h}`}
+      viewBox={`0 0 ${vw} ${vh}`}
+      className={
+        large
+          ? 'w-full h-full block rounded-lg shadow-lg border border-black/15 dark:border-white/15'
+          : 'w-9 h-12 shrink-0 rounded-[4px] border border-black/12 dark:border-white/15 shadow-xs bg-white'
+      }
       aria-hidden="true"
-      data-template-preview={id}
-      className="rounded-[5px] shadow-xs shrink-0 block"
-      style={{border: `1px solid ${border}`}}
     >
-      <rect x={0} y={0} width={w} height={h} fill={bg} />
-
-      {mode === 'ruled' && (
-        <>
-          <line x1={6} y1={0} x2={6} y2={h} stroke={marginCol} strokeWidth={0.8} strokeOpacity={0.75} />
-          {[9, 15, 21, 27, 33, 39, 44].map((y) => (
-            <line key={y} x1={0} y1={y} x2={w} y2={y} stroke={lineCol} strokeWidth={0.65} strokeOpacity={0.72} />
-          ))}
-        </>
-      )}
-
-      {mode === 'school-copy' && (
-        <>
-          <line x1={0} y1={6} x2={w} y2={6} stroke={marginCol} strokeWidth={0.75} />
-          <line x1={0} y1={7.8} x2={w} y2={7.8} stroke={marginCol} strokeWidth={0.55} />
-          <line x1={6.5} y1={0} x2={6.5} y2={h} stroke={marginCol} strokeWidth={0.75} />
-          <line x1={8.3} y1={0} x2={8.3} y2={h} stroke={marginCol} strokeWidth={0.55} />
-          {[13, 18.5, 24, 29.5, 35, 40.5, 45.5].map((y) => (
-            <line key={y} x1={0} y1={y} x2={w} y2={y} stroke={lineCol} strokeWidth={0.65} strokeOpacity={0.78} />
-          ))}
-        </>
-      )}
-
-      {mode === 'double-line' && (
-        <>
-          <line x1={6} y1={0} x2={6} y2={h} stroke={marginCol} strokeWidth={0.75} strokeOpacity={0.7} />
-          <line x1={0} y1={6} x2={w} y2={6} stroke={marginCol} strokeWidth={0.75} strokeOpacity={0.7} />
-          {[11, 19, 27, 35, 43].map((y) => (
-            <g key={y}>
-              <line x1={0} y1={y} x2={w} y2={y} stroke={lineCol} strokeWidth={0.6} strokeOpacity={0.75} />
-              <line x1={0} y1={y + 2.4} x2={w} y2={y + 2.4} stroke={lineCol} strokeWidth={0.6} strokeOpacity={0.75} />
-            </g>
-          ))}
-        </>
-      )}
-
-      {mode === 'four-line' && (
-        <>
-          <line x1={6} y1={0} x2={6} y2={h} stroke={marginCol} strokeWidth={0.75} strokeOpacity={0.7} />
-          {[10, 21, 32, 42].map((y) => (
-            <g key={y}>
-              <line x1={0} y1={y} x2={w} y2={y} stroke={marginCol} strokeWidth={0.5} strokeOpacity={0.65} />
-              <line x1={0} y1={y + 2.2} x2={w} y2={y + 2.2} stroke={lineCol} strokeWidth={0.5} strokeOpacity={0.78} />
-              <line x1={0} y1={y + 4.4} x2={w} y2={y + 4.4} stroke={lineCol} strokeWidth={0.5} strokeOpacity={0.78} />
-              <line x1={0} y1={y + 6.6} x2={w} y2={y + 6.6} stroke={marginCol} strokeWidth={0.5} strokeOpacity={0.65} />
-            </g>
-          ))}
-        </>
-      )}
-
-      {mode === 'grid' && (
-        <>
-          {[6, 12, 18, 24, 30].map((x) => (
-            <line key={`v-${x}`} x1={x} y1={3} x2={x} y2={h - 3} stroke={lineCol} strokeWidth={0.55} strokeOpacity={0.68} />
-          ))}
-          {[6, 12, 18, 24, 30, 36, 42].map((y) => (
-            <line key={`h-${y}`} x1={3} y1={y} x2={w - 3} y2={y} stroke={lineCol} strokeWidth={0.55} strokeOpacity={0.68} />
-          ))}
-        </>
-      )}
-
-      {mode === 'graph' && (
-        <>
-          {[3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33].map((x, idx) => (
-            <line
-              key={`gv-${x}`}
-              x1={x}
-              y1={3}
-              x2={x}
-              y2={h - 3}
-              stroke={lineCol}
-              strokeWidth={idx % 3 === 0 ? 0.65 : 0.25}
-              strokeOpacity={idx % 3 === 0 ? 0.72 : 0.36}
-            />
-          ))}
-          {[3, 6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45].map((y, idx) => (
-            <line
-              key={`gh-${y}`}
-              x1={3}
-              y1={y}
-              x2={w - 3}
-              y2={y}
-              stroke={lineCol}
-              strokeWidth={idx % 3 === 0 ? 0.65 : 0.25}
-              strokeOpacity={idx % 3 === 0 ? 0.72 : 0.36}
-            />
-          ))}
-        </>
-      )}
-
-      {mode === 'dots' && (
-        <>
-          {[7, 13, 19, 25, 31, 37, 43].map((y) =>
-            [6, 12, 18, 24, 30].map((x) => (
-              <circle
-                key={`${x}-${y}`}
-                cx={x}
-                cy={y}
-                r={0.85}
-                fill={lineCol}
-                fillOpacity={0.82}
-              />
-            ))
-          )}
-        </>
-      )}
-
-      {mode === 'cornell' && (
-        <>
-          <rect x={3} y={3} width={w - 6} height={5} rx={0.8} fill="#FDE68A" fillOpacity={0.55} stroke="#D97706" strokeWidth={0.45} />
-          <line x1={12} y1={9.5} x2={12} y2={37} stroke="#DC2626" strokeWidth={0.75} strokeOpacity={0.72} />
-          <line x1={3} y1={37} x2={w - 3} y2={37} stroke="#DC2626" strokeWidth={0.75} strokeOpacity={0.72} />
-          {[14, 19, 24, 29, 34].map((y) => (
-            <line key={y} x1={14} y1={y} x2={w - 4} y2={y} stroke="#94A3B8" strokeWidth={0.55} strokeOpacity={0.65} />
-          ))}
-        </>
-      )}
-
-      {mode === 'sketch' && (
-        <>
-          <rect x={3.5} y={3.5} width={w - 7} height={h - 7} rx={1.5} fill="none" stroke="#94A3B8" strokeWidth={0.7} strokeDasharray="2 1.5" />
-          <circle cx={14} cy={22} r={5} fill="none" stroke="#64748B" strokeWidth={0.7} />
-          <path d="M18 28 L27 17 L29 29 Z" fill="none" stroke="#D93025" strokeWidth={0.7} strokeOpacity={0.8} />
-        </>
-      )}
-
-      {mode === 'zones' && builtin && (
-        <>
-          {builtin.zones.map((z) => (
-            <rect
-              key={z.id}
-              x={z.x * w}
-              y={z.y * h}
-              width={Math.max(2, z.w * w)}
-              height={Math.max(2, z.h * h)}
-              rx={0.6}
-              fill={z.accent ? '#FEE2E2' : '#F1F5F9'}
-              stroke={z.accent ? '#DC2626' : '#94A3B8'}
-              strokeWidth={0.5}
-              strokeOpacity={0.85}
-            />
-          ))}
-        </>
-      )}
+      <rect x={0} y={0} width={vw} height={vh} fill={bg} />
+      {renderPaper()}
     </svg>
   );
-}
+};
+
+const CoverLivePreview: React.FC<{
+  title: string;
+  subject: string;
+  ownerName: string;
+  dateStamp: string;
+  coverStyle: NotebookCoverStyle;
+  templateName: string;
+  orientation: NotebookOrientation;
+}> = ({
+  title,
+  subject,
+  ownerName,
+  dateStamp,
+  coverStyle,
+  templateName,
+  orientation,
+}) => {
+  const isLandscape = orientation === 'landscape';
+  const styleMap: Record<
+    NotebookCoverStyle,
+    {bg: string; spine: string; card: string; accent: string; text: string; muted: string; border: string; showSpine: boolean}
+  > = {
+    minimal: {
+      bg: '#FBFBFD',
+      spine: '#FBFBFD',
+      card: '#FFFFFF',
+      accent: '#263A59',
+      text: '#111827',
+      muted: '#64748B',
+      border: '#CBD5E1',
+      showSpine: false,
+    },
+    academic: {
+      bg: '#FCF9F1',
+      spine: '#D93025',
+      card: '#FFFFFF',
+      accent: '#D93025',
+      text: '#141B29',
+      muted: '#64748B',
+      border: '#D93025',
+      showSpine: true,
+    },
+    pastel: {
+      bg: '#FBF0F5',
+      spine: '#BF8CB8',
+      card: '#FFFDFF',
+      accent: '#9E5794',
+      text: '#3D2640',
+      muted: '#8C6687',
+      border: '#C794BD',
+      showSpine: true,
+    },
+    dark: {
+      bg: '#191D25',
+      spine: '#11141A',
+      card: '#232934',
+      accent: '#60A5FA',
+      text: '#F1F5F9',
+      muted: '#94A3B8',
+      border: '#4C739E',
+      showSpine: true,
+    },
+  };
+  const s = styleMap[coverStyle];
+
+  return (
+    <div
+      style={{backgroundColor: s.bg}}
+      className={`relative w-full h-full rounded-lg shadow-lg border border-black/15 dark:border-white/15 overflow-hidden flex items-center justify-center ${
+        isLandscape ? 'aspect-[160/112]' : 'aspect-[112/148]'
+      }`}
+    >
+      {s.showSpine && (
+        <div
+          style={{backgroundColor: s.spine}}
+          className="absolute inset-y-0 left-0 w-3.5"
+        />
+      )}
+      <div
+        style={{borderColor: s.border}}
+        className="w-[72%] rounded border p-3 shadow-sm flex flex-col gap-1.5"
+        aria-label="Cover preview"
+      >
+        <div style={{backgroundColor: s.accent}} className="h-1.5 w-full rounded-sm mb-1" />
+        <div
+          style={{color: s.text, backgroundColor: s.card}}
+          className="text-center font-bold text-[12px] leading-tight line-clamp-2 py-0.5 rounded-sm"
+        >
+          {title.trim() || 'Study Notebook'}
+        </div>
+        <div style={{borderColor: s.border}} className="border-t pt-1.5 mt-1 space-y-1 text-[8px]">
+          <div>
+            <div style={{color: s.muted}} className="font-bold uppercase tracking-wider">Subject</div>
+            <div style={{color: s.text}} className="truncate">{subject.trim() || 'General Study'}</div>
+          </div>
+          {ownerName.trim() && (
+            <div>
+              <div style={{color: s.muted}} className="font-bold uppercase tracking-wider">Name</div>
+              <div style={{color: s.text}} className="truncate">{ownerName.trim()}</div>
+            </div>
+          )}
+          {dateStamp.trim() && (
+            <div>
+              <div style={{color: s.muted}} className="font-bold uppercase tracking-wider">Date / Term</div>
+              <div style={{color: s.text}} className="truncate">{dateStamp.trim()}</div>
+            </div>
+          )}
+        </div>
+      </div>
+      <div
+        style={{color: s.muted}}
+        className="absolute bottom-2 inset-x-0 text-center text-[8px] font-medium"
+      >
+        Layout: {templateName}
+      </div>
+    </div>
+  );
+};
+
+const DeviceBadge: React.FC<{mode: DeviceModeBadge}> = ({mode}) => {
+  if (mode === 'typing') {
+    return (
+      <span className="inline-flex items-center gap-0.5 text-[9px] font-semibold px-1.5 py-0.5 rounded bg-sky-500/12 text-sky-700 dark:text-sky-300 border border-sky-500/20">
+        <Keyboard className="w-2.5 h-2.5" />
+        <span>Typing</span>
+      </span>
+    );
+  }
+  if (mode === 'stylus') {
+    return (
+      <span className="inline-flex items-center gap-0.5 text-[9px] font-semibold px-1.5 py-0.5 rounded bg-violet-500/12 text-violet-700 dark:text-violet-300 border border-violet-500/20">
+        <PenTool className="w-2.5 h-2.5" />
+        <span>Stylus</span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-0.5 text-[9px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
+      <Sparkles className="w-2.5 h-2.5" />
+      <span>Hybrid</span>
+    </span>
+  );
+};
 
 interface NewNotebookPdfModalProps {
   open: boolean;
@@ -313,6 +594,7 @@ interface NewNotebookPdfModalProps {
   defaultPageSize?: NotebookPageSize;
   currentPage?: number;
   totalPages?: number;
+  folders?: VaultFolder[];
   onClose: () => void;
   onCreateNotebookPdf: (config: NotebookPdfConfig) => Promise<void>;
   onAppendPages?: (options: {
@@ -321,8 +603,17 @@ interface NewNotebookPdfModalProps {
     orientation: NotebookOrientation;
     count: number;
     insertPosition: 'after-current' | 'end';
+    paperTheme?: NotebookPaperThemeId;
+    lineSpacing?: NotebookLineSpacing;
   }) => Promise<void>;
 }
+
+const COVER_STYLES: Array<{id: NotebookCoverStyle; label: string; dot: string}> = [
+  {id: 'minimal', label: 'Minimal', dot: '#263A59'},
+  {id: 'academic', label: 'Academic', dot: '#D93025'},
+  {id: 'pastel', label: 'Pastel', dot: '#BF8CB8'},
+  {id: 'dark', label: 'Dark', dot: '#1E2128'},
+];
 
 export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
   open,
@@ -330,378 +621,710 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
   defaultPageSize = 'A4',
   currentPage = 1,
   totalPages = 1,
+  folders = [],
   onClose,
   onCreateNotebookPdf,
   onAppendPages,
 }) => {
-  const [group, setGroup] = useState<'paper' | 'featured' | 'templates'>('paper');
+  const [group, setGroup] = useState<'paper' | 'templates'>('paper');
   const [templateId, setTemplateId] = useState<NotebookPdfTemplateId>('ruled');
+  const [paperThemeId, setPaperThemeId] = useState<NotebookPaperThemeId>('white');
+  const [lineSpacing, setLineSpacing] = useState<NotebookLineSpacing>('medium');
+  const [searchQuery, setSearchQuery] = useState('');
   const [title, setTitle] = useState('Study Notebook');
+  const [folderId, setFolderId] = useState<string>('');
   const [includeCoverPage, setIncludeCoverPage] = useState(false);
+  const [coverStyle, setCoverStyle] = useState<NotebookCoverStyle>('academic');
   const [subject, setSubject] = useState('');
   const [ownerName, setOwnerName] = useState('');
+  const [coverDateStamp, setCoverDateStamp] = useState('');
+  const [previewTarget, setPreviewTarget] = useState<'page' | 'cover'>('page');
+  const [firstPageDifferent, setFirstPageDifferent] = useState(false);
+  const [firstPageTemplateId, setFirstPageTemplateId] =
+    useState<NotebookPdfTemplateId>('revisionplanner');
   const [pageSize, setPageSize] = useState<NotebookPageSize>(defaultPageSize);
   const [orientation, setOrientation] = useState<NotebookOrientation>('portrait');
   const [pageCount, setPageCount] = useState<number>(mode === 'append' ? 1 : 5);
   const [insertPosition, setInsertPosition] = useState<'after-current' | 'end'>(
     'after-current'
   );
-  const [submitting, setSubmitting] = useState(false);
+  const [busy, setBusy] = useState(false);
 
-  const visibleTemplates = useMemo(
-    () => NOTEBOOK_TEMPLATE_OPTIONS.filter((o) => o.group === group),
-    [group]
+  const visibleOptions = useMemo(
+    () => NOTEBOOK_TEMPLATE_OPTIONS.filter((o) => !o.hidden),
+    []
   );
+
+  const paperOptions = useMemo(
+    () => visibleOptions.filter((o) => o.group === 'paper'),
+    [visibleOptions]
+  );
+  const studyOptions = useMemo(
+    () => visibleOptions.filter((o) => o.group === 'templates'),
+    [visibleOptions]
+  );
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const base = group === 'paper' ? paperOptions : studyOptions;
+    if (!q) return base;
+    return base.filter(
+      (o) =>
+        o.name.toLowerCase().includes(q) ||
+        o.tagline.toLowerCase().includes(q) ||
+        o.deviceMode.toLowerCase().includes(q)
+    );
+  }, [group, paperOptions, studyOptions, searchQuery]);
 
   const selectedMeta = useMemo(
     () =>
+      visibleOptions.find((o) => o.id === templateId) ??
       NOTEBOOK_TEMPLATE_OPTIONS.find((o) => o.id === templateId) ??
-      NOTEBOOK_TEMPLATE_OPTIONS[0],
-    [templateId]
+      paperOptions[0],
+    [visibleOptions, paperOptions, templateId]
   );
+
+  const activeTheme = useMemo(
+    () => getPaperThemeById(paperThemeId),
+    [paperThemeId]
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    setPageSize(defaultPageSize);
+    setPageCount(mode === 'append' ? 1 : 5);
+    setPreviewTarget('page');
+    setSearchQuery('');
+  }, [open, mode, defaultPageSize]);
+
+  useEffect(() => {
+    if (!includeCoverPage && previewTarget === 'cover') {
+      setPreviewTarget('page');
+    }
+  }, [includeCoverPage, previewTarget]);
 
   if (!open) return null;
 
+  const isAppend = mode === 'append';
+  const maxPages = isAppend ? 20 : 50;
+  const clampedCount = Math.max(1, Math.min(maxPages, Number(pageCount) || 1));
+  const selectedFolderName = folderId
+    ? folders.find((f) => f.id === folderId)?.name ?? 'Folder'
+    : 'All Files';
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
-    setSubmitting(true);
+    if (busy) return;
+    setBusy(true);
     try {
-      if (mode === 'create') {
+      if (isAppend && onAppendPages) {
+        await onAppendPages({
+          templateId,
+          pageSize,
+          orientation,
+          count: clampedCount,
+          insertPosition,
+          paperTheme: paperThemeId,
+          lineSpacing,
+        });
+      } else {
         await onCreateNotebookPdf({
           title: title.trim() || 'Study Notebook',
           templateId,
           pageSize,
           orientation,
-          pageCount: Math.max(1, Math.min(50, pageCount || 5)),
+          pageCount: clampedCount,
+          paperTheme: paperThemeId,
+          lineSpacing,
           includeCoverPage,
+          coverStyle,
           subject: subject.trim(),
           ownerName: ownerName.trim(),
-        });
-      } else if (onAppendPages) {
-        await onAppendPages({
-          templateId,
-          pageSize,
-          orientation,
-          count: Math.max(1, Math.min(20, pageCount || 1)),
-          insertPosition,
+          coverDateStamp: coverDateStamp.trim(),
+          firstPageDifferent,
+          firstPageTemplateId: firstPageDifferent ? firstPageTemplateId : undefined,
+          folderId: folderId || null,
         });
       }
       onClose();
     } finally {
-      setSubmitting(false);
+      setBusy(false);
     }
+  };
+
+  const handleSelectCard = (id: NotebookPdfTemplateId) => {
+    setTemplateId(id);
+    if (previewTarget === 'cover') setPreviewTarget('page');
   };
 
   return (
     <div
-      className="fixed inset-0 z-[75] flex items-center justify-center bg-black/50 p-3 sm:p-5"
-      role="dialog"
-      aria-modal="true"
-      aria-label={mode === 'create' ? 'Create New Notebook PDF' : 'Add Page to PDF'}
+      className="fixed inset-0 z-[120] bg-black/55 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
+      onClick={onClose}
+      data-notebook-pdf-modal="true"
     >
-      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden text-[#141B29] dark:text-slate-100">
+      <div
+        className="w-full max-w-5xl max-h-[92dvh] flex flex-col rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between gap-3 shrink-0">
+        <div className="shrink-0 px-4 sm:px-5 py-3 border-b border-[#E5E9F0] dark:border-[#242F42] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-[#D93025]/10 text-[#D93025] flex items-center justify-center shrink-0">
-              {mode === 'create' ? (
-                <BookPlus className="w-4 h-4" />
+            <span className="w-9 h-9 rounded-xl bg-emerald-600/12 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+              {isAppend ? (
+                <FilePlus2 className="w-4.5 h-4.5" />
               ) : (
-                <FilePlus2 className="w-4 h-4" />
+                <BookOpen className="w-4.5 h-4.5" />
               )}
-            </div>
+            </span>
             <div className="min-w-0">
-              <h2
-                className="text-sm font-bold truncate"
-                style={{fontFamily: 'var(--font-display)'}}
-              >
-                {mode === 'create'
-                  ? 'Create New Notebook PDF'
-                  : 'Add Styled / Template Page'}
+              <h2 className="text-sm sm:text-base font-bold text-[#141B29] dark:text-slate-100 truncate">
+                {isAppend
+                  ? 'Insert Template / Paper Pages'
+                  : 'Create New Notebook'}
               </h2>
-              <p className="text-[11px] text-[#64748B] dark:text-slate-400 truncate">
-                {mode === 'create'
-                  ? 'Generate a crisp vector multi-page PDF locally — ready for stylus, text, stickies & export'
-                  : `Mix any paper style or study template into your document (currently ${totalPages} pages)`}
+              <p className="text-[11px] text-[#5A6578] dark:text-slate-400 truncate">
+                {isAppend
+                  ? 'Mix study templates, dot grids, or dark paper into the open PDF — offline'
+                  : 'Visual-first templates & themed paper built for typing, stylus, or both'}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-[#64748B] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            aria-label="Close modal"
+            aria-label="Close"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-[#5A6578] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Scrollable Form Body */}
-        <form
-          onSubmit={(e) => void handleSubmit(e)}
-          className="flex-1 overflow-y-auto p-5 space-y-4"
-        >
-          {mode === 'create' && (
-            <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block space-y-1">
-                  <span className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
+        {/* Body */}
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col">
+          <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-3.5 space-y-3.5">
+            {/* Top Row: Title + Save to Folder (create mode) */}
+            {!isAppend && (
+              <div className="grid grid-cols-1 sm:grid-cols-[1.45fr_0.55fr] gap-2.5">
+                <label className="block">
+                  <span className="block text-[11px] font-semibold text-[#334155] dark:text-slate-300 mb-1">
                     Notebook Title
                   </span>
                   <input
                     type="text"
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
-                    placeholder="e.g. Physics Class Notes"
-                    className="w-full h-9 rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] px-3 text-xs focus:outline-none focus:border-[#D93025]"
+                    placeholder="e.g. Anatomy Lectures, Physics Notes..."
+                    data-notebook-title-input="true"
+                    className="w-full h-9 rounded-lg border border-[#D4DCE8] dark:border-[#2C3950] bg-white dark:bg-[#0E141E] px-3 text-xs text-[#141B29] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/35"
                   />
                 </label>
 
-                <div className="flex items-end pb-1">
-                  <label className="inline-flex items-center gap-2 text-xs font-medium cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={includeCoverPage}
-                      onChange={(e) => setIncludeCoverPage(e.target.checked)}
-                      className="accent-[#D93025] w-4 h-4"
-                    />
-                    <span>Include decorated cover page</span>
-                  </label>
-                </div>
+                <label className="block">
+                  <span className="flex items-center gap-1 text-[11px] font-semibold text-[#334155] dark:text-slate-300 mb-1">
+                    <FolderOpen className="w-3 h-3 text-emerald-600" />
+                    <span>Save to Folder</span>
+                  </span>
+                  <select
+                    value={folderId}
+                    onChange={(e) => setFolderId(e.target.value)}
+                    data-notebook-folder-select="true"
+                    className="w-full h-9 rounded-lg border border-[#D4DCE8] dark:border-[#2C3950] bg-white dark:bg-[#0E141E] px-2.5 text-xs text-[#141B29] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/35"
+                  >
+                    <option value="">All Files (Root)</option>
+                    {folders.map((fld) => (
+                      <option key={fld.id} value={fld.id}>
+                        {fld.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
+            )}
 
-              {includeCoverPage && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] p-3">
-                  <label className="block space-y-1">
-                    <span className="text-[11px] font-medium text-[#64748B] dark:text-slate-400">
-                      Subject (Cover)
-                    </span>
+            {/* 2-Column Split: Left Controls & Grid | Right Live Preview */}
+            <div className="grid grid-cols-1 lg:grid-cols-[1.24fr_0.76fr] gap-4 items-start">
+              {/* LEFT PANE */}
+              <div className="space-y-3 min-w-0">
+                {/* Search + 2 Clean Tabs */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-1 bg-slate-100 dark:bg-[#0E141E] p-1 rounded-xl border border-slate-200/70 dark:border-[#242F42] self-start">
+                    <button
+                      type="button"
+                      data-notebook-tab="paper"
+                      onClick={() => setGroup('paper')}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                        group === 'paper'
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'text-[#475569] dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      Paper Styles ({paperOptions.length})
+                    </button>
+                    <button
+                      type="button"
+                      data-notebook-tab="templates"
+                      onClick={() => setGroup('templates')}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                        group === 'templates'
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'text-[#475569] dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      Study Templates ({studyOptions.length})
+                    </button>
+                  </div>
+
+                  <div className="relative flex-1 sm:max-w-[205px]">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
-                      value={subject}
-                      onChange={(e) => setSubject(e.target.value)}
-                      placeholder="e.g. Thermodynamics · Sem 4"
-                      className="w-full h-8 rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] px-2.5 text-xs"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Filter templates..."
+                      data-notebook-search-input="true"
+                      className="w-full h-8 pl-8 pr-2.5 rounded-lg border border-[#D4DCE8] dark:border-[#2C3950] bg-white dark:bg-[#0E141E] text-[11px] text-[#141B29] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
                     />
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11px] font-medium text-[#64748B] dark:text-slate-400">
-                      Your Name (Cover)
-                    </span>
-                    <input
-                      type="text"
-                      value={ownerName}
-                      onChange={(e) => setOwnerName(e.target.value)}
-                      placeholder="Optional"
-                      className="w-full h-8 rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] px-2.5 text-xs"
-                    />
-                  </label>
+                  </div>
                 </div>
-              )}
-            </div>
-          )}
 
-          {/* Template / Paper Picker */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
-                Page Template / Paper Style
-              </span>
-              <div className="inline-flex rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] p-0.5 text-[11px]">
-                {(
-                  [
-                    {
-                      id: 'paper',
-                      label: `Paper Styles (${NOTEBOOK_TEMPLATE_OPTIONS.filter((o) => o.group === 'paper').length})`,
-                    },
-                    {
-                      id: 'featured',
-                      label: `Cornell & Sketch (${NOTEBOOK_TEMPLATE_OPTIONS.filter((o) => o.group === 'featured').length})`,
-                    },
-                    {
-                      id: 'templates',
-                      label: `Study Templates (${NOTEBOOK_TEMPLATE_OPTIONS.filter((o) => o.group === 'templates').length})`,
-                    },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setGroup(tab.id)}
-                    className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
-                      group === tab.id
-                        ? 'bg-[#D93025] text-white'
-                        : 'text-[#475569] dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+                {/* Compact Even-Count Card Grid (single unambiguous green active state) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[250px] sm:max-h-[275px] overflow-y-auto pr-0.5">
+                  {filteredItems.map((item) => {
+                    const active = item.id === templateId;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-notebook-template-card={item.id}
+                        aria-pressed={active}
+                        onClick={() => handleSelectCard(item.id)}
+                        className={`text-left rounded-xl p-2 border transition-all cursor-pointer flex items-center gap-2.5 ${
+                          active
+                            ? 'border-emerald-600 bg-emerald-500/[0.08] ring-2 ring-emerald-500/25 shadow-xs'
+                            : 'border-[#E2E8F0] dark:border-[#263245] hover:border-slate-300 dark:hover:border-slate-600 bg-white dark:bg-[#111722]'
+                        }`}
+                      >
+                        <MiniPagePreview
+                          templateId={item.id}
+                          paperTheme={activeTheme}
+                          lineSpacing={lineSpacing}
+                        />
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-start justify-between gap-1.5">
+                            <span className="text-[11.5px] font-semibold text-[#141B29] dark:text-slate-100 leading-tight line-clamp-1">
+                              {item.name}
+                            </span>
+                            {active && (
+                              <span className="w-4 h-4 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                                <Check className="w-2.5 h-2.5 stroke-[3]" />
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[10px] leading-snug text-[#5A6578] dark:text-slate-400 line-clamp-2">
+                            {item.tagline}
+                          </p>
+                          <DeviceBadge mode={item.deviceMode} />
+                        </div>
+                      </button>
+                    );
+                  })}
+                  {filteredItems.length === 0 && (
+                    <div className="col-span-2 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                      No templates match "{searchQuery}".
+                    </div>
+                  )}
+                </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
-              {visibleTemplates.map((opt) => {
-                const active = templateId === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    data-template-option={opt.id}
-                    onClick={() => setTemplateId(opt.id)}
-                    className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer flex items-center justify-between gap-2.5 ${
-                      active
-                        ? 'border-[#D93025] bg-[#D93025]/8'
-                        : 'border-[#E2E8F0] dark:border-[#243044] hover:border-[#94A3B8] dark:hover:border-slate-500 bg-white dark:bg-[#111723]'
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold flex items-center gap-1.5">
-                        {opt.group === 'featured' && (
-                          <Sparkles className="w-3 h-3 text-[#D93025] shrink-0" />
-                        )}
-                        {opt.group === 'templates' && (
-                          <Layers className="w-3 h-3 text-[#64748B] shrink-0" />
-                        )}
-                        <span className="truncate">{opt.name}</span>
+                {/* Paper Theme Swatch Bar + Line Spacing */}
+                <div className="rounded-xl border border-[#E2E8F0] dark:border-[#263245] bg-slate-50/75 dark:bg-[#0F1520] p-2.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-bold uppercase tracking-wide text-[#475569] dark:text-slate-300">
+                      Paper Theme · <span className="normal-case font-semibold text-emerald-700 dark:text-emerald-300">{activeTheme.label}</span>
+                    </span>
+                    <div className="flex items-center gap-1.5" role="radiogroup" aria-label="Paper theme">
+                      {PAPER_THEMES.map((th) => {
+                        const selected = th.id === paperThemeId;
+                        return (
+                          <button
+                            key={th.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            title={th.label}
+                            data-paper-theme-swatch={th.id}
+                            onClick={() => setPaperThemeId(th.id)}
+                            style={{backgroundColor: th.bgHex}}
+                            className={`w-6 h-6 rounded-full border transition-transform cursor-pointer flex items-center justify-center ${
+                              selected
+                                ? 'border-emerald-600 ring-2 ring-emerald-500/40 scale-110'
+                                : 'border-slate-300 dark:border-slate-600 hover:scale-105'
+                            }`}
+                          >
+                            {selected && (
+                              <Check
+                                className={`w-3 h-3 stroke-[3] ${
+                                  th.isDark ? 'text-white' : 'text-emerald-700'
+                                }`}
+                              />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/75 dark:border-[#242F42]">
+                    <span className="text-[10.5px] font-bold uppercase tracking-wide text-[#475569] dark:text-slate-300">
+                      Line Spacing
+                    </span>
+                    <div className="inline-flex items-center gap-1 bg-white dark:bg-[#151C28] p-0.5 rounded-lg border border-slate-200 dark:border-[#2C3950]">
+                      {(['narrow', 'medium', 'wide'] as NotebookLineSpacing[]).map((sp) => (
+                        <button
+                          key={sp}
+                          type="button"
+                          data-line-spacing={sp}
+                          onClick={() => setLineSpacing(sp)}
+                          className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold capitalize cursor-pointer transition-colors ${
+                            lineSpacing === sp
+                              ? 'bg-emerald-600 text-white'
+                              : 'text-[#475569] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {sp} ({LINE_SPACING_PX[sp]}px)
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Page Size, Orientation, Starting Pages with -/+ steppers */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <label className="block">
+                    <span className="block text-[10.5px] font-semibold text-[#334155] dark:text-slate-300 mb-1">
+                      Page Size
+                    </span>
+                    <select
+                      value={pageSize}
+                      onChange={(e) => setPageSize(e.target.value as NotebookPageSize)}
+                      className="w-full h-9 rounded-lg border border-[#D4DCE8] dark:border-[#2C3950] bg-white dark:bg-[#0E141E] px-2 text-xs text-[#141B29] dark:text-slate-100"
+                    >
+                      <option value="A4">A4</option>
+                      <option value="Letter">Letter</option>
+                      <option value="Legal">Legal</option>
+                    </select>
+                  </label>
+
+                  <label className="block">
+                    <span className="block text-[10.5px] font-semibold text-[#334155] dark:text-slate-300 mb-1">
+                      Orientation
+                    </span>
+                    <select
+                      value={orientation}
+                      onChange={(e) =>
+                        setOrientation(e.target.value as NotebookOrientation)
+                      }
+                      className="w-full h-9 rounded-lg border border-[#D4DCE8] dark:border-[#2C3950] bg-white dark:bg-[#0E141E] px-2 text-xs text-[#141B29] dark:text-slate-100"
+                    >
+                      <option value="portrait">Portrait</option>
+                      <option value="landscape">Landscape</option>
+                    </select>
+                  </label>
+
+                  <div>
+                    <span className="block text-[10.5px] font-semibold text-[#334155] dark:text-slate-300 mb-1">
+                      {isAppend ? 'Pages (1–20)' : 'Starting Pages (1–50)'}
+                    </span>
+                    <div className="flex items-center h-9 rounded-lg border border-[#D4DCE8] dark:border-[#2C3950] bg-white dark:bg-[#0E141E] overflow-hidden">
+                      <button
+                        type="button"
+                        aria-label="Decrease pages"
+                        data-pages-decrement="true"
+                        onClick={() => setPageCount((c) => Math.max(1, c - 1))}
+                        className="w-8 h-full flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <input
+                        type="number"
+                        min={1}
+                        max={maxPages}
+                        value={pageCount}
+                        onChange={(e) =>
+                          setPageCount(
+                            Math.max(1, Math.min(maxPages, Number(e.target.value) || 1))
+                          )
+                        }
+                        className="w-full h-full bg-transparent text-center text-xs font-semibold text-[#141B29] dark:text-slate-100 focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                      />
+                      <button
+                        type="button"
+                        aria-label="Increase pages"
+                        data-pages-increment="true"
+                        onClick={() =>
+                          setPageCount((c) => Math.min(maxPages, c + 1))
+                        }
+                        className="w-8 h-full flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {isAppend ? (
+                    <label className="block">
+                      <span className="block text-[10.5px] font-semibold text-[#334155] dark:text-slate-300 mb-1">
+                        Insert At
+                      </span>
+                      <select
+                        value={insertPosition}
+                        onChange={(e) =>
+                          setInsertPosition(e.target.value as 'after-current' | 'end')
+                        }
+                        className="w-full h-9 rounded-lg border border-[#D4DCE8] dark:border-[#2C3950] bg-white dark:bg-[#0E141E] px-2 text-xs text-[#141B29] dark:text-slate-100"
+                      >
+                        <option value="after-current">After p.{currentPage}</option>
+                        <option value="end">End (p.{totalPages})</option>
+                      </select>
+                    </label>
+                  ) : (
+                    <div className="flex items-end">
+                      <label className="w-full h-9 rounded-lg border border-[#D4DCE8] dark:border-[#2C3950] bg-white dark:bg-[#0E141E] px-2.5 flex items-center gap-2 text-[11px] font-semibold text-[#334155] dark:text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={firstPageDifferent}
+                          onChange={(e) => setFirstPageDifferent(e.target.checked)}
+                          className="accent-emerald-600"
+                        />
+                        <span className="truncate">1st Page Diff</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+
+                {/* Optional First Page Different Selector */}
+                {!isAppend && firstPageDifferent && (
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200">
+                      Page 1 Layout (pages 2–{clampedCount} use {selectedMeta.name})
+                    </span>
+                    <select
+                      value={firstPageTemplateId}
+                      onChange={(e) =>
+                        setFirstPageTemplateId(e.target.value as NotebookPdfTemplateId)
+                      }
+                      data-first-page-template-select="true"
+                      className="h-8 rounded-lg border border-emerald-500/35 bg-white dark:bg-[#0E141E] px-2.5 text-xs text-[#141B29] dark:text-slate-100"
+                    >
+                      {visibleOptions.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {/* Upgradeable Cover Page Mini-Panel */}
+                {!isAppend && (
+                  <div className="rounded-xl border border-[#E2E8F0] dark:border-[#263245] bg-slate-50/75 dark:bg-[#0F1520] p-2.5 space-y-2.5">
+                    <label className="flex items-center gap-2 text-xs font-semibold text-[#334155] dark:text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeCoverPage}
+                        onChange={(e) => {
+                          setIncludeCoverPage(e.target.checked);
+                          if (e.target.checked) setPreviewTarget('cover');
+                        }}
+                        className="accent-emerald-600"
+                      />
+                      <span>Include decorated cover page</span>
+                    </label>
+                    {includeCoverPage && (
+                      <div className="space-y-2 pt-1.5 border-t border-slate-200/75 dark:border-[#242F42]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[10.5px] font-bold uppercase tracking-wide text-[#475569] dark:text-slate-300">
+                            Cover Style
+                          </span>
+                          <div className="inline-flex items-center gap-1">
+                            {COVER_STYLES.map((cs) => (
+                              <button
+                                key={cs.id}
+                                type="button"
+                                onClick={() => {
+                                  setCoverStyle(cs.id);
+                                  setPreviewTarget('cover');
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10.5px] font-semibold border cursor-pointer transition-colors ${
+                                  coverStyle === cs.id
+                                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                                    : 'border-slate-200 dark:border-[#2C3950] bg-white dark:bg-[#151C28] text-[#475569] dark:text-slate-300'
+                                }`}
+                              >
+                                <span
+                                  style={{backgroundColor: cs.dot}}
+                                  className="w-2.5 h-2.5 rounded-full border border-white/40"
+                                />
+                                <span>{cs.label}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <input
+                            type="text"
+                            value={subject}
+                            onChange={(e) => setSubject(e.target.value)}
+                            placeholder="Subject / Subtitle"
+                            className="h-8 rounded-lg border border-[#D4DCE8] dark:border-[#2C3950] bg-white dark:bg-[#0E141E] px-2.5 text-xs text-[#141B29] dark:text-slate-100"
+                          />
+                          <input
+                            type="text"
+                            value={coverDateStamp}
+                            onChange={(e) => setCoverDateStamp(e.target.value)}
+                            placeholder="Date / Semester"
+                            className="h-8 rounded-lg border border-[#D4DCE8] dark:border-[#2C3950] bg-white dark:bg-[#0E141E] px-2.5 text-xs text-[#141B29] dark:text-slate-100"
+                          />
+                          <input
+                            type="text"
+                            value={ownerName}
+                            onChange={(e) => setOwnerName(e.target.value)}
+                            placeholder="Your Name"
+                            className="h-8 rounded-lg border border-[#D4DCE8] dark:border-[#2C3950] bg-white dark:bg-[#0E141E] px-2.5 text-xs text-[#141B29] dark:text-slate-100"
+                          />
+                        </div>
                       </div>
-                      <p className="text-[10.5px] text-[#64748B] dark:text-slate-400 mt-0.5 leading-snug line-clamp-2">
-                        {opt.tagline}
-                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* RIGHT PANE: Real-Time Live Preview */}
+              <div className="rounded-2xl border border-[#E2E8F0] dark:border-[#263245] bg-slate-100/75 dark:bg-[#0D121B] p-3.5 flex flex-col items-center gap-3">
+                <div className="w-full flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wide text-[#475569] dark:text-slate-300">
+                    Live Preview
+                  </span>
+                  {includeCoverPage && !isAppend ? (
+                    <div className="inline-flex items-center gap-0.5 rounded-lg bg-white dark:bg-[#151C28] p-0.5 border border-slate-200 dark:border-[#2C3950]">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTarget('page')}
+                        className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
+                          previewTarget === 'page'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-500 dark:text-slate-300'
+                        }`}
+                      >
+                        Page
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTarget('cover')}
+                        className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
+                          previewTarget === 'cover'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-slate-500 dark:text-slate-300'
+                        }`}
+                      >
+                        Cover
+                      </button>
                     </div>
-                    <div className="relative shrink-0">
-                      <TemplateMiniPreview id={opt.id} group={opt.group} />
-                      {active && (
-                        <span className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-[#D93025] text-white flex items-center justify-center shadow-sm">
-                          <Check className="w-2.5 h-2.5 stroke-[3]" />
+                  ) : (
+                    <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                      {pageSize} · {orientation}
+                    </span>
+                  )}
+                </div>
+
+                <div
+                  className={`w-full flex items-center justify-center ${
+                    orientation === 'landscape' ? 'max-w-[290px]' : 'max-w-[218px]'
+                  }`}
+                >
+                  {previewTarget === 'cover' && includeCoverPage && !isAppend ? (
+                    <CoverLivePreview
+                      title={title}
+                      subject={subject}
+                      ownerName={ownerName}
+                      dateStamp={coverDateStamp}
+                      coverStyle={coverStyle}
+                      templateName={selectedMeta.name}
+                      orientation={orientation}
+                    />
+                  ) : (
+                    <MiniPagePreview
+                      templateId={templateId}
+                      paperTheme={activeTheme}
+                      lineSpacing={lineSpacing}
+                      orientation={orientation}
+                      large
+                    />
+                  )}
+                </div>
+
+                <div className="w-full rounded-xl bg-white dark:bg-[#151C28] border border-slate-200/80 dark:border-[#242F42] p-2.5 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#141B29] dark:text-slate-100 truncate">
+                      {selectedMeta.name}
+                    </span>
+                    <DeviceBadge mode={selectedMeta.deviceMode} />
+                  </div>
+                  <p className="text-[10.5px] leading-snug text-[#5A6578] dark:text-slate-400">
+                    {selectedMeta.tagline}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-1 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                    <span>Theme: {activeTheme.label}</span>
+                    <span>•</span>
+                    <span className="capitalize">{lineSpacing} spacing</span>
+                    {!isAppend && firstPageDifferent && (
+                      <>
+                        <span>•</span>
+                        <span className="text-emerald-700 dark:text-emerald-300">
+                          Custom p.1
                         </span>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
-          {/* Page Size, Orientation & Count */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 border-t border-[#E2E8F0] dark:border-[#243044]">
-            <label className="block space-y-1">
-              <span className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
-                Page Size
-              </span>
-              <select
-                value={pageSize}
-                onChange={(e) => setPageSize(e.target.value as NotebookPageSize)}
-                className="w-full h-9 rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] px-2.5 text-xs"
-              >
-                <option value="A4">A4 (210 × 297 mm)</option>
-                <option value="Letter">US Letter</option>
-                <option value="Legal">US Legal</option>
-              </select>
-            </label>
-
-            <label className="block space-y-1">
-              <span className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
-                Orientation
-              </span>
-              <select
-                value={orientation}
-                onChange={(e) =>
-                  setOrientation(e.target.value as NotebookOrientation)
-                }
-                className="w-full h-9 rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] px-2.5 text-xs"
-              >
-                <option value="portrait">Portrait</option>
-                <option value="landscape">Landscape</option>
-              </select>
-            </label>
-
-            <label className="block space-y-1 col-span-2 sm:col-span-1">
-              <span className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
-                {mode === 'create' ? 'Starting Pages (1–50)' : 'Pages to Add (1–20)'}
-              </span>
-              <input
-                type="number"
-                min={1}
-                max={mode === 'create' ? 50 : 20}
-                value={pageCount}
-                onChange={(e) =>
-                  setPageCount(
-                    Math.max(
-                      1,
-                      Math.min(
-                        mode === 'create' ? 50 : 20,
-                        Number(e.target.value) || 1
-                      )
-                    )
-                  )
-                }
-                className="w-full h-9 rounded-lg border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] px-3 text-xs font-mono tabular-nums"
-              />
-            </label>
-          </div>
-
-          {mode === 'append' && (
-            <div className="flex flex-wrap items-center gap-3 text-xs pt-1">
-              <span className="text-[11px] font-semibold text-[#475569] dark:text-slate-300">
-                Insert location:
-              </span>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="radio"
-                  name="insertPos"
-                  checked={insertPosition === 'after-current'}
-                  onChange={() => setInsertPosition('after-current')}
-                  className="accent-[#D93025]"
-                />
-                <span>After current page (p.{currentPage})</span>
-              </label>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="radio"
-                  name="insertPos"
-                  checked={insertPosition === 'end'}
-                  onChange={() => setInsertPosition('end')}
-                  className="accent-[#D93025]"
-                />
-                <span>At end of document</span>
-              </label>
-            </div>
-          )}
-
-          {/* Footer Summary & Submit */}
-          <div className="pt-3 border-t border-[#E2E8F0] dark:border-[#243044] flex flex-wrap items-center justify-between gap-3">
-            <div className="text-[11px] text-[#64748B] dark:text-slate-400">
+          {/* Bottom Summary Bar & Actions */}
+          <div className="shrink-0 px-4 sm:px-5 py-3 border-t border-[#E5E9F0] dark:border-[#242F42] bg-[#F8FAFC] dark:bg-[#111722] flex flex-wrap items-center justify-between gap-2">
+            <span
+              data-notebook-selected-summary="true"
+              className="text-[11px] text-[#475569] dark:text-slate-300"
+            >
               Selected:{' '}
-              <strong className="text-[#141B29] dark:text-slate-200">
+              <strong className="text-emerald-700 dark:text-emerald-300">
                 {selectedMeta.name}
               </strong>{' '}
-              · {pageSize} {orientation} · {pageCount}{' '}
-              {pageCount === 1 ? 'page' : 'pages'}
-              {mode === 'create' && includeCoverPage ? ' + Cover' : ''}
-            </div>
-            <div className="flex items-center gap-2">
+              · {activeTheme.label} · {pageSize} {orientation} · {clampedCount}{' '}
+              page{clampedCount === 1 ? '' : 's'}
+              {!isAppend && includeCoverPage ? ' + cover' : ''}
+              {!isAppend ? ` · ${selectedFolderName}` : ''}
+            </span>
+            <div className="flex items-center gap-2 ml-auto">
               <button
                 type="button"
                 onClick={onClose}
-                className="h-9 px-3.5 rounded-lg border border-[#DDE2EA] dark:border-[#283347] text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                className="h-9 px-3.5 rounded-lg border border-[#D4DCE8] dark:border-[#2C3950] text-xs font-medium text-[#334155] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={submitting}
-                className="h-9 px-4 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                disabled={busy}
+                data-notebook-create-submit="true"
+                className="h-9 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold shadow-sm cursor-pointer"
               >
-                <BookPlus className="w-3.5 h-3.5" />
-                <span>
-                  {submitting
-                    ? 'Generating PDF…'
-                    : mode === 'create'
-                      ? 'Create & Open Notebook PDF'
-                      : `Insert ${pageCount} ${pageCount === 1 ? 'Page' : 'Pages'}`}
-                </span>
+                {busy
+                  ? 'Building PDF…'
+                  : isAppend
+                    ? `Insert ${clampedCount} Page${clampedCount === 1 ? '' : 's'}`
+                    : 'Create Notebook'}
               </button>
             </div>
           </div>

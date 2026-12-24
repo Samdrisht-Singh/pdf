@@ -235,7 +235,7 @@ export const StickersDrawer: React.FC<StickersDrawerProps> = ({
           <>
             <p className="text-[10.5px] text-[#64748B] dark:text-slate-400 leading-snug px-0.5">
               {category === 'notes-flags'
-                ? 'Resizable pastel & neon notes, arrow flags, and edge index tabs.'
+                ? 'Freely resizable squares, slim strips, memo pads, arrow flags, and page tabs.'
                 : category === 'washi'
                   ? 'Semi-transparent horizontal & vertical tape strips for headers and diagrams.'
                   : 'Study badges, stars, hearts, checkmarks, and highlighter splashes.'}

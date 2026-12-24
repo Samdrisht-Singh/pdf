@@ -234,8 +234,10 @@ import type {
 import {
   appendTemplatePageToPdf,
   createNotebookPdf,
+  type NotebookLineSpacing,
   type NotebookOrientation,
   type NotebookPageSize,
+  type NotebookPaperThemeId,
   type NotebookPdfConfig,
   type NotebookPdfTemplateId,
 } from './engines/notebookPdfCreatorEngine';
@@ -1660,6 +1662,7 @@ export default function App() {
         activeCopyId?: string;
         notebookMode?: boolean;
         initialPageIds?: string[];
+        folderId?: string | null;
       }
     ) => {
       const check = validatePdfBytes(bytes);
@@ -1833,6 +1836,7 @@ export default function App() {
             contentHash: resolved.contentHash,
             source: isNotebookPdf ? 'created' : markDirty ? 'created' : 'imported',
             vaultFileId,
+            folderId: restoreOpts?.folderId,
           });
           registeredVaultId = registered.id;
           setTabs((prev) =>
@@ -2432,14 +2436,29 @@ export default function App() {
       const newDocKey = docPositionKey(created.fileName, created.bytes.byteLength);
       const initialPageIds = ensureDocumentPageIds(undefined, created.pageCount);
       const createdInstances: TemplatePageInstance[] = [];
+      const firstContentPageNum = config.includeCoverPage ? 2 : 1;
       for (let p = 1; p <= created.pageCount; p++) {
         const isCover = Boolean(config.includeCoverPage) && p === 1;
+        const useFirstPageOverride =
+          !isCover &&
+          Boolean(config.firstPageDifferent) &&
+          Boolean(config.firstPageTemplateId) &&
+          p === firstContentPageNum;
+        const targetTplId = isCover
+          ? 'blank'
+          : useFirstPageOverride
+            ? config.firstPageTemplateId!
+            : config.templateId;
         const pageDef = getWritableTemplateDefinition(
-          isCover ? 'blank' : config.templateId,
+          targetTplId,
           customTemplates
         );
         const inst = createTemplateInstanceFromDef(pageDef, newDocKey, p, 'page');
         inst.pageId = initialPageIds[p - 1];
+        if (!isCover) {
+          if (config.paperTheme) inst.paperTheme = config.paperTheme;
+          if (config.lineSpacing) inst.lineSpacing = config.lineSpacing;
+        }
         if (isCover && config.title) {
           inst.title = config.title;
         }
@@ -2452,6 +2471,7 @@ export default function App() {
         initialScrollTop: 0,
         initialScrollOffsetRatio: 0,
         initialPageIds,
+        folderId: config.folderId ?? null,
       });
       setDocTemplateInstances(createdInstances);
       setRibbonTab('home');
@@ -2462,13 +2482,18 @@ export default function App() {
         0,
         created.bytes.byteLength
       );
+      const targetFolderName = config.folderId
+        ? vaultLibraryFolders.find((f) => f.id === config.folderId)?.name
+        : null;
       notify(
         'success',
         `Created "${created.fileName}"`,
-        `${created.pageCount} writable page${created.pageCount === 1 ? '' : 's'} · saved locally to your workspace.`
+        `${created.pageCount} writable page${created.pageCount === 1 ? '' : 's'} · saved locally${
+          targetFolderName ? ` to "${targetFolderName}"` : ' to your workspace'
+        }.`
       );
     },
-    [customTemplates, logHistory, notify, openPdfBytesInTab]
+    [customTemplates, logHistory, notify, openPdfBytesInTab, vaultLibraryFolders]
   );
 
   const updateActiveTab = useCallback(
@@ -2673,6 +2698,8 @@ export default function App() {
       orientation: NotebookOrientation;
       count: number;
       insertPosition: 'after-current' | 'end';
+      paperTheme?: NotebookPaperThemeId;
+      lineSpacing?: NotebookLineSpacing;
     }) => {
       const cur = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
       if (!cur) return;
@@ -2684,6 +2711,8 @@ export default function App() {
         templateId: options.templateId,
         pageSize: options.pageSize,
         orientation: options.orientation,
+        paperTheme: options.paperTheme,
+        lineSpacing: options.lineSpacing,
         count: options.count,
         afterPageNumber:
           options.insertPosition === 'after-current' ? cur.currentPage : undefined,
@@ -2696,9 +2725,10 @@ export default function App() {
       const addedTemplates: TemplatePageInstance[] = [];
       for (let i = 0; i < options.count; i++) {
         const pNum = res.insertedAtPage + i;
-        addedTemplates.push(
-          createTemplateInstanceFromDef(pageDef, newDocKey, pNum, 'page')
-        );
+        const inst = createTemplateInstanceFromDef(pageDef, newDocKey, pNum, 'page');
+        if (options.paperTheme) inst.paperTheme = options.paperTheme;
+        if (options.lineSpacing) inst.lineSpacing = options.lineSpacing;
+        addedTemplates.push(inst);
       }
       const insertAfter =
         options.insertPosition === 'after-current' ? cur.currentPage : cur.numPages;
@@ -5621,6 +5651,15 @@ export default function App() {
         req.kind === 'index-tab'
       ) {
         const side: 'left' | 'right' = req.edgeSide ?? 'right';
+        const fallbackW =
+          req.kind === 'sticky-note'
+            ? 0.16
+            : req.kind === 'arrow-flag'
+              ? 0.145
+              : 0.095;
+        const ratio = Math.max(0.25, Math.min(6, req.aspectRatio || 1));
+        const wNorm = Math.max(0.05, Math.min(0.6, req.defaultW || fallbackW));
+        const hNorm = Math.max(0.03, Math.min(0.45, (wNorm * 0.77) / ratio));
         handleAddAnnotation({
           id: newId,
           pageNumber,
@@ -5629,34 +5668,39 @@ export default function App() {
             req.kind === 'index-tab'
               ? side === 'left'
                 ? 0
-                : 0.84
-              : Math.min(0.68, (req.x ?? 0.34) + stagger),
-          y: Math.min(0.76, (req.y ?? 0.24) + stagger),
-          w: req.kind === 'sticky-note' ? 0.28 : 0.22,
-          h: req.kind === 'sticky-note' ? 0.18 : 0.11,
-          title: req.label,
-          text: '',
+                : Math.max(0.5, 1 - wNorm)
+              : Math.min(0.92 - wNorm, (req.x ?? 0.34) + stagger),
+          y: Math.min(0.9 - hNorm, (req.y ?? 0.24) + stagger),
+          w: wNorm,
+          h: hNorm,
+          title: req.kind === 'sticky-note' ? '' : req.label,
+          text:
+            req.kind === 'arrow-flag'
+              ? req.label.replace(/\s*[→←]\s*/g, '').trim()
+              : req.kind === 'index-tab'
+                ? 'Tab'
+                : '',
           color: req.color ?? '#FEF08A',
           stickyVariant: req.kind === 'sticky-note' ? 'note' : req.kind,
           edgeSide: side,
-          collapsed: req.kind !== 'sticky-note',
+          collapsed: false,
           strokeWidth: 1,
           zOrder: 4,
           createdAt: Date.now(),
           updatedAt: Date.now(),
         });
       } else if (req.dataUrl) {
-        const wNorm = Math.max(0.06, Math.min(0.65, req.defaultW || 0.2));
+        const wNorm = Math.max(0.03, Math.min(0.65, req.defaultW || 0.14));
         const ratio = Math.max(0.1, req.aspectRatio || 1);
-        const hNorm = Math.max(0.03, Math.min(0.55, (wNorm * 0.77) / ratio));
+        const hNorm = Math.max(0.018, Math.min(0.55, (wNorm * 0.77) / ratio));
         const defX = req.kind === 'washi' ? 0.38 : 0.56;
         const defY = req.kind === 'washi' ? 0.12 : 0.44;
         handleAddAnnotation({
           id: newId,
           pageNumber,
           tool: 'image',
-          x: Math.min(0.75, (req.x ?? defX) + stagger),
-          y: Math.min(0.78, (req.y ?? defY) + stagger),
+          x: Math.min(0.94 - wNorm, (req.x ?? defX) + stagger),
+          y: Math.min(0.94 - hNorm, (req.y ?? defY) + stagger),
           w: wNorm,
           h: hNorm,
           color: '#000000',
@@ -12938,6 +12982,7 @@ export default function App() {
         defaultPageSize={preferences.defaultPageSize}
         currentPage={activeTab?.currentPage}
         totalPages={activeTab?.numPages}
+        folders={vaultLibraryFolders}
         onClose={() => setNotebookModalMode('none')}
         onCreateNotebookPdf={handleCreateNotebookPdf}
         onAppendPages={handleAppendTemplatePages}

@@ -43,138 +43,357 @@ export type NotebookPdfTemplateId = PaperTemplateId | BuiltinTemplateId;
 
 export type NotebookOrientation = 'portrait' | 'landscape';
 export type NotebookPageSize = Exclude<PageSizeKey, 'Fit'>;
+export type NotebookPaperThemeId =
+  | 'white'
+  | 'cream'
+  | 'warm-grey'
+  | 'pastel-pink'
+  | 'pastel-sage'
+  | 'dark-charcoal'
+  | 'obsidian';
+export type NotebookLineSpacing = 'narrow' | 'medium' | 'wide';
+export type NotebookCoverStyle = 'minimal' | 'academic' | 'pastel' | 'dark';
+export type DeviceModeBadge = 'typing' | 'stylus' | 'hybrid';
+
+export interface NotebookPaperTheme {
+  id: NotebookPaperThemeId;
+  label: string;
+  bgHex: string;
+  lineHex: string;
+  marginHex: string;
+  accentHex: string;
+  textHex: string;
+  isDark: boolean;
+}
+
+export const PAPER_THEMES: NotebookPaperTheme[] = [
+  {
+    id: 'white',
+    label: 'White',
+    bgHex: '#FFFFFF',
+    lineHex: '#9EB3C8',
+    marginHex: '#D64545',
+    accentHex: '#D93025',
+    textHex: '#1E293B',
+    isDark: false,
+  },
+  {
+    id: 'cream',
+    label: 'Soft Cream',
+    bgHex: '#FDF9EE',
+    lineHex: '#90B0CE',
+    marginHex: '#CF4646',
+    accentHex: '#B45309',
+    textHex: '#27241D',
+    isDark: false,
+  },
+  {
+    id: 'warm-grey',
+    label: 'Warm Grey',
+    bgHex: '#ECEBE7',
+    lineHex: '#9BA2AB',
+    marginHex: '#8C6D62',
+    accentHex: '#475569',
+    textHex: '#1F2937',
+    isDark: false,
+  },
+  {
+    id: 'pastel-pink',
+    label: 'Pastel Pink',
+    bgHex: '#FDF1F4',
+    lineHex: '#E097AE',
+    marginHex: '#D14B75',
+    accentHex: '#BE185D',
+    textHex: '#3B1D2A',
+    isDark: false,
+  },
+  {
+    id: 'pastel-sage',
+    label: 'Pastel Sage',
+    bgHex: '#EDF7F0',
+    lineHex: '#7FA992',
+    marginHex: '#3C7A61',
+    accentHex: '#0F766E',
+    textHex: '#183227',
+    isDark: false,
+  },
+  {
+    id: 'dark-charcoal',
+    label: 'Dark Charcoal',
+    bgHex: '#1E2128',
+    lineHex: '#525C6B',
+    marginHex: '#F4728A',
+    accentHex: '#60A5FA',
+    textHex: '#E8EEF5',
+    isDark: true,
+  },
+  {
+    id: 'obsidian',
+    label: 'Obsidian OLED',
+    bgHex: '#0E0F13',
+    lineHex: '#3F4654',
+    marginHex: '#F87171',
+    accentHex: '#34D399',
+    textHex: '#F1F5F9',
+    isDark: true,
+  },
+];
+
+export const LINE_SPACING_PX: Record<NotebookLineSpacing, number> = {
+  narrow: 18,
+  medium: 24,
+  wide: 30,
+};
+
+export function getPaperThemeById(
+  id?: NotebookPaperThemeId | string
+): NotebookPaperTheme {
+  return PAPER_THEMES.find((t) => t.id === id) ?? PAPER_THEMES[0];
+}
+
+export function inferThemeFromLegacyTemplateId(
+  templateId: string
+): NotebookPaperThemeId {
+  switch (templateId) {
+    case 'school-copy':
+    case 'double-line':
+    case 'grid-light-pastel':
+      return 'cream';
+    case 'grid-neutral':
+      return 'warm-grey';
+    case 'grid-pastel-pink':
+    case 'lined-pastel-pink':
+      return 'pastel-pink';
+    case 'dotted-pastel-sage':
+      return 'pastel-sage';
+    case 'grid-dark-charcoal':
+    case 'lined-dark-charcoal':
+    case 'dotted-dark-charcoal':
+      return 'dark-charcoal';
+    case 'grid-dark-black':
+      return 'obsidian';
+    default:
+      return 'white';
+  }
+}
 
 export interface NotebookTemplateOption {
   id: NotebookPdfTemplateId;
   name: string;
-  group: 'paper' | 'featured' | 'templates';
+  group: 'paper' | 'templates';
   tagline: string;
+  deviceMode: DeviceModeBadge;
+  /** True for legacy color-only variants & deduplicated aliases kept for backwards compatibility */
+  hidden?: boolean;
 }
 
+const DEFAULT_STUDY_DEVICE_MODE: Record<string, DeviceModeBadge> = {
+  cornell: 'hybrid',
+  outline: 'typing',
+  charting: 'typing',
+  mindmap: 'stylus',
+  boxing: 'hybrid',
+  flow: 'stylus',
+  sentence: 'typing',
+  qa: 'typing',
+  twocolumn: 'hybrid',
+  kwl: 'typing',
+  feynman: 'hybrid',
+  sq3r: 'typing',
+  labrecord: 'hybrid',
+  cycle: 'stylus',
+  compare: 'typing',
+  formulasheet: 'hybrid',
+  revisionplanner: 'typing',
+  'annotated-diagram': 'hybrid',
+  'visual-lecture-split': 'hybrid',
+  'cheat-sheet': 'typing',
+  'worked-example': 'hybrid',
+  'concept-card-grid': 'hybrid',
+  'error-log-recall': 'typing',
+};
+
 export const NOTEBOOK_TEMPLATE_OPTIONS: NotebookTemplateOption[] = [
-  // Paper Styles
+  // Paper Styles (8 clean visible cards — 2x4 grid, no orphan card)
   {
     id: 'blank',
-    name: 'Blank Sheet (MS Word style)',
+    name: 'Blank Canvas',
     group: 'paper',
-    tagline: 'Clean empty white sheet — no lines or headers. Type, add tables & highlight freely',
+    deviceMode: 'hybrid',
+    tagline: 'Clean unruled page for free typing, tables, images & highlights',
   },
   {
     id: 'ruled',
     name: 'Single-Line Ruled',
     group: 'paper',
+    deviceMode: 'typing',
     tagline: 'Clean college-ruled horizontal lines with left margin',
   },
   {
     id: 'school-copy',
     name: 'Indian School Copy (Register)',
     group: 'paper',
-    tagline: 'Warm cream paper, blue lines, double red margin & Date/Page box',
+    deviceMode: 'hybrid',
+    tagline: 'Classic register with blue lines, double red margin & Date/Page box',
   },
   {
     id: 'double-line',
     name: 'Double-Line (Hindi Copy)',
     group: 'paper',
-    tagline: 'Paired horizontal guide lines for Hindi & clean handwriting',
+    deviceMode: 'stylus',
+    tagline: 'Paired horizontal guide lines for Hindi & neat handwriting',
   },
   {
     id: 'four-line',
     name: 'Four-Line (English Copy)',
     group: 'paper',
+    deviceMode: 'stylus',
     tagline: 'Classic 4-line red & blue handwriting grid with margin',
   },
   {
     id: 'grid',
     name: 'Square Grid (Maths)',
     group: 'paper',
-    tagline: 'Crisp maths squares for equations & diagrams',
+    deviceMode: 'hybrid',
+    tagline: 'Crisp maths squares for equations, alignments & diagrams',
   },
   {
     id: 'graph',
     name: 'Graph Paper (5×5 mm)',
     group: 'paper',
+    deviceMode: 'stylus',
     tagline: 'Scientific major/minor 5×5 graph sheet for plots & physics',
   },
   {
     id: 'dotted',
     name: 'Dot Grid',
     group: 'paper',
-    tagline: 'Subtle bullet-journal dots for flexible layouts',
+    deviceMode: 'hybrid',
+    tagline: 'Subtle bullet-journal dots for flexible layouts & sketching',
   },
-  // Aesthetic Pastel, Neutral & Dark-Mode Variants
+  // Legacy color-only variants (hidden from modal cards; kept for full backwards compatibility)
   {
     id: 'grid-light-pastel',
     name: 'Soft Off-White Grid',
     group: 'paper',
+    deviceMode: 'hybrid',
+    hidden: true,
     tagline: 'Warm off-white paper with crisp thin neutral grid for neat science notes',
   },
   {
     id: 'grid-pastel-pink',
     name: 'Pastel Pink Grid',
     group: 'paper',
+    deviceMode: 'hybrid',
+    hidden: true,
     tagline: 'Aesthetic blush pink paper with fine rose grid for anatomy & study sheets',
   },
   {
     id: 'grid-neutral',
     name: 'Warm Neutral Grid',
     group: 'paper',
+    deviceMode: 'hybrid',
+    hidden: true,
     tagline: 'Soft stone-grey neutral tone with balanced low-glare grid lines',
   },
   {
     id: 'grid-dark-charcoal',
     name: 'Dark-Mode Charcoal Grid',
     group: 'paper',
+    deviceMode: 'hybrid',
+    hidden: true,
     tagline: 'Deep charcoal page with subtle low-contrast grid — pairs with light ink',
   },
   {
     id: 'grid-dark-black',
     name: 'Dark-Mode Obsidian Grid',
     group: 'paper',
+    deviceMode: 'hybrid',
+    hidden: true,
     tagline: 'Deep black OLED-friendly grid for night study with bright ink contrast',
   },
   {
     id: 'lined-pastel-pink',
     name: 'Pastel Pink Lined',
     group: 'paper',
+    deviceMode: 'typing',
+    hidden: true,
     tagline: 'Blush pastel ruled lines with matching accent margin',
   },
   {
     id: 'lined-dark-charcoal',
     name: 'Dark-Mode Charcoal Lined',
     group: 'paper',
+    deviceMode: 'typing',
+    hidden: true,
     tagline: 'Dark charcoal ruled paper with gentle low-glare lines for evening study',
   },
   {
     id: 'dotted-pastel-sage',
     name: 'Pastel Sage Dot Grid',
     group: 'paper',
+    deviceMode: 'hybrid',
+    hidden: true,
     tagline: 'Calming sage-mint dotted paper for diagrams and bullet journaling',
   },
   {
     id: 'dotted-dark-charcoal',
     name: 'Dark-Mode Charcoal Dot Grid',
     group: 'paper',
+    deviceMode: 'hybrid',
+    hidden: true,
     tagline: 'Deep charcoal dot grid with crisp subtle guide dots for night notes',
   },
-  // Featured Visual Study Layouts
+  // Study Templates (24 clean visible cards — 2x12 grid, zero orphan cards)
+  // Visual-first templates first for immediate discovery
+  ...BUILTIN_TEMPLATES.filter((t) =>
+    [
+      'annotated-diagram',
+      'visual-lecture-split',
+      'cheat-sheet',
+      'worked-example',
+      'concept-card-grid',
+      'error-log-recall',
+    ].includes(t.id)
+  ).map((tpl) => ({
+    id: tpl.id as BuiltinTemplateId,
+    name: tpl.name,
+    group: 'templates' as const,
+    deviceMode: tpl.deviceMode ?? DEFAULT_STUDY_DEVICE_MODE[tpl.id] ?? 'hybrid',
+    tagline: tpl.tagline,
+  })),
   {
     id: 'visual-cornell',
     name: 'Visual Cornell Notebook',
-    group: 'featured',
-    tagline: 'Name/Date/Subject/Topic header, 2.5":6" Cue & Notes columns + Summary',
+    group: 'templates',
+    deviceMode: 'hybrid',
+    tagline: 'Name/Date/Subject/Topic header, Cue & Notes columns + Summary',
   },
   {
     id: 'visual-sketch',
     name: 'Visual Sketch / Freeform',
-    group: 'featured',
+    group: 'templates',
+    deviceMode: 'stylus',
     tagline: 'Framed drawing & diagramming canvas with subtle guide dots',
   },
-  // All 17 Built-in Study Templates
-  ...BUILTIN_TEMPLATES.map((tpl) => ({
+  // Remaining Built-in Study Templates (plain 'cornell' hidden to deduplicate with Visual Cornell)
+  ...BUILTIN_TEMPLATES.filter(
+    (t) =>
+      ![
+        'annotated-diagram',
+        'visual-lecture-split',
+        'cheat-sheet',
+        'worked-example',
+        'concept-card-grid',
+        'error-log-recall',
+      ].includes(t.id)
+  ).map((tpl) => ({
     id: tpl.id as BuiltinTemplateId,
     name: tpl.name,
     group: 'templates' as const,
+    deviceMode: tpl.deviceMode ?? DEFAULT_STUDY_DEVICE_MODE[tpl.id] ?? 'hybrid',
     tagline: tpl.tagline,
+    hidden: tpl.id === 'cornell',
   })),
 ];
 
@@ -184,15 +403,24 @@ export interface NotebookPdfConfig {
   pageSize: NotebookPageSize;
   orientation: NotebookOrientation;
   pageCount: number; // 1..50
+  paperTheme?: NotebookPaperThemeId;
+  lineSpacing?: NotebookLineSpacing;
   includeCoverPage?: boolean;
+  coverStyle?: NotebookCoverStyle;
   subject?: string;
   ownerName?: string;
+  coverDateStamp?: string;
+  firstPageDifferent?: boolean;
+  firstPageTemplateId?: NotebookPdfTemplateId;
+  folderId?: string | null;
 }
 
 export interface AppendNotebookPageOptions {
   templateId: NotebookPdfTemplateId;
   pageSize?: NotebookPageSize;
   orientation?: NotebookOrientation;
+  paperTheme?: NotebookPaperThemeId;
+  lineSpacing?: NotebookLineSpacing;
   count?: number; // 1..20
   afterPageNumber?: number; // 1-based; omit to append at end
   pageLabel?: string;
@@ -267,33 +495,119 @@ function wrapText(
   return out;
 }
 
+function hexToPdfRgb(hex: string) {
+  const clean = hex.replace('#', '').trim();
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean.padEnd(6, '0').slice(0, 6);
+  const r = parseInt(full.slice(0, 2), 16) / 255;
+  const g = parseInt(full.slice(2, 4), 16) / 255;
+  const b = parseInt(full.slice(4, 6), 16) / 255;
+  return rgb(
+    Number.isFinite(r) ? r : 0.5,
+    Number.isFinite(g) ? g : 0.5,
+    Number.isFinite(b) ? b : 0.5
+  );
+}
+
 function drawCoverPage(
   page: PDFPage,
   fontRegular: PDFFont,
   fontBold: PDFFont,
-  opts: {title: string; subject: string; ownerName: string; templateName: string}
+  opts: {
+    title: string;
+    subject: string;
+    ownerName: string;
+    dateStamp?: string;
+    coverStyle?: NotebookCoverStyle;
+    templateName: string;
+  }
 ): void {
   const {width, height} = page.getSize();
-  // Warm cream notebook cover sheet
-  page.drawRectangle({
-    x: 0,
-    y: 0,
-    width,
-    height,
-    color: rgb(0.988, 0.976, 0.945),
-  });
+  const style: NotebookCoverStyle = opts.coverStyle ?? 'academic';
 
-  // Left spine accent band
-  const spineW = Math.max(26, width * 0.055);
-  page.drawRectangle({
-    x: 0,
-    y: 0,
-    width: spineW,
-    height,
-    color: rgb(0.85, 0.19, 0.145),
-  });
+  const palettes: Record<
+    NotebookCoverStyle,
+    {
+      bg: ReturnType<typeof rgb>;
+      spine: ReturnType<typeof rgb>;
+      frame: ReturnType<typeof rgb>;
+      cardBg: ReturnType<typeof rgb>;
+      cardBorder: ReturnType<typeof rgb>;
+      accent: ReturnType<typeof rgb>;
+      title: ReturnType<typeof rgb>;
+      label: ReturnType<typeof rgb>;
+      body: ReturnType<typeof rgb>;
+      rule: ReturnType<typeof rgb>;
+      showSpine: boolean;
+    }
+  > = {
+    minimal: {
+      bg: rgb(0.992, 0.993, 0.996),
+      spine: rgb(0.992, 0.993, 0.996),
+      frame: rgb(0.84, 0.87, 0.91),
+      cardBg: rgb(1, 1, 1),
+      cardBorder: rgb(0.82, 0.86, 0.9),
+      accent: rgb(0.15, 0.23, 0.35),
+      title: rgb(0.08, 0.11, 0.17),
+      label: rgb(0.45, 0.51, 0.59),
+      body: rgb(0.15, 0.21, 0.29),
+      rule: rgb(0.86, 0.89, 0.92),
+      showSpine: false,
+    },
+    academic: {
+      bg: rgb(0.988, 0.976, 0.945),
+      spine: rgb(0.85, 0.19, 0.145),
+      frame: rgb(0.82, 0.78, 0.7),
+      cardBg: rgb(1, 1, 1),
+      cardBorder: rgb(0.85, 0.19, 0.145),
+      accent: rgb(0.85, 0.19, 0.145),
+      title: rgb(0.08, 0.11, 0.16),
+      label: rgb(0.45, 0.5, 0.58),
+      body: rgb(0.12, 0.16, 0.23),
+      rule: rgb(0.85, 0.87, 0.9),
+      showSpine: true,
+    },
+    pastel: {
+      bg: rgb(0.985, 0.945, 0.962),
+      spine: rgb(0.75, 0.55, 0.72),
+      frame: rgb(0.86, 0.76, 0.84),
+      cardBg: rgb(1, 0.992, 0.996),
+      cardBorder: rgb(0.78, 0.58, 0.74),
+      accent: rgb(0.62, 0.34, 0.58),
+      title: rgb(0.24, 0.15, 0.25),
+      label: rgb(0.55, 0.4, 0.53),
+      body: rgb(0.28, 0.18, 0.29),
+      rule: rgb(0.89, 0.8, 0.87),
+      showSpine: true,
+    },
+    dark: {
+      bg: rgb(0.1, 0.115, 0.145),
+      spine: rgb(0.07, 0.08, 0.1),
+      frame: rgb(0.26, 0.31, 0.39),
+      cardBg: rgb(0.14, 0.16, 0.205),
+      cardBorder: rgb(0.32, 0.45, 0.62),
+      accent: rgb(0.38, 0.68, 0.96),
+      title: rgb(0.95, 0.97, 1),
+      label: rgb(0.62, 0.69, 0.78),
+      body: rgb(0.88, 0.92, 0.96),
+      rule: rgb(0.28, 0.33, 0.42),
+      showSpine: true,
+    },
+  };
+  const pal = palettes[style];
 
-  // Inner editorial frame
+  page.drawRectangle({x: 0, y: 0, width, height, color: pal.bg});
+
+  const spineW = pal.showSpine ? Math.max(24, width * 0.05) : 0;
+  if (pal.showSpine) {
+    page.drawRectangle({x: 0, y: 0, width: spineW, height, color: pal.spine});
+  }
+
   const frameX = spineW + 28;
   const frameW = width - frameX - 28;
   const frameY = 36;
@@ -303,13 +617,23 @@ function drawCoverPage(
     y: frameY,
     width: frameW,
     height: frameH,
-    borderColor: rgb(0.82, 0.78, 0.7),
-    borderWidth: 1.2,
+    borderColor: pal.frame,
+    borderWidth: style === 'minimal' ? 0.8 : 1.2,
   });
 
-  // Center nameplate box
-  const boxW = Math.min(frameW - 48, 390);
-  const boxH = 220;
+  // Subtle decorative horizontal accent for pastel/minimal
+  if (style === 'pastel') {
+    page.drawRectangle({
+      x: frameX + 20,
+      y: frameY + frameH - 18,
+      width: frameW - 40,
+      height: 4,
+      color: rgb(0.75, 0.88, 0.81),
+    });
+  }
+
+  const boxW = Math.min(frameW - 48, 396);
+  const boxH = 252;
   const boxX = frameX + (frameW - boxW) / 2;
   const boxY = height * 0.52 - boxH / 2;
 
@@ -318,17 +642,17 @@ function drawCoverPage(
     y: boxY,
     width: boxW,
     height: boxH,
-    color: rgb(1, 1, 1),
-    borderColor: rgb(0.85, 0.19, 0.145),
-    borderWidth: 1.5,
+    color: pal.cardBg,
+    borderColor: pal.cardBorder,
+    borderWidth: style === 'minimal' ? 0.9 : 1.4,
   });
 
   page.drawRectangle({
     x: boxX,
-    y: boxY + boxH - 10,
+    y: boxY + boxH - 8,
     width: boxW,
-    height: 10,
-    color: rgb(0.85, 0.19, 0.145),
+    height: 8,
+    color: pal.accent,
   });
 
   const titleLines = wrapText(
@@ -337,7 +661,7 @@ function drawCoverPage(
     22,
     boxW - 36
   ).slice(0, 2);
-  let titleY = boxY + boxH - 52;
+  let titleY = boxY + boxH - 48;
   for (const line of titleLines) {
     const tw = fontBold.widthOfTextAtSize(line, 22);
     page.drawText(line, {
@@ -345,61 +669,79 @@ function drawCoverPage(
       y: titleY,
       size: 22,
       font: fontBold,
-      color: rgb(0.08, 0.11, 0.16),
+      color: pal.title,
     });
-    titleY -= 28;
+    titleY -= 27;
   }
 
-  // Subject & Name lines
   const subjectText = safePdfText(opts.subject || 'General Study');
   const ownerText = safePdfText(opts.ownerName || '');
-  const metaY = boxY + 86;
+  const dateText = safePdfText(opts.dateStamp || '');
+  const metaY = boxY + 114;
 
   page.drawText('SUBJECT', {
     x: boxX + 24,
     y: metaY + 12,
-    size: 8,
+    size: 7.5,
     font: fontBold,
-    color: rgb(0.45, 0.5, 0.58),
+    color: pal.label,
   });
   page.drawText(subjectText, {
     x: boxX + 24,
-    y: metaY - 4,
-    size: 12,
+    y: metaY - 3,
+    size: 11.5,
     font: fontRegular,
-    color: rgb(0.12, 0.16, 0.23),
+    color: pal.body,
   });
   page.drawLine({
-    start: {x: boxX + 24, y: metaY - 10},
-    end: {x: boxX + boxW - 24, y: metaY - 10},
+    start: {x: boxX + 24, y: metaY - 9},
+    end: {x: boxX + boxW - 24, y: metaY - 9},
     thickness: 0.7,
-    color: rgb(0.85, 0.87, 0.9),
+    color: pal.rule,
   });
 
+  let nextRowY = metaY - 30;
   if (ownerText) {
     page.drawText('NAME', {
       x: boxX + 24,
-      y: metaY - 30,
-      size: 8,
+      y: nextRowY,
+      size: 7.5,
       font: fontBold,
-      color: rgb(0.45, 0.5, 0.58),
+      color: pal.label,
     });
     page.drawText(ownerText, {
       x: boxX + 24,
-      y: metaY - 46,
-      size: 11.5,
+      y: nextRowY - 15,
+      size: 11,
       font: fontRegular,
-      color: rgb(0.12, 0.16, 0.23),
+      color: pal.body,
     });
     page.drawLine({
-      start: {x: boxX + 24, y: metaY - 52},
-      end: {x: boxX + boxW - 24, y: metaY - 52},
+      start: {x: boxX + 24, y: nextRowY - 21},
+      end: {x: boxX + boxW - 24, y: nextRowY - 21},
       thickness: 0.7,
-      color: rgb(0.85, 0.87, 0.9),
+      color: pal.rule,
+    });
+    nextRowY -= 40;
+  }
+
+  if (dateText) {
+    page.drawText('DATE / SEMESTER', {
+      x: boxX + 24,
+      y: nextRowY,
+      size: 7.5,
+      font: fontBold,
+      color: pal.label,
+    });
+    page.drawText(dateText, {
+      x: boxX + 24,
+      y: nextRowY - 15,
+      size: 10.5,
+      font: fontRegular,
+      color: pal.body,
     });
   }
 
-  // Quiet bottom layout caption
   const badge = safePdfText(`Layout: ${opts.templateName}`);
   const bw = fontRegular.widthOfTextAtSize(badge, 9.5);
   page.drawText(badge, {
@@ -407,7 +749,7 @@ function drawCoverPage(
     y: frameY + 24,
     size: 9.5,
     font: fontRegular,
-    color: rgb(0.42, 0.47, 0.55),
+    color: pal.label,
   });
 }
 
@@ -441,35 +783,52 @@ function drawPaperTemplate(
   templateId: PaperTemplateId,
   fontRegular: PDFFont,
   _fontBold: PDFFont,
-  pageNumberLabel?: string
+  pageNumberLabel?: string,
+  paperThemeId?: NotebookPaperThemeId,
+  lineSpacing: NotebookLineSpacing = 'medium'
 ): void {
   const {width, height} = page.getSize();
-  const grid = computeTemplateGridMetrics(width, 24);
+  const baseLinePx = LINE_SPACING_PX[lineSpacing] ?? 24;
+  const grid = computeTemplateGridMetrics(width, baseLinePx);
   const step = grid.lineUnitPx;
   const rOff = grid.ruleOffsetInLinePx;
+  const resolvedThemeId =
+    paperThemeId ?? inferThemeFromLegacyTemplateId(templateId);
+  const pTheme = getPaperThemeById(resolvedThemeId);
+  const bgRgb = hexToPdfRgb(pTheme.bgHex);
+  const lineRgb = hexToPdfRgb(pTheme.lineHex);
+  const marginRgb = hexToPdfRgb(pTheme.marginHex);
+  const isDarkPage = pTheme.isDark;
+  const lineOp = isDarkPage ? 0.36 : 0.55;
+  const marginOp = isDarkPage ? 0.48 : 0.68;
+
   // Paper zone anchors shared identically with PAPER_TEMPLATES in templatesEngine.ts
   const headerSepY = height * (1 - 0.081);
   const bodyTopY = height * (1 - 0.088);
   const bodyBotY = height * (1 - (0.088 + 0.872));
 
   if (templateId === 'blank') {
-    page.drawRectangle({x: 0, y: 0, width, height, color: rgb(1, 1, 1)});
-  } else if (templateId === 'ruled') {
-    page.drawRectangle({x: 0, y: 0, width, height, color: rgb(1, 1, 1)});
+    page.drawRectangle({x: 0, y: 0, width, height, color: bgRgb});
+  } else if (
+    templateId === 'ruled' ||
+    templateId === 'lined-pastel-pink' ||
+    templateId === 'lined-dark-charcoal'
+  ) {
+    page.drawRectangle({x: 0, y: 0, width, height, color: bgRgb});
     const marginX = Math.max(54, width * 0.125);
     page.drawLine({
       start: {x: 0, y: headerSepY},
       end: {x: width, y: headerSepY},
       thickness: 0.9,
-      color: rgb(0.84, 0.27, 0.27),
-      opacity: 0.65,
+      color: marginRgb,
+      opacity: marginOp,
     });
     page.drawLine({
       start: {x: marginX, y: 0},
       end: {x: marginX, y: height},
       thickness: 0.85,
-      color: rgb(0.84, 0.27, 0.27),
-      opacity: 0.55,
+      color: marginRgb,
+      opacity: marginOp * 0.85,
     });
     drawRuledLines(page, width, height, {
       topY: bodyTopY - rOff,
@@ -477,76 +836,67 @@ function drawPaperTemplate(
       leftX: 0,
       rightX: width,
       step,
-      color: rgb(0.55, 0.68, 0.84),
-      opacity: 0.55,
+      color: lineRgb,
+      opacity: lineOp,
     });
   } else if (templateId === 'school-copy') {
-    // Classic Indian School Copy / Register look: cream paper, double red header & left margin, blue lines
-    page.drawRectangle({
-      x: 0,
-      y: 0,
-      width,
-      height,
-      color: rgb(0.992, 0.976, 0.925),
-    });
+    // Classic Indian School Copy / Register look with Paper Theme support
+    const regBg = paperThemeId ? bgRgb : rgb(0.992, 0.976, 0.925);
+    page.drawRectangle({x: 0, y: 0, width, height, color: regBg});
     const marginX = Math.max(62, width * 0.125);
-    // Double red header lines cleanly above bodyTopY (0.088)
     page.drawLine({
       start: {x: 0, y: headerSepY},
       end: {x: width, y: headerSepY},
       thickness: 0.85,
-      color: rgb(0.82, 0.2, 0.2),
-      opacity: 0.72,
+      color: marginRgb,
+      opacity: marginOp,
     });
     page.drawLine({
       start: {x: 0, y: headerSepY - 2.6},
       end: {x: width, y: headerSepY - 2.6},
       thickness: 0.65,
-      color: rgb(0.82, 0.2, 0.2),
-      opacity: 0.55,
+      color: marginRgb,
+      opacity: marginOp * 0.8,
     });
-    // Double red vertical left margin
     page.drawLine({
       start: {x: marginX, y: 0},
       end: {x: marginX, y: height},
       thickness: 0.85,
-      color: rgb(0.82, 0.2, 0.2),
-      opacity: 0.72,
+      color: marginRgb,
+      opacity: marginOp,
     });
     page.drawLine({
       start: {x: marginX + 3, y: 0},
       end: {x: marginX + 3, y: height},
       thickness: 0.65,
-      color: rgb(0.82, 0.2, 0.2),
-      opacity: 0.55,
+      color: marginRgb,
+      opacity: marginOp * 0.8,
     });
-    // Keep only non-duplicating visual guides (double red margin + header separator + ruled body lines).
-    // Live DATE, PAGE, SUBJECT/TOPIC, Q/MRK and REGISTER LINES fields are provided once by TemplatePage.
     drawRuledLines(page, width, height, {
       topY: bodyTopY - rOff,
       bottomY: bodyBotY + 2,
       leftX: 0,
       rightX: width,
       step,
-      color: rgb(0.42, 0.62, 0.84),
-      opacity: 0.58,
+      color: lineRgb,
+      opacity: lineOp,
     });
   } else if (templateId === 'double-line') {
-    page.drawRectangle({x: 0, y: 0, width, height, color: rgb(0.996, 0.99, 0.965)});
+    page.drawRectangle({x: 0, y: 0, width, height, color: bgRgb});
     const marginX = Math.max(58, width * 0.12);
     page.drawLine({
       start: {x: 0, y: headerSepY},
       end: {x: width, y: headerSepY},
       thickness: 0.9,
-      color: rgb(0.82, 0.22, 0.22),
-      opacity: 0.7,
+      color: marginRgb,
+      opacity: marginOp,
     });
     page.drawLine({
       start: {x: marginX, y: 0},
       end: {x: marginX, y: height},
       thickness: 0.85,
-      color: rgb(0.82, 0.22, 0.22),
-      opacity: 0.65,
+      color: marginRgb,
+      opacity: marginOp * 0.9,
     });
     const topGuideOff = Math.max(2, Math.round(grid.baselineInLinePx - grid.ascentPx * 0.72));
     for (let rowTop = bodyTopY; rowTop - rOff >= bodyBotY + 2; rowTop -= step) {
@@ -554,73 +904,84 @@ function drawPaperTemplate(
         start: {x: 0, y: rowTop - topGuideOff},
         end: {x: width, y: rowTop - topGuideOff},
         thickness: 0.5,
-        color: rgb(0.42, 0.62, 0.84),
-        opacity: 0.55,
+        color: lineRgb,
+        opacity: lineOp,
       });
       page.drawLine({
         start: {x: 0, y: rowTop - rOff},
         end: {x: width, y: rowTop - rOff},
         thickness: 0.55,
-        color: rgb(0.42, 0.62, 0.84),
-        opacity: 0.65,
+        color: lineRgb,
+        opacity: Math.min(0.8, lineOp * 1.15),
       });
     }
   } else if (templateId === 'four-line') {
-    page.drawRectangle({x: 0, y: 0, width, height, color: rgb(0.998, 0.994, 0.98)});
+    page.drawRectangle({x: 0, y: 0, width, height, color: bgRgb});
     const marginX = Math.max(58, width * 0.12);
     page.drawLine({
       start: {x: 0, y: headerSepY},
       end: {x: width, y: headerSepY},
       thickness: 0.85,
-      color: rgb(0.82, 0.22, 0.22),
-      opacity: 0.6,
+      color: marginRgb,
+      opacity: marginOp * 0.88,
     });
     page.drawLine({
       start: {x: marginX, y: 0},
       end: {x: marginX, y: height},
       thickness: 0.85,
-      color: rgb(0.82, 0.22, 0.22),
-      opacity: 0.65,
+      color: marginRgb,
+      opacity: marginOp * 0.92,
     });
     const l1 = Math.max(2, Math.round(step * 0.14));
     const l2 = Math.max(l1 + 2, Math.round(grid.baselineInLinePx - grid.ascentPx * 0.62));
     const l3 = rOff;
     const l4 = Math.min(step - 1, Math.max(l3 + 2, step - 2));
+    const fourBlue = isDarkPage ? rgb(0.42, 0.64, 0.92) : rgb(0.38, 0.58, 0.84);
     for (let rowTop = bodyTopY; rowTop - l4 >= bodyBotY + 2; rowTop -= step) {
-      // Top red ascender line
-      page.drawLine({start: {x: 0, y: rowTop - l1}, end: {x: width, y: rowTop - l1}, thickness: 0.5, color: rgb(0.84, 0.28, 0.28), opacity: 0.58});
-      // Middle two blue x-height & baseline lines
-      page.drawLine({start: {x: 0, y: rowTop - l2}, end: {x: width, y: rowTop - l2}, thickness: 0.5, color: rgb(0.38, 0.58, 0.84), opacity: 0.65});
-      page.drawLine({start: {x: 0, y: rowTop - l3}, end: {x: width, y: rowTop - l3}, thickness: 0.55, color: rgb(0.38, 0.58, 0.84), opacity: 0.68});
-      // Bottom red descender line
-      page.drawLine({start: {x: 0, y: rowTop - l4}, end: {x: width, y: rowTop - l4}, thickness: 0.5, color: rgb(0.84, 0.28, 0.28), opacity: 0.58});
+      page.drawLine({start: {x: 0, y: rowTop - l1}, end: {x: width, y: rowTop - l1}, thickness: 0.5, color: marginRgb, opacity: isDarkPage ? 0.42 : 0.58});
+      page.drawLine({start: {x: 0, y: rowTop - l2}, end: {x: width, y: rowTop - l2}, thickness: 0.5, color: fourBlue, opacity: isDarkPage ? 0.45 : 0.65});
+      page.drawLine({start: {x: 0, y: rowTop - l3}, end: {x: width, y: rowTop - l3}, thickness: 0.55, color: fourBlue, opacity: isDarkPage ? 0.5 : 0.68});
+      page.drawLine({start: {x: 0, y: rowTop - l4}, end: {x: width, y: rowTop - l4}, thickness: 0.5, color: marginRgb, opacity: isDarkPage ? 0.42 : 0.58});
     }
-  } else if (templateId === 'grid') {
-    page.drawRectangle({x: 0, y: 0, width, height, color: rgb(1, 1, 1)});
-    const gridColor = rgb(0.68, 0.76, 0.85);
+  } else if (
+    templateId === 'grid' ||
+    templateId === 'grid-light-pastel' ||
+    templateId === 'grid-pastel-pink' ||
+    templateId === 'grid-neutral' ||
+    templateId === 'grid-dark-charcoal' ||
+    templateId === 'grid-dark-black'
+  ) {
+    page.drawRectangle({x: 0, y: 0, width, height, color: bgRgb});
+    const gridOp = isDarkPage ? 0.3 : 0.48;
     for (let y = bodyTopY; y >= bodyBotY; y -= step) {
       page.drawLine({
         start: {x: 24, y},
         end: {x: width - 24, y},
-        thickness: 0.45,
-        color: gridColor,
-        opacity: 0.55,
+        thickness: 0.42,
+        color: lineRgb,
+        opacity: gridOp,
       });
     }
     for (let x = 24; x <= width - 24; x += step) {
       page.drawLine({
         start: {x, y: bodyBotY},
         end: {x, y: bodyTopY},
-        thickness: 0.45,
-        color: gridColor,
-        opacity: 0.55,
+        thickness: 0.42,
+        color: lineRgb,
+        opacity: gridOp,
       });
     }
   } else if (templateId === 'graph') {
-    page.drawRectangle({x: 0, y: 0, width, height, color: rgb(0.992, 1, 0.992)});
+    page.drawRectangle({x: 0, y: 0, width, height, color: bgRgb});
     const minor = Math.max(4, step / 4);
     const majorEvery = 5;
     const padX = 24;
+    const graphCol =
+      pTheme.id === 'white' || pTheme.id === 'cream'
+        ? rgb(0.28, 0.64, 0.44)
+        : pTheme.isDark
+          ? rgb(0.32, 0.72, 0.54)
+          : lineRgb;
     let xi = 0;
     for (let x = padX; x <= width - padX; x += minor, xi++) {
       const isMajor = xi % majorEvery === 0;
@@ -628,8 +989,8 @@ function drawPaperTemplate(
         start: {x, y: bodyBotY},
         end: {x, y: bodyTopY},
         thickness: isMajor ? 0.65 : 0.25,
-        color: rgb(0.28, 0.64, 0.44),
-        opacity: isMajor ? 0.55 : 0.26,
+        color: graphCol,
+        opacity: isMajor ? (isDarkPage ? 0.42 : 0.55) : isDarkPage ? 0.16 : 0.26,
       });
     }
     let yi = 0;
@@ -639,142 +1000,30 @@ function drawPaperTemplate(
         start: {x: padX, y},
         end: {x: width - padX, y},
         thickness: isMajor ? 0.65 : 0.25,
-        color: rgb(0.28, 0.64, 0.44),
-        opacity: isMajor ? 0.55 : 0.26,
-      });
-    }
-  } else if (templateId === 'dotted') {
-    page.drawRectangle({x: 0, y: 0, width, height, color: rgb(1, 1, 1)});
-    const dotColor = rgb(0.55, 0.62, 0.7);
-    for (let y = bodyTopY - rOff; y >= bodyBotY; y -= step) {
-      for (let x = 28; x <= width - 28; x += step) {
-        page.drawCircle({
-          x,
-          y,
-          size: 0.85,
-          color: dotColor,
-          opacity: 0.6,
-        });
-      }
-    }
-  } else if (
-    templateId === 'grid-light-pastel' ||
-    templateId === 'grid-pastel-pink' ||
-    templateId === 'grid-neutral' ||
-    templateId === 'grid-dark-charcoal' ||
-    templateId === 'grid-dark-black'
-  ) {
-    const paletteMap = {
-      'grid-light-pastel': {
-        bg: rgb(0.973, 0.969, 0.953),
-        line: rgb(0.66, 0.7, 0.75),
-        opacity: 0.42,
-      },
-      'grid-pastel-pink': {
-        bg: rgb(0.992, 0.945, 0.957),
-        line: rgb(0.89, 0.56, 0.67),
-        opacity: 0.36,
-      },
-      'grid-neutral': {
-        bg: rgb(0.929, 0.925, 0.91),
-        line: rgb(0.58, 0.61, 0.65),
-        opacity: 0.42,
-      },
-      'grid-dark-charcoal': {
-        bg: rgb(0.118, 0.129, 0.157),
-        line: rgb(0.56, 0.62, 0.7),
-        opacity: 0.24,
-      },
-      'grid-dark-black': {
-        bg: rgb(0.055, 0.059, 0.075),
-        line: rgb(0.52, 0.57, 0.66),
-        opacity: 0.22,
-      },
-    } as const;
-    const pal = paletteMap[templateId];
-    page.drawRectangle({x: 0, y: 0, width, height, color: pal.bg});
-    for (let y = bodyTopY; y >= bodyBotY; y -= step) {
-      page.drawLine({
-        start: {x: 24, y},
-        end: {x: width - 24, y},
-        thickness: 0.4,
-        color: pal.line,
-        opacity: pal.opacity,
-      });
-    }
-    for (let x = 24; x <= width - 24; x += step) {
-      page.drawLine({
-        start: {x, y: bodyBotY},
-        end: {x, y: bodyTopY},
-        thickness: 0.4,
-        color: pal.line,
-        opacity: pal.opacity,
+        color: graphCol,
+        opacity: isMajor ? (isDarkPage ? 0.42 : 0.55) : isDarkPage ? 0.16 : 0.26,
       });
     }
   } else if (
-    templateId === 'lined-pastel-pink' ||
-    templateId === 'lined-dark-charcoal'
-  ) {
-    const isDark = templateId === 'lined-dark-charcoal';
-    page.drawRectangle({
-      x: 0,
-      y: 0,
-      width,
-      height,
-      color: isDark ? rgb(0.118, 0.129, 0.157) : rgb(0.992, 0.945, 0.957),
-    });
-    const lineCol = isDark ? rgb(0.58, 0.64, 0.72) : rgb(0.89, 0.54, 0.66);
-    const marginCol = isDark ? rgb(0.96, 0.45, 0.55) : rgb(0.82, 0.24, 0.44);
-    for (let y = bodyTopY - rOff; y >= bodyBotY; y -= step) {
-      page.drawLine({
-        start: {x: 0, y},
-        end: {x: width, y},
-        thickness: 0.45,
-        color: lineCol,
-        opacity: isDark ? 0.28 : 0.44,
-      });
-    }
-    page.drawLine({
-      start: {x: 56, y: bodyBotY},
-      end: {x: 56, y: bodyTopY},
-      thickness: 0.85,
-      color: marginCol,
-      opacity: isDark ? 0.42 : 0.52,
-    });
-  } else if (
+    templateId === 'dotted' ||
     templateId === 'dotted-pastel-sage' ||
     templateId === 'dotted-dark-charcoal'
   ) {
-    const isDark = templateId === 'dotted-dark-charcoal';
-    page.drawRectangle({
-      x: 0,
-      y: 0,
-      width,
-      height,
-      color: isDark ? rgb(0.118, 0.129, 0.157) : rgb(0.929, 0.969, 0.941),
-    });
-    const dotColor = isDark ? rgb(0.62, 0.68, 0.76) : rgb(0.28, 0.58, 0.45);
+    page.drawRectangle({x: 0, y: 0, width, height, color: bgRgb});
+    const dotOp = isDarkPage ? 0.44 : 0.6;
     for (let y = bodyTopY - rOff; y >= bodyBotY; y -= step) {
       for (let x = 28; x <= width - 28; x += step) {
         page.drawCircle({
           x,
           y,
           size: 0.85,
-          color: dotColor,
-          opacity: isDark ? 0.34 : 0.48,
+          color: lineRgb,
+          opacity: dotOp,
         });
       }
     }
   } else if (templateId === 'visual-cornell') {
-    // Visual Cornell structural paper guides only — all labels & text areas are live TemplatePage zones
-    page.drawRectangle({
-      x: 0,
-      y: 0,
-      width,
-      height,
-      color: rgb(0.996, 0.992, 0.975),
-    });
-
+    page.drawRectangle({x: 0, y: 0, width, height, color: bgRgb});
     const mX = Math.round(width * 0.04);
     const frameBot = Math.round(height * 0.032);
     const frameTop = Math.round(height * (1 - 0.014));
@@ -785,11 +1034,7 @@ function drawPaperTemplate(
     const summaryZoneTopY = height * (1 - 0.785);
     const dividerX = width * 0.34;
 
-    const borderCol = rgb(0.24, 0.3, 0.4);
-    const accentCol = rgb(0.84, 0.2, 0.16);
-    const lineCol = rgb(0.65, 0.72, 0.8);
-
-    // Outer frame
+    const borderCol = isDarkPage ? rgb(0.45, 0.52, 0.63) : rgb(0.24, 0.3, 0.4);
     page.drawRectangle({
       x: mX,
       y: frameBot,
@@ -798,42 +1043,34 @@ function drawPaperTemplate(
       borderColor: borderCol,
       borderWidth: 0.9,
     });
-
-    // Subtle header accent rule cleanly below header zones (0.02 + 0.06 = 0.08)
     page.drawLine({
       start: {x: mX, y: headerBottomY},
       end: {x: width - mX, y: headerBottomY},
       thickness: 1.05,
-      color: accentCol,
+      color: marginRgb,
       opacity: 0.75,
     });
-
-    // Vertical divider between Cue & Notes columns
     page.drawLine({
       start: {x: dividerX, y: summaryTopY},
       end: {x: dividerX, y: headerBottomY},
       thickness: 1.0,
-      color: accentCol,
+      color: marginRgb,
       opacity: 0.75,
     });
-
-    // Ruled lines inside Notes & Cue body (starting strictly below labelBandPx)
     drawRuledLines(page, width, height, {
       topY: cuesTopY - grid.labelBandPx - rOff,
       bottomY: summaryTopY + 4,
       leftX: mX + 4,
       rightX: width - mX - 4,
       step,
-      color: lineCol,
-      opacity: 0.45,
+      color: lineRgb,
+      opacity: isDarkPage ? 0.32 : 0.45,
     });
-
-    // Summary horizontal divider & ruled lines
     page.drawLine({
       start: {x: mX, y: summaryTopY},
       end: {x: width - mX, y: summaryTopY},
       thickness: 1.05,
-      color: accentCol,
+      color: marginRgb,
       opacity: 0.75,
     });
     drawRuledLines(page, width, height, {
@@ -842,40 +1079,35 @@ function drawPaperTemplate(
       leftX: mX + 4,
       rightX: width - mX - 4,
       step,
-      color: lineCol,
-      opacity: 0.42,
+      color: lineRgb,
+      opacity: isDarkPage ? 0.3 : 0.42,
     });
   } else if (templateId === 'visual-sketch') {
-    page.drawRectangle({x: 0, y: 0, width, height, color: rgb(1, 1, 1)});
+    page.drawRectangle({x: 0, y: 0, width, height, color: bgRgb});
     const m = 24;
     page.drawRectangle({
       x: m,
       y: m,
       width: width - m * 2,
       height: height - m * 2,
-      borderColor: rgb(0.78, 0.82, 0.88),
+      borderColor: lineRgb,
       borderWidth: 0.85,
+      borderOpacity: 0.75,
     });
-    // Faint dot grid inside canvas aligned to unified grid
     for (let y = bodyTopY - rOff; y >= bodyBotY; y -= step) {
       for (let x = m + 16; x <= width - m - 16; x += step) {
         page.drawCircle({
           x,
           y,
           size: 0.6,
-          color: rgb(0.72, 0.77, 0.83),
-          opacity: 0.42,
+          color: lineRgb,
+          opacity: isDarkPage ? 0.34 : 0.45,
         });
       }
     }
   }
 
   if (pageNumberLabel) {
-    const isDarkPage =
-      templateId === 'grid-dark-charcoal' ||
-      templateId === 'grid-dark-black' ||
-      templateId === 'lined-dark-charcoal' ||
-      templateId === 'dotted-dark-charcoal';
     const label = safePdfText(pageNumberLabel);
     const lw = fontRegular.widthOfTextAtSize(label, 8);
     page.drawText(label, {
@@ -892,25 +1124,27 @@ function drawBuiltinStudyTemplate(
   page: PDFPage,
   def: TemplateDefinition,
   fontRegular: PDFFont,
-  _fontBold: PDFFont,
-  pageNumberLabel?: string
+  fontBold: PDFFont,
+  pageNumberLabel?: string,
+  paperThemeId?: NotebookPaperThemeId,
+  lineSpacing: NotebookLineSpacing = 'medium'
 ): void {
   const {width, height} = page.getSize();
-  const grid = computeTemplateGridMetrics(width, 24);
+  const baseLinePx = LINE_SPACING_PX[lineSpacing] ?? 24;
+  const grid = computeTemplateGridMetrics(width, baseLinePx);
   const step = grid.lineUnitPx;
   const rOff = grid.ruleOffsetInLinePx;
+  const pTheme = getPaperThemeById(paperThemeId ?? 'cream');
+  const isDark = pTheme.isDark;
 
-  // Soft cream notebook sheet (visual guides only — no duplicate labels or static title text!)
-  page.drawRectangle({
-    x: 0,
-    y: 0,
-    width,
-    height,
-    color: rgb(0.996, 0.992, 0.976),
-  });
+  const bgRgb = hexToPdfRgb(pTheme.bgHex);
+  const accentCol = hexToPdfRgb(pTheme.accentHex);
+  const lineCol = hexToPdfRgb(pTheme.lineHex);
+  const labelTextCol = isDark ? rgb(0.88, 0.92, 0.96) : rgb(0.2, 0.25, 0.33);
+  const subtleFrameOp = isDark ? 0.48 : 0.62;
+  const shadeFill = isDark ? rgb(0.16, 0.19, 0.25) : rgb(0.965, 0.972, 0.985);
 
-  const accentCol = rgb(0.84, 0.2, 0.16);
-  const lineCol = rgb(0.66, 0.73, 0.82);
+  page.drawRectangle({x: 0, y: 0, width, height, color: bgRgb});
 
   if (def.connectors) {
     for (const c of def.connectors) {
@@ -950,6 +1184,14 @@ function drawBuiltinStudyTemplate(
     }
   }
 
+  const isVisualNewTemplate =
+    def.id === 'annotated-diagram' ||
+    def.id === 'visual-lecture-split' ||
+    def.id === 'cheat-sheet' ||
+    def.id === 'worked-example' ||
+    def.id === 'concept-card-grid' ||
+    def.id === 'error-log-recall';
+
   for (const zone of def.zones) {
     const zx = zone.x * width;
     const zw = zone.w * width;
@@ -961,33 +1203,166 @@ function drawBuiltinStudyTemplate(
       page.drawLine({
         start: {x: zx, y: zyBottom},
         end: {x: zx + zw, y: zyBottom},
-        thickness: zone.accent ? 1.0 : 0.65,
+        thickness: zone.accent ? 1.05 : 0.65,
         color: zone.accent ? accentCol : lineCol,
-        opacity: 0.65,
+        opacity: 0.72,
       });
-    } else if (def.id === 'mindmap') {
+    } else if (def.id === 'mindmap' || isVisualNewTemplate) {
+      if (zone.bgMode === 'shaded') {
+        page.drawRectangle({
+          x: zx,
+          y: zyBottom,
+          width: zw,
+          height: zh,
+          color: shadeFill,
+          borderColor: zone.accent ? accentCol : lineCol,
+          borderWidth: 0.7,
+          borderOpacity: subtleFrameOp,
+          opacity: isDark ? 0.72 : 0.65,
+        });
+      } else {
+        page.drawRectangle({
+          x: zx,
+          y: zyBottom,
+          width: zw,
+          height: zh,
+          borderColor: zone.accent ? accentCol : lineCol,
+          borderWidth: zone.accent ? 0.85 : 0.65,
+          borderOpacity: subtleFrameOp,
+        });
+      }
+    }
+
+    // Soft highlighter pill band at top of visual template zones
+    const headerBandH = Math.min(grid.labelBandPx, Math.max(14, zh * 0.45));
+    if (zone.pillColor && isVisualNewTemplate && zone.shape !== 'underline') {
+      const pillRgb = hexToPdfRgb(zone.pillColor);
       page.drawRectangle({
-        x: zx,
-        y: zyBottom,
-        width: zw,
-        height: zh,
-        borderColor: zone.accent ? accentCol : lineCol,
-        borderWidth: zone.accent ? 0.85 : 0.6,
-        borderOpacity: 0.55,
+        x: zx + 0.6,
+        y: zyTop - headerBandH,
+        width: Math.max(1, zw - 1.2),
+        height: headerBandH - 0.6,
+        color: pillRgb,
+        opacity: isDark ? 0.28 : 0.78,
+      });
+      page.drawLine({
+        start: {x: zx, y: zyTop - headerBandH},
+        end: {x: zx + zw, y: zyTop - headerBandH},
+        thickness: 0.45,
+        color: lineCol,
+        opacity: 0.5,
       });
     }
 
-    // Draw ruled writing lines inside multi-line zones strictly below labelBandPx on the unified grid
-    if (zh > grid.labelBandPx + step && def.id !== 'mindmap') {
-      drawRuledLines(page, width, height, {
-        topY: zyTop - grid.labelBandPx - rOff,
-        bottomY: zyBottom + 3,
-        leftX: zx + 4,
-        rightX: zx + zw - 4,
-        step,
-        color: lineCol,
-        opacity: 0.52,
-      });
+    // Draw subtle zone tag options (e.g. Pre-lecture | Lab | Exam) on the right side of header zones
+    if (zone.tagOptions && zone.tagOptions.length > 0 && isVisualNewTemplate) {
+      let rx = zx + zw - 6;
+      for (let ti = zone.tagOptions.length - 1; ti >= 0; ti--) {
+        const tag = safePdfText(zone.tagOptions[ti]);
+        const tw = fontBold.widthOfTextAtSize(tag, 6.2) + 10;
+        rx -= tw;
+        if (rx < zx + zw * 0.45) break;
+        page.drawRectangle({
+          x: rx,
+          y: zyTop - headerBandH + 3,
+          width: tw,
+          height: Math.max(9, headerBandH - 6),
+          borderColor: lineCol,
+          borderWidth: 0.5,
+          color: isDark ? rgb(0.2, 0.24, 0.31) : rgb(0.97, 0.98, 1),
+          opacity: 0.9,
+        });
+        page.drawText(tag, {
+          x: rx + 5,
+          y: zyTop - headerBandH + 6,
+          size: 6.2,
+          font: fontBold,
+          color: labelTextCol,
+        });
+        rx -= 4;
+      }
+    }
+
+    // Draw mini spaced-recall checkboxes (Day 1 / Day 3 / Day 7)
+    if (zone.checkboxStrip && zone.checkboxStrip.length > 0 && isVisualNewTemplate) {
+      let cx = zx + zw - 8;
+      for (let ci = zone.checkboxStrip.length - 1; ci >= 0; ci--) {
+        const lbl = safePdfText(zone.checkboxStrip[ci]);
+        const lw = fontBold.widthOfTextAtSize(lbl, 6.6);
+        cx -= lw;
+        page.drawText(lbl, {
+          x: cx,
+          y: zyTop - headerBandH + 6,
+          size: 6.6,
+          font: fontBold,
+          color: labelTextCol,
+        });
+        cx -= 11;
+        page.drawRectangle({
+          x: cx,
+          y: zyTop - headerBandH + 5.2,
+          width: 7.5,
+          height: 7.5,
+          borderColor: accentCol,
+          borderWidth: 0.7,
+        });
+        cx -= 10;
+      }
+    }
+
+    // Background pattern inside zone body
+    const bodyTop = zyTop - (zone.shape === 'underline' ? 0 : grid.labelBandPx);
+    const bodyBot = zyBottom + 3;
+    if (bodyTop - bodyBot > 8) {
+      if (zone.bgMode === 'dot-grid') {
+        const dStep = Math.max(12, Math.min(20, step * 0.78));
+        for (let y = bodyTop - 10; y >= bodyBot + 4; y -= dStep) {
+          for (let x = zx + 10; x <= zx + zw - 8; x += dStep) {
+            page.drawCircle({
+              x,
+              y,
+              size: 0.65,
+              color: lineCol,
+              opacity: isDark ? 0.36 : 0.5,
+            });
+          }
+        }
+      } else if (zone.bgMode === 'grid') {
+        const gStep = Math.max(12, Math.min(18, step * 0.72));
+        for (let y = bodyTop - gStep; y >= bodyBot; y -= gStep) {
+          page.drawLine({
+            start: {x: zx + 2, y},
+            end: {x: zx + zw - 2, y},
+            thickness: 0.35,
+            color: lineCol,
+            opacity: isDark ? 0.25 : 0.4,
+          });
+        }
+        for (let x = zx + gStep; x <= zx + zw - 2; x += gStep) {
+          page.drawLine({
+            start: {x, y: bodyBot},
+            end: {x, y: bodyTop},
+            thickness: 0.35,
+            color: lineCol,
+            opacity: isDark ? 0.25 : 0.4,
+          });
+        }
+      } else if (
+        zh > grid.labelBandPx + step &&
+        def.id !== 'mindmap' &&
+        zone.bgMode !== 'shaded' &&
+        zone.bgMode !== 'plain'
+      ) {
+        drawRuledLines(page, width, height, {
+          topY: bodyTop - rOff,
+          bottomY: bodyBot,
+          leftX: zx + 4,
+          rightX: zx + zw - 4,
+          step,
+          color: lineCol,
+          opacity: isDark ? 0.32 : 0.5,
+        });
+      }
     }
   }
 
@@ -999,7 +1374,7 @@ function drawBuiltinStudyTemplate(
       y: 10,
       size: 8,
       font: fontRegular,
-      color: rgb(0.5, 0.55, 0.62),
+      color: isDark ? rgb(0.72, 0.77, 0.85) : rgb(0.5, 0.55, 0.62),
     });
   }
 }
@@ -1009,7 +1384,9 @@ function drawTemplateOnPage(
   templateId: NotebookPdfTemplateId,
   fontRegular: PDFFont,
   fontBold: PDFFont,
-  pageNumberLabel?: string
+  pageNumberLabel?: string,
+  paperThemeId?: NotebookPaperThemeId,
+  lineSpacing: NotebookLineSpacing = 'medium'
 ): void {
   const paperIds: PaperTemplateId[] = [
     'blank',
@@ -1038,16 +1415,34 @@ function drawTemplateOnPage(
       templateId as PaperTemplateId,
       fontRegular,
       fontBold,
-      pageNumberLabel
+      pageNumberLabel,
+      paperThemeId,
+      lineSpacing
     );
     return;
   }
   const tpl = BUILTIN_TEMPLATES.find((t) => t.id === templateId);
   if (tpl) {
-    drawBuiltinStudyTemplate(page, tpl, fontRegular, fontBold, pageNumberLabel);
+    drawBuiltinStudyTemplate(
+      page,
+      tpl,
+      fontRegular,
+      fontBold,
+      pageNumberLabel,
+      paperThemeId,
+      lineSpacing
+    );
     return;
   }
-  drawPaperTemplate(page, 'ruled', fontRegular, fontBold, pageNumberLabel);
+  drawPaperTemplate(
+    page,
+    'ruled',
+    fontRegular,
+    fontBold,
+    pageNumberLabel,
+    paperThemeId,
+    lineSpacing
+  );
 }
 
 /**
@@ -1075,18 +1470,26 @@ export async function createNotebookPdf(
       title: cleanTitle,
       subject: config.subject || '',
       ownerName: config.ownerName || '',
+      dateStamp: config.coverDateStamp || '',
+      coverStyle: config.coverStyle ?? 'academic',
       templateName,
     });
   }
 
   for (let i = 1; i <= safeCount; i++) {
     const page = pdfDoc.addPage(dims);
+    const activeTplId =
+      config.firstPageDifferent && i === 1 && config.firstPageTemplateId
+        ? config.firstPageTemplateId
+        : config.templateId;
     drawTemplateOnPage(
       page,
-      config.templateId,
+      activeTplId,
       fontRegular,
       fontBold,
-      `${i} / ${safeCount}`
+      `${i} / ${safeCount}`,
+      config.paperTheme,
+      config.lineSpacing ?? 'medium'
     );
   }
 
@@ -1119,7 +1522,6 @@ export async function appendTemplatePageToPdf(
   const count = Math.max(1, Math.min(20, Math.round(options.count ?? 1)));
   const existingCount = pdfDoc.getPageCount();
 
-  // Match current page dimensions by default unless caller overrides size/orientation
   let dims: [number, number];
   if (options.pageSize) {
     dims = resolvePageDimensions(
@@ -1154,7 +1556,9 @@ export async function appendTemplatePageToPdf(
       options.templateId,
       fontRegular,
       fontBold,
-      options.pageLabel
+      options.pageLabel,
+      options.paperTheme,
+      options.lineSpacing ?? 'medium'
     );
   }
 

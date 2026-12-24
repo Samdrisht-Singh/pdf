@@ -16,6 +16,10 @@ import {
   type TemplatePageInstance,
   type TemplateZoneDef,
 } from '../engines/templatesEngine';
+import {
+  getPaperThemeById,
+  LINE_SPACING_PX,
+} from '../engines/notebookPdfCreatorEngine';
 import type {
   NotebookCustomTheme,
   NotebookFontFamily,
@@ -143,6 +147,36 @@ function buildWritingLinesBackground(
     };
   }
   // Default ruled grid strictly aligned so text baseline sits 2-3px ABOVE ruleOffsetInLinePx
+  return {
+    backgroundImage: `repeating-linear-gradient(to bottom, transparent 0px, transparent ${r - 1}px, ${lc} ${r - 1}px, ${lc} ${r}px, transparent ${r}px, transparent ${s}px)`,
+    backgroundSize: `100% ${s}px`,
+  };
+}
+
+function buildZoneOverrideLinesBackground(
+  bgMode: TemplateZoneDef['bgMode'],
+  theme: NotebookCustomTheme,
+  grid: TemplateGridMetrics,
+  darkPaper: boolean
+): React.CSSProperties | undefined {
+  if (!bgMode || bgMode === 'plain' || bgMode === 'shaded') return undefined;
+  const lc = hexToRgba(theme.lineColor, darkPaper ? 0.34 : 0.42);
+  const s = grid.lineUnitPx;
+  const r = grid.ruleOffsetInLinePx;
+  if (bgMode === 'dot-grid') {
+    const g = Math.max(12, Math.round(s * 0.78));
+    return {
+      backgroundImage: `radial-gradient(${lc} 1.15px, transparent 1.15px)`,
+      backgroundSize: `${g}px ${g}px`,
+    };
+  }
+  if (bgMode === 'grid') {
+    const g = Math.max(12, Math.round(s * 0.78));
+    return {
+      backgroundImage: `linear-gradient(to right, ${lc} 1px, transparent 1px), linear-gradient(to bottom, ${lc} 1px, transparent 1px)`,
+      backgroundSize: `${g}px ${g}px`,
+    };
+  }
   return {
     backgroundImage: `repeating-linear-gradient(to bottom, transparent 0px, transparent ${r - 1}px, ${lc} ${r - 1}px, ${lc} ${r}px, transparent ${r}px, transparent ${s}px)`,
     backgroundSize: `100% ${s}px`,
@@ -373,17 +407,26 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
   }, [instance.id]);
 
   const isMindMap = def.id === 'mindmap';
+  const instancePaperTheme = instance.paperTheme
+    ? getPaperThemeById(instance.paperTheme)
+    : null;
   const isDarkTemplatePage =
+    Boolean(instancePaperTheme?.isDark) ||
     def.id === 'grid-dark-charcoal' ||
     def.id === 'grid-dark-black' ||
     def.id === 'lined-dark-charcoal' ||
     def.id === 'dotted-dark-charcoal';
-  const effectivePaperSurfaceColor = isDarkTemplatePage
-    ? def.id === 'grid-dark-black'
-      ? '#0E0F13'
-      : '#1E2128'
-    : theme.paperColor;
-  const darkPaper = isDarkTemplatePage || isHexDark(theme.paperColor);
+  const effectivePaperSurfaceColor = instancePaperTheme
+    ? instancePaperTheme.bgHex
+    : isDarkTemplatePage
+      ? def.id === 'grid-dark-black'
+        ? '#0E0F13'
+        : '#1E2128'
+      : theme.paperColor;
+  const darkPaper = isDarkTemplatePage || isHexDark(effectivePaperSurfaceColor);
+  const effectiveBaseLineHeight = instance.lineSpacing
+    ? LINE_SPACING_PX[instance.lineSpacing]
+    : theme.lineHeight || 24;
 
   const writingStyle = useMemo(
     () => getWritingStyleForTemplate(theme, def.id, defaultWritingFont),
@@ -396,12 +439,13 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
       inkColor: writingStyle.inkColor,
       inkStyleId: writingStyle.inkStyleId,
     });
-    if (isDarkTemplatePage && isHexDark(base)) {
-      return '#F1F5F9';
+    if (darkPaper && isHexDark(base)) {
+      return instancePaperTheme?.textHex ?? '#F1F5F9';
     }
     return base;
   }, [
-    isDarkTemplatePage,
+    darkPaper,
+    instancePaperTheme?.textHex,
     effectivePaperSurfaceColor,
     writingStyle.inkColor,
     writingStyle.inkStyleId,
@@ -410,6 +454,10 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
   const effectiveThemeForRender: NotebookCustomTheme = useMemo(
     () => ({
       ...theme,
+      paperColor: effectivePaperSurfaceColor,
+      lineColor: instancePaperTheme?.lineHex ?? theme.lineColor,
+      marginColor: instancePaperTheme?.marginHex ?? theme.marginColor,
+      lineHeight: effectiveBaseLineHeight,
       fontFamily: writingStyle.fontFamily,
       fontSizeRatio: writingStyle.fontSizeRatio,
       inkStyleId: writingStyle.inkStyleId,
@@ -418,7 +466,15 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
       pencilGrain: writingStyle.pencilGrain,
       baselineWobble: writingStyle.baselineWobble,
     }),
-    [theme, writingStyle, resolvedInkColor]
+    [
+      theme,
+      effectivePaperSurfaceColor,
+      instancePaperTheme?.lineHex,
+      instancePaperTheme?.marginHex,
+      effectiveBaseLineHeight,
+      writingStyle,
+      resolvedInkColor,
+    ]
   );
 
   const hasPaperFeelEffects = Boolean(
@@ -495,14 +551,14 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
   // Unified grid metrics shared with PDF export & Notebook view so baselines land cleanly above every rule
   const grid = useMemo(
     () =>
-      computeTemplateGridMetrics(width, theme.lineHeight || 24, {
+      computeTemplateGridMetrics(width, effectiveBaseLineHeight, {
         fontFamily: writingStyle.fontFamily,
         fontSizeRatio: writingStyle.fontSizeRatio,
         lineAlignmentPx: lineAlignNudgePx,
       }),
     [
       width,
-      theme.lineHeight,
+      effectiveBaseLineHeight,
       writingStyle.fontFamily,
       writingStyle.fontSizeRatio,
       lineAlignNudgePx,
@@ -676,7 +732,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const paperBgColor = overlayOnPdf ? 'transparent' : theme.paperColor;
+  const paperBgColor = overlayOnPdf ? 'transparent' : effectivePaperSurfaceColor;
   const isRuledPaperSheet =
     def.id === 'school-copy' ||
     def.id === 'ruled' ||
@@ -891,7 +947,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
         const rawText = draftValues[z.id] ?? instance.zoneValues[z.id] ?? '';
         const textLinesCount = Math.max(1, rawText.split('\n').length);
 
-        const zoneGrid = computeTemplateGridMetrics(width, theme.lineHeight || 24, {
+        const zoneGrid = computeTemplateGridMetrics(width, effectiveBaseLineHeight, {
           fontFamily: writingStyle.fontFamily,
           fontSizeRatio: isCompactHeader
             ? Math.max(0.5, (writingStyle.fontSizeRatio || 0.6) * 0.9)
@@ -900,14 +956,24 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
           lineAlignmentPx: lineAlignNudgePx,
         });
         const zoneLinesStyle =
-          overlayOnPdf || isCompactHeader
+          overlayOnPdf || (isCompactHeader && !z.bgMode)
             ? undefined
-            : buildWritingLinesBackground(
-                isMindMap ? 'mindmap' : def.id,
-                effectiveThemeForRender,
-                zoneGrid
-              );
+            : z.bgMode
+              ? buildZoneOverrideLinesBackground(
+                  z.bgMode,
+                  effectiveThemeForRender,
+                  zoneGrid,
+                  darkPaper
+                )
+              : buildWritingLinesBackground(
+                  isMindMap ? 'mindmap' : def.id,
+                  effectiveThemeForRender,
+                  zoneGrid
+                );
 
+        const isVisualCard = Boolean(
+          z.pillColor || z.bgMode || z.checkboxStrip || z.tagOptions
+        );
         const zoneBg = isMindMap
           ? z.accent
             ? darkPaper
@@ -916,7 +982,11 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
             : darkPaper
               ? 'rgba(21,28,40,0.92)'
               : 'rgba(255,255,255,0.95)'
-          : 'transparent';
+          : z.bgMode === 'shaded'
+            ? darkPaper
+              ? 'rgba(30,38,52,0.72)'
+              : 'rgba(246,248,252,0.78)'
+            : 'transparent';
 
         return (
           <div
@@ -941,7 +1011,9 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                 ? isSelected
                   ? '#D93025'
                   : borderCol
-                : undefined,
+                : isVisualCard && !isBlankSheet && z.shape !== 'underline'
+                  ? hexToRgba(effectiveThemeForRender.lineColor, darkPaper ? 0.35 : 0.48)
+                  : undefined,
               backgroundColor: zoneBg,
               zIndex: isSelected ? 12 : 4,
             }}
@@ -952,11 +1024,12 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                 ? 'border rounded-lg shadow-xs'
                 : isBlankSheet
                   ? 'border border-transparent rounded-none'
-                  : 'border border-transparent rounded-[2px] group-hover:border group-hover:border-slate-400/40 focus-within:border-[#D93025]/55'
+                  : isVisualCard && z.shape !== 'underline'
+                    ? 'border rounded-md focus-within:border-[#D93025]/60'
+                    : 'border border-transparent rounded-[2px] group-hover:border group-hover:border-slate-400/40 focus-within:border-[#D93025]/55'
             }`}
           >
-            {/* Paper writing zones hide the header strip completely so row 1 is 100% usable.
-                Images are inserted exclusively via the top Insert menu (no floating icons on the sheet). */}
+            {/* Paper writing zones hide the header strip completely so row 1 is 100% usable. */}
             {hideHeaderBand ? null : (
               /* Dedicated Label Band (exact 1 × lineUnitPx tall for structured blocks & header strip) */
               <div
@@ -969,18 +1042,26 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                   height: `${zoneGrid.labelBandPx}px`,
                   minHeight: `${zoneGrid.labelBandPx}px`,
                   lineHeight: `${zoneGrid.labelBandPx}px`,
-                  color: isDarkTemplatePage
+                  backgroundColor:
+                    z.pillColor && z.shape !== 'underline'
+                      ? darkPaper
+                        ? hexToRgba(z.pillColor, 0.24)
+                        : hexToRgba(z.pillColor, 0.85)
+                      : undefined,
+                  color: darkPaper
                     ? z.accent
                       ? '#FCA5A5'
-                      : '#CBD5E1'
+                      : '#E2E8F0'
                     : z.accent
-                      ? theme.marginColor
-                      : theme.inkColor,
+                      ? effectiveThemeForRender.marginColor
+                      : resolvedInkColor,
                 }}
                 className={`shrink-0 px-1.5 flex items-center justify-between gap-1 select-none transition-colors ${
                   isMindMap
                     ? 'bg-black/[0.03] dark:bg-white/[0.04] border-b border-current/15'
-                    : 'bg-transparent group-hover:bg-black/[0.03] group-focus-within:bg-[#D93025]/[0.05] dark:group-hover:bg-white/[0.04]'
+                    : z.pillColor && z.shape !== 'underline'
+                      ? 'border-b border-black/10 dark:border-white/10'
+                      : 'bg-transparent group-hover:bg-black/[0.03] group-focus-within:bg-[#D93025]/[0.05] dark:group-hover:bg-white/[0.04]'
                 } ${
                   isMindMap && !readOnly && !drawMode
                     ? 'cursor-grab active:cursor-grabbing'
@@ -996,14 +1077,95 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                       fontSize: `${Math.max(8, Math.round(9.5 * zoneGrid.scaleRatio))}px`,
                     }}
                     className={`font-bold uppercase tracking-wide truncate ${
-                      isCompactHeader
+                      isCompactHeader && !z.pillColor
                         ? 'opacity-65 group-hover:opacity-100 group-focus-within:opacity-100'
-                        : 'opacity-75 group-hover:opacity-100'
+                        : 'opacity-85 group-hover:opacity-100'
                     }`}
                   >
                     {z.label}
                   </span>
                 </div>
+
+                {/* Clickable header pill tags (Pre-lecture / Lab / Exam) */}
+                {z.tagOptions && z.tagOptions.length > 0 && !readOnly && (
+                  <div
+                    className="flex items-center gap-1 shrink-0"
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    {z.tagOptions.map((tag) => {
+                      const activeTag = instance.zoneTags?.[z.id] === tag;
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            patchInstance((prev) => ({
+                              ...prev,
+                              zoneTags: {
+                                ...(prev.zoneTags ?? {}),
+                                [z.id]: activeTag ? '' : tag,
+                              },
+                            }));
+                          }}
+                          style={{
+                            fontSize: `${Math.max(7.5, Math.round(8.2 * zoneGrid.scaleRatio))}px`,
+                          }}
+                          className={`px-1.5 py-0.5 leading-none rounded border cursor-pointer transition-colors ${
+                            activeTag
+                              ? 'bg-emerald-600 text-white border-emerald-600 font-semibold'
+                              : darkPaper
+                                ? 'bg-white/10 text-slate-200 border-white/20 hover:bg-white/20'
+                                : 'bg-white/80 text-slate-600 border-slate-300 hover:bg-slate-100'
+                          }`}
+                        >
+                          {tag}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Spaced recall checkbox strip (Day 1 / Day 3 / Day 7) */}
+                {z.checkboxStrip && z.checkboxStrip.length > 0 && (
+                  <div
+                    className="flex items-center gap-2 shrink-0"
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    {z.checkboxStrip.map((cbLabel) => {
+                      const cbKey = `${z.id}::${cbLabel}`;
+                      const checked = Boolean(instance.zoneCheckboxes?.[cbKey]);
+                      return (
+                        <label
+                          key={cbKey}
+                          onClick={(e) => e.stopPropagation()}
+                          style={{
+                            fontSize: `${Math.max(7.5, Math.round(8.5 * zoneGrid.scaleRatio))}px`,
+                          }}
+                          className="inline-flex items-center gap-1 cursor-pointer font-semibold opacity-90"
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={readOnly}
+                            checked={checked}
+                            onChange={(e) => {
+                              const nextChecked = e.target.checked;
+                              patchInstance((prev) => ({
+                                ...prev,
+                                zoneCheckboxes: {
+                                  ...(prev.zoneCheckboxes ?? {}),
+                                  [cbKey]: nextChecked,
+                                },
+                              }));
+                            }}
+                            className="w-2.5 h-2.5 accent-emerald-600 cursor-pointer"
+                          />
+                          <span>{cbLabel}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {!readOnly && !drawMode && isMindMap && z.id !== 'center' && (
                   <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
@@ -1188,6 +1350,29 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                     }
                   }
                   e.stopPropagation();
+                }}
+                onPaste={(e) => {
+                  if (readOnly || drawMode) return;
+                  const items = Array.from(e.clipboardData?.items ?? []);
+                  const imgItem = items.find((it) => it.type.startsWith('image/'));
+                  if (!imgItem) return;
+                  const file = imgItem.getAsFile();
+                  if (!file) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    const dataUrl = String(reader.result || '');
+                    if (!dataUrl.startsWith('data:image/')) return;
+                    patchInstance((prev) => ({
+                      ...prev,
+                      zoneImages: {
+                        ...(prev.zoneImages ?? {}),
+                        [z.id]: dataUrl,
+                      },
+                    }));
+                  };
+                  reader.readAsDataURL(file);
                 }}
                 onScroll={(e) => {
                   const mirror = mirrorRefs.current[z.id];
