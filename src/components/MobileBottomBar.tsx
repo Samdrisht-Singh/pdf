@@ -15,6 +15,7 @@ import {
   FolderOpen,
   GraduationCap,
   Highlighter,
+  Lasso,
   Layers,
   LayoutGrid,
   LayoutTemplate,
@@ -88,6 +89,7 @@ interface MobileBottomBarProps {
     modal: 'watermark' | 'pagenumbers' | 'headerfooter' | 'signature' | 'forms'
   ) => void;
   stylusActive?: boolean;
+  lassoActive?: boolean;
   pendingStylusCount?: number;
   studyModeActive?: boolean;
   laserActive?: boolean;
@@ -97,6 +99,7 @@ interface MobileBottomBarProps {
   onUndo?: () => void;
   onOpenFontPicker?: () => void;
   onOpenStylus?: () => void;
+  onToggleLasso?: () => void;
   onOpenInkToText?: () => void;
   onOpenWriteBox?: () => void;
   onOpenTemplates?: () => void;
@@ -136,6 +139,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
   onApplyAnnotations,
   onOpenEditModal,
   stylusActive = false,
+  lassoActive = false,
   pendingStylusCount = 0,
   studyModeActive = false,
   laserActive = false,
@@ -145,6 +149,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
   onUndo,
   onOpenFontPicker,
   onOpenStylus,
+  onToggleLasso,
   onOpenInkToText,
   onOpenWriteBox,
   onOpenTemplates,
@@ -408,11 +413,21 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
                       id: 'ink',
                       label: 'Stylus',
                       icon: PenLine,
-                      active: stylusActive,
+                      active: stylusActive && !lassoActive,
                       onTap: () =>
                         onOpenStylus
                           ? onOpenStylus()
                           : onSelectTool('ink', '#141B29'),
+                    },
+                    {
+                      id: 'lasso',
+                      label: 'Lasso',
+                      icon: Lasso,
+                      active: lassoActive,
+                      onTap: () => {
+                        if (onToggleLasso) onToggleLasso();
+                        else onOpenStylus?.();
+                      },
                     },
                     {
                       id: 'ink-to-text',

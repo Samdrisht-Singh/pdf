@@ -4607,6 +4607,16 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             }
             onAutoActivateStylus={onAutoActivateStylus}
             onHint={handleNotebookStylusHint}
+            annotations={annotations.filter(
+              (a) =>
+                a.pageNumber === pageNumber &&
+                !a.deleted &&
+                !a.locked &&
+                a.tool !== 'textEdit'
+            )}
+            onDeleteAnnotations={(ids) => {
+              ids.forEach((id) => onDeleteAnnotation(id));
+            }}
             showConvertedInk={handwritingSettings?.keepOriginalInkVisible ?? false}
             autoConvertEnabled={Boolean(
               handwritingSettings?.enabled &&

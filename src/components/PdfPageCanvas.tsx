@@ -2630,6 +2630,15 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           onAutoActivateStylus={onAutoActivateStylus}
           onHint={handleStylusHint}
           onLassoOcrRequest={handleLassoOcrRequest}
+          annotations={annotations.filter(
+            (a) => a.pageNumber === pageNumber && !a.deleted && !a.locked
+          )}
+          onDeleteAnnotations={
+            onDeleteAnnotations ??
+            ((ids) => {
+              ids.forEach((id) => onDeleteAnnotation(id));
+            })
+          }
           showConvertedInk={handwritingSettings?.keepOriginalInkVisible ?? false}
           autoConvertEnabled={Boolean(
             handwritingSettings?.enabled &&

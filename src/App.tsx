@@ -51,6 +51,7 @@ import {
   ImagePlus,
   Info,
   Keyboard,
+  Lasso,
   Layers,
   LayoutTemplate,
   Link2,
@@ -4014,12 +4015,25 @@ export default function App() {
   // Helper to select a tool with smart default color
   const pickTool = (tool: AnnotationTool, defaultColor?: string) => {
     if (tool === 'ink') {
+      if (stylusActive && stylusSettings.tool === 'lasso') {
+        handlePatchStylusSettings({tool: 'pen'});
+        setLaserActive(false);
+        setOcclusionMode('off');
+        setSnipModeActive(false);
+        setActiveTool('select');
+        setShowStartScreen(false);
+        setInsertMenuOpen(false);
+        return;
+      }
       setStylusActive((prev) => {
         const next = !prev;
         if (next) {
           setLaserActive(false);
           setOcclusionMode('off');
           setSnipModeActive(false);
+          if (stylusSettings.tool === 'lasso') {
+            handlePatchStylusSettings({tool: 'pen'});
+          }
         }
         return next;
       });
@@ -4694,6 +4708,28 @@ export default function App() {
     },
     []
   );
+
+  const handleToggleLasso = useCallback(() => {
+    if (stylusActive && stylusSettings.tool === 'lasso') {
+      setStylusActive(false);
+      return;
+    }
+    setLaserActive(false);
+    setOcclusionMode('off');
+    setSnipModeActive(false);
+    setActiveTool('select');
+    setShowStartScreen(false);
+    setInsertMenuOpen(false);
+    setMoreMenuOpen(false);
+    setStylusActive(true);
+    handlePatchStylusSettings({tool: 'lasso'});
+  }, [stylusActive, stylusSettings.tool, handlePatchStylusSettings]);
+
+  const handleToggleAutoPen = useCallback(() => {
+    handlePatchStylusSettings({
+      autoActivateOnPen: !stylusSettings.autoActivateOnPen,
+    });
+  }, [stylusSettings.autoActivateOnPen, handlePatchStylusSettings]);
 
   const handleCommitStylusStrokes = useCallback(
     (
@@ -8502,7 +8538,11 @@ export default function App() {
         case 'text':
           return activeTool === 'text';
         case 'ink':
-          return stylusActive || activeTool === 'ink';
+          return (stylusActive && stylusSettings.tool !== 'lasso') || activeTool === 'ink';
+        case 'lasso':
+          return stylusActive && stylusSettings.tool === 'lasso';
+        case 'autoPen':
+          return Boolean(stylusSettings.autoActivateOnPen);
         case 'laser':
           return laserActive;
         case 'insert':
@@ -9255,8 +9295,28 @@ export default function App() {
                     <ToolbarIconBtn
                       icon={PenLine}
                       title="Stylus Doodle (Pen, Pencil, Highlighter, Eraser, Lasso)"
-                      active={stylusActive || activeTool === 'ink'}
+                      active={(stylusActive && stylusSettings.tool !== 'lasso') || activeTool === 'ink'}
                       onClick={() => pickTool('ink', '#141B29')}
+                    />
+                  )}
+                  {isToolbarItemVisible('lasso') && (
+                    <ToolbarIconBtn
+                      icon={Lasso}
+                      title="Lasso Select & Delete (circle multiple strokes, notes, stickers or highlights to delete)"
+                      active={stylusActive && stylusSettings.tool === 'lasso'}
+                      onClick={handleToggleLasso}
+                    />
+                  )}
+                  {isToolbarItemVisible('autoPen') && (
+                    <ToolbarIconBtn
+                      icon={PenTool}
+                      title={
+                        stylusSettings.autoActivateOnPen
+                          ? 'Auto pen: ON — touching page with pen starts drawing (click to let pen read like your hand)'
+                          : 'Auto pen: OFF (default) — pen reads & scrolls like your hand without opening drawing'
+                      }
+                      active={Boolean(stylusSettings.autoActivateOnPen)}
+                      onClick={handleToggleAutoPen}
                     />
                   )}
 
@@ -10365,9 +10425,35 @@ export default function App() {
                               <DropdownItem
                                 icon={PenLine}
                                 label="Stylus Doodle"
-                                active={stylusActive || activeTool === 'ink'}
+                                active={(stylusActive && stylusSettings.tool !== 'lasso') || activeTool === 'ink'}
                                 onClick={() => {
                                   pickTool('ink', '#141B29');
+                                  setMoreMenuOpen(false);
+                                }}
+                              />
+                            )}
+                            {toolbarLayout.overflowIds.includes('lasso') && (
+                              <DropdownItem
+                                icon={Lasso}
+                                label="Lasso Select & Delete"
+                                active={stylusActive && stylusSettings.tool === 'lasso'}
+                                onClick={() => {
+                                  handleToggleLasso();
+                                  setMoreMenuOpen(false);
+                                }}
+                              />
+                            )}
+                            {toolbarLayout.overflowIds.includes('autoPen') && (
+                              <DropdownItem
+                                icon={PenTool}
+                                label={
+                                  stylusSettings.autoActivateOnPen
+                                    ? 'Auto Pen (ON)'
+                                    : 'Auto Pen (Off — Read)'
+                                }
+                                active={Boolean(stylusSettings.autoActivateOnPen)}
+                                onClick={() => {
+                                  handleToggleAutoPen();
                                   setMoreMenuOpen(false);
                                 }}
                               />
@@ -11855,6 +11941,7 @@ export default function App() {
           onApplyAnnotations={() => void handleApplyAnnotationsToPdf()}
           onOpenEditModal={(modal) => setEditModal(modal)}
           stylusActive={stylusActive}
+          lassoActive={stylusActive && stylusSettings.tool === 'lasso'}
           pendingStylusCount={pendingPdfStylusCount}
           studyModeActive={studyModeOpen || sprintState.active}
           laserActive={laserActive}
@@ -11871,6 +11958,7 @@ export default function App() {
             setActiveTool('select');
             setStylusActive(true);
           }}
+          onToggleLasso={handleToggleLasso}
           onOpenInkToText={() => {
             setLaserActive(false);
             setActiveTool('select');

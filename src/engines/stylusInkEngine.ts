@@ -1,5 +1,6 @@
 import type {
   InkTextAnchor,
+  PdfAnnotation,
   StraightenedShapeKind,
   StylusBrushTool,
   StylusPoint,
@@ -1502,6 +1503,171 @@ export function selectStrokesInRect(
       (cx >= rx1 && cx <= rx2 && cy >= ry1 && cy <= ry2)
     ) {
       selected.push(stroke.id);
+    }
+  }
+  return selected;
+}
+
+/**
+ * Computes pixel bounding box on the page surface for any PdfAnnotation.
+ * Returns null for soft-deleted items. Ensures a comfortable minimum box for
+ * collapsed sticky notes, arrow flags, index tabs, and small markers.
+ */
+export function getAnnotationCanvasBounds(
+  ann: PdfAnnotation,
+  surfaceW: number,
+  surfaceH: number
+): {x: number; y: number; w: number; h: number} | null {
+  if (ann.deleted || surfaceW < 2 || surfaceH < 2) return null;
+
+  if ((ann.tool === 'line' || ann.tool === 'arrow') && typeof ann.x2 === 'number' && typeof ann.y2 === 'number') {
+    const x1 = ann.x * surfaceW;
+    const y1 = ann.y * surfaceH;
+    const x2 = ann.x2 * surfaceW;
+    const y2 = ann.y2 * surfaceH;
+    const pad = Math.max(8, (ann.strokeWidth || 2) * 2);
+    const minX = Math.min(x1, x2) - pad;
+    const minY = Math.min(y1, y2) - pad;
+    const maxX = Math.max(x1, x2) + pad;
+    const maxY = Math.max(y1, y2) + pad;
+    return {x: minX, y: minY, w: Math.max(16, maxX - minX), h: Math.max(16, maxY - minY)};
+  }
+
+  if (ann.tool === 'ink' && Array.isArray(ann.points) && ann.points.length > 0) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const pt of ann.points) {
+      const px = pt.x * surfaceW;
+      const py = pt.y * surfaceH;
+      if (px < minX) minX = px;
+      if (py < minY) minY = py;
+      if (px > maxX) maxX = px;
+      if (py > maxY) maxY = py;
+    }
+    const pad = Math.max(8, (ann.strokeWidth || 2) * 1.5);
+    return {
+      x: minX - pad,
+      y: minY - pad,
+      w: Math.max(16, maxX - minX + pad * 2),
+      h: Math.max(16, maxY - minY + pad * 2),
+    };
+  }
+
+  if (Array.isArray(ann.rects) && ann.rects.length > 0) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const r of ann.rects) {
+      const rx1 = r.x * surfaceW;
+      const ry1 = r.y * surfaceH;
+      const rx2 = (r.x + r.w) * surfaceW;
+      const ry2 = (r.y + r.h) * surfaceH;
+      if (rx1 < minX) minX = rx1;
+      if (ry1 < minY) minY = ry1;
+      if (rx2 > maxX) maxX = rx2;
+      if (ry2 > maxY) maxY = ry2;
+    }
+    return {
+      x: minX,
+      y: minY,
+      w: Math.max(12, maxX - minX),
+      h: Math.max(12, maxY - minY),
+    };
+  }
+
+  const rawX = ann.x * surfaceW;
+  const rawY = ann.y * surfaceH;
+  const rawW = (ann.w || 0) * surfaceW;
+  const rawH = (ann.h || 0) * surfaceH;
+  const minSize = ann.tool === 'note' && ann.collapsed !== false ? 28 : 20;
+  if (rawW < minSize || rawH < minSize) {
+    const cx = rawX + rawW / 2;
+    const cy = rawY + rawH / 2;
+    const w = Math.max(minSize, rawW);
+    const h = Math.max(minSize, rawH);
+    return {x: cx - w / 2, y: cy - h / 2, w, h};
+  }
+  return {x: rawX, y: rawY, w: rawW, h: rawH};
+}
+
+/**
+ * Selects unlocked, non-deleted PdfAnnotation items touched or enclosed by a freehand lasso polygon.
+ */
+export function selectAnnotationsInLasso(
+  annotations: PdfAnnotation[],
+  lassoPolygon: Array<{x: number; y: number}>,
+  surfaceW: number,
+  surfaceH: number
+): string[] {
+  if (lassoPolygon.length < 3 || annotations.length === 0) return [];
+  const selected: string[] = [];
+
+  for (const ann of annotations) {
+    if (ann.locked || ann.deleted) continue;
+    const box = getAnnotationCanvasBounds(ann, surfaceW, surfaceH);
+    if (!box) continue;
+    const cx = box.x + box.w / 2;
+    const cy = box.y + box.h / 2;
+    if (isPointInPolygon(cx, cy, lassoPolygon)) {
+      selected.push(ann.id);
+      continue;
+    }
+    const corners = [
+      {x: box.x, y: box.y},
+      {x: box.x + box.w, y: box.y},
+      {x: box.x, y: box.y + box.h},
+      {x: box.x + box.w, y: box.y + box.h},
+    ];
+    if (corners.some((c) => isPointInPolygon(c.x, c.y, lassoPolygon))) {
+      selected.push(ann.id);
+      continue;
+    }
+    // Also match when the lasso loop cuts across a larger sticky note / image / highlight
+    if (
+      lassoPolygon.some(
+        (p) =>
+          p.x >= box.x &&
+          p.x <= box.x + box.w &&
+          p.y >= box.y &&
+          p.y <= box.y + box.h
+      )
+    ) {
+      selected.push(ann.id);
+    }
+  }
+  return selected;
+}
+
+/**
+ * Selects unlocked, non-deleted PdfAnnotation items intersecting a rectangle selection box.
+ */
+export function selectAnnotationsInRect(
+  annotations: PdfAnnotation[],
+  rect: {x: number; y: number; w: number; h: number},
+  surfaceW: number,
+  surfaceH: number
+): string[] {
+  const rx1 = Math.min(rect.x, rect.x + rect.w);
+  const ry1 = Math.min(rect.y, rect.y + rect.h);
+  const rx2 = Math.max(rect.x, rect.x + rect.w);
+  const ry2 = Math.max(rect.y, rect.y + rect.h);
+  if (rx2 - rx1 < 4 || ry2 - ry1 < 4 || annotations.length === 0) return [];
+
+  const selected: string[] = [];
+  for (const ann of annotations) {
+    if (ann.locked || ann.deleted) continue;
+    const box = getAnnotationCanvasBounds(ann, surfaceW, surfaceH);
+    if (!box) continue;
+    const intersects =
+      box.x <= rx2 &&
+      box.x + box.w >= rx1 &&
+      box.y <= ry2 &&
+      box.y + box.h >= ry1;
+    if (intersects) {
+      selected.push(ann.id);
     }
   }
   return selected;

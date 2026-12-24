@@ -429,6 +429,30 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
 
           <button
             type="button"
+            data-auto-pen-toggle="true"
+            onClick={() =>
+              onPatchSettings({
+                autoActivateOnPen: !settings.autoActivateOnPen,
+              })
+            }
+            className={`min-h-[32px] px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+              settings.autoActivateOnPen
+                ? 'border-[#D93025]/40 bg-[#D93025]/10 text-[#D93025]'
+                : 'border-[#E2E8F0] dark:border-[#2A364B] text-[#5A6578] dark:text-slate-300'
+            }`}
+            title={
+              settings.autoActivateOnPen
+                ? 'Auto pen ON: touching the page with a stylus automatically starts drawing (tap to let your pen read & scroll like your hand)'
+                : 'Pen to read (default): your pen acts like your hand for reading & scrolling without triggering drawing (tap to auto-open ink on pen touch)'
+            }
+            aria-pressed={Boolean(settings.autoActivateOnPen)}
+          >
+            <PenTool className="w-3.5 h-3.5" />
+            <span>{settings.autoActivateOnPen ? 'Auto pen' : 'Pen to read'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() =>
               onPatchSettings({
                 palmRejection: true,

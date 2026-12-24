@@ -19,6 +19,7 @@ export const DEFAULT_STYLUS_SETTINGS: StylusSettings = {
   palmRejection: true,
   fingerDraws: false,
   shapeStraighten: true,
+  autoActivateOnPen: false,
 };
 
 const VALID_STYLUS_TOOLS: StylusTool[] = [
@@ -96,6 +97,16 @@ export function sanitizeStylusSettings(
       typeof src.shapeStraighten === 'boolean'
         ? src.shapeStraighten
         : DEFAULT_STYLUS_SETTINGS.shapeStraighten,
+    selectionMode:
+      src.selectionMode === 'rect' || src.selectionMode === 'lasso'
+        ? src.selectionMode
+        : 'lasso',
+    mouseSmoothing:
+      typeof src.mouseSmoothing === 'boolean' ? src.mouseSmoothing : false,
+    autoActivateOnPen:
+      typeof src.autoActivateOnPen === 'boolean'
+        ? src.autoActivateOnPen
+        : DEFAULT_STYLUS_SETTINGS.autoActivateOnPen,
   };
 }
 

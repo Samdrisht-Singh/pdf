@@ -16,6 +16,8 @@ export type ReaderToolbarItemId =
   | 'note'
   | 'text'
   | 'ink'
+  | 'lasso'
+  | 'autoPen'
   | 'laser'
   | 'insert'
   | 'signForms'
@@ -127,6 +129,8 @@ export const TOOLBAR_ITEM_WIDTH_PX: Record<ToolbarItemId, number> = {
   note: 34,
   text: 34,
   ink: 34,
+  lasso: 34,
+  autoPen: 34,
   laser: 34,
   insert: 80,
   signForms: 118,
@@ -222,6 +226,8 @@ const READER_PRIORITY_ORDER: ToolbarItemId[] = [
   'note',
   'text',
   'ink',
+  'lasso',
+  'autoPen',
   'laser',
   'notes',
   'study',

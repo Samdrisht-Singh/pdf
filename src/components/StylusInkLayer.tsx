@@ -12,6 +12,7 @@ import {
   computeStrokesBounds,
   drawStylusStrokeOnCanvas,
   encodeCanvasPointsToStroke,
+  getAnnotationCanvasBounds,
   hitTestStrokeErase,
   isPenBarrelEraser,
   normalizePressure,
@@ -19,6 +20,8 @@ import {
   recognizeAndStraightenShape,
   scaleSelectedStrokes,
   scaleStrokeWidthForSurface,
+  selectAnnotationsInLasso,
+  selectAnnotationsInRect,
   selectStrokesInLasso,
   selectStrokesInRect,
   shouldRejectPalmPointer,
@@ -33,6 +36,7 @@ import type {
   HandwritingCaseMode,
   HandwritingLanguage,
   NormalizedRect,
+  PdfAnnotation,
   QuietInkMarker,
   StraightenedShapeKind,
   StylusBrushTool,
@@ -111,6 +115,10 @@ export interface StylusInkLayerProps {
   onInkSizeHint?: (tooLarge: boolean) => void;
   /** Optional scribble-over-text erase callback */
   onScribbleStrokeEnded?: (stroke: StylusStroke) => boolean;
+  /** Optional unlocked annotations on this page so Lasso can multi-select & delete them along with ink strokes */
+  annotations?: PdfAnnotation[];
+  /** Called when Lasso deletes one or more selected page annotations */
+  onDeleteAnnotations?: (ids: string[]) => void;
 }
 
 function hashStrokeSeed(id: string): number {
@@ -195,6 +203,8 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   onQuietMarkerAction,
   onInkSizeHint,
   onScribbleStrokeEnded,
+  annotations = [],
+  onDeleteAnnotations,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const committedCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -254,6 +264,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   });
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedAnnIds, setSelectedAnnIds] = useState<string[]>([]);
   const [lassoOcrRect, setLassoOcrRect] = useState<NormalizedRect | null>(null);
   const [menuCaseMode, setMenuCaseMode] = useState<HandwritingCaseMode>(handwritingCaseMode);
   useEffect(() => {
@@ -329,20 +340,24 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   }, [active, onConvertStrokesToText, pageNumber, surface, projectStrokesToSurfaceNorm]);
 
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedAnnIdSet = useMemo(() => new Set(selectedAnnIds), [selectedAnnIds]);
 
-  // Keep latest strokes in a ref for smooth event handlers
+  // Keep latest strokes & annotations in refs for smooth event handlers
   const strokesRef = useRef(strokes);
   strokesRef.current = strokes;
+  const annotationsRef = useRef(annotations);
+  annotationsRef.current = annotations;
 
   // Clear lasso selection when switching away from lasso or closing doodle mode
   useEffect(() => {
     if (!active || settings.tool !== 'lasso') {
       setSelectedIds((prev) => (prev.length === 0 ? prev : []));
+      setSelectedAnnIds((prev) => (prev.length === 0 ? prev : []));
       setLassoOcrRect(null);
     }
   }, [active, settings.tool]);
 
-  // Prune any selected IDs that no longer exist (e.g. after undo)
+  // Prune any selected stroke IDs that no longer exist (e.g. after undo)
   useEffect(() => {
     if (selectedIds.length === 0) return;
     const valid = new Set(strokes.map((s) => s.id));
@@ -351,6 +366,68 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       setSelectedIds(filtered);
     }
   }, [strokes, selectedIds]);
+
+  // Prune any selected annotation IDs that were deleted or locked
+  useEffect(() => {
+    if (selectedAnnIds.length === 0) return;
+    const valid = new Set(
+      annotations.filter((a) => !a.deleted && !a.locked).map((a) => a.id)
+    );
+    const filtered = selectedAnnIds.filter((id) => valid.has(id));
+    if (filtered.length !== selectedAnnIds.length) {
+      setSelectedAnnIds(filtered);
+    }
+  }, [annotations, selectedAnnIds]);
+
+  const handleDeleteCurrentSelection = useCallback(() => {
+    if (selectedIds.length > 0) {
+      const idSet = new Set(selectedIds);
+      const next = strokesRef.current.filter((s) => !idSet.has(s.id));
+      onCommitPageStrokes(next);
+    }
+    if (selectedAnnIds.length > 0 && onDeleteAnnotations) {
+      onDeleteAnnotations(selectedAnnIds.slice());
+    }
+    setSelectedIds([]);
+    setSelectedAnnIds([]);
+    setLassoOcrRect(null);
+    setShowColorMenu(false);
+    setCopyState('idle');
+  }, [selectedIds, selectedAnnIds, onCommitPageStrokes, onDeleteAnnotations]);
+
+  // Support Delete / Backspace / Escape for multi-item lasso selection
+  useEffect(() => {
+    if (
+      !active ||
+      settings.tool !== 'lasso' ||
+      (selectedIds.length === 0 && selectedAnnIds.length === 0)
+    ) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        handleDeleteCurrentSelection();
+      } else if (e.key === 'Escape') {
+        setSelectedIds([]);
+        setSelectedAnnIds([]);
+        setLassoOcrRect(null);
+        setShowColorMenu(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [active, settings.tool, selectedIds.length, selectedAnnIds.length, handleDeleteCurrentSelection]);
 
   const readBlockRects = useCallback((): {
     list: BlockRect[];
@@ -362,13 +439,55 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     return {list, map};
   }, [getBlockRects]);
 
-  // Compute current selection bounds for lasso action popover
+  // Compute current stroke selection bounds for lasso move/resize handles
   const selectionBounds = useMemo(() => {
     if (selectedIds.length === 0 || width < 4 || height < 4) return null;
     const {map} = readBlockRects();
     return computeStrokesBounds(strokes, selectedIdSet, width, height, map);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedIds, selectedIdSet, strokes, width, height, layoutRevision, readBlockRects]);
+
+  const selectedAnnBoxes = useMemo(() => {
+    if (selectedAnnIds.length === 0 || width < 4 || height < 4) return [];
+    const boxes: Array<{id: string; x: number; y: number; w: number; h: number}> = [];
+    for (const ann of annotations) {
+      if (!selectedAnnIdSet.has(ann.id)) continue;
+      const box = getAnnotationCanvasBounds(ann, width, height);
+      if (box) boxes.push({id: ann.id, ...box});
+    }
+    return boxes;
+  }, [selectedAnnIds, selectedAnnIdSet, annotations, width, height]);
+
+  const combinedSelectionBounds = useMemo(() => {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let found = false;
+    if (selectionBounds) {
+      minX = Math.min(minX, selectionBounds.x);
+      minY = Math.min(minY, selectionBounds.y);
+      maxX = Math.max(maxX, selectionBounds.x + selectionBounds.w);
+      maxY = Math.max(maxY, selectionBounds.y + selectionBounds.h);
+      found = true;
+    }
+    for (const b of selectedAnnBoxes) {
+      minX = Math.min(minX, b.x);
+      minY = Math.min(minY, b.y);
+      maxX = Math.max(maxX, b.x + b.w);
+      maxY = Math.max(maxY, b.y + b.h);
+      found = true;
+    }
+    if (!found) return null;
+    return {
+      x: minX,
+      y: minY,
+      w: Math.max(16, maxX - minX),
+      h: Math.max(16, maxY - minY),
+    };
+  }, [selectionBounds, selectedAnnBoxes]);
+
+  const totalSelectedCount = selectedIds.length + selectedAnnIds.length;
 
   // Repaint the committed strokes canvas (only runs when strokes / layout / selection change)
   const paintCommittedCanvas = useCallback(() => {
@@ -670,10 +789,10 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     }
   };
 
-  // Auto-activate when a hardware stylus touches the page even if doodle toolbar is closed!
+  // Auto-activate on pen contact ONLY when user explicitly turns Auto pen ON (off by default so pen acts like a hand for reading)
   useEffect(() => {
     const host = hostRef.current?.parentElement;
-    if (!host || active) return;
+    if (!host || active || !settings.autoActivateOnPen) return;
     const onPenContact = (e: PointerEvent) => {
       if (e.pointerType === 'pen' && e.isPrimary) {
         onAutoActivateStylus?.();
@@ -683,7 +802,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     return () => {
       host.removeEventListener('pointerdown', onPenContact, {capture: true});
     };
-  }, [active, onAutoActivateStylus]);
+  }, [active, settings.autoActivateOnPen, onAutoActivateStylus]);
 
   const toLocalPoint = (
     clientX: number,
@@ -795,12 +914,14 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         mode = 'lasso-drag';
       } else {
         setSelectedIds([]);
+        setSelectedAnnIds([]);
         setLassoOcrRect(null);
         setShowColorMenu(false);
         setCopyState('idle');
       }
     } else if (mode === 'lasso') {
       setSelectedIds([]);
+      setSelectedAnnIds([]);
       setLassoOcrRect(null);
       setShowColorMenu(false);
       setCopyState('idle');
@@ -1135,7 +1256,17 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
             height,
             map
           );
+          const foundAnns =
+            onDeleteAnnotations && annotationsRef.current.length > 0
+              ? selectAnnotationsInRect(
+                  annotationsRef.current,
+                  {x: rx, y: ry, w: rw, h: rh},
+                  width,
+                  height
+                )
+              : [];
           setSelectedIds(found);
+          setSelectedAnnIds(foundAnns);
           setLassoOcrRect({
             x: Math.max(0, rx / Math.max(1, width)),
             y: Math.max(0, ry / Math.max(1, height)),
@@ -1152,7 +1283,17 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
           height,
           map
         );
+        const foundAnns =
+          onDeleteAnnotations && annotationsRef.current.length > 0
+            ? selectAnnotationsInLasso(
+                annotationsRef.current,
+                draw.points,
+                width,
+                height
+              )
+            : [];
         setSelectedIds(found);
+        setSelectedAnnIds(foundAnns);
         const normRect = computeNormalizedRectFromLassoPoints(
           draw.points,
           width,
@@ -1390,7 +1531,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         settings.tool === 'lasso' &&
         lassoOcrRect &&
         onLassoOcrRequest &&
-        selectedIds.length === 0 && (
+        totalSelectedCount === 0 && (
           <>
             <div
               style={{
@@ -1462,228 +1603,267 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
           </>
         )}
 
-      {/* Selection corner resize handles (visible & tappable on tablet!) */}
+      {/* Dashed outlines around lasso-selected annotations */}
+      {active &&
+        settings.tool === 'lasso' &&
+        selectedAnnBoxes.map((b) => (
+          <div
+            key={`sel-ann-${b.id}`}
+            data-lasso-selected-ann={b.id}
+            style={{left: b.x, top: b.y, width: b.w, height: b.h}}
+            className="absolute z-30 pointer-events-none border-2 border-dashed border-[#D93025] bg-[#D93025]/8 rounded-sm"
+          />
+        ))}
+
+      {/* Selection corner resize handles (for ink strokes) */}
       {active &&
         settings.tool === 'lasso' &&
         selectedIds.length > 0 &&
-        selectionBounds && (
-          <>
-            {(
-              [
-                {id: 'nw', left: selectionBounds.x, top: selectionBounds.y, cursor: 'nwse-resize'},
-                {id: 'ne', left: selectionBounds.x + selectionBounds.w, top: selectionBounds.y, cursor: 'nesw-resize'},
-                {id: 'sw', left: selectionBounds.x, top: selectionBounds.y + selectionBounds.h, cursor: 'nesw-resize'},
-                {id: 'se', left: selectionBounds.x + selectionBounds.w, top: selectionBounds.y + selectionBounds.h, cursor: 'nwse-resize'},
-              ] as const
-            ).map((h) => (
-              <div
-                key={h.id}
-                data-selection-handle={h.id}
-                style={{
-                  left: h.left - 5,
-                  top: h.top - 5,
-                  cursor: h.cursor,
-                }}
-                className="absolute z-35 w-2.5 h-2.5 rounded-[2px] bg-white border-2 border-[#D93025] shadow-sm pointer-events-none"
-              />
-            ))}
+        selectionBounds &&
+        (
+          [
+            {id: 'nw', left: selectionBounds.x, top: selectionBounds.y, cursor: 'nwse-resize'},
+            {id: 'ne', left: selectionBounds.x + selectionBounds.w, top: selectionBounds.y, cursor: 'nesw-resize'},
+            {id: 'sw', left: selectionBounds.x, top: selectionBounds.y + selectionBounds.h, cursor: 'nesw-resize'},
+            {id: 'se', left: selectionBounds.x + selectionBounds.w, top: selectionBounds.y + selectionBounds.h, cursor: 'nwse-resize'},
+          ] as const
+        ).map((h) => (
+          <div
+            key={h.id}
+            data-selection-handle={h.id}
+            style={{
+              left: h.left - 5,
+              top: h.top - 5,
+              cursor: h.cursor,
+            }}
+            className="absolute z-35 w-2.5 h-2.5 rounded-[2px] bg-white border-2 border-[#D93025] shadow-sm pointer-events-none"
+          />
+        ))}
 
-            {/* Small Floating Menu above selection: Convert to text, Neaten, Copy as text, Colour, Delete */}
-            <div
-              data-ink-selection-menu="true"
-              onPointerDown={(e) => e.stopPropagation()}
-              style={{
-                left: Math.max(8, Math.min(width - 455, selectionBounds.x)),
-                top: Math.max(
-                  8,
-                  selectionBounds.y > 48
-                    ? selectionBounds.y - 44
-                    : Math.min(height - 46, selectionBounds.y + selectionBounds.h + 10)
-                ),
-              }}
-              className="absolute z-40 pointer-events-auto h-9 px-1.5 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-lg flex items-center gap-1 ff-popup-enter text-[11px]"
-            >
-              {onConvertStrokesToText && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const chosen = strokesRef.current.filter(
-                        (s) => selectedIdSet.has(s.id) && !s.hiddenByConversionId
-                      );
-                      if (chosen.length > 0) {
-                        onConvertStrokesToText({
-                          pageNumber,
-                          surface,
-                          strokes: projectStrokesToSurfaceNorm(chosen),
-                          source: 'manual',
-                          caseModeOverride: menuCaseMode,
-                        });
-                      }
-                      setSelectedIds([]);
-                      setLassoOcrRect(null);
-                      setShowColorMenu(false);
-                    }}
-                    className="h-7 px-2.5 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                    title="Replace selected ink with editable typed text"
-                  >
-                    <Sparkles className="w-3 h-3" />
-                    <span>Convert to text</span>
-                  </button>
-                  <select
-                    data-testid="ink-menu-case-select"
-                    value={menuCaseMode}
-                    onChange={(e) =>
-                      setMenuCaseMode(e.target.value as HandwritingCaseMode)
-                    }
-                    className="h-7 px-1 rounded-lg border border-[#DCE1EA] dark:border-[#2A364B] bg-white dark:bg-[#101826] text-[10.5px] font-medium text-[#141B29] dark:text-slate-100 cursor-pointer"
-                    title="Letter case for converted text"
-                    aria-label="Converted text letter case"
-                  >
-                    <option value="preserve">Keep case</option>
-                    <option value="sentence">Sentence</option>
-                    <option value="upper">UPPER</option>
-                  </select>
-                </>
-              )}
+      {/* Small Floating Menu above selection: count, ink actions, Delete, Close */}
+      {active &&
+        settings.tool === 'lasso' &&
+        totalSelectedCount > 0 &&
+        combinedSelectionBounds && (
+          <div
+            data-ink-selection-menu="true"
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{
+              left: Math.max(
+                8,
+                Math.min(
+                  width - (selectedIds.length > 0 ? 485 : 190),
+                  combinedSelectionBounds.x
+                )
+              ),
+              top: Math.max(
+                8,
+                combinedSelectionBounds.y > 48
+                  ? combinedSelectionBounds.y - 44
+                  : Math.min(
+                      height - 46,
+                      combinedSelectionBounds.y + combinedSelectionBounds.h + 10
+                    )
+              ),
+            }}
+            className="absolute z-40 pointer-events-auto h-9 px-1.5 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-lg flex items-center gap-1 ff-popup-enter text-[11px]"
+          >
+            <span className="px-1.5 font-semibold tabular-nums text-[#D93025] whitespace-nowrap">
+              {totalSelectedCount} selected
+            </span>
 
-              <button
-                type="button"
-                onClick={() => {
-                  const chosen = strokesRef.current.filter(
-                    (s) => selectedIdSet.has(s.id) && !s.hiddenByConversionId
-                  );
-                  if (chosen.length === 0) return;
-                  const res = neatenStrokes(chosen, {
-                    surfaceWidth: width,
-                    surfaceHeight: height,
-                    ruledLineHeightPx,
-                    snapToGrid: Boolean(ruledLineHeightPx && ruledLineHeightPx >= 16),
-                  });
-                  if (res.pointsById.size === 0) return;
-                  const next = strokesRef.current.map((s) =>
-                    res.pointsById.has(s.id)
-                      ? {...s, points: res.pointsById.get(s.id)!}
-                      : s
-                  );
-                  onCommitPageStrokes(next);
-                  onHint?.('Neatened selected ink.');
-                }}
-                className="h-7 px-2 rounded-lg text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                title="Neaten selected handwriting alignment and slant"
-              >
-                <Wand2 className="w-3 h-3 text-[#5A6578] dark:text-slate-300" />
-                <span>Neaten</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const chosen = strokesRef.current.filter(
-                    (s) => selectedIdSet.has(s.id) && !s.hiddenByConversionId
-                  );
-                  if (chosen.length === 0 || copyState === 'copying') return;
-                  setCopyState('copying');
-                  void recognizeStrokes(projectStrokesToSurfaceNorm(chosen), {
-                    language: handwritingLanguage,
-                    caseMode: menuCaseMode,
-                    surfaceWidth: width,
-                    surfaceHeight: height,
-                    ruledLineHeightPx,
-                  })
-                    .then(async (res) => {
-                      const txt = res.text.trim();
-                      if (!txt) {
-                        onHint?.('No readable text found in selection.');
-                        setCopyState('idle');
-                        return;
-                      }
-                      try {
-                        await navigator.clipboard.writeText(txt);
-                        setCopyState('copied');
-                        onHint?.(`Copied "${txt.slice(0, 32)}"`);
-                        window.setTimeout(() => setCopyState('idle'), 1600);
-                      } catch {
-                        onHint?.(txt.slice(0, 48));
-                        setCopyState('idle');
-                      }
-                    })
-                    .catch(() => {
-                      onHint?.('Could not copy text offline.');
-                      setCopyState('idle');
-                    });
-                }}
-                className="h-7 px-2 rounded-lg text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                title="Recognize and copy selected ink as text"
-              >
-                {copyState === 'copied' ? (
-                  <Check className="w-3 h-3 text-emerald-600" />
-                ) : (
-                  <Copy className="w-3 h-3 text-[#5A6578] dark:text-slate-300" />
-                )}
-                <span>
-                  {copyState === 'copying'
-                    ? 'Copying…'
-                    : copyState === 'copied'
-                      ? 'Copied'
-                      : 'Copy as text'}
-                </span>
-              </button>
-
-              <div className="relative">
+            {selectedIds.length > 0 && onConvertStrokesToText && (
+              <>
                 <button
                   type="button"
-                  onClick={() => setShowColorMenu((v) => !v)}
-                  className="h-7 px-2 rounded-lg text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                  title="Change ink colour"
-                  aria-label="Colour"
+                  onClick={() => {
+                    const chosen = strokesRef.current.filter(
+                      (s) => selectedIdSet.has(s.id) && !s.hiddenByConversionId
+                    );
+                    if (chosen.length > 0) {
+                      onConvertStrokesToText({
+                        pageNumber,
+                        surface,
+                        strokes: projectStrokesToSurfaceNorm(chosen),
+                        source: 'manual',
+                        caseModeOverride: menuCaseMode,
+                      });
+                    }
+                    setSelectedIds([]);
+                    setSelectedAnnIds([]);
+                    setLassoOcrRect(null);
+                    setShowColorMenu(false);
+                  }}
+                  className="h-7 px-2.5 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  title="Replace selected ink with editable typed text"
                 >
-                  <Palette className="w-3 h-3 text-[#5A6578] dark:text-slate-300" />
-                  <span>Colour</span>
+                  <Sparkles className="w-3 h-3" />
+                  <span>Convert to text</span>
                 </button>
-                {showColorMenu && (
-                  <div className="absolute left-0 top-9 z-50 flex items-center gap-1.5 px-2 py-1.5 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-lg">
-                    {STYLUS_PEN_COLORS.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => {
-                          const next = strokesRef.current.map((s) =>
-                            selectedIdSet.has(s.id) ? {...s, color: c.hex} : s
-                          );
-                          onCommitPageStrokes(next);
-                          setShowColorMenu(false);
-                        }}
-                        style={{backgroundColor: c.hex}}
-                        className="w-5 h-5 rounded-full border border-black/20 hover:scale-110 transition-transform cursor-pointer"
-                        title={`Colour ${c.label}`}
-                        aria-label={`Colour ${c.label}`}
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
+                <select
+                  data-testid="ink-menu-case-select"
+                  value={menuCaseMode}
+                  onChange={(e) =>
+                    setMenuCaseMode(e.target.value as HandwritingCaseMode)
+                  }
+                  className="h-7 px-1 rounded-lg border border-[#DCE1EA] dark:border-[#2A364B] bg-white dark:bg-[#101826] text-[10.5px] font-medium text-[#141B29] dark:text-slate-100 cursor-pointer"
+                  title="Letter case for converted text"
+                  aria-label="Converted text letter case"
+                >
+                  <option value="preserve">Keep case</option>
+                  <option value="sentence">Sentence</option>
+                  <option value="upper">UPPER</option>
+                </select>
+              </>
+            )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  const next = strokesRef.current.filter(
-                    (s) => !selectedIdSet.has(s.id)
-                  );
-                  onCommitPageStrokes(next);
-                  setSelectedIds([]);
-                  setLassoOcrRect(null);
-                  setShowColorMenu(false);
-                }}
-                className="h-7 px-2 rounded-lg text-slate-600 dark:text-slate-300 hover:text-[#DC2626] hover:bg-red-500/10 inline-flex items-center gap-1 font-medium cursor-pointer whitespace-nowrap"
-                title="Delete selected strokes"
-                aria-label="Delete"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Delete</span>
-              </button>
-            </div>
-          </>
+            {selectedIds.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const chosen = strokesRef.current.filter(
+                      (s) => selectedIdSet.has(s.id) && !s.hiddenByConversionId
+                    );
+                    if (chosen.length === 0) return;
+                    const res = neatenStrokes(chosen, {
+                      surfaceWidth: width,
+                      surfaceHeight: height,
+                      ruledLineHeightPx,
+                      snapToGrid: Boolean(ruledLineHeightPx && ruledLineHeightPx >= 16),
+                    });
+                    if (res.pointsById.size === 0) return;
+                    const next = strokesRef.current.map((s) =>
+                      res.pointsById.has(s.id)
+                        ? {...s, points: res.pointsById.get(s.id)!}
+                        : s
+                    );
+                    onCommitPageStrokes(next);
+                    onHint?.('Neatened selected ink.');
+                  }}
+                  className="h-7 px-2 rounded-lg text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  title="Neaten selected handwriting alignment and slant"
+                >
+                  <Wand2 className="w-3 h-3 text-[#5A6578] dark:text-slate-300" />
+                  <span>Neaten</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const chosen = strokesRef.current.filter(
+                      (s) => selectedIdSet.has(s.id) && !s.hiddenByConversionId
+                    );
+                    if (chosen.length === 0 || copyState === 'copying') return;
+                    setCopyState('copying');
+                    void recognizeStrokes(projectStrokesToSurfaceNorm(chosen), {
+                      language: handwritingLanguage,
+                      caseMode: menuCaseMode,
+                      surfaceWidth: width,
+                      surfaceHeight: height,
+                      ruledLineHeightPx,
+                    })
+                      .then(async (res) => {
+                        const txt = res.text.trim();
+                        if (!txt) {
+                          onHint?.('No readable text found in selection.');
+                          setCopyState('idle');
+                          return;
+                        }
+                        try {
+                          await navigator.clipboard.writeText(txt);
+                          setCopyState('copied');
+                          onHint?.(`Copied "${txt.slice(0, 32)}"`);
+                          window.setTimeout(() => setCopyState('idle'), 1600);
+                        } catch {
+                          onHint?.(txt.slice(0, 48));
+                          setCopyState('idle');
+                        }
+                      })
+                      .catch(() => {
+                        onHint?.('Could not copy text offline.');
+                        setCopyState('idle');
+                      });
+                  }}
+                  className="h-7 px-2 rounded-lg text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  title="Recognize and copy selected ink as text"
+                >
+                  {copyState === 'copied' ? (
+                    <Check className="w-3 h-3 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3 h-3 text-[#5A6578] dark:text-slate-300" />
+                  )}
+                  <span>
+                    {copyState === 'copying'
+                      ? 'Copying…'
+                      : copyState === 'copied'
+                        ? 'Copied'
+                        : 'Copy as text'}
+                  </span>
+                </button>
+
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowColorMenu((v) => !v)}
+                    className="h-7 px-2 rounded-lg text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    title="Change ink colour"
+                    aria-label="Colour"
+                  >
+                    <Palette className="w-3 h-3 text-[#5A6578] dark:text-slate-300" />
+                    <span>Colour</span>
+                  </button>
+                  {showColorMenu && (
+                    <div className="absolute left-0 top-9 z-50 flex items-center gap-1.5 px-2 py-1.5 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-lg">
+                      {STYLUS_PEN_COLORS.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            const next = strokesRef.current.map((s) =>
+                              selectedIdSet.has(s.id) ? {...s, color: c.hex} : s
+                            );
+                            onCommitPageStrokes(next);
+                            setShowColorMenu(false);
+                          }}
+                          style={{backgroundColor: c.hex}}
+                          className="w-5 h-5 rounded-full border border-black/20 hover:scale-110 transition-transform cursor-pointer"
+                          title={`Colour ${c.label}`}
+                          aria-label={`Colour ${c.label}`}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={handleDeleteCurrentSelection}
+              className="h-7 px-2 rounded-lg text-[#DC2626] hover:bg-red-500/10 inline-flex items-center gap-1 font-semibold cursor-pointer whitespace-nowrap"
+              title="Delete all selected items (Delete)"
+              aria-label="Delete selected items"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Delete</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedIds([]);
+                setSelectedAnnIds([]);
+                setLassoOcrRect(null);
+                setShowColorMenu(false);
+              }}
+              className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white cursor-pointer"
+              aria-label="Clear selection"
+              title="Clear selection (Esc)"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         )}
 
       {/* Quiet clickable markers next to failed or low-confidence ink (zero pop-ups / toasts) */}

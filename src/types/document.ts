@@ -751,6 +751,8 @@ export interface StylusSettings {
   selectionMode?: 'lasso' | 'rect';
   /** Extra moving-average + curve smoothing for mouse/trackpad pen & highlighter strokes */
   mouseSmoothing?: boolean;
+  /** When false (default), stylus pen acts like a hand for reading/scrolling without auto-opening drawing mode; when true, touching page with pen auto-activates ink */
+  autoActivateOnPen?: boolean;
 }
 
 export type LaserPointerMode = 'dot' | 'trail' | 'reading-line';
