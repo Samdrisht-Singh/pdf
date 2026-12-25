@@ -143,17 +143,37 @@ export function computeAspectLockedDimensions(
   nextValue: number,
   lockAspectRatio: boolean
 ): {w: number; h: number} {
-  const safeVal = Math.max(0.03, Math.min(0.98, nextValue));
+  const minDim = 0.03;
+  const maxDim = 0.98;
+  const safeVal = Math.max(minDim, Math.min(maxDim, nextValue));
   if (!lockAspectRatio || currentW <= 0 || currentH <= 0) {
     return changedAxis === 'w'
       ? {w: safeVal, h: currentH}
       : {w: currentW, h: safeVal};
   }
   const ratio = currentW / currentH;
-  if (changedAxis === 'w') {
-    return {w: safeVal, h: Math.max(0.03, Math.min(0.98, safeVal / ratio))};
+  let w = changedAxis === 'w' ? safeVal : safeVal * ratio;
+  let h = changedAxis === 'w' ? safeVal / ratio : safeVal;
+  if (w > maxDim) {
+    w = maxDim;
+    h = w / ratio;
   }
-  return {w: Math.max(0.03, Math.min(0.98, safeVal * ratio)), h: safeVal};
+  if (h > maxDim) {
+    h = maxDim;
+    w = h * ratio;
+  }
+  if (w < minDim) {
+    w = minDim;
+    h = w / ratio;
+  }
+  if (h < minDim) {
+    h = minDim;
+    w = h * ratio;
+  }
+  return {
+    w: Math.max(minDim, Math.min(maxDim, w)),
+    h: Math.max(minDim, Math.min(maxDim, h)),
+  };
 }
 
 /** Compute centered crop rect matching a preset aspect ratio (free, 1:1, 4:3, 16:9). */

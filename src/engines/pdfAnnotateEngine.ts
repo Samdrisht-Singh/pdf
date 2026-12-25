@@ -1512,8 +1512,8 @@ export async function bakeAnnotationsToPdf(
       case 'diagram': {
         if (!ann.diagramData) break;
         const diagTopY = pageH - (ann.y + shiftNorm) * baseH;
-        const diagW = Math.max(160, Math.min(pageW - rectX - 12, rectW || 320));
-        const diagH = Math.max(110, Math.min(diagTopY - 12, rectH || 195));
+        const diagW = Math.max(24, Math.min(pageW - rectX - 12, rectW || 320));
+        const diagH = Math.max(24, Math.min(diagTopY - 12, rectH || 195));
         drawVectorDiagramOnPdfPage(
           page,
           ann.diagramData,

@@ -2391,6 +2391,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
                     padding: frame.padding,
                     background: frame.backgroundColor,
                     opacity: Math.min(0.88, Math.max(0.15, fmt.opacity)),
+                    transformOrigin: 'center center',
                     transform: tf.length > 0 ? tf.join(' ') : undefined,
                     overflow: 'hidden',
                   }}

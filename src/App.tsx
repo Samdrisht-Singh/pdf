@@ -191,6 +191,7 @@ import {TableGridPickerModal} from './components/TableGridPicker';
 import {ChartStudioModal} from './components/ChartStudioModal';
 import {DiagramStudioModal} from './components/DiagramStudioModal';
 import {StudyAssetVaultModal} from './components/StudyAssetVaultModal';
+import {DEFAULT_IMAGE_FORMAT} from './engines/imageFormatEngine';
 import {BUILTIN_VAULT_ASSETS} from './engines/studyAssetVaultCatalog';
 import {
   InsertImageModal,
@@ -7280,11 +7281,60 @@ export default function App() {
     ]
   );
 
+  const getLivePageAspectRatio = useCallback((pageNumber: number): number => {
+    const el = document.querySelector(`[data-page-number="${pageNumber}"]`);
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 10 && rect.height > 10) {
+        return rect.width / rect.height;
+      }
+    }
+    return 595 / 842; // A4 portrait fallback
+  }, []);
+
+  const fitNormalizedBox = useCallback(
+    (
+      natW: number,
+      natH: number,
+      pageAspect: number,
+      preferredW: number,
+      maxW: number,
+      maxH: number,
+      minH: number
+    ): {w: number; h: number} => {
+      const safeNatW = Math.max(1, natW);
+      const safeNatH = Math.max(1, natH);
+      const safePageAspect =
+        Number.isFinite(pageAspect) && pageAspect > 0.2 ? pageAspect : 595 / 842;
+      const hPerW = (safeNatH / safeNatW) * safePageAspect;
+      let w = Math.min(maxW, Math.max(0.08, preferredW));
+      let h = w * hPerW;
+      if (h > maxH) {
+        h = maxH;
+        w = h / hPerW;
+      }
+      if (h < minH) {
+        h = minH;
+        w = Math.min(maxW, h / hPerW);
+        h = w * hPerW;
+      }
+      return {w, h};
+    },
+    []
+  );
+
   const handleInsertVaultAsset = useCallback(
     async (placed: PlacedVaultAsset) => {
       if (!activeTab || isReadOnlyCanvas) return;
       try {
         const isSvg = Boolean(placed.isInlineSvg || placed.artSrc.trim().startsWith('<svg'));
+        const viewBoxMatch = isSvg
+          ? placed.artSrc.match(
+              /viewBox\s*=\s*["']\s*[-\d.]+\s+[-\d.]+\s+([\d.]+)\s+([\d.]+)\s*["']/i
+            )
+          : null;
+        const vbW = viewBoxMatch ? Number(viewBoxMatch[1]) : 0;
+        const vbH = viewBoxMatch ? Number(viewBoxMatch[2]) : 0;
         const src = isSvg
           ? URL.createObjectURL(new Blob([placed.artSrc], {type: 'image/svg+xml;charset=utf-8'}))
           : placed.artSrc;
@@ -7295,22 +7345,25 @@ export default function App() {
           img.onerror = () => reject(new Error('Failed to load diagram image'));
           img.src = src;
         });
-        const natW = placed.width || img.naturalWidth || 600;
-        const natH = placed.height || img.naturalHeight || 400;
-        const scale = Math.max(1, Math.min(2.5, 960 / Math.max(natW, natH)));
-        const w = Math.round(natW * scale);
-        const h = Math.round(natH * scale);
+        const natW = placed.width || (vbW > 0 ? vbW : 0) || img.naturalWidth || 600;
+        const natH = placed.height || (vbH > 0 ? vbH : 0) || img.naturalHeight || 400;
+        const maxDim = Math.max(natW, natH);
+        const rasterScale = Math.max(1, Math.min(4, 2048 / Math.max(1, maxDim)));
+        const w = Math.max(1, Math.min(2048, Math.round(natW * rasterScale)));
+        const h = Math.max(1, Math.min(2048, Math.round(natH * rasterScale)));
         const canvas = document.createElement('canvas');
         canvas.width = w;
         canvas.height = h;
         const ctx = canvas.getContext('2d');
         if (!ctx) throw new Error('Canvas unavailable');
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, 0, 0, w, h);
         if (isSvg) URL.revokeObjectURL(src);
 
         // Bake Layer 2 callout pins & pastel pills onto the PNG when labels are visible
         if (placed.showLabels !== false && Array.isArray(placed.labelMap) && placed.labelMap.length > 0) {
-          const fs = Math.max(11, Math.min(18, Math.round(w * 0.024)));
+          const fs = Math.max(11, Math.min(36, Math.round(w * 0.024)));
           ctx.font = `600 ${fs}px system-ui, -apple-system, sans-serif`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
@@ -7337,16 +7390,17 @@ export default function App() {
             const label = String(pin.label || '').slice(0, 32);
             if (!label) continue;
             const tw = ctx.measureText(label).width;
-            const pw = tw + 14;
-            const ph = fs + 10;
+            const padX = Math.max(14, Math.round(fs * 0.9));
+            const pw = tw + padX;
+            const ph = fs + Math.max(10, Math.round(fs * 0.6));
             const rx = Math.max(4, Math.min(w - pw - 4, lx - pw / 2));
             const ry = Math.max(4, Math.min(h - ph - 4, ly - ph / 2));
             ctx.fillStyle = pin.color || '#FEF08A';
             ctx.strokeStyle = '#475569';
-            ctx.lineWidth = 1;
+            ctx.lineWidth = Math.max(1, w * 0.0012);
             ctx.beginPath();
             if (typeof ctx.roundRect === 'function') {
-              ctx.roundRect(rx, ry, pw, ph, 6);
+              ctx.roundRect(rx, ry, pw, ph, Math.max(6, Math.round(fs * 0.4)));
             } else {
               ctx.rect(rx, ry, pw, ph);
             }
@@ -7359,20 +7413,30 @@ export default function App() {
         }
 
         const dataUrl = canvas.toDataURL('image/png');
-        const aspect = natH / Math.max(1, natW);
-        const boxW = 0.48;
-        const boxH = Math.min(0.6, Math.max(0.16, boxW * aspect * 0.78));
+        const pageAspect = getLivePageAspectRatio(activeTab.currentPage);
+        const {w: boxW, h: boxH} = fitNormalizedBox(
+          natW,
+          natH,
+          pageAspect,
+          0.48,
+          0.78,
+          0.62,
+          0.1
+        );
+        const startX = Math.max(0.06, Math.min(0.94 - boxW, (1 - boxW) / 2));
+        const startY = Math.max(0.06, Math.min(0.86 - boxH, 0.14));
         handleAddAnnotation({
           id: `vault-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           pageNumber: activeTab.currentPage,
           tool: 'image',
-          x: 0.14,
-          y: 0.14,
+          x: startX,
+          y: startY,
           w: boxW,
           h: boxH,
           color: '#0F766E',
           strokeWidth: 1,
           imageDataUrl: dataUrl,
+          imageFormat: {...DEFAULT_IMAGE_FORMAT},
           createdAt: Date.now(),
         });
         setStudyVaultOpen(false);
@@ -7382,7 +7446,14 @@ export default function App() {
         notify('error', 'Could not insert diagram', String(err));
       }
     },
-    [activeTab, isReadOnlyCanvas, handleAddAnnotation, notify],
+    [
+      activeTab,
+      isReadOnlyCanvas,
+      getLivePageAspectRatio,
+      fitNormalizedBox,
+      handleAddAnnotation,
+      notify,
+    ],
   );
 
   const handleSaveDiagram = useCallback(
@@ -7442,14 +7513,24 @@ export default function App() {
         notify('success', 'Diagram inserted in Notebook view');
         return;
       }
+      const pageAspect = getLivePageAspectRatio(activeTab.currentPage);
+      const {w: diagBoxW, h: diagBoxH} = fitNormalizedBox(
+        diagram.width || 680,
+        diagram.height || 400,
+        pageAspect,
+        0.66,
+        0.82,
+        0.56,
+        0.14
+      );
       handleAddAnnotation({
         id: `diag-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         pageNumber: activeTab.currentPage,
         tool: 'diagram',
-        x: 0.09,
+        x: Math.max(0.06, Math.min(0.94 - diagBoxW, (1 - diagBoxW) / 2)),
         y: 0.14,
-        w: 0.68,
-        h: 0.36,
+        w: diagBoxW,
+        h: diagBoxH,
         color: '#D93025',
         strokeWidth: 1,
         diagramData: diagram,
@@ -7465,6 +7546,8 @@ export default function App() {
       diagramModalState,
       preferences.notebookMode,
       activeDocKey,
+      getLivePageAspectRatio,
+      fitNormalizedBox,
       handleUpdateAnnotation,
       handleAddAnnotation,
       notify,

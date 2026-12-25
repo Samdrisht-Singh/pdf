@@ -1308,24 +1308,42 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         return;
       }
 
+      const layerRect = layerRef.current?.getBoundingClientRect();
+      const layerW =
+        layerRect && layerRect.width > 0 ? layerRect.width : Math.max(width, 1);
+      const layerH =
+        layerRect && layerRect.height > 0 ? layerRect.height : Math.max(height, 1);
+
       if (resizing) {
-        const dw = (ev.clientX - resizing.startClientX) / Math.max(width, 1);
-        const dh = (ev.clientY - resizing.startClientY) / Math.max(height, 1);
+        const dw = (ev.clientX - resizing.startClientX) / layerW;
+        const dh = (ev.clientY - resizing.startClientY) / layerH;
         const targetAnn = pageAnnsRef.current.find((a) => a.id === resizing.id);
-        const nextW = Math.max(0.02, Math.min(0.96, resizing.origW + dw));
-        let nextH = Math.max(0.015, Math.min(0.95, resizing.origH + dh));
-        if (
-          targetAnn?.tool === 'image' &&
-          (targetAnn.imageFormat?.lockAspectRatio ?? true)
-        ) {
-          const locked = computeAspectLockedDimensions(
-            resizing.origW,
-            resizing.origH,
-            'w',
-            nextW,
-            true
-          );
-          nextH = Math.max(0.015, Math.min(0.95, locked.h));
+        const origW = Math.max(0.02, resizing.origW);
+        const origH = Math.max(0.015, resizing.origH);
+        const maxW = Math.min(
+          0.96,
+          Math.max(origW, targetAnn ? 1 - targetAnn.x : 0.96)
+        );
+        const maxH = Math.min(
+          0.95,
+          Math.max(origH, targetAnn ? 1 - targetAnn.y : 0.95)
+        );
+        const shouldLockAspect =
+          (targetAnn?.tool === 'image' &&
+            (targetAnn.imageFormat?.lockAspectRatio ?? true)) ||
+          (targetAnn?.tool === 'diagram' && !ev.shiftKey);
+
+        let nextW = Math.max(0.02, Math.min(maxW, origW + dw));
+        let nextH = Math.max(0.015, Math.min(maxH, origH + dh));
+        if (shouldLockAspect) {
+          const sx = (origW + dw) / origW;
+          const sy = (origH + dh) / origH;
+          const rawScale = Math.abs(sx - 1) >= Math.abs(sy - 1) ? sx : sy;
+          const minScale = Math.max(0.02 / origW, 0.015 / origH);
+          const maxScale = Math.min(maxW / origW, maxH / origH);
+          const clampedScale = Math.max(minScale, Math.min(maxScale, rawScale));
+          nextW = origW * clampedScale;
+          nextH = origH * clampedScale;
         }
         schedulePreview({id: resizing.id, w: nextW, h: nextH});
         return;
@@ -1341,8 +1359,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         const targetAnn = pageAnnsRef.current.find((a) => a.id === moving.id);
         const maxX = Math.max(0, 1 - Math.min(0.92, targetAnn?.w ?? 0.04));
         const maxY = Math.max(0, 1 - Math.min(0.92, targetAnn?.h ?? 0.04));
-        const dx = dxPx / Math.max(width, 1);
-        const dy = dyPx / Math.max(height, 1);
+        const dx = dxPx / layerW;
+        const dy = dyPx / layerH;
         const next: {
           id: string;
           x: number;
@@ -3674,6 +3692,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   left,
                   top,
                   width: w,
+                  height: h,
                   zIndex: isLocked ? 0 : isBeingMoved ? 35 : zIndex,
                   willChange: isBeingMoved ? 'left, top' : undefined,
                 }}
@@ -3762,6 +3781,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                           ? '#FFFFFF'
                           : frame.backgroundColor,
                       opacity: isBehindText ? Math.min(0.45, fmt.opacity) : fmt.opacity,
+                      transformOrigin: 'center center',
                       transform:
                         transformParts.length > 0
                           ? transformParts.join(' ')
@@ -3783,7 +3803,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   </div>
                 )}
                 {fmt.caption && (
-                  <div className="mt-1 text-center text-[10px] italic text-[#475569] dark:text-slate-300 bg-white/85 dark:bg-[#151C28]/85 rounded px-1 py-0.5 truncate pointer-events-none">
+                  <div className="absolute top-full left-0 right-0 mt-1 text-center text-[10px] italic text-[#475569] dark:text-slate-300 bg-white/85 dark:bg-[#151C28]/85 rounded px-1 py-0.5 truncate pointer-events-none">
                     {fmt.caption}
                   </div>
                 )}
@@ -3921,12 +3941,17 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           }
 
           if (ann.tool === 'chart' && ann.chartData) {
-            const chartW = Math.max(180, w);
-            const chartH = Math.max(130, h);
+            const chartW = Math.max(1, w);
+            const chartH = Math.max(1, h);
+            const chartRefW = 460;
+            const chartRefH = Math.max(
+              220,
+              Math.min(720, Math.round(chartRefW * (chartH / chartW)))
+            );
             const chartSvg = renderChartToSvg(
               ann.chartData,
-              chartW,
-              chartH,
+              chartRefW,
+              chartRefH,
               readingFilter === 'dark'
             );
             const chartSrc = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(chartSvg)}`;
@@ -3996,8 +4021,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                           id: ann.id,
                           startClientX: e.clientX,
                           startClientY: e.clientY,
-                          origW: Math.max(0.2, ann.w),
-                          origH: Math.max(0.14, ann.h),
+                          origW: Math.max(0.04, ann.w),
+                          origH: Math.max(0.04, ann.h),
                         });
                       }}
                       title="Drag to resize chart"
@@ -4010,12 +4035,14 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           }
 
           if (ann.tool === 'diagram' && ann.diagramData) {
-            const diagW = Math.max(200, w);
-            const diagH = Math.max(135, h);
+            const diagW = Math.max(1, w);
+            const diagH = Math.max(1, h);
+            const diagIntrinsicW = ann.diagramData.width || 680;
+            const diagIntrinsicH = ann.diagramData.height || 400;
             const diagSvg = renderDiagramToSvg(
               ann.diagramData,
-              diagW,
-              diagH,
+              diagIntrinsicW,
+              diagIntrinsicH,
               readingFilter === 'dark'
             );
             const diagSrc = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(diagSvg)}`;
@@ -4085,11 +4112,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                           id: ann.id,
                           startClientX: e.clientX,
                           startClientY: e.clientY,
-                          origW: Math.max(0.24, ann.w),
-                          origH: Math.max(0.16, ann.h),
+                          origW: Math.max(0.04, ann.w),
+                          origH: Math.max(0.04, ann.h),
                         });
                       }}
-                      title="Drag to resize diagram"
+                      title="Drag to resize diagram (Shift for free aspect)"
                       className="absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-xs bg-[#D93025] border border-white cursor-nwse-resize"
                     />
                   </>
