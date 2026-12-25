@@ -11,6 +11,8 @@
 import {renderStemDiagramToSvg} from './stemDiagramEngine';
 import type {VaultAssetPin, VaultAssetRecord, VaultSubjectId} from '../types/document';
 
+import {SLICER_VAULT_ASSETS} from '../data/slicerVaultCatalog';
+
 export interface VaultTaxonomyGroup {
   id: VaultSubjectId | 'all';
   label: string;
@@ -1311,4 +1313,5 @@ export const BUILTIN_VAULT_ASSETS: VaultAssetRecord[] = [
     labelMap: [],
     builtIn: true,
   },
+  ...SLICER_VAULT_ASSETS,
 ];
