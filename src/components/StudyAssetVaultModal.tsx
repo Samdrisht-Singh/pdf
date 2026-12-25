@@ -204,8 +204,31 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
   const [impH, setImpH] = useState(300);
   const [impAutoRemoveBg, setImpAutoRemoveBg] = useState(true);
   const [impPins, setImpPins] = useState<VaultAssetPin[]>([]);
+  const modalRootRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const packInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const el = modalRootRef.current;
+    if (!el) return;
+    const guardWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+      }
+    };
+    const guardGesture = (e: Event) => {
+      e.preventDefault();
+    };
+    el.addEventListener('wheel', guardWheel, {passive: false});
+    el.addEventListener('gesturestart', guardGesture, {passive: false});
+    el.addEventListener('gesturechange', guardGesture, {passive: false});
+    return () => {
+      el.removeEventListener('wheel', guardWheel);
+      el.removeEventListener('gesturestart', guardGesture);
+      el.removeEventListener('gesturechange', guardGesture);
+    };
+  }, [open]);
 
   const loadCustom = () => {
     listCustomVaultAssets().then((rows) => setCustomAssets(rows));
@@ -406,7 +429,8 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-[2px]"
+      ref={modalRootRef}
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-[2px] overscroll-contain"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -574,7 +598,7 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
               )}
 
               {/* Grid */}
-              <div className="min-h-0 flex-1 overflow-y-auto p-3">
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
                 {filtered.length === 0 ? (
                   <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-xs text-[#64748B] dark:text-slate-400">
                     <p className="font-semibold text-[#334155] dark:text-slate-200">
@@ -601,11 +625,12 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
             </div>
 
             {/* Right: Live 2-Layer Preview + Insert */}
-            <div className="flex w-full shrink-0 flex-col bg-[#F8FAFC] p-3 md:w-[340px] dark:bg-[#0D111A]">
+            <div className="flex w-full shrink-0 flex-col bg-[#F8FAFC] p-3 md:w-[365px] dark:bg-[#0D111A]">
               {selectedAsset ? (
                 <>
-                  <div className="flex min-h-[240px] flex-1 flex-col rounded-xl border border-[#CBD5E1] bg-white p-2.5 dark:border-[#2C3548] dark:bg-[#171D29]">
+                  <div className="flex min-h-[250px] flex-1 flex-col overflow-hidden rounded-xl border border-[#CBD5E1] bg-white p-2.5 dark:border-[#2C3548] dark:bg-[#171D29]">
                     <VaultAssetViewer
+                      key={selectedAsset.id}
                       asset={{
                         assetId: selectedAsset.id,
                         title: selectedAsset.title,
@@ -621,6 +646,8 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
                       isDarkPaper={darkMode}
                       inkBlendMode={previewInkBlend}
                       hideControls
+                      allowLocalZoom
+                      showZoomControls
                     />
                   </div>
 

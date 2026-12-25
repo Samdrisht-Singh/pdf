@@ -22,6 +22,7 @@ import type {
   StemDiagramConfig,
   StemDiagramKind,
 } from '../types/document';
+import {renderExtraStemSvg, STEM_EXTRA_CATALOG} from './stemDiagramExtras';
 
 export interface StemBuilderMeta {
   kind: StemDiagramKind;
@@ -188,6 +189,7 @@ export const STEM_BUILDER_CATALOG: StemBuilderMeta[] = [
       gateInputB: 'B',
     },
   },
+  ...STEM_EXTRA_CATALOG,
 ];
 
 function esc(s: string | number | undefined): string {
@@ -1175,6 +1177,9 @@ export function renderStemDiagramToSvg(
       break;
     case 'logic-gates':
       body = renderLogicGateSvg(config, ink);
+      break;
+    default:
+      body = renderExtraStemSvg(config, ink, muted, bg, accent) ?? '';
       break;
   }
 

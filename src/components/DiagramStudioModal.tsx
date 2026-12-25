@@ -37,6 +37,8 @@ import {
   STEM_BUILDER_CATALOG,
   renderStemDiagramToSvg,
 } from '../engines/stemDiagramEngine';
+import {useContainedDiagramZoom} from '../hooks/useContainedDiagramZoom';
+import {StemExtraControls} from './StemExtraControls';
 import type {
   ChartPaletteId,
   DiagramData,
@@ -104,10 +106,33 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [connectFromId, setConnectFromId] = useState<string | null>(null);
   const [edgeLabelDraft, setEdgeLabelDraft] = useState('');
-  const [zoom, setZoom] = useState(1);
   const [snapToGrid, setSnapToGrid] = useState(false);
 
+  const modalRootRef = useRef<HTMLDivElement | null>(null);
+  const visualZoom = useContainedDiagramZoom({enabled: open && activeTab !== 'stem', minZoom: 0.6, maxZoom: 3});
+  const stemZoom = useContainedDiagramZoom({enabled: open && activeTab === 'stem', minZoom: 0.75, maxZoom: 4});
+  const activeZoom = activeTab === 'stem' ? stemZoom : visualZoom;
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const el = modalRootRef.current;
+    if (!el) return;
+    const guardWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) e.preventDefault();
+    };
+    const guardGesture = (e: Event) => {
+      e.preventDefault();
+    };
+    el.addEventListener('wheel', guardWheel, {passive: false});
+    el.addEventListener('gesturestart', guardGesture, {passive: false});
+    el.addEventListener('gesturechange', guardGesture, {passive: false});
+    return () => {
+      el.removeEventListener('wheel', guardWheel);
+      el.removeEventListener('gesturestart', guardGesture);
+      el.removeEventListener('gesturechange', guardGesture);
+    };
+  }, [open]);
   const dragRef = useRef<{
     nodeId: string;
     startClientX: number;
@@ -160,7 +185,8 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
     setShorthand(base.shorthand || serializeDiagramToShorthand(base));
     setSelectedNodeId(base.nodes[0]?.id ?? null);
     setConnectFromId(null);
-    setZoom(1);
+    visualZoom.resetView();
+    stemZoom.resetView();
     if (base.stemConfig) {
       setStemConfig({...base.stemConfig});
       setStemCategory(base.stemConfig.category);
@@ -528,7 +554,8 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-3 backdrop-blur-xs"
+      ref={modalRootRef}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-3 backdrop-blur-xs overscroll-contain"
       role="dialog"
       aria-modal="true"
       aria-label="Diagram Studio"
@@ -673,33 +700,37 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
                   <Grid3X3 className="h-3 w-3" />
                   <span>Snap</span>
                 </label>
-                <div className="flex items-center gap-0.5 rounded border border-[#DCE1EA] bg-white px-1 py-0.5 dark:border-[#2C3548] dark:bg-[#1B2230]">
-                  <button
-                    type="button"
-                    onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.1).toFixed(1))))}
-                    className="p-0.5 hover:bg-[#F1F5F9] rounded cursor-pointer dark:hover:bg-[#2A3346]"
-                  >
-                    <ZoomOut className="h-3 w-3" />
-                  </button>
-                  <span className="w-9 text-center tabular-nums font-medium">{Math.round(zoom * 100)}%</span>
-                  <button
-                    type="button"
-                    onClick={() => setZoom((z) => Math.min(1.6, Number((z + 0.1).toFixed(1))))}
-                    className="p-0.5 hover:bg-[#F1F5F9] rounded cursor-pointer dark:hover:bg-[#2A3346]"
-                  >
-                    <ZoomIn className="h-3 w-3" />
-                  </button>
-                  <button
-                    type="button"
-                    title="Fit to view"
-                    onClick={() => setZoom(1)}
-                    className="p-0.5 hover:bg-[#F1F5F9] rounded cursor-pointer dark:hover:bg-[#2A3346]"
-                  >
-                    <Maximize2 className="h-3 w-3" />
-                  </button>
-                </div>
               </>
             )}
+
+            {/* Shared Contained Zoom Controls (works in Drag & Drop, Shorthand, and STEM Builder) */}
+            <div className="flex items-center gap-0.5 rounded border border-[#DCE1EA] bg-white px-1 py-0.5 dark:border-[#2C3548] dark:bg-[#1B2230]">
+              <button
+                type="button"
+                onClick={activeZoom.zoomOut}
+                title="Zoom out diagram"
+                className="p-0.5 hover:bg-[#F1F5F9] rounded cursor-pointer dark:hover:bg-[#2A3346]"
+              >
+                <ZoomOut className="h-3 w-3" />
+              </button>
+              <span className="w-10 text-center tabular-nums font-medium">{Math.round(activeZoom.zoom * 100)}%</span>
+              <button
+                type="button"
+                onClick={activeZoom.zoomIn}
+                title="Zoom in diagram"
+                className="p-0.5 hover:bg-[#F1F5F9] rounded cursor-pointer dark:hover:bg-[#2A3346]"
+              >
+                <ZoomIn className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                title="Fit to view"
+                onClick={activeZoom.resetView}
+                className="p-0.5 hover:bg-[#F1F5F9] rounded cursor-pointer dark:hover:bg-[#2A3346]"
+              >
+                <Maximize2 className="h-3 w-3" />
+              </button>
+            </div>
           </div>
 
           {activeTab !== 'stem' && (
@@ -748,9 +779,10 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
         {activeTab === 'stem' ? (
           <div className="flex flex-wrap items-center gap-2 border-b border-[#E5E9F0] bg-[#F0FDFA] px-4 py-2 dark:border-[#252D3D] dark:bg-[#0F1E1C]">
             {([
-              {id: 'physics', label: 'Physics'},
-              {id: 'chemistry', label: 'Chemistry'},
-              {id: 'cs-math', label: 'CS, Math & Data'},
+              {id: 'physics', label: 'Physics (10)'},
+              {id: 'chemistry', label: 'Chemistry (6)'},
+              {id: 'biology', label: 'Biology & Med (2)'},
+              {id: 'cs-math', label: 'CS, Math & Data (6)'},
             ] as Array<{id: StemDiagramCategory; label: string}>).map((cat) => (
               <button
                 key={cat.id}
@@ -810,17 +842,35 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
 
         {/* MAIN WORKSPACE BODY */}
         {activeTab === 'stem' ? (
-          <div className="grid min-h-0 flex-1 grid-cols-1 overflow-auto md:grid-cols-[1fr_290px]">
-            <div className="flex items-center justify-center bg-[#F8FAFC] p-4 dark:bg-[#0E131D]">
+          <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden md:grid-cols-[1fr_290px]">
+            <div
+              ref={stemZoom.viewportRef}
+              onPointerDown={(e) => stemZoom.onPointerDownZoom(e, true)}
+              onPointerMove={stemZoom.onPointerMoveZoom}
+              onPointerUp={stemZoom.onPointerUpZoom}
+              onPointerCancel={stemZoom.onPointerUpZoom}
+              className={`relative flex min-h-[280px] items-center justify-center overflow-hidden bg-[#F8FAFC] p-4 touch-none select-none dark:bg-[#0E131D] ${
+                stemZoom.zoom > 1.02 ? 'cursor-grab active:cursor-grabbing' : ''
+              }`}
+            >
               <img
                 src={stemPreviewDataUri}
                 alt={stemConfig.title || 'STEM Diagram Preview'}
+                draggable={false}
+                style={{
+                  transform:
+                    stemZoom.zoom !== 1 || stemZoom.pan.x !== 0 || stemZoom.pan.y !== 0
+                      ? `translate(${stemZoom.pan.x}px, ${stemZoom.pan.y}px) scale(${stemZoom.zoom})`
+                      : undefined,
+                  transformOrigin: 'center center',
+                  willChange: stemZoom.zoom !== 1 ? 'transform' : undefined,
+                }}
                 className="max-h-[400px] w-full max-w-[680px] rounded-lg border border-[#DCE1EA] bg-white shadow-sm dark:border-[#2C3548]"
               />
             </div>
 
             {/* Live Parametric Controls */}
-            <div className="space-y-3 border-t border-[#E5E9F0] p-3 text-xs md:border-t-0 md:border-l dark:border-[#252D3D]">
+            <div className="min-h-0 overflow-y-auto overscroll-contain space-y-3 border-t border-[#E5E9F0] p-3 text-xs md:border-t-0 md:border-l dark:border-[#252D3D]">
               <h3 className="font-semibold text-[#0F766E] dark:text-teal-300">
                 Live Parameters
               </h3>
@@ -1064,6 +1114,8 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
                   </div>
                 </div>
               )}
+
+              <StemExtraControls config={stemConfig} setConfig={setStemConfig} />
             </div>
           </div>
         ) : (
@@ -1119,7 +1171,16 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
                 </div>
               )}
 
-              <div className="relative flex flex-1 items-center justify-center overflow-auto rounded-lg border border-[#DCE1EA] bg-[#F8FAFC] p-2 dark:border-[#2C3548] dark:bg-[#0E131D]">
+              <div
+                ref={visualZoom.viewportRef}
+                onPointerDown={(e) => visualZoom.onPointerDownZoom(e, e.target === e.currentTarget)}
+                onPointerMove={visualZoom.onPointerMoveZoom}
+                onPointerUp={visualZoom.onPointerUpZoom}
+                onPointerCancel={visualZoom.onPointerUpZoom}
+                className={`relative flex flex-1 items-center justify-center overflow-hidden rounded-lg border border-[#DCE1EA] bg-[#F8FAFC] p-2 touch-none dark:border-[#2C3548] dark:bg-[#0E131D] ${
+                  visualZoom.zoom > 1.02 ? 'cursor-grab active:cursor-grabbing' : ''
+                }`}
+              >
                 {connectFromId && (
                   <div className="absolute top-2 left-2 z-10 rounded-md bg-[#D93025] px-2.5 py-1 text-xs font-medium text-white shadow">
                     Click any target node to connect arrow (or click same node to cancel)
@@ -1127,10 +1188,14 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
                 )}
                 <div
                   style={{
-                    transform: `scale(${zoom})`,
+                    transform:
+                      visualZoom.zoom !== 1 || visualZoom.pan.x !== 0 || visualZoom.pan.y !== 0
+                        ? `translate(${visualZoom.pan.x}px, ${visualZoom.pan.y}px) scale(${visualZoom.zoom})`
+                        : undefined,
                     transformOrigin: 'center center',
                     width: '100%',
                     maxWidth: 680,
+                    willChange: visualZoom.zoom !== 1 ? 'transform' : undefined,
                   }}
                 >
                   <svg

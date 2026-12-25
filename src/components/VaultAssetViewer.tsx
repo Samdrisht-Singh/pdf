@@ -3,10 +3,14 @@ import {
   Check,
   Eye,
   EyeOff,
+  Maximize2,
   PencilLine,
   Plus,
   Trash2,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
+import {useContainedDiagramZoom} from '../hooks/useContainedDiagramZoom';
 import {
   getInkOnPaperBlendStyle,
   MILDLINER_PALETTE,
@@ -32,6 +36,10 @@ interface VaultAssetViewerProps {
   hideControls?: boolean;
   /** Start in pin-editing mode */
   defaultEditPins?: boolean;
+  /** Enable local Ctrl+Wheel / pinch zoom inside viewer (set false inside Infinite Canvas) */
+  allowLocalZoom?: boolean;
+  /** Show compact zoom buttons even when hideControls is true */
+  showZoomControls?: boolean;
 }
 
 type DragTarget = {
@@ -54,8 +62,22 @@ export const VaultAssetViewer: React.FC<VaultAssetViewerProps> = ({
   compact = false,
   hideControls = false,
   defaultEditPins = false,
+  allowLocalZoom = true,
+  showZoomControls = false,
 }) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const {
+    viewportRef,
+    zoom,
+    pan,
+    zoomIn,
+    zoomOut,
+    resetView,
+    onPointerDownZoom,
+    onPointerMoveZoom,
+    onPointerUpZoom,
+    isPinching,
+  } = useContainedDiagramZoom({enabled: allowLocalZoom, minZoom: 0.75, maxZoom: 4});
   const [editPins, setEditPins] = useState(defaultEditPins);
   const [addingPin, setAddingPin] = useState(false);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
@@ -137,6 +159,7 @@ export const VaultAssetViewer: React.FC<VaultAssetViewerProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
+    if (isPinching()) return;
     const drag = dragRef.current;
     if (!drag || !editable || !editPins) return;
     const pt = toNorm(e.clientX, e.clientY);
@@ -282,8 +305,51 @@ export const VaultAssetViewer: React.FC<VaultAssetViewerProps> = ({
         </div>
       )}
 
-      {/* 2-Layer Aligned Stage */}
-      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+      {/* 2-Layer Aligned Zoomable Stage */}
+      <div
+        ref={viewportRef}
+        onPointerDown={(e) => onPointerDownZoom(e, !editPins && !addingPin)}
+        onPointerMove={onPointerMoveZoom}
+        onPointerUp={onPointerUpZoom}
+        onPointerCancel={onPointerUpZoom}
+        className={`relative flex min-h-0 flex-1 items-center justify-center overflow-hidden ${
+          allowLocalZoom ? 'touch-none' : ''
+        } ${zoom > 1.02 && !editPins && !addingPin ? 'cursor-grab active:cursor-grabbing' : ''}`}
+      >
+        {(showZoomControls || (!hideControls && allowLocalZoom)) && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="absolute right-1.5 bottom-1.5 z-[10] flex items-center gap-0.5 rounded-md border border-[#CBD5E1] bg-white/92 px-1 py-0.5 text-[10px] shadow-xs backdrop-blur dark:border-[#334155] dark:bg-[#111723]/92"
+          >
+            <button
+              type="button"
+              onClick={zoomOut}
+              title="Zoom out diagram"
+              className="rounded p-0.5 hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
+            >
+              <ZoomOut className="h-3 w-3" />
+            </button>
+            <span className="w-8 text-center font-medium tabular-nums text-[#334155] dark:text-slate-200">
+              {Math.round(zoom * 100)}%
+            </span>
+            <button
+              type="button"
+              onClick={zoomIn}
+              title="Zoom in diagram"
+              className="rounded p-0.5 hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
+            >
+              <ZoomIn className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={resetView}
+              title="Reset zoom"
+              className="rounded p-0.5 hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
+            >
+              <Maximize2 className="h-3 w-3" />
+            </button>
+          </div>
+        )}
         <div
           ref={stageRef}
           onClick={handleStageClick}
@@ -297,6 +363,11 @@ export const VaultAssetViewer: React.FC<VaultAssetViewerProps> = ({
             aspectRatio: `${safeW} / ${safeH}`,
             width: '100%',
             maxHeight: '100%',
+            transform: allowLocalZoom && (zoom !== 1 || pan.x !== 0 || pan.y !== 0)
+              ? `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`
+              : undefined,
+            transformOrigin: 'center center',
+            willChange: zoom !== 1 ? 'transform' : undefined,
           }}
         >
           {/* Layer 1: Clean Unlabeled Artwork with smart ink-on-paper blending */}

@@ -2252,6 +2252,7 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                         inkBlendMode={canvas.inkBlendMode !== false}
                         editable
                         compact
+                        allowLocalZoom={false}
                         onChange={(nextAsset: PlacedVaultAsset) =>
                           updateItem(item.id, {vaultAssetData: nextAsset})
                         }

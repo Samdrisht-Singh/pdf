@@ -618,7 +618,7 @@ export type DiagramNodeShape =
 
 export type DiagramVisualStyle = 'clean' | 'sketch';
 
-export type StemDiagramCategory = 'physics' | 'chemistry' | 'cs-math';
+export type StemDiagramCategory = 'physics' | 'chemistry' | 'biology' | 'cs-math';
 
 export type StemDiagramKind =
   | 'pulley'
@@ -626,12 +626,25 @@ export type StemDiagramKind =
   | 'bh-hysteresis'
   | 'circuit'
   | 'ray-optics'
+  | 'projectile-motion'
+  | 'wave-interference'
+  | 'bohr-atom'
+  | 'pv-diagram'
+  | 'pendulum-shm'
   | 'organic-ring'
   | 'reaction-energy'
   | 'lab-apparatus'
+  | 'titration-curve'
+  | 'lewis-vsepr'
+  | 'phase-diagram'
+  | 'enzyme-kinetics'
+  | 'ecg-wave'
   | 'data-structure'
   | 'normal-dist'
-  | 'logic-gates';
+  | 'logic-gates'
+  | 'function-plotter'
+  | 'unit-circle'
+  | 'confusion-matrix';
 
 export interface StemDiagramConfig {
   kind: StemDiagramKind;
@@ -663,6 +676,29 @@ export interface StemDiagramConfig {
   opticsElement?: 'convex-lens' | 'concave-lens' | 'concave-mirror' | 'convex-mirror';
   objectDistance?: number;
   focalLength?: number;
+  /** Physics: Projectile Motion */
+  projSpeed?: number;
+  projAngleDeg?: number;
+  projGravity?: number;
+  showProjVectors?: boolean;
+  /** Physics: Wave Interference */
+  waveFreq1?: number;
+  waveFreq2?: number;
+  wavePhaseDeg?: number;
+  showWaveSum?: boolean;
+  /** Physics: Bohr Atom */
+  atomicNumber?: number;
+  showTransition?: boolean;
+  transitionFrom?: number;
+  transitionTo?: number;
+  /** Physics: P-V Thermodynamics */
+  pvProcess?: 'isothermal' | 'adiabatic' | 'isobaric' | 'isochoric' | 'carnot';
+  pvRatio?: number;
+  pvGamma?: number;
+  /** Physics: Pendulum & SHM */
+  pendulumLengthM?: number;
+  pendulumAngleDeg?: number;
+  showShmWave?: boolean;
   /** Chemistry: Organic Ring */
   ringType?: 'benzene' | 'cyclohexane' | 'chair';
   substituents?: string[];
@@ -672,6 +708,26 @@ export interface StemDiagramConfig {
   deltaH?: number;
   /** Chemistry: Lab Apparatus */
   apparatusType?: 'titration' | 'distillation';
+  /** Chemistry: Titration Curve */
+  titrationType?: 'strong-strong' | 'weak-acid' | 'weak-base' | 'diprotic';
+  titrationPka?: number;
+  titrationEqVol?: number;
+  /** Chemistry: VSEPR Geometry */
+  vseprShape?: 'linear' | 'bent' | 'trigonal-planar' | 'trigonal-pyramidal' | 'tetrahedral' | 'trigonal-bipyramidal' | 'octahedral';
+  showLonePairs?: boolean;
+  /** Chemistry: P-T Phase Diagram */
+  phaseSubstance?: 'normal' | 'water';
+  phaseProbeT?: number;
+  phaseProbeP?: number;
+  /** Biology: Enzyme Kinetics */
+  kineticsView?: 'michaelis' | 'lineweaver';
+  enzymeVmax?: number;
+  enzymeKm?: number;
+  inhibitor?: 'none' | 'competitive' | 'non-competitive';
+  /** Biology: ECG Waveform */
+  ecgRhythm?: 'normal' | 'tachy' | 'brady' | 'afib' | 'st-elev';
+  ecgBpm?: number;
+  showEcgLabels?: boolean;
   /** CS & Math */
   dsType?: 'bst' | 'linked-list' | 'stack' | 'queue';
   dsInput?: string;
@@ -681,6 +737,22 @@ export interface StemDiagramConfig {
   gateType?: 'AND' | 'OR' | 'XOR' | 'NAND' | 'NOR' | 'NOT';
   gateInputA?: string;
   gateInputB?: string;
+  /** CS & Math: Function Plotter */
+  plotFn?: 'sin' | 'quadratic' | 'cubic' | 'exp' | 'log' | 'sigmoid' | 'relu';
+  plotA?: number;
+  plotB?: number;
+  plotC?: number;
+  showTangent?: boolean;
+  tangentX?: number;
+  showIntegral?: boolean;
+  /** CS & Math: Unit Circle */
+  unitAngleDeg?: number;
+  showTanLine?: boolean;
+  /** CS & Math: Confusion Matrix */
+  cmTP?: number;
+  cmFP?: number;
+  cmFN?: number;
+  cmTN?: number;
 }
 
 export interface DiagramNode {

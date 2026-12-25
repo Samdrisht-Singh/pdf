@@ -7283,15 +7283,11 @@ export default function App() {
   const handleInsertVaultAsset = useCallback(
     async (placed: PlacedVaultAsset) => {
       if (!activeTab || isReadOnlyCanvas) return;
-      const asset = BUILTIN_VAULT_ASSETS.find((a) => a.id === placed.assetId);
-      if (!asset) {
-        notify('error', 'Diagram not found in vault catalog');
-        return;
-      }
       try {
-        const src = asset.isInlineSvg
-          ? URL.createObjectURL(new Blob([asset.artSrc], {type: 'image/svg+xml;charset=utf-8'}))
-          : asset.artSrc;
+        const isSvg = Boolean(placed.isInlineSvg || placed.artSrc.trim().startsWith('<svg'));
+        const src = isSvg
+          ? URL.createObjectURL(new Blob([placed.artSrc], {type: 'image/svg+xml;charset=utf-8'}))
+          : placed.artSrc;
         const img = new Image();
         img.crossOrigin = 'anonymous';
         await new Promise<void>((resolve, reject) => {
@@ -7299,18 +7295,71 @@ export default function App() {
           img.onerror = () => reject(new Error('Failed to load diagram image'));
           img.src = src;
         });
-        const w = asset.width || img.naturalWidth || 600;
-        const h = asset.height || img.naturalHeight || 400;
+        const natW = placed.width || img.naturalWidth || 600;
+        const natH = placed.height || img.naturalHeight || 400;
+        const scale = Math.max(1, Math.min(2.5, 960 / Math.max(natW, natH)));
+        const w = Math.round(natW * scale);
+        const h = Math.round(natH * scale);
         const canvas = document.createElement('canvas');
         canvas.width = w;
         canvas.height = h;
         const ctx = canvas.getContext('2d');
         if (!ctx) throw new Error('Canvas unavailable');
         ctx.drawImage(img, 0, 0, w, h);
-        const dataUrl = canvas.toDataURL('image/png');
-        if (asset.isInlineSvg) URL.revokeObjectURL(src);
+        if (isSvg) URL.revokeObjectURL(src);
 
-        const aspect = h / Math.max(1, w);
+        // Bake Layer 2 callout pins & pastel pills onto the PNG when labels are visible
+        if (placed.showLabels !== false && Array.isArray(placed.labelMap) && placed.labelMap.length > 0) {
+          const fs = Math.max(11, Math.min(18, Math.round(w * 0.024)));
+          ctx.font = `600 ${fs}px system-ui, -apple-system, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          for (const pin of placed.labelMap) {
+            const ax = pin.x * w;
+            const ay = pin.y * h;
+            const lx = pin.lx * w;
+            const ly = pin.ly * h;
+            ctx.strokeStyle = '#334155';
+            ctx.lineWidth = Math.max(1.2, w * 0.0022);
+            ctx.beginPath();
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(lx, ly);
+            ctx.stroke();
+
+            ctx.fillStyle = pin.color || '#FEF08A';
+            ctx.strokeStyle = '#0F172A';
+            ctx.lineWidth = Math.max(1, w * 0.0018);
+            ctx.beginPath();
+            ctx.arc(ax, ay, Math.max(4, w * 0.008), 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            const label = String(pin.label || '').slice(0, 32);
+            if (!label) continue;
+            const tw = ctx.measureText(label).width;
+            const pw = tw + 14;
+            const ph = fs + 10;
+            const rx = Math.max(4, Math.min(w - pw - 4, lx - pw / 2));
+            const ry = Math.max(4, Math.min(h - ph - 4, ly - ph / 2));
+            ctx.fillStyle = pin.color || '#FEF08A';
+            ctx.strokeStyle = '#475569';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            if (typeof ctx.roundRect === 'function') {
+              ctx.roundRect(rx, ry, pw, ph, 6);
+            } else {
+              ctx.rect(rx, ry, pw, ph);
+            }
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = '#0F172A';
+            ctx.fillText(label, rx + pw / 2, ry + ph / 2 + 0.5);
+          }
+        }
+
+        const dataUrl = canvas.toDataURL('image/png');
+        const aspect = natH / Math.max(1, natW);
         const boxW = 0.48;
         const boxH = Math.min(0.6, Math.max(0.16, boxW * aspect * 0.78));
         handleAddAnnotation({
@@ -7328,7 +7377,7 @@ export default function App() {
         });
         setStudyVaultOpen(false);
         setActiveTool('select');
-        notify('success', `Inserted: ${asset.title}`);
+        notify('success', `Inserted: ${placed.title}`);
       } catch (err) {
         notify('error', 'Could not insert diagram', String(err));
       }
@@ -9735,8 +9784,8 @@ export default function App() {
                                     onClick: () => pickTool('callout', '#0F766E'),
                                   },
                                   {
-                                    label: 'Study Vault (618 Diagrams)',
-                                    icon: Smile,
+                                    label: `Study Vault (${BUILTIN_VAULT_ASSETS.length}+ Diagrams)`,
+                                    icon: Layers,
                                     active: studyVaultOpen,
                                     onClick: () => {
                                       setInsertMenuOpen(false);
