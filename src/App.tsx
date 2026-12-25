@@ -191,6 +191,11 @@ import {TableGridPickerModal} from './components/TableGridPicker';
 import {ChartStudioModal} from './components/ChartStudioModal';
 import {DiagramStudioModal} from './components/DiagramStudioModal';
 import {StudyAssetVaultModal} from './components/StudyAssetVaultModal';
+import {
+  AssetsHubTabs,
+  type AssetsHubTabId,
+} from './components/AssetsHubTabs';
+import {getVaultArtDataUrl} from './components/VaultAssetViewer';
 import {DEFAULT_IMAGE_FORMAT} from './engines/imageFormatEngine';
 import {BUILTIN_VAULT_ASSETS} from './engines/studyAssetVaultCatalog';
 import {
@@ -917,6 +922,8 @@ export default function App() {
   const [notesOpen, setNotesOpen] = useState(false);
   const [stickersDrawerOpen, setStickersDrawerOpen] = useState(false);
   const [studyVaultOpen, setStudyVaultOpen] = useState(false);
+  const [assetsHubTab, setAssetsHubTab] =
+    useState<AssetsHubTabId>('study-vault');
 
   // Stylus Doodle (tablet Pointer Events ink) offline state
   const [stylusActive, setStylusActive] = useState(false);
@@ -5360,16 +5367,58 @@ export default function App() {
     });
   }, [activeNotebook, activeTab, preferences.notesFont]);
 
-  const handleToggleStickersDrawer = useCallback(() => {
-    setStickersDrawerOpen((prev) => {
-      const next = !prev;
-      if (next) {
-        setNotesOpen(false);
-        setStudyModeOpen(false);
-      }
-      return next;
-    });
+  const isAssetsHubOpen =
+    stickersDrawerOpen || studyVaultOpen || diagramModalState.open;
+
+  const activeAssetsHubTab: AssetsHubTabId = stickersDrawerOpen
+    ? 'stickers'
+    : studyVaultOpen
+      ? 'study-vault'
+      : diagramModalState.open
+        ? 'diagrams'
+        : assetsHubTab;
+
+  const handleSwitchAssetsHubTab = useCallback((tab: AssetsHubTabId) => {
+    setAssetsHubTab(tab);
+    setInsertMenuOpen(false);
+    setMoreMenuOpen(false);
+    if (tab === 'stickers') {
+      setStudyVaultOpen(false);
+      setDiagramModalState({open: false});
+      setNotesOpen(false);
+      setStudyModeOpen(false);
+      setStickersDrawerOpen(true);
+    } else if (tab === 'study-vault') {
+      setStickersDrawerOpen(false);
+      setDiagramModalState({open: false});
+      setStudyVaultOpen(true);
+    } else {
+      setStickersDrawerOpen(false);
+      setStudyVaultOpen(false);
+      setDiagramModalState({open: true, initialDiagram: null});
+    }
   }, []);
+
+  const handleOpenAssetsHub = useCallback(
+    (tab?: AssetsHubTabId) => {
+      if (!tab && isAssetsHubOpen) {
+        setStickersDrawerOpen(false);
+        setStudyVaultOpen(false);
+        setDiagramModalState({open: false});
+        return;
+      }
+      handleSwitchAssetsHubTab(tab ?? assetsHubTab);
+    },
+    [assetsHubTab, handleSwitchAssetsHubTab, isAssetsHubOpen]
+  );
+
+  const handleToggleStickersDrawer = useCallback(() => {
+    if (stickersDrawerOpen) {
+      setStickersDrawerOpen(false);
+    } else {
+      handleSwitchAssetsHubTab('stickers');
+    }
+  }, [handleSwitchAssetsHubTab, stickersDrawerOpen]);
 
   const appendSelectionEntryToNotes = useCallback(
     (
@@ -7336,8 +7385,10 @@ export default function App() {
         const vbW = viewBoxMatch ? Number(viewBoxMatch[1]) : 0;
         const vbH = viewBoxMatch ? Number(viewBoxMatch[2]) : 0;
         const src = isSvg
-          ? URL.createObjectURL(new Blob([placed.artSrc], {type: 'image/svg+xml;charset=utf-8'}))
-          : placed.artSrc;
+          ? URL.createObjectURL(
+              new Blob([placed.artSrc], {type: 'image/svg+xml;charset=utf-8'})
+            )
+          : getVaultArtDataUrl(placed.artSrc, false);
         const img = new Image();
         img.crossOrigin = 'anonymous';
         await new Promise<void>((resolve, reject) => {
@@ -8870,6 +8921,8 @@ export default function App() {
           return studyModeOpen || sprintState.active;
         case 'dictionary':
           return dictOpen;
+        case 'assets':
+          return isAssetsHubOpen;
         case 'templates':
           return templateModalOpen;
         case 'examTools':
@@ -9351,19 +9404,34 @@ export default function App() {
                 <Search className="w-4 h-4" />
               </button>
               {activeTab && !showStartScreen && isReaderRibbon && (
-                <button
-                  type="button"
-                  onClick={handleToggleNotes}
-                  className={`w-10 h-10 rounded-lg inline-flex items-center justify-center cursor-pointer ${
-                    notesOpen
-                      ? 'bg-[#D93025]/10 text-[#D93025]'
-                      : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                  aria-label="Study Notes"
-                  title="Study Notes"
-                >
-                  <BookOpen className="w-4 h-4" />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenAssetsHub()}
+                    className={`w-10 h-10 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+                      isAssetsHubOpen
+                        ? 'bg-[#D93025]/10 text-[#D93025]'
+                        : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                    aria-label="Assets Hub"
+                    title="Assets (Stickers, Study Vault & Diagrams)"
+                  >
+                    <Layers className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleNotes}
+                    className={`w-10 h-10 rounded-lg inline-flex items-center justify-center cursor-pointer ${
+                      notesOpen
+                        ? 'bg-[#D93025]/10 text-[#D93025]'
+                        : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                    aria-label="Study Notes"
+                    title="Study Notes"
+                  >
+                    <BookOpen className="w-4 h-4" />
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -9663,7 +9731,7 @@ export default function App() {
                   >
                     <span className="font-bold text-[#D93025]">Aa</span>
                     <span
-                      className="hidden sm:inline max-w-[74px] truncate"
+                      className="hidden lg:inline max-w-[74px] truncate"
                       style={{
                         fontFamily: resolveFontSpec(
                           textEditFormat.fontFamily ??
@@ -9805,14 +9873,6 @@ export default function App() {
                                       setChartModalState({open: true, initialChart: null});
                                     },
                                   },
-                                  {
-                                    label: 'Diagram Studio',
-                                    icon: GitBranch,
-                                    onClick: () => {
-                                      setInsertMenuOpen(false);
-                                      setDiagramModalState({open: true, initialDiagram: null});
-                                    },
-                                  },
                                 ],
                               },
                               {
@@ -9867,23 +9927,12 @@ export default function App() {
                                     onClick: () => pickTool('callout', '#0F766E'),
                                   },
                                   {
-                                    label: `Study Vault (${BUILTIN_VAULT_ASSETS.length}+ Diagrams)`,
+                                    label: 'Assets (Stickers, Vault & Diagrams)',
                                     icon: Layers,
-                                    active: studyVaultOpen,
+                                    active: isAssetsHubOpen,
                                     onClick: () => {
                                       setInsertMenuOpen(false);
-                                      setStudyVaultOpen(true);
-                                    },
-                                  },
-                                  {
-                                    label: 'Stickers & Tape Drawer',
-                                    icon: Smile,
-                                    active: stickersDrawerOpen,
-                                    onClick: () => {
-                                      setInsertMenuOpen(false);
-                                      setStickersDrawerOpen(true);
-                                      setNotesOpen(false);
-                                      setStudyModeOpen(false);
+                                      handleOpenAssetsHub();
                                     },
                                   },
                                   {
@@ -10209,11 +10258,12 @@ export default function App() {
                   )}
 
                   {(isToolbarItemVisible('notes') ||
+                    isToolbarItemVisible('assets') ||
                     isToolbarItemVisible('study') ||
                     isToolbarItemVisible('dictionary') ||
                     isToolbarItemVisible('templates') ||
                     isToolbarItemVisible('examTools')) && <ToolbarDivider />}
-                  {/* Group: Study */}
+                  {/* Group: Study & Assets */}
                   {isToolbarItemVisible('notes') && (
                     <ToolbarPillBtn
                       icon={BookOpen}
@@ -10223,13 +10273,15 @@ export default function App() {
                       onClick={handleToggleNotes}
                     />
                   )}
-                  <ToolbarPillBtn
-                    icon={Smile}
-                    label="Stickers"
-                    title="Stickers, Washi Tape & Arrow Flags Drawer"
-                    active={stickersDrawerOpen}
-                    onClick={handleToggleStickersDrawer}
-                  />
+                  {isToolbarItemVisible('assets') && (
+                    <ToolbarPillBtn
+                      icon={Layers}
+                      label="Assets"
+                      title="Assets Hub — Stickers, Study Vault & Diagrams"
+                      active={isAssetsHubOpen}
+                      onClick={() => handleOpenAssetsHub()}
+                    />
+                  )}
                   {isToolbarItemVisible('study') && (
                     <ToolbarPillBtn
                       icon={BookOpenCheck}
@@ -10981,11 +11033,11 @@ export default function App() {
                                   }}
                                 />
                                 <DropdownItem
-                                  icon={Smile}
-                                  label="Stickers & Washi Tape"
-                                  active={stickersDrawerOpen}
+                                  icon={Layers}
+                                  label="Assets (Stickers, Vault & Diagrams)"
+                                  active={isAssetsHubOpen}
                                   onClick={() => {
-                                    handleToggleStickersDrawer();
+                                    handleOpenAssetsHub();
                                     setMoreMenuOpen(false);
                                   }}
                                 />
@@ -12151,6 +12203,13 @@ export default function App() {
                   onClose={() => setStickersDrawerOpen(false)}
                   onPlaceAsset={handlePlaceStickerAsset}
                   onNotify={notify}
+                  hubTabBar={
+                    <AssetsHubTabs
+                      activeTab={activeAssetsHubTab}
+                      onSelectTab={handleSwitchAssetsHubTab}
+                      vaultCount={BUILTIN_VAULT_ASSETS.length}
+                    />
+                  }
                 />
               ) : null
             }
@@ -13412,6 +13471,15 @@ export default function App() {
         }
         onInsert={handleSaveDiagram}
         onClose={() => setDiagramModalState({open: false})}
+        hubTabBar={
+          !diagramModalState.editingAnnotationId ? (
+            <AssetsHubTabs
+              activeTab={activeAssetsHubTab}
+              onSelectTab={handleSwitchAssetsHubTab}
+              vaultCount={BUILTIN_VAULT_ASSETS.length}
+            />
+          ) : undefined
+        }
       />
       <StudyAssetVaultModal
         open={studyVaultOpen}
@@ -13424,6 +13492,13 @@ export default function App() {
         onInsert={(placed) => {
           void handleInsertVaultAsset(placed);
         }}
+        hubTabBar={
+          <AssetsHubTabs
+            activeTab={activeAssetsHubTab}
+            onSelectTab={handleSwitchAssetsHubTab}
+            vaultCount={BUILTIN_VAULT_ASSETS.length}
+          />
+        }
       />
 
       {/* Insert Picture dialog with legend/caption, 3x3 positioning, wrap & frame options */}

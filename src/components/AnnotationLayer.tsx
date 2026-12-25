@@ -299,6 +299,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
   const [moving, setMoving] = useState<{
     id: string;
+    pointerId?: number;
     startClientX: number;
     startClientY: number;
     origX: number;
@@ -309,6 +310,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   } | null>(null);
   const [resizing, setResizing] = useState<{
     id: string;
+    pointerId?: number;
     startClientX: number;
     startClientY: number;
     origW: number;
@@ -316,9 +318,37 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   } | null>(null);
   const [rotating, setRotating] = useState<{
     id: string;
+    pointerId?: number;
     centerX: number;
     centerY: number;
   } | null>(null);
+  const activeTouchIdsRef = useRef<Set<number>>(new Set());
+
+  useEffect(() => {
+    const onTouchPtrDown = (ev: PointerEvent) => {
+      if (ev.pointerType === 'touch') {
+        activeTouchIdsRef.current.add(ev.pointerId);
+      }
+    };
+    const onTouchPtrEnd = (ev: PointerEvent) => {
+      if (ev.pointerType === 'touch') {
+        activeTouchIdsRef.current.delete(ev.pointerId);
+      }
+    };
+    const onBlurClear = () => {
+      activeTouchIdsRef.current.clear();
+    };
+    window.addEventListener('pointerdown', onTouchPtrDown, true);
+    window.addEventListener('pointerup', onTouchPtrEnd, true);
+    window.addEventListener('pointercancel', onTouchPtrEnd, true);
+    window.addEventListener('blur', onBlurClear);
+    return () => {
+      window.removeEventListener('pointerdown', onTouchPtrDown, true);
+      window.removeEventListener('pointerup', onTouchPtrEnd, true);
+      window.removeEventListener('pointercancel', onTouchPtrEnd, true);
+      window.removeEventListener('blur', onBlurClear);
+    };
+  }, []);
 
   // Ephemeral zero-lag preview transform during drag / resize / rotate.
   // Updated via RAF without calling onUpdateAnnotation until pointerup!
@@ -1105,6 +1135,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!e.isPrimary) return;
+    if (e.pointerType === 'touch' && activeTouchIdsRef.current.size >= 2) {
+      return;
+    }
     if (!isDrawingMode) {
       clearAllSelection();
       return;
@@ -1289,9 +1323,51 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       }
     };
 
+    const activePointerId =
+      moving?.pointerId ?? resizing?.pointerId ?? rotating?.pointerId;
+    let abortedByMultiTouch = false;
+
+    const abortTransformWithoutCommit = () => {
+      if (abortedByMultiTouch) return;
+      abortedByMultiTouch = true;
+      if (dragRafRef.current) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = 0;
+      }
+      liveTransformRef.current = null;
+      setLiveTransform(null);
+      setMoving(null);
+      setResizing(null);
+      setRotating(null);
+    };
+
+    const onWinPtrDownCancelIfMultiTouch = (ev: PointerEvent) => {
+      if (
+        ev.pointerType === 'touch' &&
+        (activeTouchIdsRef.current.size >= 2 ||
+          (activePointerId !== undefined && ev.pointerId !== activePointerId))
+      ) {
+        abortTransformWithoutCommit();
+      }
+    };
+
+    const onWinTouchStartCancelIfMultiTouch = (ev: TouchEvent) => {
+      if (ev.touches.length >= 2) {
+        abortTransformWithoutCommit();
+      }
+    };
+
     let hasCrossedThreshold = Boolean(moving?.hasDragged);
 
     const onWinMove = (ev: PointerEvent) => {
+      if (abortedByMultiTouch) return;
+      if (ev.pointerType === 'touch' && activeTouchIdsRef.current.size >= 2) {
+        abortTransformWithoutCommit();
+        return;
+      }
+      if (activePointerId !== undefined && ev.pointerId !== activePointerId) {
+        return;
+      }
       if (ev.cancelable) ev.preventDefault();
 
       if (rotating) {
@@ -1380,7 +1456,14 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       }
     };
 
-    const onWinUp = () => {
+    const onWinUp = (ev: PointerEvent) => {
+      if (activePointerId !== undefined && ev.pointerId !== activePointerId) {
+        return;
+      }
+      if (ev.type === 'pointercancel' || abortedByMultiTouch) {
+        abortTransformWithoutCommit();
+        return;
+      }
       if (dragRafRef.current) {
         window.cancelAnimationFrame(dragRafRef.current);
         dragRafRef.current = 0;
@@ -1416,6 +1499,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       }
     };
 
+    window.addEventListener('pointerdown', onWinPtrDownCancelIfMultiTouch, true);
+    window.addEventListener('touchstart', onWinTouchStartCancelIfMultiTouch, {
+      capture: true,
+      passive: true,
+    });
     window.addEventListener('pointermove', onWinMove, {passive: false});
     window.addEventListener('pointerup', onWinUp);
     window.addEventListener('pointercancel', onWinUp);
@@ -1427,6 +1515,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         window.cancelAnimationFrame(dragRafRef.current);
         dragRafRef.current = 0;
       }
+      window.removeEventListener('pointerdown', onWinPtrDownCancelIfMultiTouch, true);
+      window.removeEventListener('touchstart', onWinTouchStartCancelIfMultiTouch, true);
       window.removeEventListener('pointermove', onWinMove);
       window.removeEventListener('pointerup', onWinUp);
       window.removeEventListener('pointercancel', onWinUp);
@@ -1739,7 +1829,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      className={`absolute inset-0 z-10 ${
+      style={{width, height}}
+      className={`absolute left-0 top-0 z-10 ${
         isTransforming
           ? 'pointer-events-auto select-none touch-none cursor-grabbing'
           : isDrawingMode
@@ -2600,7 +2691,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             activeTool === 'select' || activeTool === 'text';
 
           const startDrag = (e: React.PointerEvent) => {
-            if (ann.locked || e.button !== 0) return;
+            if (ann.locked || e.button !== 0 || !e.isPrimary) return;
+            if (e.pointerType === 'touch' && activeTouchIdsRef.current.size >= 2) {
+              return;
+            }
             const isTextItem = ann.tool === 'text' || ann.tool === 'textEdit';
             if (isTextItem ? !canInteractText : activeTool !== 'select') return;
             e.stopPropagation();
@@ -2644,6 +2738,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             }
             setMoving({
               id: ann.id,
+              pointerId: e.pointerId,
               startClientX: e.clientX,
               startClientY: e.clientY,
               origX: ann.x,
@@ -3892,6 +3987,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                           if (!parentRect) return;
                           setRotating({
                             id: ann.id,
+                            pointerId: e.pointerId,
                             centerX: parentRect.left + parentRect.width / 2,
                             centerY: parentRect.top + parentRect.height / 2,
                           });
@@ -3925,6 +4021,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                         }
                         setResizing({
                           id: ann.id,
+                          pointerId: e.pointerId,
                           startClientX: e.clientX,
                           startClientY: e.clientY,
                           origW: Math.max(0.02, ann.w),
@@ -4019,6 +4116,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                         e.stopPropagation();
                         setResizing({
                           id: ann.id,
+                          pointerId: e.pointerId,
                           startClientX: e.clientX,
                           startClientY: e.clientY,
                           origW: Math.max(0.04, ann.w),
@@ -4110,6 +4208,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                         e.stopPropagation();
                         setResizing({
                           id: ann.id,
+                          pointerId: e.pointerId,
                           startClientX: e.clientX,
                           startClientY: e.clientY,
                           origW: Math.max(0.04, ann.w),

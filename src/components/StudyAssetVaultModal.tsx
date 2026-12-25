@@ -43,6 +43,7 @@ interface StudyAssetVaultModalProps {
   defaultInkBlend?: boolean;
   onClose: () => void;
   onInsert: (placed: PlacedVaultAsset) => void;
+  hubTabBar?: React.ReactNode;
 }
 
 /**
@@ -99,6 +100,7 @@ const VaultThumbCard: React.FC<{
             src={artUrl}
             alt={asset.title}
             loading="lazy"
+            decoding="async"
             draggable={false}
             className="h-full w-full object-contain transition-transform duration-150 group-hover:scale-[1.03]"
             style={getInkOnPaperBlendStyle(darkMode, true)}
@@ -181,6 +183,7 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
   defaultInkBlend = true,
   onClose,
   onInsert,
+  hubTabBar,
 }) => {
   const [mode, setMode] = useState<'browse' | 'import'>('browse');
   const [customAssets, setCustomAssets] = useState<VaultAssetRecord[]>([]);
@@ -452,7 +455,8 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {hubTabBar}
             <div className="flex rounded-lg border border-[#DCE1EA] bg-[#F1F5F9] p-0.5 text-xs dark:border-[#2B3548] dark:bg-[#1B2230]">
               <button
                 type="button"

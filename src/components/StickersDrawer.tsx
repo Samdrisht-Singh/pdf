@@ -41,6 +41,7 @@ interface StickersDrawerProps {
   onClose: () => void;
   onPlaceAsset: (req: StickerPlacementRequest) => void;
   onNotify?: (tone: 'success' | 'info' | 'error', title: string, detail?: string) => void;
+  hubTabBar?: React.ReactNode;
 }
 
 const CATEGORIES: Array<{
@@ -59,6 +60,7 @@ export const StickersDrawer: React.FC<StickersDrawerProps> = ({
   onClose,
   onPlaceAsset,
   onNotify,
+  hubTabBar,
 }) => {
   const [category, setCategory] = useState<StickerDrawerCategory>('notes-flags');
   const [customStickers, setCustomStickers] = useState<CustomStickerRecord[]>([]);
@@ -196,6 +198,12 @@ export const StickersDrawer: React.FC<StickersDrawerProps> = ({
           <X className="w-4 h-4" />
         </button>
       </div>
+
+      {hubTabBar && (
+        <div className="px-2 py-1.5 border-b border-[#E2E8F0] dark:border-[#243044] flex justify-center shrink-0 bg-[#F8FAFC] dark:bg-[#101622] overflow-x-auto">
+          {hubTabBar}
+        </div>
+      )}
 
       {/* Category Tabs */}
       <div className="px-2 py-1.5 border-b border-[#E2E8F0] dark:border-[#243044] grid grid-cols-4 gap-1 shrink-0 bg-[#F8FAFC] dark:bg-[#101622]">

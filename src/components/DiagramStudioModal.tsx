@@ -57,6 +57,7 @@ interface DiagramStudioModalProps {
   darkMode?: boolean;
   onClose: () => void;
   onInsert: (diagram: DiagramData) => void;
+  hubTabBar?: React.ReactNode;
 }
 
 const PALETTE_OPTIONS: Array<{id: ChartPaletteId; label: string}> = [
@@ -87,6 +88,7 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
   darkMode = false,
   onClose,
   onInsert,
+  hubTabBar,
 }) => {
   const [diagram, setDiagram] = useState<DiagramData>(() =>
     initialDiagram ? JSON.parse(JSON.stringify(initialDiagram)) : createDefaultDiagram('flowchart')
@@ -562,6 +564,11 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
       data-diagram-studio-modal="true"
     >
       <div className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-[#DCE1EA] bg-white text-[#141B29] shadow-2xl dark:border-[#2C3548] dark:bg-[#161B26] dark:text-[#EDF1F7]">
+        {hubTabBar && (
+          <div className="flex items-center justify-between gap-2 border-b border-[#E5E9F0] bg-[#F8FAFC] px-4 py-2 dark:border-[#252D3D] dark:bg-[#101622]">
+            {hubTabBar}
+          </div>
+        )}
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E9F0] px-4 py-2.5 dark:border-[#252D3D]">
           <div className="flex items-center gap-2">

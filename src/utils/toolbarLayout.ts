@@ -20,6 +20,7 @@ export type ReaderToolbarItemId =
   | 'autoPen'
   | 'laser'
   | 'insert'
+  | 'assets'
   | 'signForms'
   | 'rotateLeft'
   | 'rotateRight'
@@ -96,7 +97,7 @@ export const TOOLBAR_CHROME_OVERHEAD_PX = 48; // px-2.5 (20) + outer gap-2 (16) 
 export const FILES_BUTTON_WIDTH_PX = 78;
 export const MORE_BUTTON_WIDTH_PX = 82;
 export const HIGHLIGHT_DOTS_WIDTH_PX = 104;
-export const FONT_PICKER_BUTTON_WIDTH_PX = 122; // "Aa" + max-w-[74px] font label + padding + border
+export const FONT_PICKER_BUTTON_WIDTH_PX = 52; // Compact "Aa" on portrait tablets (label shown lg+)
 export const APPLY_BUTTON_WIDTH_PX = 108;
 
 /** Fixed widths of non-reader studio sub-mode strips (rendered inline in Group 2). */
@@ -132,7 +133,8 @@ export const TOOLBAR_ITEM_WIDTH_PX: Record<ToolbarItemId, number> = {
   lasso: 34,
   autoPen: 34,
   laser: 34,
-  insert: 80,
+  insert: 78,
+  assets: 76,
   signForms: 118,
   rotateLeft: 34,
   rotateRight: 34,
@@ -229,11 +231,13 @@ const READER_PRIORITY_ORDER: ToolbarItemId[] = [
   'lasso',
   'autoPen',
   'laser',
+  'dictionary',
   'notes',
   'study',
   'templates',
   'examTools',
   'insert',
+  'assets',
   'signForms',
   'search',
   'leftPanel',
@@ -316,6 +320,7 @@ function computeDividerBudget(visible: Set<ToolbarItemId>, mode: ToolbarLayoutMo
       visible.has('note') ||
       visible.has('text') ||
       visible.has('insert') ||
+      visible.has('assets') ||
       visible.has('signForms');
     if (hasInsertGroup) dividers += 1;
     const hasNavigateGroup =
@@ -381,10 +386,11 @@ export function computeDesktopToolbarLayout(
   let fixedSubBarPx = 0;
 
   if (mode === 'reader') {
-    // Select, Highlight & Dictionary ("Meaning") are ALWAYS visible in Reader mode
+    // Select, Highlight, Insert & unified Assets stay ALWAYS visible (including portrait tablets)
     pinnedIds.add('select');
     pinnedIds.add('highlight');
-    pinnedIds.add('dictionary');
+    pinnedIds.add('insert');
+    pinnedIds.add('assets');
     priorityCandidates = READER_PRIORITY_ORDER.filter((id) => !pinnedIds.has(id));
   } else if (mode === 'page' && hasActiveTab) {
     pinnedIds.add('studio:page');
@@ -479,6 +485,7 @@ export function computeDesktopToolbarLayout(
     'ink',
     'laser',
     'insert',
+    'assets',
     'signForms',
     'notes',
     'study',

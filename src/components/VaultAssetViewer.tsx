@@ -22,7 +22,23 @@ export function getVaultArtDataUrl(artSrc: string, isInlineSvg?: boolean): strin
   if (isInlineSvg || trimmed.startsWith('<svg')) {
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(trimmed)}`;
   }
-  return trimmed;
+  if (
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://')
+  ) {
+    return trimmed;
+  }
+  const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '/');
+  if (trimmed.startsWith('/')) {
+    // Avoid double-prefixing if already prefixed with base URL (e.g. /pdf/vault/...)
+    if (base !== '/' && trimmed.startsWith(base)) {
+      return trimmed;
+    }
+    return `${base}${trimmed.replace(/^\/+/, '')}`;
+  }
+  return `${base}${trimmed.replace(/^\.\//, '')}`;
 }
 
 interface VaultAssetViewerProps {
