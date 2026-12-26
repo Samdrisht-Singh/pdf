@@ -151,6 +151,7 @@ import {
   DEFAULT_NOTEBOOK_THEME,
   EMPTY_NOTEBOOK_DOC_STATE,
   STICKY_NOTE_COLORS,
+  isHexDark,
   loadNotebookDocState,
   saveNotebookDocState,
 } from '../utils/notebookTheme';
@@ -3606,6 +3607,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         {/* Central PDF Desk Viewport */}
         <div
           ref={nbDeskRef}
+          data-laser-active={
+            laserActive || (stylusActive && stylusSettings?.tool === 'laser')
+              ? 'true'
+              : undefined
+          }
           style={
             notebookMode &&
             activeNbTheme.deskColor.toLowerCase() !==
@@ -3613,7 +3619,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               ? {backgroundColor: activeNbTheme.deskColor}
               : undefined
           }
-          className={`flex-1 min-w-0 relative flex flex-col ${
+          className={`flex-1 min-w-0 min-h-0 max-w-full overflow-hidden relative flex flex-col ${
             notebookMode
               ? 'ff-notebook-desk'
               : 'bg-[#F1F3F6] dark:bg-[#0D1119]'
@@ -4358,7 +4364,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             <div
               data-floating-zoom-pill="true"
               onPointerDown={(e) => e.stopPropagation()}
-              className="fixed bottom-16 md:bottom-11 right-3 md:right-4 z-30 flex flex-col items-end gap-1.5 select-none"
+              className="fixed bottom-[calc(68px+env(safe-area-inset-bottom))] md:bottom-[calc(44px+env(safe-area-inset-bottom))] right-3 md:right-4 z-[39] flex flex-col items-end gap-1.5 select-none"
             >
               {zoomPopoverOpen && (
                 <div className="w-56 rounded-xl bg-white/95 dark:bg-[#1E2025]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-white/12 shadow-2xl p-3 space-y-2.5 text-xs text-[#141B29] dark:text-slate-100">
@@ -4495,7 +4501,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             />
           )}
 
-          {/* Ephemeral Standalone Neon Laser Pointer Canvas Overlay (outside any filter: invert() ancestor) */}
+          {/* Ephemeral Standalone Neon Laser Pointer Canvas Overlay (topmost z-[38], outside any filter: invert() ancestor) */}
           {(laserActive || (stylusActive && stylusSettings?.tool === 'laser')) &&
             laserSettings && (
               <LaserPointerOverlay
@@ -4507,6 +4513,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 performanceMode={performanceMode}
                 palmRejection={stylusSettings?.palmRejection ?? true}
                 fingerDraws={stylusSettings?.fingerDraws ?? false}
+                isDarkSurface={
+                  tab.readingFilter === 'dark' ||
+                  (notebookMode && isHexDark(activeNbTheme.paperColor))
+                }
                 onPenDetected={onPenDetected}
               />
             )}
@@ -4705,7 +4715,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
       {/* Desktop Bottom Status, View & Zoom Bar (Hidden on mobile where bottom toolbar sits, and hidden in Focus mode) */}
       {!focusMode && (
-        <footer data-locked-bottom-bar="true" className="hidden md:flex h-9 bg-white dark:bg-[#151C28] border-t border-[#E2E8F0] dark:border-[#243044] px-2.5 lg:px-3.5 items-center justify-between gap-2 lg:gap-4 text-xs text-[#5A6578] dark:text-slate-400 shrink-0 select-none min-w-0 overflow-x-auto no-scrollbar">
+        <footer data-locked-bottom-bar="true" className="hidden md:flex w-full max-w-full min-h-[36px] pb-[env(safe-area-inset-bottom)] bg-white dark:bg-[#151C28] border-t border-[#E2E8F0] dark:border-[#243044] px-2 lg:px-3 items-center justify-between gap-1.5 lg:gap-3 text-xs text-[#5A6578] dark:text-slate-400 shrink-0 select-none min-w-0 overflow-x-auto no-scrollbar">
         <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
           <button
             type="button"
@@ -4990,7 +5000,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               step={5}
               value={Math.round(effectiveScale * 100)}
               onChange={(e) => setZoomCustom(Number(e.target.value) / 100)}
-              className="hidden xl:block w-20 accent-[#D93025] cursor-pointer"
+              className="hidden 2xl:block w-20 accent-[#D93025] cursor-pointer"
               aria-label="Zoom Slider"
             />
             <button

@@ -681,3 +681,9 @@ header[data-locked-top-bar="true"],
   -webkit-touch-callout: none;
 }
 
+/* While standalone Laser Pointer is active, force ink/annotation layers below it to never intercept pointers */
+[data-laser-active="true"] [data-stylus-layer],
+[data-laser-active="true"] [data-stylus-layer] canvas,
+[data-laser-active="true"] [data-annotation-layer="true"] {
+  pointer-events: none !important;
+}

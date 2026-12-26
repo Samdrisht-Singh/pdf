@@ -9018,7 +9018,7 @@ export default function App() {
 
   return (
     <div
-      className="ff-app-shell fixed inset-0 h-dvh w-full max-w-full min-w-0 flex flex-col overflow-hidden bg-[#ECEEF2] dark:bg-[#0D1119] text-[#141B29] dark:text-[#F1F5F9]"
+      className="ff-app-shell fixed inset-0 h-[100dvh] w-full max-w-[100vw] min-w-0 flex flex-col overflow-hidden bg-[#ECEEF2] dark:bg-[#0D1119] text-[#141B29] dark:text-[#F1F5F9]"
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -9093,7 +9093,7 @@ export default function App() {
 
       {/* TOP DOCUMENT TAB STRIP (Desktop/Tablet, hidden in Focus Mode) */}
       {!focusMode && (
-        <header data-locked-top-bar="true" className="relative z-50 hidden md:flex w-full max-w-full min-w-0 overflow-hidden h-9 bg-[#141C2B] dark:bg-[#0A0E16] text-white items-center justify-between gap-2 px-2.5 shrink-0 select-none">
+        <header data-locked-top-bar="true" className="relative z-50 hidden md:flex w-full max-w-full min-w-0 overflow-x-auto no-scrollbar h-9 bg-[#141C2B] dark:bg-[#0A0E16] text-white items-center justify-between gap-2 px-2.5 shrink-0 select-none">
           <div className="flex items-center gap-1.5 min-w-0 flex-1 h-full">
             <button
               type="button"
@@ -9388,11 +9388,11 @@ export default function App() {
 
       {/* ONE SLIM, GROUPED TOP TOOLBAR (Hidden in Focus Mode) */}
       {!focusMode && (
-        <div className="relative z-40 bg-white dark:bg-[#151C28] border-b border-[#E2E8F0] dark:border-[#243044] shrink-0 select-none">
+        <div className="relative z-40 w-full max-w-full min-w-0 bg-white dark:bg-[#151C28] border-b border-[#E2E8F0] dark:border-[#243044] shrink-0 select-none">
           {/* Mobile Compact Header (< 768px) — calm, readable title, >=40px touch targets */}
           <div
             data-mobile-header="true"
-            className="flex md:hidden min-h-[48px] px-2 pt-[env(safe-area-inset-top)] items-center justify-between gap-1.5"
+            className="flex md:hidden w-full max-w-full min-w-0 overflow-x-auto no-scrollbar shrink-0 min-h-[48px] px-2 pt-[env(safe-area-inset-top)] items-center justify-between gap-1.5"
           >
             <div className="flex items-center gap-1.5 min-w-0 flex-1">
               <button
@@ -9494,7 +9494,7 @@ export default function App() {
             ref={desktopToolbarRef}
             data-desktop-toolbar="true"
             data-locked-top-bar="true"
-            className="hidden md:flex w-full max-w-full min-w-0 h-11 px-2.5 items-center justify-between gap-2 overflow-hidden"
+            className="hidden md:flex w-full max-w-full min-w-0 shrink-0 h-11 px-2 lg:px-2.5 items-center justify-between gap-1.5 lg:gap-2 overflow-x-auto no-scrollbar"
           >
             {/* Group 1: File CTA + Visible File & History Actions */}
             <div className="flex items-center gap-1 shrink-0">

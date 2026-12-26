@@ -1838,6 +1838,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   return (
     <div
       ref={layerRef}
+      data-annotation-layer="true"
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}

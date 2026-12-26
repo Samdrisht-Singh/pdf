@@ -1025,7 +1025,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
       <nav
         data-mobile-bottom-bar="true"
         aria-label="Mobile toolbar"
-        className="md:hidden min-h-[60px] pb-[env(safe-area-inset-bottom)] bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border-t border-[#E2E8F0] dark:border-[#243044] grid grid-cols-5 items-center shrink-0 select-none z-30"
+        className="md:hidden w-full max-w-full min-w-0 overflow-x-auto no-scrollbar min-h-[60px] pb-[env(safe-area-inset-bottom)] bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border-t border-[#E2E8F0] dark:border-[#243044] grid grid-cols-5 items-center shrink-0 select-none z-30"
       >
         <button
           type="button"
