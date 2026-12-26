@@ -930,6 +930,7 @@ export default function App() {
   const [stylusSettings, setStylusSettings] = useState<StylusSettings>(() =>
     loadStylusSettings()
   );
+  const userChoseFingerDrawsRef = useRef(false);
   const [stylusHistory, setStylusHistory] =
     useState<StylusHistoryState>(EMPTY_STYLUS_HISTORY);
 
@@ -4694,8 +4695,21 @@ export default function App() {
     setLaserActive((prev) => {
       const next = !prev;
       if (next) {
-        setStylusActive(false);
         setActiveTool('select');
+        setOcclusionMode('off');
+        setSnipModeActive(false);
+        setStylusSettings((s) => {
+          const updated: StylusSettings = {...s, tool: 'laser'};
+          saveStylusSettings(updated);
+          return updated;
+        });
+      } else {
+        setStylusSettings((s) => {
+          if (s.tool !== 'laser') return s;
+          const updated: StylusSettings = {...s, tool: 'pen'};
+          saveStylusSettings(updated);
+          return updated;
+        });
       }
       return next;
     });
@@ -4746,6 +4760,15 @@ export default function App() {
 
   const handlePatchStylusSettings = useCallback(
     (patch: Partial<StylusSettings>) => {
+      if (typeof patch.fingerDraws === 'boolean') {
+        userChoseFingerDrawsRef.current = patch.fingerDraws;
+      }
+      if (patch.tool === 'laser') {
+        setLaserActive(true);
+        setActiveTool('select');
+      } else if (patch.tool) {
+        setLaserActive(false);
+      }
       setStylusSettings((prev) => {
         const next = {...prev, ...patch};
         saveStylusSettings(next);
@@ -4754,6 +4777,24 @@ export default function App() {
     },
     []
   );
+
+  const handlePenDetected = useCallback(() => {
+    if (userChoseFingerDrawsRef.current) return;
+    setStylusSettings((prev) => {
+      if (prev.palmRejection && !prev.fingerDraws) return prev;
+      const next = {...prev, palmRejection: true, fingerDraws: false};
+      saveStylusSettings(next);
+      return next;
+    });
+  }, []);
+
+  const handleActivateTextTool = useCallback(() => {
+    setLaserActive(false);
+    setStylusActive(false);
+    setOcclusionMode('off');
+    setSnipModeActive(false);
+    setActiveTool('text');
+  }, []);
 
   const handleToggleLasso = useCallback(() => {
     if (stylusActive && stylusSettings.tool === 'lasso') {
@@ -8885,7 +8926,7 @@ export default function App() {
         case 'text':
           return activeTool === 'text';
         case 'ink':
-          return (stylusActive && stylusSettings.tool !== 'lasso') || activeTool === 'ink';
+          return (stylusActive && stylusSettings.tool !== 'lasso' && stylusSettings.tool !== 'laser') || activeTool === 'ink';
         case 'lasso':
           return stylusActive && stylusSettings.tool === 'lasso';
         case 'autoPen':
@@ -9659,7 +9700,7 @@ export default function App() {
                     <ToolbarIconBtn
                       icon={PenLine}
                       title="Stylus Doodle (Pen, Pencil, Highlighter, Eraser, Lasso)"
-                      active={(stylusActive && stylusSettings.tool !== 'lasso') || activeTool === 'ink'}
+                      active={(stylusActive && stylusSettings.tool !== 'lasso' && stylusSettings.tool !== 'laser') || activeTool === 'ink'}
                       onClick={() => pickTool('ink', '#141B29')}
                     />
                   )}
@@ -10782,7 +10823,7 @@ export default function App() {
                               <DropdownItem
                                 icon={PenLine}
                                 label="Stylus Doodle"
-                                active={(stylusActive && stylusSettings.tool !== 'lasso') || activeTool === 'ink'}
+                                active={(stylusActive && stylusSettings.tool !== 'lasso' && stylusSettings.tool !== 'laser') || activeTool === 'ink'}
                                 onClick={() => {
                                   pickTool('ink', '#141B29');
                                   setMoreMenuOpen(false);
@@ -11844,6 +11885,8 @@ export default function App() {
               setStylusActive(next);
             }}
             onPatchStylusSettings={handlePatchStylusSettings}
+            onPenDetected={handlePenDetected}
+            onActivateTextTool={handleActivateTextTool}
             handwritingSettings={handwritingSettings}
             onUpdateHandwritingSettings={handleUpdateHandwritingSettings}
             onOpenWriteBox={() => setWriteBoxOpen(true)}
@@ -11886,7 +11929,15 @@ export default function App() {
             laserSettings={laserSettings}
             onPatchLaserSettings={handlePatchLaserSettings}
             onResetLaserSettings={handleResetLaserSettings}
-            onCloseLaser={() => setLaserActive(false)}
+            onCloseLaser={() => {
+              setLaserActive(false);
+              setStylusSettings((s) => {
+                if (s.tool !== 'laser') return s;
+                const updated: StylusSettings = {...s, tool: 'pen'};
+                saveStylusSettings(updated);
+                return updated;
+              });
+            }}
             onToggleLaser={handleToggleLaser}
             snipModeActive={isReadOnlyCanvas ? false : snipModeActive}
             onCaptureSnip={handleCaptureSnip}

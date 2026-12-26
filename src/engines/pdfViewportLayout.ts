@@ -54,7 +54,7 @@ export interface ScrollAnchor {
 export const DEFAULT_A4_SIZE: PageBaseSize = {width: 595, height: 842};
 
 export const MAX_CANVAS_PIXELS_NORMAL = 20_000_000; // razor-sharp HiDPI rendering up to high zoom
-export const MAX_CANVAS_PIXELS_TABLET = 12_000_000; // crisp HiDPI buffer on modern Android/iPadOS tablets
+export const MAX_CANVAS_PIXELS_TABLET = 16_000_000; // razor-sharp HiDPI buffer on tablets up to 2.5x DPR
 export const MAX_CANVAS_PIXELS_PERF = 2_400_000; // lean buffer in Performance mode
 
 /**

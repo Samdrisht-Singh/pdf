@@ -13,15 +13,20 @@ interface LaserPointerOverlayProps {
   /** The reader viewport container element to track hover & pointer input over */
   containerRef: React.RefObject<HTMLElement | null>;
   performanceMode?: boolean;
+  /** When true (default), touch fingers pan/pinch instead of firing the laser */
+  palmRejection?: boolean;
+  /** When true, allows 1-finger touch to draw laser trails */
+  fingerDraws?: boolean;
+  /** Called when a hardware stylus ('pen') event is detected */
+  onPenDetected?: () => void;
 }
 
 /**
- * Ephemeral full-viewport Laser Pointer overlay supporting mouse, finger, and stylus.
- * - Dot & Reading-line modes respond smoothly to hover (mouse/stylus) AND press+drag (mouse/finger/stylus).
- * - Fading trail mode draws luminous vanishing ribbons on press+drag (mouse/finger/stylus)
- *   and shows a gentle guide dot on hover.
- * - On touchscreens (phones/tablets), 1-finger press+drag stays pressed without triggering page scroll,
- *   and the beam floats slightly above the fingertip so the finger never obscures it; 2 fingers still pinch/scroll.
+ * Ephemeral full-viewport NoteIn-style glowing neon Laser Pointer overlay.
+ * - Mounted outside any CSS filter: invert() / hue-rotate() ancestor.
+ * - Strictly routes PointerEvent.pointerType: pen & mouse always draw the glowing beam;
+ *   touch fingers are ignored (allowing smooth 1-finger pan & 2-finger pinch) whenever
+ *   Palm Rejection is ON and Finger Draws is OFF.
  * - Never saves anything to the PDF or document state.
  */
 const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
@@ -29,12 +34,21 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
   settings,
   containerRef,
   performanceMode = false,
+  palmRejection = true,
+  fingerDraws = false,
+  onPenDetected,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const settingsRef = useRef<LaserPointerSettings>(settings);
   settingsRef.current = settings;
   const perfRef = useRef<boolean>(performanceMode);
   perfRef.current = performanceMode;
+  const palmRejectionRef = useRef<boolean>(palmRejection);
+  palmRejectionRef.current = palmRejection;
+  const fingerDrawsRef = useRef<boolean>(fingerDraws);
+  fingerDrawsRef.current = fingerDraws;
+  const onPenDetectedRef = useRef(onPenDetected);
+  onPenDetectedRef.current = onPenDetected;
 
   const cursorRef = useRef<{x: number; y: number; active: boolean} | null>(null);
   const trailRef = useRef<LaserTrailPoint[]>([]);
@@ -65,7 +79,7 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
       return;
     }
 
-    // Protect 1-finger laser drag from browser scroll hijack & native text selection on phones/tablets
+    // Protect laser drag from native text selection; ONLY lock touch-action when Finger Draws is ON
     const prevTouchAction = container.style.touchAction;
     const prevUserSelect = container.style.userSelect;
     const prevWebkitUserSelect = (
@@ -76,7 +90,8 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
     ).webkitTouchCallout;
 
     container.dataset.laserActive = 'true';
-    container.style.touchAction = 'none';
+    container.style.touchAction =
+      palmRejection && !fingerDraws ? 'pan-x pan-y' : 'none';
     container.style.userSelect = 'none';
     (
       container.style as CSSStyleDeclaration & {webkitUserSelect?: string}
@@ -208,7 +223,14 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
     const onPointerDown = (ev: PointerEvent) => {
       if (isInsideInteractiveToolbar(ev.target)) return;
 
+      if (ev.pointerType === 'pen') {
+        onPenDetectedRef.current?.();
+      }
+
       if (ev.pointerType === 'touch') {
+        if (palmRejectionRef.current && !fingerDrawsRef.current) {
+          return;
+        }
         activeTouchIdsRef.current.add(ev.pointerId);
         // If 2+ fingers are down (pinch-zoom / 2-finger scroll), pause laser cleanly
         if (activeTouchIdsRef.current.size >= 2) {
@@ -243,6 +265,14 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
     };
 
     const onPointerMove = (ev: PointerEvent) => {
+      if (
+        ev.pointerType === 'touch' &&
+        palmRejectionRef.current &&
+        !fingerDrawsRef.current
+      ) {
+        return;
+      }
+
       const isActiveDrag = activePointerIdRef.current === ev.pointerId;
 
       if (isInsideInteractiveToolbar(ev.target) && !isActiveDrag) {
@@ -281,7 +311,11 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
     };
 
     const onTouchMove = (ev: TouchEvent) => {
-      // Single-finger laser drag: prevent browser scroll hijack so laser stays pressed and glides smoothly.
+      // When Palm Rejection is ON and Finger Draws is OFF, NEVER block touch scrolling/panning!
+      if (palmRejectionRef.current && !fingerDrawsRef.current) {
+        return;
+      }
+      // Single-finger laser drag (only when Finger Draws is ON): prevent browser scroll hijack.
       // Two or more fingers pass through untouched for pinch-zoom / 2-finger scroll.
       if (
         ev.touches.length === 1 &&
@@ -361,7 +395,7 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
       canvas.width = 0;
       canvas.height = 0;
     };
-  }, [active, containerRef, performanceMode]);
+  }, [active, containerRef, performanceMode, palmRejection, fingerDraws]);
 
   // Re-render immediately if user tweaks colour/radius/glow/opacity while laser is visible
   useEffect(() => {
@@ -389,6 +423,7 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
       ref={canvasRef}
       aria-hidden="true"
       data-laser-overlay="true"
+      style={{filter: 'none', mixBlendMode: 'normal'}}
       className="pointer-events-none absolute inset-0 z-25 w-full h-full"
     />
   );

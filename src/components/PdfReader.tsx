@@ -248,6 +248,8 @@ interface PdfReaderProps {
   onUndoStylus?: () => void;
   onRedoStylus?: () => void;
   onInsertBlankPageAfterCurrent?: () => void;
+  onPenDetected?: () => void;
+  onActivateTextTool?: () => void;
   handwritingSettings?: HandwritingSettings;
   onUpdateHandwritingSettings?: (patch: Partial<HandwritingSettings>) => void;
   onOpenWriteBox?: () => void;
@@ -537,6 +539,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onUndoStylus,
   onRedoStylus,
   onInsertBlankPageAfterCurrent,
+  onPenDetected,
+  onActivateTextTool,
   handwritingSettings,
   onUpdateHandwritingSettings,
   onOpenWriteBox,
@@ -2887,9 +2891,25 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       el.style.touchAction = 'pan-x pan-y';
     };
 
+    let directTouchPinchActive = false;
+    let directPinchStartDist = 0;
+    let directPinchBaseScale = effectiveScaleRef.current;
+
+    const getTwoTouchMetrics = (touches: TouchList) => {
+      const t0 = touches[0];
+      const t1 = touches[1];
+      const dx = t1.clientX - t0.clientX;
+      const dy = t1.clientY - t0.clientY;
+      return {
+        dist: Math.hypot(dx, dy),
+        midX: (t0.clientX + t1.clientX) * 0.5,
+        midY: (t0.clientY + t1.clientY) * 0.5,
+      };
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       if (pinchZoomTarget !== 'page' || zoomLockedRef.current) return;
-      if (e.pointerType === 'pen') return;
+      if (e.pointerType === 'pen' || e.pointerType === 'touch') return;
 
       const state = gpuPinchStateRef.current;
       const base = state.active ? state.targetScale : effectiveScaleRef.current;
@@ -2898,7 +2918,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
     const onPointerMove = (e: PointerEvent) => {
       if (pinchZoomTarget !== 'page' || zoomLockedRef.current) return;
-      if (e.pointerType === 'pen') return;
+      if (e.pointerType === 'pen' || e.pointerType === 'touch') return;
 
       const snap = tracker.onPointerMove(e);
       if (snap) {
@@ -2909,6 +2929,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
 
     const onPointerUpOrCancel = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
       const wasTracked = tracker.onPointerUpOrCancel(e.pointerId);
       if (wasTracked && tracker.getTouchCount() < 2) {
         restoreTouchAction();
@@ -2922,6 +2943,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       if (pinchZoomTarget !== 'page') return;
       if (e.touches.length >= 2) {
         e.preventDefault();
+        if (zoomLockedRef.current) {
+          directTouchPinchActive = false;
+          return;
+        }
+        const m = getTwoTouchMetrics(e.touches);
+        if (m.dist > 8) {
+          directTouchPinchActive = true;
+          directPinchStartDist = m.dist;
+          directPinchBaseScale = gpuPinchStateRef.current.active
+            ? gpuPinchStateRef.current.targetScale
+            : effectiveScaleRef.current;
+        }
       }
     };
 
@@ -2929,12 +2962,43 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       if (pinchZoomTarget !== 'page') return;
       if (e.touches.length >= 2) {
         e.preventDefault();
+        if (zoomLockedRef.current) return;
+        const m = getTwoTouchMetrics(e.touches);
+        if (!directTouchPinchActive) {
+          if (m.dist > 8) {
+            directTouchPinchActive = true;
+            directPinchStartDist = m.dist;
+            directPinchBaseScale = gpuPinchStateRef.current.active
+              ? gpuPinchStateRef.current.targetScale
+              : effectiveScaleRef.current;
+          }
+          return;
+        }
+        if (directPinchStartDist > 8 && m.dist > 8) {
+          const nextScale = clampDocZoom(
+            directPinchBaseScale * (m.dist / directPinchStartDist)
+          );
+          scheduleGpuPinchZoom(nextScale, m.midX, m.midY, {
+            allowPan: true,
+          });
+        }
       }
     };
 
     const onTouchEndOrCancel = (e: TouchEvent) => {
       if (e.touches.length < 2) {
+        directTouchPinchActive = false;
+        directPinchStartDist = 0;
         restoreTouchAction();
+        if (gpuPinchStateRef.current.active) {
+          commitGpuPinch();
+        }
+      } else if (!zoomLockedRef.current && e.touches.length === 2) {
+        const m = getTwoTouchMetrics(e.touches);
+        directPinchStartDist = m.dist;
+        directPinchBaseScale = gpuPinchStateRef.current.active
+          ? gpuPinchStateRef.current.targetScale
+          : effectiveScaleRef.current;
       }
     };
 
@@ -4200,6 +4264,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                         onPreviewStylusStrokes ? handlePreviewPdfStylus : undefined
                       }
                       onAutoActivateStylus={handleAutoActivateStylus}
+                      onPenDetected={onPenDetected}
                       handwritingSettings={handwritingSettings}
                       hasStrongHwEngine={hasStrongHwEngine}
                       ruledLineHeightPx={notebookLineHeight}
@@ -4430,21 +4495,27 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             />
           )}
 
-          {/* Ephemeral Laser Pointer Canvas Overlay (Dot, Fading Trail, Reading-Line Bar — never saved) */}
-          {laserActive && laserSettings && (
-            <LaserPointerOverlay
-              active={laserActive}
-              settings={laserSettings}
-              containerRef={viewportRef}
-              performanceMode={performanceMode}
-            />
-          )}
+          {/* Ephemeral Standalone Neon Laser Pointer Canvas Overlay (outside any filter: invert() ancestor) */}
+          {(laserActive || (stylusActive && stylusSettings?.tool === 'laser')) &&
+            laserSettings && (
+              <LaserPointerOverlay
+                active={Boolean(
+                  laserActive || (stylusActive && stylusSettings?.tool === 'laser')
+                )}
+                settings={laserSettings}
+                containerRef={viewportRef}
+                performanceMode={performanceMode}
+                palmRejection={stylusSettings?.palmRejection ?? true}
+                fingerDraws={stylusSettings?.fingerDraws ?? false}
+                onPenDetected={onPenDetected}
+              />
+            )}
 
           {/* Floating Text Editing Studio Bar */}
           {floatingTextBar}
 
-          {/* Calm Floating Stylus Doodle Palette (PDF, Notebook View & Blank Pages) */}
-          {stylusActive && stylusSettings && onPatchStylusSettings && (
+          {/* NoteIn-style Horizontal Studio Toolbar (Text (T) | Pen | Highlighter | Eraser | Lasso | Laser) */}
+          {(stylusActive || laserActive) && stylusSettings && onPatchStylusSettings && (
             <StylusToolbar
               settings={stylusSettings}
               canUndo={canUndoStylus}
@@ -4460,8 +4531,15 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               onUndo={() => onUndoStylus?.()}
               onRedo={() => onRedoStylus?.()}
               onInsertBlankPage={onInsertBlankPageAfterCurrent}
+              onActivateTextTool={onActivateTextTool}
+              textToolActive={activeTool === 'text' && !stylusActive && !laserActive}
               onToggleLaser={onToggleLaser}
-              laserActive={laserActive}
+              laserActive={Boolean(
+                laserActive || (stylusActive && stylusSettings.tool === 'laser')
+              )}
+              laserSettings={laserSettings}
+              onPatchLaserSettings={onPatchLaserSettings}
+              onResetLaserSettings={onResetLaserSettings}
               handwritingSettings={handwritingSettings}
               onUpdateHandwritingSettings={onUpdateHandwritingSettings}
               onOpenWriteBox={onOpenWriteBox}
@@ -4481,12 +4559,16 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                   })
                 );
               }}
-              onClose={() => onSetStylusActive?.(false)}
+              onClose={() => {
+                onSetStylusActive?.(false);
+                onCloseLaser?.();
+              }}
             />
           )}
 
-          {/* Calm Floating Laser Pointer Toolbar (Shortcut: L) */}
+          {/* Fallback standalone Laser Pointer Toolbar only when Stylus toolbar isn't active */}
           {laserActive &&
+            !stylusSettings &&
             laserPanelOpen &&
             laserSettings &&
             onPatchLaserSettings &&

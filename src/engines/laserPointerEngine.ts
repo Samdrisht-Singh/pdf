@@ -1,32 +1,32 @@
 import type {LaserPointerMode, LaserPointerSettings} from '../types/document';
 import {sanitizeHexColor} from '../utils/notebookTheme';
 
-const LASER_SETTINGS_KEY = 'folioforge_laser_settings_v2';
+const LASER_SETTINGS_KEY = 'folioforge_laser_settings_v3';
 
 export const LASER_COLOR_PRESETS: Array<{name: string; hex: string}> = [
-  {name: 'Electric Blue', hex: '#3b82f6'},
-  {name: 'Cyan', hex: '#06b6d4'},
-  {name: 'Crimson', hex: '#ef4444'},
-  {name: 'Rose', hex: '#f43f5e'},
-  {name: 'Violet', hex: '#8b5cf6'},
-  {name: 'Emerald', hex: '#10b981'},
-  {name: 'Amber', hex: '#f59e0b'},
-  {name: 'White', hex: '#f8fafc'},
+  {name: 'Electric Blue', hex: '#2997FF'},
+  {name: 'Cyan', hex: '#06B6D4'},
+  {name: 'Crimson', hex: '#EF4444'},
+  {name: 'Rose', hex: '#F43F5E'},
+  {name: 'Violet', hex: '#8B5CF6'},
+  {name: 'Emerald', hex: '#10B981'},
+  {name: 'Amber', hex: '#F59E0B'},
+  {name: 'White', hex: '#FFFFFF'},
 ];
 
 export const LASER_SIZE_PRESETS: Array<{id: 'thin' | 'medium' | 'thick'; label: string; radius: number}> = [
   {id: 'thin', label: 'Fine', radius: 4},
   {id: 'medium', label: 'Medium', radius: 7},
-  {id: 'thick', label: 'Bold', radius: 12},
+  {id: 'thick', label: 'Bold', radius: 11},
 ];
 
 export const DEFAULT_LASER_SETTINGS: LaserPointerSettings = {
   mode: 'trail',
-  color: '#3b82f6',
+  color: '#2997FF',
   radius: 7,
-  glow: 22,
-  opacity: 0.96,
-  fadeTimeMs: 1200,
+  glow: 20,
+  opacity: 0.98,
+  fadeTimeMs: 1400,
 };
 
 /**
@@ -282,10 +282,11 @@ export function renderLaserFrame(
     return;
   }
 
-  // NoteIn-style glowing fading neon ribbon: smooth quadratic Bezier curves per stroke,
-  // feathered outer bloom + saturated neon tube + crisp incandescent pure-white inner core.
+  // Exact NoteIn 3-pass glowing neon laser rendering using quadratic Bézier curves:
+  // 1. Outer neon halo (shadowBlur = 20, lineWidth = baseWidth * 2.4, alpha = 0.45 * fade)
+  // 2. Mid electric glow (shadowBlur = 8, lineWidth = baseWidth * 1.3, alpha = 0.85 * fade)
+  // 3. Bright white-hot core (#FFFFFF, shadowBlur = 0, lineWidth = baseWidth * 0.55, alpha = 0.98 * fade)
   if (mode === 'trail' && trail.length >= 2) {
-    // Group valid points by strokeId for smooth continuous quadratic paths
     const strokes = new Map<number, LaserTrailPoint[]>();
     for (let i = 0; i < trail.length; i++) {
       const p = trail[i];
@@ -298,10 +299,8 @@ export function renderLaserFrame(
       arr.push(p);
     }
 
+    const baseWidth = Math.max(3, radius);
     const BUCKETS = 10;
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
 
     const traceSmoothRun = (run: LaserTrailPoint[]) => {
       ctx.beginPath();
@@ -324,101 +323,68 @@ export function renderLaserFrame(
       ctx.lineTo(last.x, last.y);
     };
 
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
     for (const pts of strokes.values()) {
       if (pts.length === 0) continue;
-      if (pts.length === 1) {
-        const life = Math.max(0, Math.min(1, 1 - (nowMs - pts[0].t) / fadeTimeMs));
-        const a = Math.min(1, opacity * Math.pow(life, 0.75));
-        const w = Math.max(3, radius * 1.45);
-        if (glow > 0) {
-          traceSmoothRun(pts);
-          ctx.strokeStyle = rgba(a * 0.24);
-          ctx.lineWidth = w + glow * 1.2;
-          ctx.stroke();
-          traceSmoothRun(pts);
-          ctx.strokeStyle = rgba(a * 0.5);
-          ctx.lineWidth = w + glow * 0.5;
-          ctx.stroke();
-        }
-        traceSmoothRun(pts);
-        ctx.strokeStyle = rgba(a);
-        ctx.lineWidth = w;
-        ctx.stroke();
-        if (life > 0.28) {
-          traceSmoothRun(pts);
-          ctx.strokeStyle = `rgba(255, 255, 255, ${(a * Math.min(1, life * 1.25)).toFixed(3)})`;
-          ctx.lineWidth = Math.max(1.5, w * 0.5);
-          ctx.stroke();
-        }
-        continue;
-      }
 
-      // Partition stroke into age-bucket runs with 1-point overlap so joins stay seamless
       const runs: Array<{bIdx: number; pts: LaserTrailPoint[]}> = [];
-      for (let i = 1; i < pts.length; i++) {
-        const p0 = pts[i - 1];
-        const p1 = pts[i];
-        const life = Math.max(0, Math.min(0.9999, 1 - (nowMs - p1.t) / fadeTimeMs));
-        const bIdx = Math.min(BUCKETS - 1, (life * BUCKETS) | 0);
-        const cur = runs[runs.length - 1];
-        if (cur && cur.bIdx === bIdx) {
-          cur.pts.push(p1);
-        } else {
-          runs.push({bIdx, pts: [p0, p1]});
+      if (pts.length === 1) {
+        const life = Math.max(0, Math.min(0.9999, 1 - (nowMs - pts[0].t) / fadeTimeMs));
+        runs.push({bIdx: Math.min(BUCKETS - 1, (life * BUCKETS) | 0), pts});
+      } else {
+        for (let i = 1; i < pts.length; i++) {
+          const p0 = pts[i - 1];
+          const p1 = pts[i];
+          const life = Math.max(0, Math.min(0.9999, 1 - (nowMs - p1.t) / fadeTimeMs));
+          const bIdx = Math.min(BUCKETS - 1, (life * BUCKETS) | 0);
+          const cur = runs[runs.length - 1];
+          if (cur && cur.bIdx === bIdx) {
+            cur.pts.push(p1);
+          } else {
+            runs.push({bIdx, pts: [p0, p1]});
+          }
         }
       }
 
-      // Pass 1 & 2: Wide feathered outer neon bloom + mid aura
-      if (glow > 0) {
-        for (const run of runs) {
-          const life = (run.bIdx + 0.5) / BUCKETS;
-          // Hold bright longer, then dissolve gracefully (NoteIn curve)
-          const fade = Math.min(1, Math.pow(life, 0.78));
-          const a = Math.max(0, Math.min(1, opacity * fade));
-          if (a <= 0.01) continue;
-          const tubeW = Math.max(2.6, radius * 1.5 * (0.72 + 0.28 * life));
-          traceSmoothRun(run.pts);
-          ctx.strokeStyle = rgba(a * 0.22);
-          ctx.lineWidth = tubeW + glow * 1.22;
-          ctx.stroke();
-        }
-        for (const run of runs) {
-          const life = (run.bIdx + 0.5) / BUCKETS;
-          const fade = Math.min(1, Math.pow(life, 0.78));
-          const a = Math.max(0, Math.min(1, opacity * fade));
-          if (a <= 0.01) continue;
-          const tubeW = Math.max(2.6, radius * 1.5 * (0.72 + 0.28 * life));
-          traceSmoothRun(run.pts);
-          ctx.strokeStyle = rgba(a * 0.52);
-          ctx.lineWidth = tubeW + glow * 0.5;
-          ctx.stroke();
-        }
-      }
-
-      // Pass 3: Saturated neon laser ribbon body
+      // Pass 1: Outer neon halo
       for (const run of runs) {
-        const life = (run.bIdx + 0.5) / BUCKETS;
-        const fade = Math.min(1, Math.pow(life, 0.72));
-        const a = Math.max(0, Math.min(1, opacity * fade));
-        if (a <= 0.01) continue;
-        const tubeW = Math.max(2.4, radius * 1.48 * (0.7 + 0.3 * life));
+        const fade = Math.max(0, Math.min(1, ((run.bIdx + 0.5) / BUCKETS) * opacity));
+        if (fade <= 0.01) continue;
         traceSmoothRun(run.pts);
-        ctx.strokeStyle = rgba(a);
-        ctx.lineWidth = tubeW;
+        ctx.strokeStyle = color;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = Math.max(0, glow);
+        ctx.lineWidth = baseWidth * 2.4;
+        ctx.globalAlpha = 0.45 * fade;
         ctx.stroke();
       }
 
-      // Pass 4: Incandescent crisp pure-white inner core (vivid when fresh, softens while fading)
+      // Pass 2: Mid electric glow
       for (const run of runs) {
-        const life = (run.bIdx + 0.5) / BUCKETS;
-        if (life < 0.28) continue;
-        const coreStrength = Math.max(0, Math.min(1, (life - 0.28) / 0.52));
-        const coreAlpha = Math.max(0, Math.min(1, opacity * coreStrength * 0.98));
-        if (coreAlpha <= 0.02) continue;
-        const tubeW = Math.max(2.4, radius * 1.48 * (0.7 + 0.3 * life));
+        const fade = Math.max(0, Math.min(1, ((run.bIdx + 0.5) / BUCKETS) * opacity));
+        if (fade <= 0.01) continue;
         traceSmoothRun(run.pts);
-        ctx.strokeStyle = `rgba(255, 255, 255, ${coreAlpha.toFixed(3)})`;
-        ctx.lineWidth = Math.max(1.2, tubeW * 0.52);
+        ctx.strokeStyle = color;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = Math.max(0, Math.min(8, glow));
+        ctx.lineWidth = baseWidth * 1.3;
+        ctx.globalAlpha = 0.85 * fade;
+        ctx.stroke();
+      }
+
+      // Pass 3: Bright white-hot core
+      ctx.shadowBlur = 0;
+      ctx.shadowColor = 'transparent';
+      for (const run of runs) {
+        const fade = Math.max(0, Math.min(1, ((run.bIdx + 0.5) / BUCKETS) * opacity));
+        if (fade <= 0.01) continue;
+        traceSmoothRun(run.pts);
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = baseWidth * 0.55;
+        ctx.globalAlpha = 0.98 * fade;
         ctx.stroke();
       }
     }

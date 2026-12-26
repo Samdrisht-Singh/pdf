@@ -975,7 +975,8 @@ export type StylusTool =
   | 'highlighter'
   | 'eraser-stroke'
   | 'eraser-area'
-  | 'lasso';
+  | 'lasso'
+  | 'laser';
 
 export type StylusBrushTool = 'pen' | 'pencil' | 'highlighter';
 

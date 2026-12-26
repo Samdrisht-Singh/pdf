@@ -197,6 +197,7 @@ interface PdfPageCanvasProps {
   onCommitStylusStrokes?: (pageNumber: number, nextPageStrokes: StylusStroke[]) => void;
   onPreviewStylusStrokes?: (pageNumber: number, nextPageStrokes: StylusStroke[]) => void;
   onAutoActivateStylus?: () => void;
+  onPenDetected?: () => void;
   handwritingSettings?: HandwritingSettings;
   hasStrongHwEngine?: boolean;
   ruledLineHeightPx?: number;
@@ -381,6 +382,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   onCommitStylusStrokes,
   onPreviewStylusStrokes,
   onAutoActivateStylus,
+  onPenDetected,
   handwritingSettings,
   hasStrongHwEngine = false,
   ruledLineHeightPx,
@@ -2595,6 +2597,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         onSendHighlightToNote={onAddSelectionToNotes}
         allowFreehandTextMarkup={Boolean(pageTemplateInstance)}
         highlightOpacity={highlightOpacity}
+        palmRejection={stylusSettings?.palmRejection ?? true}
+        fingerDraws={stylusSettings?.fingerDraws ?? false}
         onNotify={onNotify}
       />
 
@@ -2633,6 +2637,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             onPreviewStylusStrokes ? handlePreviewStylusPage : undefined
           }
           onAutoActivateStylus={onAutoActivateStylus}
+          onPenDetected={onPenDetected}
           onHint={handleStylusHint}
           onLassoOcrRequest={handleLassoOcrRequest}
           annotations={annotations.filter(

@@ -29,6 +29,7 @@ const VALID_STYLUS_TOOLS: StylusTool[] = [
   'eraser-stroke',
   'eraser-area',
   'lasso',
+  'laser',
 ];
 
 function safeStorageGet(key: string): string | null {

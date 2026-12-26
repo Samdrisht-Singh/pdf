@@ -153,6 +153,10 @@ interface AnnotationLayerProps {
   allowFreehandTextMarkup?: boolean;
   /** Configured highlighter opacity (0.2..0.85) */
   highlightOpacity?: number;
+  /** When true (default), touch fingers pan/pinch instead of drawing ink */
+  palmRejection?: boolean;
+  /** When true, touch fingers may draw freehand ink */
+  fingerDraws?: boolean;
   onNotify?: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -255,6 +259,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   onSendHighlightToNote,
   allowFreehandTextMarkup = false,
   highlightOpacity,
+  palmRejection = true,
+  fingerDraws = false,
   onNotify,
 }) => {
   const layerRef = useRef<HTMLDivElement | null>(null);
@@ -1139,6 +1145,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     if (e.pointerType === 'touch' && activeTouchIdsRef.current.size >= 2) {
       return;
     }
+    if (activeTool === 'ink' && e.pointerType === 'touch' && palmRejection && !fingerDraws) {
+      return;
+    }
     if (!isDrawingMode) {
       clearAllSelection();
       return;
@@ -1531,6 +1540,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (moving || resizing || rotating) return;
+    if (activeTool === 'ink' && e.pointerType === 'touch' && palmRejection && !fingerDraws) {
+      return;
+    }
     if (textMarquee) {
       const pt = toNormalized(e.clientX, e.clientY);
       setTextMarquee((prev) => (prev ? {...prev, curX: pt.x, curY: pt.y} : null));
@@ -1836,7 +1848,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           : isDrawingMode
             ? activeTool === 'text'
               ? 'pointer-events-auto cursor-default'
-              : 'pointer-events-auto cursor-crosshair touch-none'
+              : activeTool === 'ink' && palmRejection && !fingerDraws
+                ? 'pointer-events-auto cursor-crosshair touch-pan-x touch-pan-y'
+                : 'pointer-events-auto cursor-crosshair touch-none'
             : 'pointer-events-none'
       }`}
     >
