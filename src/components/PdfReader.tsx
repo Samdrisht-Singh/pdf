@@ -70,7 +70,6 @@ import {
   computeAccumulatedWheelPinchScale,
   computeAnchoredScrollFromPageRect,
   computeCursorAnchoredScroll,
-  createTwoFingerPinchTracker,
   getReadingWidthCapPx,
   shouldHandleWheelAsPagePinch,
   type ContentPointAnchor,
@@ -2817,10 +2816,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   );
 
   useEffect(() => {
-    const el = viewportRef.current;
-    if (!el) return;
-    const tracker = createTwoFingerPinchTracker();
-    let gestureBaseScale = effectiveScaleRef.current;
+    const deskEl = nbDeskRef.current ?? viewportRef.current;
+    const vpEl = viewportRef.current;
+    if (!deskEl || !vpEl) return;
+
+    const shouldIgnorePinchTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Element)) return false;
+      return Boolean(
+        target.closest(
+          '[data-floating-zoom-pill], [data-stylus-toolbar], [data-laser-panel], [data-lasso-ocr-bar], [data-ink-selection-menu]'
+        )
+      );
+    };
 
     const onWheel = (e: WheelEvent) => {
       if (zoomLockedRef.current) return;
@@ -2854,47 +2861,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       });
     };
 
-    const getEventCenter = (ev: Event): {x: number; y: number} => {
-      const ge = ev as Event & {clientX?: number; clientY?: number};
-      if (typeof ge.clientX === 'number' && typeof ge.clientY === 'number') {
-        return {x: ge.clientX, y: ge.clientY};
-      }
-      const rect = el.getBoundingClientRect();
-      return {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
-    };
-
-    const onGestureStart = (e: Event) => {
-      if (pinchZoomTarget !== 'page' || zoomLockedRef.current) return;
-      e.preventDefault();
-      const state = gpuPinchStateRef.current;
-      gestureBaseScale = state.active ? state.targetScale : effectiveScaleRef.current;
-    };
-
-    const onGestureChange = (e: Event) => {
-      if (pinchZoomTarget !== 'page' || zoomLockedRef.current) return;
-      e.preventDefault();
-      const ge = e as Event & {scale?: number};
-      if (typeof ge.scale === 'number') {
-        const pt = getEventCenter(e);
-        scheduleGpuPinchZoom(clampDocZoom(gestureBaseScale * ge.scale), pt.x, pt.y, {
-          allowPan: false,
-        });
-      }
-    };
-
-    const onGestureEnd = (e: Event) => {
-      if (pinchZoomTarget !== 'page' || zoomLockedRef.current) return;
-      e.preventDefault();
-      commitGpuPinch();
-    };
-
-    const restoreTouchAction = () => {
-      el.style.touchAction = 'pan-x pan-y';
-    };
-
-    let directTouchPinchActive = false;
-    let directPinchStartDist = 0;
-    let directPinchBaseScale = effectiveScaleRef.current;
+    // Single authoritative 2-finger touch pinch handler (works with ANY tool selected, or none)
+    let pinchActive = false;
+    let pinchStartDist = 0;
+    let pinchBaseScale = effectiveScaleRef.current;
+    let awaitAllTouchesUp = false;
 
     const getTwoTouchMetrics = (touches: TouchList) => {
       const t0 = touches[0];
@@ -2908,76 +2879,82 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       };
     };
 
-    const onPointerDown = (e: PointerEvent) => {
-      if (pinchZoomTarget !== 'page' || zoomLockedRef.current) return;
-      if (e.pointerType === 'pen' || e.pointerType === 'touch') return;
+    const startPinch = (touches: TouchList) => {
+      if (zoomLockedRef.current) {
+        pinchActive = false;
+        return;
+      }
+      const m = getTwoTouchMetrics(touches);
+      if (m.dist <= 8) return;
+      pinchActive = true;
+      pinchStartDist = m.dist;
+      pinchBaseScale = gpuPinchStateRef.current.active
+        ? gpuPinchStateRef.current.targetScale
+        : effectiveScaleRef.current;
 
-      const state = gpuPinchStateRef.current;
-      const base = state.active ? state.targetScale : effectiveScaleRef.current;
-      tracker.onPointerDown(e, base);
-    };
-
-    const onPointerMove = (e: PointerEvent) => {
-      if (pinchZoomTarget !== 'page' || zoomLockedRef.current) return;
-      if (e.pointerType === 'pen' || e.pointerType === 'touch') return;
-
-      const snap = tracker.onPointerMove(e);
-      if (snap) {
-        scheduleGpuPinchZoom(snap.targetScale, snap.midX, snap.midY, {
-          allowPan: true,
-        });
+      // Save the page point under the initial midpoint before applying any transform
+      const stage = pagesStageRef.current;
+      if (stage) {
+        pendingGpuCommitAnchorRef.current = {
+          expectedScale: pinchBaseScale,
+          ...captureContentPointAnchorFromDom({
+            viewportEl: vpEl,
+            stageEl: stage,
+            oldScale: pinchBaseScale,
+            clientX: m.midX,
+            clientY: m.midY,
+          }),
+        };
       }
     };
 
-    const onPointerUpOrCancel = (e: PointerEvent) => {
-      if (e.pointerType === 'touch') return;
-      const wasTracked = tracker.onPointerUpOrCancel(e.pointerId);
-      if (wasTracked && tracker.getTouchCount() < 2) {
-        restoreTouchAction();
-        if (gpuPinchStateRef.current.active) {
+    const endPinchCleanly = (commit: boolean) => {
+      pinchActive = false;
+      pinchStartDist = 0;
+      if (gpuPinchStateRef.current.active) {
+        if (commit) {
           commitGpuPinch();
+        } else {
+          if (pinchRafRef.current !== null) {
+            window.cancelAnimationFrame(pinchRafRef.current);
+            pinchRafRef.current = null;
+          }
+          gpuPinchStateRef.current.active = false;
+          const stage = pagesStageRef.current;
+          if (stage) {
+            stage.style.transform = '';
+            stage.style.willChange = 'auto';
+          }
+          if (pinchZoomHudRef.current) {
+            pinchZoomHudRef.current.style.opacity = '0';
+          }
         }
       }
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      if (pinchZoomTarget !== 'page') return;
+      if (shouldIgnorePinchTarget(e.target)) return;
       if (e.touches.length >= 2) {
         e.preventDefault();
-        if (zoomLockedRef.current) {
-          directTouchPinchActive = false;
-          return;
-        }
-        const m = getTwoTouchMetrics(e.touches);
-        if (m.dist > 8) {
-          directTouchPinchActive = true;
-          directPinchStartDist = m.dist;
-          directPinchBaseScale = gpuPinchStateRef.current.active
-            ? gpuPinchStateRef.current.targetScale
-            : effectiveScaleRef.current;
+        if (!pinchActive && !awaitAllTouchesUp) {
+          startPinch(e.touches);
         }
       }
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (pinchZoomTarget !== 'page') return;
       if (e.touches.length >= 2) {
+        if (shouldIgnorePinchTarget(e.target) && !pinchActive) return;
         e.preventDefault();
-        if (zoomLockedRef.current) return;
-        const m = getTwoTouchMetrics(e.touches);
-        if (!directTouchPinchActive) {
-          if (m.dist > 8) {
-            directTouchPinchActive = true;
-            directPinchStartDist = m.dist;
-            directPinchBaseScale = gpuPinchStateRef.current.active
-              ? gpuPinchStateRef.current.targetScale
-              : effectiveScaleRef.current;
-          }
+        if (zoomLockedRef.current || awaitAllTouchesUp) return;
+        if (!pinchActive) {
+          startPinch(e.touches);
           return;
         }
-        if (directPinchStartDist > 8 && m.dist > 8) {
+        const m = getTwoTouchMetrics(e.touches);
+        if (pinchStartDist > 8 && m.dist > 8) {
           const nextScale = clampDocZoom(
-            directPinchBaseScale * (m.dist / directPinchStartDist)
+            pinchBaseScale * (m.dist / pinchStartDist)
           );
           scheduleGpuPinchZoom(nextScale, m.midX, m.midY, {
             allowPan: true,
@@ -2988,41 +2965,35 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
     const onTouchEndOrCancel = (e: TouchEvent) => {
       if (e.touches.length < 2) {
-        directTouchPinchActive = false;
-        directPinchStartDist = 0;
-        restoreTouchAction();
-        if (gpuPinchStateRef.current.active) {
-          commitGpuPinch();
+        if (pinchActive) {
+          // One finger lifted first: end pinch cleanly and ignore remaining finger until all lift
+          awaitAllTouchesUp = e.touches.length > 0;
+          endPinchCleanly(true);
+        } else if (e.touches.length === 0) {
+          awaitAllTouchesUp = false;
         }
-      } else if (!zoomLockedRef.current && e.touches.length === 2) {
-        const m = getTwoTouchMetrics(e.touches);
-        directPinchStartDist = m.dist;
-        directPinchBaseScale = gpuPinchStateRef.current.active
-          ? gpuPinchStateRef.current.targetScale
-          : effectiveScaleRef.current;
+      }
+    };
+
+    // Immediately abort any in-progress finger pinch when a hardware stylus touches down
+    const onPenDownAbortPinch = () => {
+      if (pinchActive || gpuPinchStateRef.current.active) {
+        awaitAllTouchesUp = true;
+        endPinchCleanly(false);
       }
     };
 
     const onVisibilityOrBlur = () => {
-      tracker.reset();
-      restoreTouchAction();
-      if (gpuPinchStateRef.current.active) {
-        commitGpuPinch();
-      }
+      awaitAllTouchesUp = false;
+      endPinchCleanly(true);
     };
 
-    el.addEventListener('wheel', onWheel, {passive: false});
-    el.addEventListener('touchstart', onTouchStart, {passive: false});
-    el.addEventListener('touchmove', onTouchMove, {passive: false});
-    el.addEventListener('touchend', onTouchEndOrCancel, {passive: true});
-    el.addEventListener('touchcancel', onTouchEndOrCancel, {passive: true});
-    el.addEventListener('gesturestart', onGestureStart, {passive: false});
-    el.addEventListener('gesturechange', onGestureChange, {passive: false});
-    el.addEventListener('gestureend', onGestureEnd, {passive: false});
-    el.addEventListener('pointerdown', onPointerDown);
-    el.addEventListener('pointermove', onPointerMove);
-    el.addEventListener('pointerup', onPointerUpOrCancel);
-    el.addEventListener('pointercancel', onPointerUpOrCancel);
+    vpEl.addEventListener('wheel', onWheel, {passive: false});
+    deskEl.addEventListener('touchstart', onTouchStart, {passive: false});
+    deskEl.addEventListener('touchmove', onTouchMove, {passive: false});
+    deskEl.addEventListener('touchend', onTouchEndOrCancel, {passive: true});
+    deskEl.addEventListener('touchcancel', onTouchEndOrCancel, {passive: true});
+    window.addEventListener('ff-pen-down', onPenDownAbortPinch);
     window.addEventListener('blur', onVisibilityOrBlur);
     document.addEventListener('visibilitychange', onVisibilityOrBlur);
 
@@ -3036,32 +3007,16 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         pinchCommitTimerRef.current = null;
       }
       gpuPinchStateRef.current.active = false;
-      tracker.reset();
-      restoreTouchAction();
-      el.removeEventListener('wheel', onWheel);
-      el.removeEventListener('touchstart', onTouchStart);
-      el.removeEventListener('touchmove', onTouchMove);
-      el.removeEventListener('touchend', onTouchEndOrCancel);
-      el.removeEventListener('touchcancel', onTouchEndOrCancel);
-      el.removeEventListener('gesturestart', onGestureStart);
-      el.removeEventListener('gesturechange', onGestureChange);
-      el.removeEventListener('gestureend', onGestureEnd);
-      el.removeEventListener('pointerdown', onPointerDown);
-      el.removeEventListener('pointermove', onPointerMove);
-      el.removeEventListener('pointerup', onPointerUpOrCancel);
-      el.removeEventListener('pointercancel', onPointerUpOrCancel);
+      vpEl.removeEventListener('wheel', onWheel);
+      deskEl.removeEventListener('touchstart', onTouchStart);
+      deskEl.removeEventListener('touchmove', onTouchMove);
+      deskEl.removeEventListener('touchend', onTouchEndOrCancel);
+      deskEl.removeEventListener('touchcancel', onTouchEndOrCancel);
+      window.removeEventListener('ff-pen-down', onPenDownAbortPinch);
       window.removeEventListener('blur', onVisibilityOrBlur);
       document.removeEventListener('visibilitychange', onVisibilityOrBlur);
     };
-  }, [
-    pinchZoomTarget,
-    scheduleGpuPinchZoom,
-    commitGpuPinch,
-    activeTool,
-    laserActive,
-    stylusActive,
-    stylusSettings?.fingerDraws,
-  ]);
+  }, [pinchZoomTarget, scheduleGpuPinchZoom, commitGpuPinch]);
 
   const resolvedBookmarkItems = useMemo(
     () => reconcileBookmarkItems(tab.bookmarks, tab.bookmarkItems),

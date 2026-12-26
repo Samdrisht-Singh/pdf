@@ -1,36 +1,40 @@
 import React, {useEffect, useRef} from 'react';
 import {
   interpolateLaserSegment,
-  pruneLaserStrokes,
+  LASER_CSS_FADE_MS,
+  LASER_HOLD_BEFORE_FADE_MS,
   renderLaserFrame,
   resolveLaserPointerPosition,
   type LaserStroke,
 } from '../engines/laserPointerEngine';
+import {computeSafeCanvasDimensions} from '../engines/pdfViewportLayout';
 import type {LaserPointerSettings} from '../types/document';
 
 interface LaserPointerOverlayProps {
   active: boolean;
   settings: LaserPointerSettings;
-  /** The scrollable reader viewport container element (for touch-scroll forwarding & bounds) */
+  /** The scrollable reader viewport container element (for 1-finger pan when Palm Rejection is ON) */
   containerRef: React.RefObject<HTMLElement | null>;
   performanceMode?: boolean;
-  /** When true (default), touch fingers scroll cleanly while pen/mouse draw on the very first tap */
+  /** When true (default), 1-finger touch pans the PDF container while pen/mouse draw laser */
   palmRejection?: boolean;
-  /** When true ("Finger Draws"), 1-finger touch draws laser trails on the very first tap */
+  /** When true ("Finger Draws"), 1-finger touch draws laser trails */
   fingerDraws?: boolean;
-  /** True when the active page surface is dark (adapts inner laser core) */
+  /** Kept for prop compatibility */
   isDarkSurface?: boolean;
   /** Called when a hardware stylus ('pen') event is detected */
   onPenDetected?: () => void;
 }
 
 /**
- * Ephemeral topmost Neon Laser Pointer overlay.
- * - Sits above PDF canvas, text layer, AnnotationLayer, and StylusInkLayer with pointer-events: auto.
- * - Zero setState calls inside pointerdown / pointermove / pointerup (all state lives in refs).
- * - Canvas sized immediately on mount & via ResizeObserver; never reassigned unless dimensions change.
- * - Single requestAnimationFrame loop runs continuously from pointerdown until all points expire,
- *   pruning the comet tail every frame even while actively drawing, then clears and stops cleanly.
+ * NoteIn-style ephemeral laser pointer overlay.
+ * - `pointer-events: none` unless `active` (laser tool selected), so it never blocks normal writing.
+ * - `touch-action: none` while active so the browser never hijacks pen drags as scrolling.
+ * - Tablet canvas strictly capped at 3,600,000 pixels and DPR 1.75 via `computeSafeCanvasDimensions`.
+ * - Two-pass constant-width rendering at full opacity; after last pen lift, stays solid for 500ms,
+ *   then fades the whole canvas via CSS opacity 1 -> 0 over 700ms and clears.
+ * - A new stroke cancels any active fade and resets opacity immediately to 1.
+ * - Zero setState calls inside pointer handlers.
  */
 const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
   active,
@@ -39,7 +43,6 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
   performanceMode = false,
   palmRejection = true,
   fingerDraws = false,
-  isDarkSurface = false,
   onPenDetected,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -52,29 +55,79 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
   palmRejectionRef.current = palmRejection;
   const fingerDrawsRef = useRef<boolean>(fingerDraws);
   fingerDrawsRef.current = fingerDraws;
-  const isDarkRef = useRef<boolean>(isDarkSurface);
-  isDarkRef.current = isDarkSurface;
   const onPenDetectedRef = useRef(onPenDetected);
   onPenDetectedRef.current = onPenDetected;
 
+  const isPenDownRef = useRef<boolean>(false);
   const cursorRef = useRef<{x: number; y: number; active: boolean} | null>(null);
   const strokesRef = useRef<LaserStroke[]>([]);
   const activeStrokeRef = useRef<LaserStroke | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
   const activeTouchIdsRef = useRef<Set<number>>(new Set());
-  const touchScrollRef = useRef<{
-    id: number;
-    lastX: number;
-    lastY: number;
-  } | null>(null);
+  const pinchGuardActiveRef = useRef<boolean>(false);
+  const touchPanRef = useRef<{id: number; lastX: number; lastY: number} | null>(null);
   const strokeIdRef = useRef<number>(0);
+
   const rafRef = useRef<number | null>(null);
+  const fadeStartTimerRef = useRef<number | null>(null);
+  const fadeClearTimerRef = useRef<number | null>(null);
   const sizeRef = useRef<{w: number; h: number; dpr: number}>({w: 0, h: 0, dpr: 1});
   const rectRef = useRef<{left: number; top: number; valid: boolean}>({
     left: 0,
     top: 0,
     valid: false,
   });
+
+  const cancelFadeTimers = () => {
+    if (fadeStartTimerRef.current !== null) {
+      window.clearTimeout(fadeStartTimerRef.current);
+      fadeStartTimerRef.current = null;
+    }
+    if (fadeClearTimerRef.current !== null) {
+      window.clearTimeout(fadeClearTimerRef.current);
+      fadeClearTimerRef.current = null;
+    }
+    const canvas = canvasRef.current;
+    if (canvas) {
+      canvas.style.transition = 'none';
+      canvas.style.opacity = '1';
+    }
+  };
+
+  const clearCanvasNow = () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const {w, h} = sizeRef.current;
+    if (ctx && w > 0 && h > 0) {
+      ctx.clearRect(0, 0, w, h);
+    }
+  };
+
+  const scheduleWholeCanvasFade = () => {
+    cancelFadeTimers();
+    if (strokesRef.current.length === 0) return;
+
+    fadeStartTimerRef.current = window.setTimeout(() => {
+      fadeStartTimerRef.current = null;
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      // Trigger smooth GPU CSS opacity fade 1 -> 0 over 700ms
+      canvas.style.transition = `opacity ${LASER_CSS_FADE_MS}ms linear`;
+      canvas.style.opacity = '0';
+
+      fadeClearTimerRef.current = window.setTimeout(() => {
+        fadeClearTimerRef.current = null;
+        strokesRef.current = [];
+        activeStrokeRef.current = null;
+        clearCanvasNow();
+        if (canvasRef.current) {
+          canvasRef.current.style.transition = 'none';
+          canvasRef.current.style.opacity = '1';
+        }
+      }, LASER_CSS_FADE_MS + 20);
+    }, LASER_HOLD_BEFORE_FADE_MS);
+  };
 
   const syncCanvasSize = () => {
     const canvas = canvasRef.current;
@@ -83,92 +136,45 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
     const w = Math.max(1, Math.round(rect.width));
     const h = Math.max(1, Math.round(rect.height));
     rectRef.current = {left: rect.left, top: rect.top, valid: true};
-    const dpr = perfRef.current
-      ? 1.0
-      : Math.min(window.devicePixelRatio || 1, 2.0);
-    const targetW = Math.round(w * dpr);
-    const targetH = Math.round(h * dpr);
 
-    // NEVER reassign canvas.width or canvas.height unless dimensions actually changed
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
+    const dims = computeSafeCanvasDimensions(
+      w,
+      h,
+      window.devicePixelRatio || 1,
+      perfRef.current
+    );
+
+    if (canvas.width !== dims.pixelW || canvas.height !== dims.pixelH) {
+      canvas.width = dims.pixelW;
+      canvas.height = dims.pixelH;
       const ctx = canvas.getContext('2d');
       if (ctx) {
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.setTransform(dims.effectiveDpr, 0, 0, dims.effectiveDpr, 0, 0);
       }
     }
-    sizeRef.current = {w, h, dpr};
+    sizeRef.current = {w, h, dpr: dims.effectiveDpr};
   };
 
-  const renderFrame = () => {
+  const paintNow = () => {
+    rafRef.current = null;
     const canvas = canvasRef.current;
-    if (!canvas) return false;
+    if (!canvas) return;
     const ctx = canvas.getContext('2d');
-    if (!ctx) return false;
-
-    const nowMs = performance.now();
-    const s = settingsRef.current;
-
-    if (strokesRef.current.length > 0) {
-      strokesRef.current = pruneLaserStrokes(
-        strokesRef.current,
-        nowMs,
-        s.fadeTimeMs
-      );
-    }
-
-    const {w, h} = sizeRef.current;
-    if (w <= 0 || h <= 0) return false;
+    if (!ctx) return;
+    const {w, h, dpr} = sizeRef.current;
+    if (w <= 0 || h <= 0) return;
 
     renderLaserFrame(ctx, w, h, {
-      settings: perfRef.current ? {...s, glow: Math.min(s.glow, 8)} : s,
+      settings: settingsRef.current,
       cursor: cursorRef.current,
-      trail: [],
       strokes: strokesRef.current,
-      nowMs,
-      isDarkSurface: isDarkRef.current,
+      dpr,
     });
-
-    return strokesRef.current.length > 0;
   };
 
-  const tick = () => {
-    rafRef.current = null;
-    const hasRemainingPoints = renderFrame();
-
-    if (hasRemainingPoints) {
-      rafRef.current = requestAnimationFrame(tick);
-      return;
-    }
-
-    // All points across all strokes expired — perform one final clean clear & stop loop
-    const canvas = canvasRef.current;
-    if (canvas) {
-      const ctx = canvas.getContext('2d');
-      const {w, h} = sizeRef.current;
-      if (ctx && w > 0 && h > 0) {
-        ctx.clearRect(0, 0, w, h);
-        // If user is still hovering in dot / reading-line mode, keep that live guide visible
-        if (cursorRef.current && settingsRef.current.mode !== 'trail') {
-          renderLaserFrame(ctx, w, h, {
-            settings: perfRef.current
-              ? {...settingsRef.current, glow: Math.min(settingsRef.current.glow, 8)}
-              : settingsRef.current,
-            cursor: cursorRef.current,
-            trail: [],
-            strokes: [],
-            nowMs: performance.now(),
-            isDarkSurface: isDarkRef.current,
-          });
-        }
-      }
-    }
-  };
-
-  const ensureLoopRunning = () => {
+  const schedulePaint = () => {
     if (rafRef.current === null) {
-      rafRef.current = requestAnimationFrame(tick);
+      rafRef.current = requestAnimationFrame(paintNow);
     }
   };
 
@@ -193,19 +199,26 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
     );
   };
 
-  // Mount & ResizeObserver sizing (zero canvas wipes during pointer events)
+  // Mount & ResizeObserver sizing (release backing store on deactivate/unmount)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!active || !canvas) {
+      cancelFadeTimers();
+      isPenDownRef.current = false;
       cursorRef.current = null;
       strokesRef.current = [];
       activeStrokeRef.current = null;
       activePointerIdRef.current = null;
       activeTouchIdsRef.current.clear();
-      touchScrollRef.current = null;
+      pinchGuardActiveRef.current = false;
+      touchPanRef.current = null;
       if (rafRef.current !== null) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
+      }
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
       }
       return;
     }
@@ -214,7 +227,7 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
     const ro = new ResizeObserver(() => {
       syncCanvasSize();
       if (cursorRef.current || strokesRef.current.length > 0) {
-        ensureLoopRunning();
+        schedulePaint();
       }
     });
     ro.observe(canvas);
@@ -224,6 +237,7 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
     return () => {
       ro.disconnect();
       window.removeEventListener('resize', onWindowResize);
+      cancelFadeTimers();
       if (rafRef.current !== null) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
@@ -231,87 +245,61 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
     };
   }, [active]);
 
-  // Immediately repaint if colour / glow / radius / surface theme changes while visible
+  // Repaint if colour / size / mode changes while strokes are visible
   useEffect(() => {
     if (!active) return;
     if (cursorRef.current || strokesRef.current.length > 0) {
-      ensureLoopRunning();
+      schedulePaint();
     }
-  }, [active, settings, performanceMode, isDarkSurface]);
-
-  // Native 1-finger touch scroll forwarding when Palm Rejection is ON and Finger Draws is OFF
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!active || !canvas) return;
-
-    const onTouchStart = (ev: TouchEvent) => {
-      if (!palmRejectionRef.current || fingerDrawsRef.current) return;
-      if (ev.touches.length === 1) {
-        const t = ev.touches[0];
-        touchScrollRef.current = {
-          id: t.identifier,
-          lastX: t.clientX,
-          lastY: t.clientY,
-        };
-      } else {
-        // 2+ fingers: drop 1-finger pan so pinch-zoom is unimpeded
-        touchScrollRef.current = null;
-      }
-    };
-
-    const onTouchMove = (ev: TouchEvent) => {
-      if (!palmRejectionRef.current || fingerDrawsRef.current) return;
-      if (ev.touches.length !== 1 || !touchScrollRef.current) return;
-      const scroller = containerRef.current;
-      if (!scroller) return;
-      const t = ev.touches[0];
-      if (t.identifier !== touchScrollRef.current.id) return;
-      const dx = touchScrollRef.current.lastX - t.clientX;
-      const dy = touchScrollRef.current.lastY - t.clientY;
-      touchScrollRef.current.lastX = t.clientX;
-      touchScrollRef.current.lastY = t.clientY;
-      scroller.scrollLeft += dx;
-      scroller.scrollTop += dy;
-    };
-
-    const onTouchEnd = (ev: TouchEvent) => {
-      if (ev.touches.length < 1) {
-        touchScrollRef.current = null;
-      }
-    };
-
-    canvas.addEventListener('touchstart', onTouchStart, {passive: true});
-    canvas.addEventListener('touchmove', onTouchMove, {passive: true});
-    canvas.addEventListener('touchend', onTouchEnd, {passive: true});
-    canvas.addEventListener('touchcancel', onTouchEnd, {passive: true});
-    return () => {
-      canvas.removeEventListener('touchstart', onTouchStart);
-      canvas.removeEventListener('touchmove', onTouchMove);
-      canvas.removeEventListener('touchend', onTouchEnd);
-      canvas.removeEventListener('touchcancel', onTouchEnd);
-    };
-  }, [active, containerRef]);
+  }, [active, settings, performanceMode]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    // NO setState anywhere inside pointer handlers
+    if (!active) return;
+
+    // 1) Hardware Stylus ('pen') always takes immediate priority
     if (e.pointerType === 'pen') {
+      isPenDownRef.current = true;
       onPenDetectedRef.current?.();
+      // Immediately cancel any finger pan or pinch already in progress (palm landed first)
+      touchPanRef.current = null;
+      window.dispatchEvent(new CustomEvent('ff-pen-down'));
+    }
+
+    // 2) While pen is down, strictly ignore ALL finger input
+    if (e.pointerType === 'touch' && isPenDownRef.current) {
+      return;
     }
 
     if (e.pointerType === 'touch') {
-      if (palmRejectionRef.current && !fingerDrawsRef.current) {
-        // Finger pans/scrolls cleanly; never triggers laser
+      activeTouchIdsRef.current.add(e.pointerId);
+
+      // 2+ fingers -> discard any active finger stroke/pan so the single viewport pinch handler takes over
+      if (activeTouchIdsRef.current.size >= 2) {
+        pinchGuardActiveRef.current = true;
+        touchPanRef.current = null;
+        if (activeStrokeRef.current) {
+          const dropId = activeStrokeRef.current.id;
+          strokesRef.current = strokesRef.current.filter((s) => s.id !== dropId);
+          activeStrokeRef.current = null;
+          activePointerIdRef.current = null;
+          cursorRef.current = null;
+          schedulePaint();
+        }
         return;
       }
-      activeTouchIdsRef.current.add(e.pointerId);
-      if (activeTouchIdsRef.current.size >= 2) {
-        activePointerIdRef.current = null;
-        if (activeStrokeRef.current) {
-          activeStrokeRef.current.ended = true;
-          activeStrokeRef.current = null;
-        }
-        cursorRef.current = null;
-        ensureLoopRunning();
+
+      // Remaining finger after a pinch ended -> ignore until all fingers lift
+      if (pinchGuardActiveRef.current) {
+        return;
+      }
+
+      // 1 finger with Palm Rejection ON -> never draw; pan the PDF scroll container
+      if (palmRejectionRef.current && !fingerDrawsRef.current) {
+        touchPanRef.current = {
+          id: e.pointerId,
+          lastX: e.clientX,
+          lastY: e.clientY,
+        };
         return;
       }
     }
@@ -319,15 +307,19 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
     e.preventDefault();
-    e.stopPropagation();
+    if (e.pointerType !== 'touch') {
+      e.stopPropagation();
+    }
 
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
-      // ignore if capture unavailable
+      // ignore
     }
 
-    // Refresh bounding rect only once at stroke start (never during move)
+    // New stroke cancels any fade and resets opacity immediately to 1
+    cancelFadeTimers();
+
     const r = e.currentTarget.getBoundingClientRect();
     rectRef.current = {left: r.left, top: r.top, valid: true};
     if (sizeRef.current.w <= 0 || sizeRef.current.h <= 0) {
@@ -335,7 +327,6 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
     }
 
     const pt = toLocalCoords(e.clientX, e.clientY, e.pointerType);
-    const now = performance.now();
     activePointerIdRef.current = e.pointerId;
     strokeIdRef.current += 1;
 
@@ -344,28 +335,38 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
     if (settingsRef.current.mode === 'trail') {
       const stroke: LaserStroke = {
         id: strokeIdRef.current,
-        points: [{x: pt.x, y: pt.y, t: now, strokeId: strokeIdRef.current}],
-        ended: false,
-        startedAt: now,
+        points: [{x: pt.x, y: pt.y, strokeId: strokeIdRef.current}],
       };
       activeStrokeRef.current = stroke;
       strokesRef.current.push(stroke);
     }
 
-    // Immediately kick off 60/120fps rAF loop on the very first tap
-    ensureLoopRunning();
+    schedulePaint();
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (
-      e.pointerType === 'touch' &&
-      palmRejectionRef.current &&
-      !fingerDrawsRef.current
-    ) {
-      return;
-    }
-    if (e.pointerType === 'touch' && activeTouchIdsRef.current.size >= 2) {
-      return;
+    if (!active) return;
+
+    if (e.pointerType === 'touch') {
+      if (isPenDownRef.current) return;
+      if (activeTouchIdsRef.current.size >= 2 || pinchGuardActiveRef.current) {
+        return;
+      }
+      if (touchPanRef.current && touchPanRef.current.id === e.pointerId) {
+        const scroller = containerRef.current;
+        if (scroller) {
+          const dx = e.clientX - touchPanRef.current.lastX;
+          const dy = e.clientY - touchPanRef.current.lastY;
+          touchPanRef.current.lastX = e.clientX;
+          touchPanRef.current.lastY = e.clientY;
+          scroller.scrollLeft -= dx;
+          scroller.scrollTop -= dy;
+        }
+        return;
+      }
+      if (palmRejectionRef.current && !fingerDrawsRef.current) {
+        return;
+      }
     }
 
     const isActiveDrag = activePointerIdRef.current === e.pointerId;
@@ -374,7 +375,9 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
 
     if (isActiveDrag) {
       e.preventDefault();
-      e.stopPropagation();
+      if (e.pointerType !== 'touch') {
+        e.stopPropagation();
+      }
     }
 
     const mode = settingsRef.current.mode;
@@ -396,12 +399,11 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
           ? nativeEv.getCoalescedEvents()
           : [];
       const samples = coalesced.length > 0 ? coalesced : [nativeEv];
-      const now = performance.now();
 
       for (let i = 0; i < samples.length; i++) {
         const s = samples[i];
         const nextPt = toLocalCoords(s.clientX, s.clientY, e.pointerType);
-        const rawPt = {x: nextPt.x, y: nextPt.y, t: now, strokeId: stroke.id};
+        const rawPt = {x: nextPt.x, y: nextPt.y, strokeId: stroke.id};
         const last = stroke.points[stroke.points.length - 1];
         if (last) {
           const interpolated = interpolateLaserSegment(last, rawPt, 3);
@@ -413,18 +415,27 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
         }
       }
 
-      // Guard against runaway memory on ultra-long continuous strokes
-      if (stroke.points.length > 1600) {
-        stroke.points.splice(0, stroke.points.length - 1200);
+      if (stroke.points.length > 2400) {
+        stroke.points.splice(0, stroke.points.length - 2000);
       }
     }
 
-    ensureLoopRunning();
+    schedulePaint();
   };
 
-  const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerFinish = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'pen') {
+      isPenDownRef.current = false;
+    }
+
     if (e.pointerType === 'touch') {
       activeTouchIdsRef.current.delete(e.pointerId);
+      if (touchPanRef.current?.id === e.pointerId) {
+        touchPanRef.current = null;
+      }
+      if (activeTouchIdsRef.current.size === 0) {
+        pinchGuardActiveRef.current = false;
+      }
     }
 
     if (activePointerIdRef.current !== e.pointerId) return;
@@ -438,32 +449,29 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
       // ignore
     }
 
-    if (activeStrokeRef.current) {
-      activeStrokeRef.current.ended = true;
-      activeStrokeRef.current = null;
-    }
+    activeStrokeRef.current = null;
 
     if (settingsRef.current.mode === 'trail') {
-      // Hide live cursor head immediately on lift so only the smoothly tapering tail remains
       cursorRef.current = null;
+      schedulePaint();
+      // Stay solid for 500ms after last pen lift, then fade whole canvas over 700ms and clear
+      scheduleWholeCanvasFade();
     } else if (e.pointerType === 'touch' && settingsRef.current.mode !== 'reading-line') {
       cursorRef.current = null;
+      schedulePaint();
     } else if (cursorRef.current) {
       cursorRef.current = {...cursorRef.current, active: false};
+      schedulePaint();
     }
-
-    ensureLoopRunning();
   };
 
   const handlePointerLeave = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (activePointerIdRef.current !== null) return;
     if (e.pointerType === 'mouse' || e.pointerType === 'pen') {
       cursorRef.current = null;
-      ensureLoopRunning();
+      schedulePaint();
     }
   };
-
-  if (!active) return null;
 
   return (
     <canvas
@@ -472,15 +480,16 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
       data-laser-overlay="true"
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUpOrCancel}
-      onPointerCancel={handlePointerUpOrCancel}
+      onPointerUp={handlePointerFinish}
+      onPointerCancel={handlePointerFinish}
+      onLostPointerCapture={handlePointerFinish}
       onPointerLeave={handlePointerLeave}
       onContextMenu={(e) => e.preventDefault()}
       style={{
         filter: 'none',
         mixBlendMode: 'normal',
-        pointerEvents: 'auto',
-        touchAction: palmRejection && !fingerDraws ? 'pan-x pan-y pinch-zoom' : 'none',
+        pointerEvents: active ? 'auto' : 'none',
+        touchAction: active ? 'none' : 'auto',
       }}
       className="absolute inset-0 z-[38] w-full h-full cursor-crosshair select-none"
     />

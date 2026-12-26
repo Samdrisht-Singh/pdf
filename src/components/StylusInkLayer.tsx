@@ -223,11 +223,14 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   const shouldMountLive = effectiveActive;
 
   // Palm rejection + multi-touch tracking
+  const isPenDownRef = useRef<boolean>(false);
   const palmTrackerRef = useRef<PalmRejectionTracker>({
     activePenId: null,
     lastPenUpTime: 0,
   });
   const activeTouchIdsRef = useRef<Set<number>>(new Set());
+  const pinchGuardActiveRef = useRef<boolean>(false);
+  const touchPanRef = useRef<{id: number; lastX: number; lastY: number} | null>(null);
 
   // Live drawing state kept strictly in refs for zero-lag 120Hz+ rAF painting
   const drawingRef = useRef<{
@@ -827,22 +830,27 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!effectiveActive) return;
 
-    // Auto-enable Palm Rejection the moment any hardware stylus ('pen') event arrives
+    // 1) Hardware stylus ('pen') takes immediate priority over any finger pan or pinch
     if (e.pointerType === 'pen') {
+      isPenDownRef.current = true;
       onPenDetected?.();
       palmTrackerRef.current.activePenId = e.pointerId;
+      touchPanRef.current = null;
+      window.dispatchEvent(new CustomEvent('ff-pen-down'));
     }
 
-    // Strict Stylus-Only / Palm Rejection: 1-finger touch MUST NEVER draw ink or trigger eraser/lasso
-    if (e.pointerType === 'touch' && settings.palmRejection && !settings.fingerDraws) {
+    // 2) While pen is down, strictly ignore ALL finger input
+    if (e.pointerType === 'touch' && isPenDownRef.current) {
       return;
     }
 
-    // Track multi-touch so 2-finger pinch-zoom NEVER leaves stray marks
+    // 3) Track multi-touch so 2-finger pinch-zoom NEVER leaves stray marks
     if (e.pointerType === 'touch') {
       activeTouchIdsRef.current.add(e.pointerId);
       if (activeTouchIdsRef.current.size >= 2) {
-        // Cancel any in-progress touch stroke immediately and release capture so pinch-zoom gets both fingers
+        pinchGuardActiveRef.current = true;
+        touchPanRef.current = null;
+        // Discard any in-progress touch stroke immediately and release capture so pinch gets both fingers
         if (drawingRef.current?.pointerType === 'touch') {
           const prevTouchId = drawingRef.current.pointerId;
           clearHoldTimer();
@@ -861,6 +869,21 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         }
         return;
       }
+
+      // Remaining finger after a pinch ended -> ignore until all fingers lift
+      if (pinchGuardActiveRef.current) {
+        return;
+      }
+
+      // 1 finger with Palm Rejection ON -> NEVER draw ink; pan the PDF scroll container
+      if (settings.palmRejection && !settings.fingerDraws) {
+        touchPanRef.current = {
+          id: e.pointerId,
+          lastX: e.clientX,
+          lastY: e.clientY,
+        };
+        return;
+      }
     }
 
     // Secondary palm rejection checks (active pen lift window & palm contact size)
@@ -876,7 +899,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     if (settings.tool === 'laser') return;
 
     e.preventDefault();
-    // Let touch pointerdown bubble so the viewport's two-finger pinch-zoom tracker sees finger #1
+    // Let touch pointerdown bubble so the viewport's single two-finger pinch handler sees finger #1
     if (e.pointerType !== 'touch') {
       e.stopPropagation();
     }
@@ -1060,8 +1083,26 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const draw = drawingRef.current;
 
-    if (e.pointerType === 'touch' && settings.palmRejection && !settings.fingerDraws) {
-      return;
+    if (e.pointerType === 'touch') {
+      if (isPenDownRef.current) return;
+      if (activeTouchIdsRef.current.size >= 2 || pinchGuardActiveRef.current) {
+        return;
+      }
+      if (touchPanRef.current && touchPanRef.current.id === e.pointerId) {
+        const scroller = hostRef.current?.closest('[data-pdf-viewport]') as HTMLElement | null;
+        if (scroller) {
+          const dx = e.clientX - touchPanRef.current.lastX;
+          const dy = e.clientY - touchPanRef.current.lastY;
+          touchPanRef.current.lastX = e.clientX;
+          touchPanRef.current.lastY = e.clientY;
+          scroller.scrollLeft -= dx;
+          scroller.scrollTop -= dy;
+        }
+        return;
+      }
+      if (settings.palmRejection && !settings.fingerDraws) {
+        return;
+      }
     }
 
     // Show soft eraser hover ring even before pressing
@@ -1206,13 +1247,19 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   const finishPointer = (e: React.PointerEvent<HTMLCanvasElement>, cancelled = false) => {
     if (e.pointerType === 'touch') {
       activeTouchIdsRef.current.delete(e.pointerId);
+      if (touchPanRef.current?.id === e.pointerId) {
+        touchPanRef.current = null;
+      }
+      if (activeTouchIdsRef.current.size === 0) {
+        pinchGuardActiveRef.current = false;
+      }
     }
-    if (
-      e.pointerType === 'pen' &&
-      palmTrackerRef.current.activePenId === e.pointerId
-    ) {
-      palmTrackerRef.current.activePenId = null;
-      palmTrackerRef.current.lastPenUpTime = e.timeStamp || Date.now();
+    if (e.pointerType === 'pen') {
+      if (palmTrackerRef.current.activePenId === e.pointerId || !drawingRef.current || drawingRef.current.pointerId === e.pointerId) {
+        isPenDownRef.current = false;
+        palmTrackerRef.current.activePenId = null;
+        palmTrackerRef.current.lastPenUpTime = e.timeStamp || Date.now();
+      }
     }
 
     const draw = drawingRef.current;
@@ -1487,16 +1534,11 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     scheduleLivePaint();
   };
 
-  // Dynamic touch-action:
-  // - When Palm Rejection is ON and fingerDraws is OFF: allow fingers to scroll & pinch-zoom freely!
-  //   (Stylus pen events still fire and get e.preventDefault() + pointer capture.)
-  // - When fingerDraws is ON: touch-action: none so single finger draws without scrolling.
-  const touchActionClass =
-    !effectiveActive
-      ? 'pointer-events-none'
-      : settings.palmRejection && !settings.fingerDraws
-        ? 'pointer-events-auto touch-pan-x touch-pan-y'
-        : 'pointer-events-auto touch-none';
+  // Always set touch-action: none while pen, highlighter, eraser, or lasso is active
+  // so the browser can never hijack a pen drag as a scroll gesture.
+  const touchActionClass = !effectiveActive
+    ? 'pointer-events-none'
+    : 'pointer-events-auto touch-none';
 
   const cursorClass = !effectiveActive
     ? ''
@@ -1525,11 +1567,12 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       {shouldMountLive && (
         <canvas
           ref={liveCanvasRef}
-          style={{width, height}}
+          style={{width, height, touchAction: 'none'}}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={(e) => finishPointer(e, false)}
           onPointerCancel={(e) => finishPointer(e, true)}
+          onLostPointerCapture={(e) => finishPointer(e, true)}
           onPointerLeave={() => {
             if (eraserCursorRef.current.visible) {
               eraserCursorRef.current.visible = false;

@@ -53,13 +53,16 @@ export interface ScrollAnchor {
 
 export const DEFAULT_A4_SIZE: PageBaseSize = {width: 595, height: 842};
 
-export const MAX_CANVAS_PIXELS_NORMAL = 20_000_000; // razor-sharp HiDPI rendering up to high zoom
-export const MAX_CANVAS_PIXELS_TABLET = 16_000_000; // razor-sharp HiDPI buffer on tablets up to 2.5x DPR
+export const MAX_CANVAS_PIXELS_NORMAL = 20_000_000; // razor-sharp HiDPI rendering on desktop
+export const MAX_CANVAS_PIXELS_TABLET = 3_600_000; // strict 3.6M pixel cap on touch tablets to prevent freezes & OOM
 export const MAX_CANVAS_PIXELS_PERF = 2_400_000; // lean buffer in Performance mode
+export const MAX_TABLET_DPR = 1.75;
 
 /**
- * Computes crisp HiDPI canvas backing-store dimensions using at least 2x outputScale
- * on desktop (1.5x–2.5x capped at 12M px on touch tablets for razor-sharp text & diagrams).
+ * Computes safe HiDPI canvas backing-store dimensions.
+ * - Touch tablets: strictly capped at 3,600,000 pixels and DPR 1.75
+ *   `dpr = min(devicePixelRatio, 1.75, sqrt(3600000 / (cssWidth * cssHeight)))`
+ * - Desktop: crisp HiDPI rendering up to 3.0x DPR.
  */
 export function computeSafeCanvasDimensions(
   cssWidth: number,
@@ -73,18 +76,22 @@ export function computeSafeCanvasDimensions(
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(pointer: coarse)').matches;
-  const minDpr = performanceMode ? 1.0 : isCoarseTouch ? 1.5 : 2.0;
-  const maxDpr = performanceMode ? 1.25 : isCoarseTouch ? 2.5 : 3.0;
-  const maxPixels = performanceMode
-    ? MAX_CANVAS_PIXELS_PERF
-    : isCoarseTouch
-      ? MAX_CANVAS_PIXELS_TABLET
-      : MAX_CANVAS_PIXELS_NORMAL;
 
-  let effectiveDpr = Math.min(Math.max(minDpr, devicePixelRatio || 1), maxDpr);
-  const rawArea = safeW * safeH * effectiveDpr * effectiveDpr;
-  if (rawArea > maxPixels) {
-    effectiveDpr = Math.max(1, effectiveDpr * Math.sqrt(maxPixels / rawArea));
+  let effectiveDpr: number;
+  if (performanceMode) {
+    const rawDpr = Math.min(1.25, Math.max(1.0, devicePixelRatio || 1));
+    const areaCapDpr = Math.sqrt(MAX_CANVAS_PIXELS_PERF / (safeW * safeH));
+    effectiveDpr = Math.max(0.25, Math.min(rawDpr, areaCapDpr));
+  } else if (isCoarseTouch) {
+    const areaCapDpr = Math.sqrt(MAX_CANVAS_PIXELS_TABLET / (safeW * safeH));
+    effectiveDpr = Math.max(
+      0.25,
+      Math.min(devicePixelRatio || 1, MAX_TABLET_DPR, areaCapDpr)
+    );
+  } else {
+    const rawDpr = Math.min(Math.max(2.0, devicePixelRatio || 1), 3.0);
+    const areaCapDpr = Math.sqrt(MAX_CANVAS_PIXELS_NORMAL / (safeW * safeH));
+    effectiveDpr = Math.max(0.25, Math.min(rawDpr, areaCapDpr));
   }
 
   return {

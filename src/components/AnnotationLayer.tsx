@@ -1140,21 +1140,56 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   const makeId = () =>
     `ann-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
+  const isPenDownRef = useRef(false);
+  const inkTouchPanRef = useRef<{id: number; lastX: number; lastY: number} | null>(null);
+  const inkPinchGuardRef = useRef(false);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!e.isPrimary) return;
-    if (e.pointerType === 'touch' && activeTouchIdsRef.current.size >= 2) {
+    if (activeTool === 'ink' && e.pointerType === 'pen') {
+      isPenDownRef.current = true;
+      inkTouchPanRef.current = null;
+      window.dispatchEvent(new CustomEvent('ff-pen-down'));
+    }
+    if (activeTool === 'ink' && e.pointerType === 'touch' && isPenDownRef.current) {
       return;
     }
-    if (activeTool === 'ink' && e.pointerType === 'touch' && palmRejection && !fingerDraws) {
+    if (activeTool === 'ink' && e.pointerType === 'touch') {
+      if (activeTouchIdsRef.current.size >= 2) {
+        inkPinchGuardRef.current = true;
+        inkTouchPanRef.current = null;
+        if (draft) setDraft(null);
+        return;
+      }
+      if (inkPinchGuardRef.current) return;
+      if (palmRejection && !fingerDraws) {
+        inkTouchPanRef.current = {
+          id: e.pointerId,
+          lastX: e.clientX,
+          lastY: e.clientY,
+        };
+        return;
+      }
+    }
+    if (!e.isPrimary) return;
+    if (e.pointerType === 'touch' && activeTouchIdsRef.current.size >= 2) {
       return;
     }
     if (!isDrawingMode) {
       clearAllSelection();
       return;
     }
-    if (e.button !== 0) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
-    e.stopPropagation();
+    if (e.pointerType !== 'touch') {
+      e.stopPropagation();
+    }
+    if (activeTool === 'ink') {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    }
     onSelectMarkup(null);
 
     const pt = toNormalized(e.clientX, e.clientY);
@@ -1540,8 +1575,22 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (moving || resizing || rotating) return;
-    if (activeTool === 'ink' && e.pointerType === 'touch' && palmRejection && !fingerDraws) {
-      return;
+    if (activeTool === 'ink' && e.pointerType === 'touch') {
+      if (isPenDownRef.current) return;
+      if (activeTouchIdsRef.current.size >= 2 || inkPinchGuardRef.current) return;
+      if (inkTouchPanRef.current && inkTouchPanRef.current.id === e.pointerId) {
+        const scroller = layerRef.current?.closest('[data-pdf-viewport]') as HTMLElement | null;
+        if (scroller) {
+          const dx = e.clientX - inkTouchPanRef.current.lastX;
+          const dy = e.clientY - inkTouchPanRef.current.lastY;
+          inkTouchPanRef.current.lastX = e.clientX;
+          inkTouchPanRef.current.lastY = e.clientY;
+          scroller.scrollLeft -= dx;
+          scroller.scrollTop -= dy;
+        }
+        return;
+      }
+      if (palmRejection && !fingerDraws) return;
     }
     if (textMarquee) {
       const pt = toNormalized(e.clientX, e.clientY);
@@ -1561,7 +1610,18 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e?: React.PointerEvent<HTMLDivElement>) => {
+    if (e?.pointerType === 'pen') {
+      isPenDownRef.current = false;
+    }
+    if (e?.pointerType === 'touch') {
+      if (inkTouchPanRef.current?.id === e.pointerId) {
+        inkTouchPanRef.current = null;
+      }
+      if (activeTouchIdsRef.current.size <= 1) {
+        inkPinchGuardRef.current = false;
+      }
+    }
     if (moving || resizing || rotating) return;
     if (textMarquee) {
       const rect = normalizeRect(
@@ -1842,6 +1902,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+      onLostPointerCapture={handlePointerUp}
       style={{width, height}}
       className={`absolute left-0 top-0 z-10 ${
         isTransforming
@@ -1849,9 +1911,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           : isDrawingMode
             ? activeTool === 'text'
               ? 'pointer-events-auto cursor-default'
-              : activeTool === 'ink' && palmRejection && !fingerDraws
-                ? 'pointer-events-auto cursor-crosshair touch-pan-x touch-pan-y'
-                : 'pointer-events-auto cursor-crosshair touch-none'
+              : 'pointer-events-auto cursor-crosshair touch-none'
             : 'pointer-events-none'
       }`}
     >

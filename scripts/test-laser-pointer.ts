@@ -3,16 +3,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   computeReadingLineBand,
-  computeTrailPointAlpha,
   DEFAULT_LASER_SETTINGS,
+  LASER_CSS_FADE_MS,
+  LASER_HOLD_BEFORE_FADE_MS,
   loadLaserSettings,
-  pruneLaserTrail,
   renderLaserFrame,
   resolveLaserPointerPosition,
   sanitizeLaserSettings,
   saveLaserSettings,
   TOUCH_LASER_OFFSET_Y_PX,
-  type LaserTrailPoint,
+  type LaserStroke,
 } from '../src/engines/laserPointerEngine';
 import {computeDesktopToolbarLayout} from '../src/utils/toolbarLayout';
 
@@ -49,6 +49,7 @@ function createMockCanvasContext() {
     beginPath: () => ops.push('beginPath'),
     moveTo: () => ops.push('moveTo'),
     lineTo: () => ops.push('lineTo'),
+    quadraticCurveTo: () => ops.push('quadraticCurveTo'),
     arc: () => ops.push('arc'),
     fill: () => ops.push('fill'),
     stroke: () => ops.push('stroke'),
@@ -95,7 +96,7 @@ test('1. Sanitization clamps radius, glow, opacity, fadeTimeMs and validates col
   assert.equal(clean.radius, 28);
   assert.equal(clean.glow, 0);
   assert.equal(clean.opacity, 1);
-  assert.equal(clean.fadeTimeMs, 250);
+  assert.equal(clean.fadeTimeMs, 300);
 });
 
 test('2. Preferences persist to localStorage cleanly (settings only)', () => {
@@ -119,21 +120,9 @@ test('2. Preferences persist to localStorage cleanly (settings only)', () => {
   assert.equal(loaded.fadeTimeMs, 1200);
 });
 
-test('3. Trail pruning removes expired points and alpha decays smoothly to 0', () => {
-  const now = 5000;
-  const pts: LaserTrailPoint[] = [
-    {x: 10, y: 10, t: 3500, strokeId: 1}, // expired (age 1500 > 1000)
-    {x: 20, y: 20, t: 4500, strokeId: 1}, // half-aged
-    {x: 30, y: 30, t: 5000, strokeId: 1}, // fresh
-  ];
-  const kept = pruneLaserTrail(pts, now, 1000);
-  assert.equal(kept.length, 2);
-  const freshAlpha = computeTrailPointAlpha(0, 1000, 0.9);
-  const midAlpha = computeTrailPointAlpha(500, 1000, 0.9);
-  const expiredAlpha = computeTrailPointAlpha(1100, 1000, 0.9);
-  assert.ok(Math.abs(freshAlpha - 0.9) < 0.001);
-  assert.ok(midAlpha > 0 && midAlpha < freshAlpha);
-  assert.equal(expiredAlpha, 0);
+test('3. Whole-canvas hold & CSS fade timing constants match NoteIn spec', () => {
+  assert.equal(LASER_HOLD_BEFORE_FADE_MS, 500);
+  assert.equal(LASER_CSS_FADE_MS, 700);
 });
 
 test('4. Reading-line band geometry clamps cleanly inside viewport height', () => {
@@ -147,19 +136,23 @@ test('4. Reading-line band geometry clamps cleanly inside viewport height', () =
 
 test('5. Canvas renderer executes all 3 modes cleanly without throwing', () => {
   const modes = ['dot', 'trail', 'reading-line'] as const;
-  const now = 2000;
-  const trail: LaserTrailPoint[] = [
-    {x: 100, y: 100, t: 1800, strokeId: 1},
-    {x: 140, y: 120, t: 1900, strokeId: 1},
-    {x: 180, y: 135, t: 1980, strokeId: 1},
+  const strokes: LaserStroke[] = [
+    {
+      id: 1,
+      points: [
+        {x: 100, y: 100, strokeId: 1},
+        {x: 140, y: 120, strokeId: 1},
+        {x: 180, y: 135, strokeId: 1},
+      ],
+    },
   ];
   for (const mode of modes) {
     const {ctx, ops} = createMockCanvasContext();
     renderLaserFrame(ctx, 800, 600, {
-      nowMs: now,
       settings: {...DEFAULT_LASER_SETTINGS, mode},
       cursor: {x: 180, y: 135, active: true},
-      trail,
+      strokes,
+      dpr: 1,
     });
     assert.ok(ops.includes('clearRect'), `Mode ${mode} must clear canvas`);
     assert.ok(ops.length > 2, `Mode ${mode} must issue draw operations`);

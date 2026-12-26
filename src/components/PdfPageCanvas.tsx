@@ -465,12 +465,27 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   const justHandledHoldHighlightAtRef = useRef<number>(0);
   const lastWordTapRef = useRef<{time: number; x: number; y: number} | null>(null);
   const lastRenderedKeyRef = useRef<string | null>(null);
+  const activeRenderTaskRef = useRef<{
+    cancel: () => void;
+    promise: Promise<void>;
+  } | null>(null);
   const onDimensionsRef = useRef(onDimensions);
   onDimensionsRef.current = onDimensions;
   const onGroupedLinesReadyRef = useRef(onGroupedLinesReady);
   onGroupedLinesReadyRef.current = onGroupedLinesReady;
   const renderPriorityRef = useRef(renderPriority);
   renderPriorityRef.current = renderPriority;
+
+  // Wait 250ms after zoom changes before triggering a sharp PDF re-render;
+  // existing canvas stays visible and smoothly CSS-scaled (zero white flash).
+  const [debouncedScale, setDebouncedScale] = useState(scale);
+  useEffect(() => {
+    if (Math.abs(debouncedScale - scale) < 0.001) return;
+    const timer = window.setTimeout(() => {
+      setDebouncedScale(scale);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [scale, debouncedScale]);
 
   const handleCommitStylusPage = useCallback(
     (next: StylusStroke[]) => {
@@ -757,9 +772,10 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   // 1. STATIC PDF CANVAS RENDER EFFECT:
   // Strictly isolated from annotations, stylus strokes, search queries, and callback identities.
   // Uses an offscreen backbuffer canvas and atomic blit so zoom/re-render NEVER flashes white.
+  // Awaits cancellation of any previous render task before calling page.render().
   useEffect(() => {
     const docId = getUniquePdfDocId(pdfDoc);
-    const renderKey = `${docId}-${pageNumber}-${scale}-${performanceMode ? 1 : 0}`;
+    const renderKey = `${docId}-${pageNumber}-${debouncedScale}-${performanceMode ? 1 : 0}`;
     if (
       lastRenderedKeyRef.current === renderKey &&
       canvasRef.current &&
@@ -810,7 +826,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           baseViewport.height
         );
 
-        const nextViewport = page.getViewport({scale});
+        const nextViewport = page.getViewport({scale: debouncedScale});
         const cssW = Math.floor(nextViewport.width);
         const cssH = Math.floor(nextViewport.height);
         setFallbackSize((prev) =>
@@ -853,13 +869,41 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
 
         const renderTransform = dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined;
 
+        // Cancel any previous render task on this page and wait for it to finish cancelling
+        if (activeRenderTaskRef.current) {
+          const prevTask = activeRenderTaskRef.current;
+          activeRenderTaskRef.current = null;
+          try {
+            prevTask.cancel();
+          } catch {
+            // ignore
+          }
+          try {
+            await prevTask.promise;
+          } catch {
+            // Safely swallow RenderingCancelledException
+          }
+        }
+        if (cancelled || signal.cancelled) {
+          offscreen.width = 0;
+          offscreen.height = 0;
+          if (!cancelled && signal.cancelled) {
+            scheduleCancelRecovery();
+          }
+          return;
+        }
+
         renderTask = page.render({
           canvas: offscreen,
           canvasContext: offCtx,
           viewport: nextViewport,
           transform: renderTransform,
         });
+        activeRenderTaskRef.current = renderTask;
         await renderTask.promise;
+        if (activeRenderTaskRef.current === renderTask) {
+          activeRenderTaskRef.current = null;
+        }
 
         if (cancelled || signal.cancelled) {
           offscreen.width = 0;
@@ -894,8 +938,6 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           } else {
             if (canvas.width !== pixelW) canvas.width = pixelW;
             if (canvas.height !== pixelH) canvas.height = pixelH;
-            canvas.style.width = `${cssW}px`;
-            canvas.style.height = `${cssH}px`;
             const visCtx = canvas.getContext('2d');
             if (visCtx) {
               visCtx.setTransform(1, 0, 0, 1, 0, 0);
@@ -914,9 +956,17 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         offscreen.width = 0;
         offscreen.height = 0;
       } catch (err) {
+        if (renderTask && activeRenderTaskRef.current === renderTask) {
+          activeRenderTaskRef.current = null;
+        }
         if (cancelled) return;
+        const errName = err instanceof Error ? err.name : '';
         const msg = err instanceof Error ? err.message : String(err);
-        if (signal.cancelled || msg.includes('Rendering cancelled')) {
+        if (
+          signal.cancelled ||
+          errName === 'RenderingCancelledException' ||
+          msg.includes('Rendering cancelled')
+        ) {
           scheduleCancelRecovery();
           return;
         }
@@ -971,7 +1021,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         }
       }
     };
-  }, [pdfDoc, pageNumber, scale, renderQueue, performanceMode, renderEpoch, localRetryNonce]);
+  }, [pdfDoc, pageNumber, debouncedScale, renderQueue, performanceMode, renderEpoch, localRetryNonce]);
 
   // Run 2B: Repaint shifted canvas slices live on every keystroke when pageReflowShifts changes
   const totalReflowExpansionNorm = getTotalPageExpansionNorm(pageReflowShifts);

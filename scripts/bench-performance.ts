@@ -285,10 +285,9 @@ async function main() {
 
   // 5. Laser Pointer Trail + Reading-Line Cost (500-point trail × 60 frames)
   const laserUsesShadowBlur = /ctx\.shadowBlur\s*=\s*glow/.test(laserEngineSrc);
-  const trailPts: LaserTrailPoint[] = Array.from({length: 500}, (_, i) => ({
+  const laserStrokePts: LaserTrailPoint[] = Array.from({length: 500}, (_, i) => ({
     x: 100 + i * 1.4,
     y: 250 + Math.cos(i * 0.1) * 40,
-    t: 1000 + i * 1.5,
     strokeId: 1,
   }));
   const mockLaser = createCountingMockCtx();
@@ -299,8 +298,8 @@ async function main() {
     renderLaserFrame(mockLaser.ctx, 1280, 800, {
       settings: {...DEFAULT_LASER_SETTINGS, mode: 'trail'},
       cursor: {x: 800, y: 260, active: true},
-      trail: trailPts,
-      nowMs: 1800 + frame * 10,
+      strokes: [{id: 1, points: laserStrokePts}],
+      dpr: 1,
     });
     const fdt = performance.now() - ft0;
     if (fdt > laserMaxFrameMs) laserMaxFrameMs = fdt;
