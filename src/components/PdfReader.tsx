@@ -14,6 +14,7 @@ import {
   GripVertical,
   History,
   ListTree,
+  Lock,
   Maximize2,
   MessageSquare,
   Minimize2,
@@ -28,6 +29,7 @@ import {
   StickyNote,
   SunMoon,
   Trash2,
+  Unlock,
   X,
 } from 'lucide-react';
 import type {PDFDocumentProxy} from 'pdfjs-dist';
@@ -68,7 +70,6 @@ import {
   computeAccumulatedWheelPinchScale,
   computeAnchoredScrollFromPageRect,
   computeCursorAnchoredScroll,
-  computeGpuPinchTransformStep,
   createTwoFingerPinchTracker,
   getReadingWidthCapPx,
   shouldHandleWheelAsPagePinch,
@@ -338,6 +339,7 @@ interface PdfReaderProps {
   onPatchLaserSettings?: (patch: Partial<LaserPointerSettings>) => void;
   onResetLaserSettings?: () => void;
   onCloseLaser?: () => void;
+  onToggleLaser?: () => void;
   /** Step 7: Scanned-Page Region Snipping props */
   snipModeActive?: boolean;
   onCaptureSnip?: (payload: {
@@ -465,7 +467,7 @@ interface PdfReaderProps {
   ) => void;
 }
 
-const ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 6, 8];
 const EMPTY_ANNOTATIONS: PdfAnnotation[] = [];
 const EMPTY_STROKES: StylusStroke[] = [];
 const EMPTY_OCCLUSION_MASKS: ImageOcclusionMask[] = [];
@@ -575,6 +577,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   onPatchLaserSettings,
   onResetLaserSettings,
   onCloseLaser,
+  onToggleLaser,
   snipModeActive = false,
   onCaptureSnip,
   floatingTextBar,
@@ -893,6 +896,29 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       return false;
     }
   });
+  // NoteIn-style tablet Zoom Lock (prevents accidental palm pinch-zoom while writing)
+  const [zoomLocked, setZoomLocked] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('ff_zoom_locked_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [zoomPopoverOpen, setZoomPopoverOpen] = useState(false);
+  const zoomLockedRef = useRef<boolean>(zoomLocked);
+  zoomLockedRef.current = zoomLocked;
+  const toggleZoomLock = useCallback(() => {
+    setZoomLocked((prev) => {
+      const next = !prev;
+      zoomLockedRef.current = next;
+      try {
+        localStorage.setItem('ff_zoom_locked_v1', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
   useEffect(() => {
     try {
       localStorage.setItem('ff_nb_toolbar_pos_v1', JSON.stringify(nbToolbarPos));
@@ -2590,6 +2616,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const gpuPinchStateRef = useRef<{
     active: boolean;
     baseScale: number;
+    baseStageLeft: number;
+    baseStageTop: number;
+    startFocalX: number;
+    startFocalY: number;
     gestureStartScale: number;
     accumulatedDeltaY: number;
     targetScale: number;
@@ -2604,6 +2634,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   }>({
     active: false,
     baseScale: 1,
+    baseStageLeft: 0,
+    baseStageTop: 0,
+    startFocalX: 0,
+    startFocalY: 0,
     gestureStartScale: 1,
     accumulatedDeltaY: 0,
     targetScale: 1,
@@ -2650,27 +2684,21 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     const stage = pagesStageRef.current;
     if (!state.active || !stage || state.baseScale <= 0) return;
 
-    const nextRatio = state.targetScale / state.baseScale;
-    const stageRect = stage.getBoundingClientRect();
-    const out = computeGpuPinchTransformStep({
-      curTx: state.tx,
-      curTy: state.ty,
-      curRatio: state.appliedRatio,
-      nextRatio,
-      stageRectLeft: stageRect.left,
-      stageRectTop: stageRect.top,
-      prevFocalX: state.allowPan ? state.prevFocalX : state.nextFocalX,
-      prevFocalY: state.allowPan ? state.prevFocalY : state.nextFocalY,
-      nextFocalX: state.nextFocalX,
-      nextFocalY: state.nextFocalY,
-    });
+    // Pure gesture-origin transform (zero incremental getBoundingClientRect feedback drift!)
+    const ratio = state.targetScale / state.baseScale;
+    const localX = state.startFocalX - state.baseStageLeft;
+    const localY = state.startFocalY - state.baseStageTop;
+    const panDx = state.allowPan ? state.nextFocalX - state.startFocalX : 0;
+    const panDy = state.allowPan ? state.nextFocalY - state.startFocalY : 0;
+    const tx = panDx + localX * (1 - ratio);
+    const ty = panDy + localY * (1 - ratio);
 
     stage.style.willChange = 'transform';
-    stage.style.transform = `translate3d(${out.tx.toFixed(2)}px, ${out.ty.toFixed(2)}px, 0) scale(${out.ratio.toFixed(5)})`;
+    stage.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${ratio.toFixed(5)})`;
 
-    state.tx = out.tx;
-    state.ty = out.ty;
-    state.appliedRatio = out.ratio;
+    state.tx = tx;
+    state.ty = ty;
+    state.appliedRatio = ratio;
     state.prevFocalX = state.nextFocalX;
     state.prevFocalY = state.nextFocalY;
 
@@ -2742,14 +2770,19 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       const state = gpuPinchStateRef.current;
 
       if (!state.active) {
-        // If starting a rapid follow-up gesture cleanly while stage was idle
+        // Clear any leftover transform BEFORE capturing clean gesture-start stage origin
         const stage = pagesStageRef.current;
         if (stage && stage.style.transform) {
           stage.style.transform = '';
           stage.style.willChange = 'auto';
         }
+        const rect = stage?.getBoundingClientRect();
         state.active = true;
         state.baseScale = effectiveScaleRef.current;
+        state.baseStageLeft = rect ? rect.left : 0;
+        state.baseStageTop = rect ? rect.top : 0;
+        state.startFocalX = clientX;
+        state.startFocalY = clientY;
         state.tx = 0;
         state.ty = 0;
         state.appliedRatio = 1;
@@ -2785,6 +2818,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     let gestureBaseScale = effectiveScaleRef.current;
 
     const onWheel = (e: WheelEvent) => {
+      if (zoomLockedRef.current) return;
       if (
         !shouldHandleWheelAsPagePinch({
           ctrlKey: e.ctrlKey,
@@ -2825,14 +2859,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
 
     const onGestureStart = (e: Event) => {
-      if (pinchZoomTarget !== 'page') return;
+      if (pinchZoomTarget !== 'page' || zoomLockedRef.current) return;
       e.preventDefault();
       const state = gpuPinchStateRef.current;
       gestureBaseScale = state.active ? state.targetScale : effectiveScaleRef.current;
     };
 
     const onGestureChange = (e: Event) => {
-      if (pinchZoomTarget !== 'page') return;
+      if (pinchZoomTarget !== 'page' || zoomLockedRef.current) return;
       e.preventDefault();
       const ge = e as Event & {scale?: number};
       if (typeof ge.scale === 'number') {
@@ -2844,29 +2878,26 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
 
     const onGestureEnd = (e: Event) => {
-      if (pinchZoomTarget !== 'page') return;
+      if (pinchZoomTarget !== 'page' || zoomLockedRef.current) return;
       e.preventDefault();
       commitGpuPinch();
     };
 
     const restoreTouchAction = () => {
-      el.style.touchAction = pinchZoomTarget === 'page' ? 'pan-x pan-y' : 'auto';
+      el.style.touchAction = 'pan-x pan-y';
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (pinchZoomTarget !== 'page') return;
+      if (pinchZoomTarget !== 'page' || zoomLockedRef.current) return;
       if (e.pointerType === 'pen') return;
 
       const state = gpuPinchStateRef.current;
       const base = state.active ? state.targetScale : effectiveScaleRef.current;
-      const beganPinch = tracker.onPointerDown(e, base);
-      if (beganPinch || tracker.getTouchCount() >= 2) {
-        el.style.touchAction = 'none';
-      }
+      tracker.onPointerDown(e, base);
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      if (pinchZoomTarget !== 'page') return;
+      if (pinchZoomTarget !== 'page' || zoomLockedRef.current) return;
       if (e.pointerType === 'pen') return;
 
       const snap = tracker.onPointerMove(e);
@@ -2890,7 +2921,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     const onTouchStart = (e: TouchEvent) => {
       if (pinchZoomTarget !== 'page') return;
       if (e.touches.length >= 2) {
-        el.style.touchAction = 'none';
         e.preventDefault();
       }
     };
@@ -3914,7 +3944,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             ref={viewportRef}
             data-pdf-viewport="true"
             data-page-pinch-only={pinchZoomTarget === 'page' ? 'true' : 'false'}
-            style={{touchAction: pinchZoomTarget === 'page' ? 'pan-x pan-y' : 'auto'}}
+            style={{
+              touchAction: pinchZoomTarget === 'page' ? 'pan-x pan-y' : 'auto',
+              WebkitOverflowScrolling: 'touch',
+              overscrollBehavior: 'contain',
+            }}
             onDragOver={(e) => {
               if (readOnlyOriginal || !onDropOrPasteImage) return;
               if (
@@ -3952,7 +3986,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               };
               reader.readAsDataURL(imgFile);
             }}
-            className="flex-1 overflow-auto [scrollbar-gutter:stable] px-3 py-5 sm:px-10 sm:py-8"
+            className="flex-1 overflow-auto px-2 py-4 sm:px-8 sm:py-6"
           >
             {loadingDoc && (
               <div className="h-full flex items-center justify-center text-sm text-[#5A6578] dark:text-slate-400">
@@ -4249,10 +4283,129 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             ref={pinchZoomHudRef}
             aria-hidden="true"
             style={{opacity: 0}}
-            className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-30 rounded-full bg-[#141B29]/85 text-white px-2.5 py-0.5 text-[11px] font-mono tabular-nums shadow-sm transition-opacity duration-100"
+            className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-30 rounded-full bg-[#141B29]/90 text-white px-3 py-1 text-[12px] font-mono tabular-nums shadow-md transition-opacity duration-100"
           >
             100%
           </div>
+
+          {/* NoteIn-style floating Zoom Pill + Palm-Safe Zoom Lock (works on tablets & laptops) */}
+          {!loadingDoc && !loadError && pdfDoc && (
+            <div
+              data-floating-zoom-pill="true"
+              onPointerDown={(e) => e.stopPropagation()}
+              className="fixed bottom-16 md:bottom-11 right-3 md:right-4 z-30 flex flex-col items-end gap-1.5 select-none"
+            >
+              {zoomPopoverOpen && (
+                <div className="w-56 rounded-xl bg-white/95 dark:bg-[#1E2025]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-white/12 shadow-2xl p-3 space-y-2.5 text-xs text-[#141B29] dark:text-slate-100">
+                  <div className="flex items-center justify-between gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setFitModeAnchored('width')}
+                      className={`flex-1 h-7 rounded-md text-[11px] font-medium cursor-pointer border ${
+                        tab.fitMode === 'width'
+                          ? 'bg-[#2563EB] text-white border-transparent'
+                          : 'border-[#E2E8F0] dark:border-white/12 hover:bg-slate-100 dark:hover:bg-white/10'
+                      }`}
+                    >
+                      Fit Width
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFitModeAnchored('page')}
+                      className={`flex-1 h-7 rounded-md text-[11px] font-medium cursor-pointer border ${
+                        tab.fitMode === 'page'
+                          ? 'bg-[#2563EB] text-white border-transparent'
+                          : 'border-[#E2E8F0] dark:border-white/12 hover:bg-slate-100 dark:hover:bg-white/10'
+                      }`}
+                    >
+                      Fit Page
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setZoomCustom(effectiveScale - 0.25)}
+                      className="w-7 h-7 rounded-md border border-[#E2E8F0] dark:border-white/12 inline-flex items-center justify-center hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                      aria-label="Zoom out"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <input
+                      type="range"
+                      min={25}
+                      max={800}
+                      step={5}
+                      value={Math.round(effectiveScale * 100)}
+                      onChange={(e) => setZoomCustom(Number(e.target.value) / 100)}
+                      className="flex-1 accent-[#3B82F6] cursor-pointer"
+                      aria-label="Floating zoom slider"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setZoomCustom(effectiveScale + 0.25)}
+                      className="w-7 h-7 rounded-md border border-[#E2E8F0] dark:border-white/12 inline-flex items-center justify-center hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                      aria-label="Zoom in"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {[0.75, 1, 1.5, 2, 3, 4].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          setZoomCustom(preset);
+                          setZoomPopoverOpen(false);
+                        }}
+                        className={`h-7 rounded-md font-mono tabular-nums text-[11px] cursor-pointer border ${
+                          Math.abs(effectiveScale - preset) < 0.02
+                            ? 'bg-[#2563EB]/15 border-[#3B82F6] text-[#2563EB] dark:text-[#60A5FA] font-semibold'
+                            : 'border-[#E2E8F0] dark:border-white/12 hover:bg-slate-100 dark:hover:bg-white/10'
+                        }`}
+                      >
+                        {Math.round(preset * 100)}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <div className="flex items-center rounded-full bg-white/92 dark:bg-[#1E2025]/92 backdrop-blur-md border border-[#E2E8F0] dark:border-white/12 shadow-lg overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setZoomPopoverOpen((v) => !v)}
+                  className="h-8 pl-3 pr-2 font-mono tabular-nums text-[11.5px] font-semibold text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                  title="Adjust zoom (25%–800%)"
+                  aria-label="Open zoom presets"
+                >
+                  {Math.round(effectiveScale * 100)}%
+                </button>
+                <div className="w-px h-4 bg-[#E2E8F0] dark:bg-white/12" />
+                <button
+                  type="button"
+                  onClick={toggleZoomLock}
+                  aria-pressed={zoomLocked}
+                  title={
+                    zoomLocked
+                      ? 'Zoom LOCKED (palm-safe while writing) — tap to unlock pinch-zoom'
+                      : 'Lock zoom to prevent accidental palm pinch while writing'
+                  }
+                  aria-label={zoomLocked ? 'Unlock zoom' : 'Lock zoom'}
+                  className={`h-8 w-8 inline-flex items-center justify-center transition-colors cursor-pointer ${
+                    zoomLocked
+                      ? 'bg-[#2563EB] text-white'
+                      : 'text-[#475569] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10'
+                  }`}
+                >
+                  {zoomLocked ? (
+                    <Lock className="w-3.5 h-3.5" />
+                  ) : (
+                    <Unlock className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Step 8 & 11: Non-blocking Reading Ruler, Spotlight, Sprint Dimming, Warm Tint & Quiet Daily Goal Ink Bar */}
           {(focusToolsSettings || activeWarmTintOpacity > 0) && (
@@ -4307,6 +4460,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               onUndo={() => onUndoStylus?.()}
               onRedo={() => onRedoStylus?.()}
               onInsertBlankPage={onInsertBlankPageAfterCurrent}
+              onToggleLaser={onToggleLaser}
+              laserActive={laserActive}
               handwritingSettings={handwritingSettings}
               onUpdateHandwritingSettings={onUpdateHandwritingSettings}
               onOpenWriteBox={onOpenWriteBox}
@@ -4749,7 +4904,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             <input
               type="range"
               min={25}
-              max={400}
+              max={800}
               step={5}
               value={Math.round(effectiveScale * 100)}
               onChange={(e) => setZoomCustom(Number(e.target.value) / 100)}

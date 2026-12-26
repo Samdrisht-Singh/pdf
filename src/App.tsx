@@ -11887,6 +11887,7 @@ export default function App() {
             onPatchLaserSettings={handlePatchLaserSettings}
             onResetLaserSettings={handleResetLaserSettings}
             onCloseLaser={() => setLaserActive(false)}
+            onToggleLaser={handleToggleLaser}
             snipModeActive={isReadOnlyCanvas ? false : snipModeActive}
             onCaptureSnip={handleCaptureSnip}
             readOnlyOriginal={isReadOnlyCanvas}

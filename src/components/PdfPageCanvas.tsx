@@ -844,6 +844,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         }
 
         offCtx.setTransform(1, 0, 0, 1, 0, 0);
+        offCtx.imageSmoothingEnabled = true;
+        offCtx.imageSmoothingQuality = 'high';
         offCtx.fillStyle = '#ffffff';
         offCtx.fillRect(0, 0, pixelW, pixelH);
 
@@ -895,6 +897,8 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             const visCtx = canvas.getContext('2d');
             if (visCtx) {
               visCtx.setTransform(1, 0, 0, 1, 0, 0);
+              visCtx.imageSmoothingEnabled = true;
+              visCtx.imageSmoothingQuality = 'high';
               visCtx.drawImage(offscreen, 0, 0);
             }
           }
@@ -2061,7 +2065,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
     : readingFilter === 'sepia'
       ? 'sepia-[0.38] contrast-[0.96] brightness-[0.97]'
       : readingFilter === 'dark'
-        ? 'invert-[0.88] hue-rotate-180 contrast-[0.95]'
+        ? 'invert-[0.98] hue-rotate-180 contrast-[1.06]'
         : '';
 
   const notebookPaperClass = notebookMode

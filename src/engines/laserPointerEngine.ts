@@ -1,42 +1,51 @@
 import type {LaserPointerMode, LaserPointerSettings} from '../types/document';
 import {sanitizeHexColor} from '../utils/notebookTheme';
 
-const LASER_SETTINGS_KEY = 'folioforge_laser_settings_v1';
+const LASER_SETTINGS_KEY = 'folioforge_laser_settings_v2';
 
 export const LASER_COLOR_PRESETS: Array<{name: string; hex: string}> = [
-  {name: 'Crimson', hex: '#d93025'},
-  {name: 'Emerald', hex: '#10b981'},
-  {name: 'Cobalt', hex: '#2563eb'},
-  {name: 'Amber', hex: '#f59e0b'},
-  {name: 'Violet', hex: '#8b5cf6'},
+  {name: 'Electric Blue', hex: '#3b82f6'},
   {name: 'Cyan', hex: '#06b6d4'},
+  {name: 'Crimson', hex: '#ef4444'},
+  {name: 'Rose', hex: '#f43f5e'},
+  {name: 'Violet', hex: '#8b5cf6'},
+  {name: 'Emerald', hex: '#10b981'},
+  {name: 'Amber', hex: '#f59e0b'},
+  {name: 'White', hex: '#f8fafc'},
+];
+
+export const LASER_SIZE_PRESETS: Array<{id: 'thin' | 'medium' | 'thick'; label: string; radius: number}> = [
+  {id: 'thin', label: 'Fine', radius: 4},
+  {id: 'medium', label: 'Medium', radius: 7},
+  {id: 'thick', label: 'Bold', radius: 12},
 ];
 
 export const DEFAULT_LASER_SETTINGS: LaserPointerSettings = {
-  mode: 'dot',
-  color: '#d93025',
-  radius: 10,
-  glow: 16,
-  opacity: 0.88,
-  fadeTimeMs: 900,
+  mode: 'trail',
+  color: '#3b82f6',
+  radius: 7,
+  glow: 22,
+  opacity: 0.96,
+  fadeTimeMs: 1200,
 };
 
 /**
  * Upward offset (CSS px) applied ONLY for finger touch (`pointerType === 'touch'`)
- * so the glowing laser dot / trail / reading-line floats clearly above the fingertip
- * instead of being hidden underneath the finger on phones and tablets.
- * Strictly 0 for mouse and stylus (`pen`).
+ * in dot/reading-line modes so the pointer stays visible above the fingertip.
+ * Strictly 0 for mouse, stylus (`pen`), and natural fingertip trail drawing.
  */
-export const TOUCH_LASER_OFFSET_Y_PX = 44;
+export const TOUCH_LASER_OFFSET_Y_PX = 36;
 
 export function resolveLaserPointerPosition(
   rawX: number,
   rawY: number,
   pointerType: string | null | undefined,
-  viewportHeight: number
+  viewportHeight: number,
+  mode?: LaserPointerMode
 ): {x: number; y: number} {
   const safeH = Math.max(1, viewportHeight);
-  if (pointerType === 'touch') {
+  // In trail mode, draw directly under the fingertip/nib like NoteIn's glowing laser pen
+  if (pointerType === 'touch' && mode !== 'trail') {
     const offsetY = Math.max(6, Math.min(safeH - 4, rawY - TOUCH_LASER_OFFSET_Y_PX));
     return {x: rawX, y: offsetY};
   }
@@ -273,68 +282,143 @@ export function renderLaserFrame(
     return;
   }
 
-  // Fading trail mode: batch segments into 8 age buckets with zero per-segment tuple allocations
+  // NoteIn-style glowing fading neon ribbon: smooth quadratic Bezier curves per stroke,
+  // feathered outer bloom + saturated neon tube + crisp incandescent pure-white inner core.
   if (mode === 'trail' && trail.length >= 2) {
-    const BUCKETS = 8;
-    const buckets: number[][] = [[], [], [], [], [], [], [], []];
-
-    for (let i = 1; i < trail.length; i++) {
-      const p0 = trail[i - 1];
-      const p1 = trail[i];
-      if (p0.strokeId !== p1.strokeId) continue;
-
-      const ageMs = nowMs - p1.t;
-      if (ageMs >= fadeTimeMs) continue;
-      const lifeRatio = Math.max(0, Math.min(0.9999, 1 - ageMs / fadeTimeMs));
-      const bIdx = Math.min(BUCKETS - 1, (lifeRatio * BUCKETS) | 0);
-      buckets[bIdx].push(i);
+    // Group valid points by strokeId for smooth continuous quadratic paths
+    const strokes = new Map<number, LaserTrailPoint[]>();
+    for (let i = 0; i < trail.length; i++) {
+      const p = trail[i];
+      if (nowMs - p.t >= fadeTimeMs) continue;
+      let arr = strokes.get(p.strokeId);
+      if (!arr) {
+        arr = [];
+        strokes.set(p.strokeId, arr);
+      }
+      arr.push(p);
     }
 
+    const BUCKETS = 10;
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    for (let bIdx = 0; bIdx < BUCKETS; bIdx++) {
-      const idxs = buckets[bIdx];
-      const count = idxs.length;
-      if (count === 0) continue;
+    const traceSmoothRun = (run: LaserTrailPoint[]) => {
+      ctx.beginPath();
+      if (run.length === 1) {
+        ctx.moveTo(run[0].x, run[0].y);
+        ctx.lineTo(run[0].x + 0.01, run[0].y + 0.01);
+        return;
+      }
+      ctx.moveTo(run[0].x, run[0].y);
+      if (run.length === 2) {
+        ctx.lineTo(run[1].x, run[1].y);
+        return;
+      }
+      for (let i = 1; i < run.length - 1; i++) {
+        const midX = (run[i].x + run[i + 1].x) * 0.5;
+        const midY = (run[i].y + run[i + 1].y) * 0.5;
+        ctx.quadraticCurveTo(run[i].x, run[i].y, midX, midY);
+      }
+      const last = run[run.length - 1];
+      ctx.lineTo(last.x, last.y);
+    };
 
-      const lifeRatio = (bIdx + 0.5) / BUCKETS;
-      const ageMid = (1 - lifeRatio) * fadeTimeMs;
-      const segAlpha = computeTrailPointAlpha(ageMid, fadeTimeMs, opacity);
-      if (segAlpha <= 0.01) continue;
-      const segWidth = Math.max(1.2, radius * 1.15 * (0.28 + 0.72 * lifeRatio));
-
-      const traceBucket = () => {
-        ctx.beginPath();
-        for (let k = 0; k < count; k++) {
-          const i = idxs[k];
-          const p0 = trail[i - 1];
-          const p1 = trail[i];
-          ctx.moveTo(p0.x, p0.y);
-          ctx.lineTo(p1.x, p1.y);
+    for (const pts of strokes.values()) {
+      if (pts.length === 0) continue;
+      if (pts.length === 1) {
+        const life = Math.max(0, Math.min(1, 1 - (nowMs - pts[0].t) / fadeTimeMs));
+        const a = Math.min(1, opacity * Math.pow(life, 0.75));
+        const w = Math.max(3, radius * 1.45);
+        if (glow > 0) {
+          traceSmoothRun(pts);
+          ctx.strokeStyle = rgba(a * 0.24);
+          ctx.lineWidth = w + glow * 1.2;
+          ctx.stroke();
+          traceSmoothRun(pts);
+          ctx.strokeStyle = rgba(a * 0.5);
+          ctx.lineWidth = w + glow * 0.5;
+          ctx.stroke();
         }
-      };
+        traceSmoothRun(pts);
+        ctx.strokeStyle = rgba(a);
+        ctx.lineWidth = w;
+        ctx.stroke();
+        if (life > 0.28) {
+          traceSmoothRun(pts);
+          ctx.strokeStyle = `rgba(255, 255, 255, ${(a * Math.min(1, life * 1.25)).toFixed(3)})`;
+          ctx.lineWidth = Math.max(1.5, w * 0.5);
+          ctx.stroke();
+        }
+        continue;
+      }
 
-      // Soft outer glow pass (1 batched stroke per bucket)
+      // Partition stroke into age-bucket runs with 1-point overlap so joins stay seamless
+      const runs: Array<{bIdx: number; pts: LaserTrailPoint[]}> = [];
+      for (let i = 1; i < pts.length; i++) {
+        const p0 = pts[i - 1];
+        const p1 = pts[i];
+        const life = Math.max(0, Math.min(0.9999, 1 - (nowMs - p1.t) / fadeTimeMs));
+        const bIdx = Math.min(BUCKETS - 1, (life * BUCKETS) | 0);
+        const cur = runs[runs.length - 1];
+        if (cur && cur.bIdx === bIdx) {
+          cur.pts.push(p1);
+        } else {
+          runs.push({bIdx, pts: [p0, p1]});
+        }
+      }
+
+      // Pass 1 & 2: Wide feathered outer neon bloom + mid aura
       if (glow > 0) {
-        traceBucket();
-        ctx.strokeStyle = rgba(segAlpha * 0.34);
-        ctx.lineWidth = segWidth + glow * 0.75;
+        for (const run of runs) {
+          const life = (run.bIdx + 0.5) / BUCKETS;
+          // Hold bright longer, then dissolve gracefully (NoteIn curve)
+          const fade = Math.min(1, Math.pow(life, 0.78));
+          const a = Math.max(0, Math.min(1, opacity * fade));
+          if (a <= 0.01) continue;
+          const tubeW = Math.max(2.6, radius * 1.5 * (0.72 + 0.28 * life));
+          traceSmoothRun(run.pts);
+          ctx.strokeStyle = rgba(a * 0.22);
+          ctx.lineWidth = tubeW + glow * 1.22;
+          ctx.stroke();
+        }
+        for (const run of runs) {
+          const life = (run.bIdx + 0.5) / BUCKETS;
+          const fade = Math.min(1, Math.pow(life, 0.78));
+          const a = Math.max(0, Math.min(1, opacity * fade));
+          if (a <= 0.01) continue;
+          const tubeW = Math.max(2.6, radius * 1.5 * (0.72 + 0.28 * life));
+          traceSmoothRun(run.pts);
+          ctx.strokeStyle = rgba(a * 0.52);
+          ctx.lineWidth = tubeW + glow * 0.5;
+          ctx.stroke();
+        }
+      }
+
+      // Pass 3: Saturated neon laser ribbon body
+      for (const run of runs) {
+        const life = (run.bIdx + 0.5) / BUCKETS;
+        const fade = Math.min(1, Math.pow(life, 0.72));
+        const a = Math.max(0, Math.min(1, opacity * fade));
+        if (a <= 0.01) continue;
+        const tubeW = Math.max(2.4, radius * 1.48 * (0.7 + 0.3 * life));
+        traceSmoothRun(run.pts);
+        ctx.strokeStyle = rgba(a);
+        ctx.lineWidth = tubeW;
         ctx.stroke();
       }
 
-      // Vivid laser core pass (1 batched stroke per bucket)
-      traceBucket();
-      ctx.strokeStyle = rgba(segAlpha);
-      ctx.lineWidth = segWidth;
-      ctx.stroke();
-
-      // Luminous bright inner filament near the leading head
-      if (lifeRatio > 0.35) {
-        traceBucket();
-        ctx.strokeStyle = `rgba(255, 255, 255, ${(segAlpha * 0.65).toFixed(3)})`;
-        ctx.lineWidth = Math.max(0.8, segWidth * 0.36);
+      // Pass 4: Incandescent crisp pure-white inner core (vivid when fresh, softens while fading)
+      for (const run of runs) {
+        const life = (run.bIdx + 0.5) / BUCKETS;
+        if (life < 0.28) continue;
+        const coreStrength = Math.max(0, Math.min(1, (life - 0.28) / 0.52));
+        const coreAlpha = Math.max(0, Math.min(1, opacity * coreStrength * 0.98));
+        if (coreAlpha <= 0.02) continue;
+        const tubeW = Math.max(2.4, radius * 1.48 * (0.7 + 0.3 * life));
+        traceSmoothRun(run.pts);
+        ctx.strokeStyle = `rgba(255, 255, 255, ${coreAlpha.toFixed(3)})`;
+        ctx.lineWidth = Math.max(1.2, tubeW * 0.52);
         ctx.stroke();
       }
     }

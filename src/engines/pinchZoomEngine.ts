@@ -1,7 +1,7 @@
 import type {PinchZoomTarget, ReadingWidthMode} from '../types/document';
 
 export const MIN_DOC_ZOOM = 0.25;
-export const MAX_DOC_ZOOM = 4.0;
+export const MAX_DOC_ZOOM = 8.0;
 
 export function clampDocZoom(scale: number): number {
   if (!Number.isFinite(scale)) return 1.0;

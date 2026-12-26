@@ -92,7 +92,7 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
       rectRef.current = {left: rect.left, top: rect.top};
       const dpr = perfRef.current
         ? 1.0
-        : Math.min(window.devicePixelRatio || 1, 1.5);
+        : Math.min(window.devicePixelRatio || 1, 2.0);
       sizeRef.current = {w, h};
       const targetW = Math.round(w * dpr);
       const targetH = Math.round(h * dpr);
@@ -157,7 +157,8 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
         rawX,
         rawY,
         pointerType,
-        sizeRef.current.h
+        sizeRef.current.h,
+        settingsRef.current.mode
       );
     };
 
@@ -174,7 +175,7 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
         typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : [];
       const samples = coalesced.length > 0 ? coalesced : [ev];
       const nowMs = performance.now();
-      const minStep = perfRef.current ? 3.5 : 2.0;
+      const minStep = perfRef.current ? 3.0 : 1.5;
 
       for (const sample of samples) {
         const pt = toLocalCoords(

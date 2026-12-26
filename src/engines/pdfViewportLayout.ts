@@ -53,13 +53,13 @@ export interface ScrollAnchor {
 
 export const DEFAULT_A4_SIZE: PageBaseSize = {width: 595, height: 842};
 
-export const MAX_CANVAS_PIXELS_NORMAL = 12_000_000; // crisp HiDPI rendering up to high zoom
-export const MAX_CANVAS_PIXELS_TABLET = 6_000_000; // lean crisp buffer on Android/iPadOS tablets (prevents OOM kills)
+export const MAX_CANVAS_PIXELS_NORMAL = 20_000_000; // razor-sharp HiDPI rendering up to high zoom
+export const MAX_CANVAS_PIXELS_TABLET = 12_000_000; // crisp HiDPI buffer on modern Android/iPadOS tablets
 export const MAX_CANVAS_PIXELS_PERF = 2_400_000; // lean buffer in Performance mode
 
 /**
  * Computes crisp HiDPI canvas backing-store dimensions using at least 2x outputScale
- * on desktop (1.5x–2x capped at 6M px on touch tablets to prevent LMK/OOM kills).
+ * on desktop (1.5x–2.5x capped at 12M px on touch tablets for razor-sharp text & diagrams).
  */
 export function computeSafeCanvasDimensions(
   cssWidth: number,
@@ -74,7 +74,7 @@ export function computeSafeCanvasDimensions(
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(pointer: coarse)').matches;
   const minDpr = performanceMode ? 1.0 : isCoarseTouch ? 1.5 : 2.0;
-  const maxDpr = performanceMode ? 1.25 : isCoarseTouch ? 2.0 : 3.0;
+  const maxDpr = performanceMode ? 1.25 : isCoarseTouch ? 2.5 : 3.0;
   const maxPixels = performanceMode
     ? MAX_CANVAS_PIXELS_PERF
     : isCoarseTouch
