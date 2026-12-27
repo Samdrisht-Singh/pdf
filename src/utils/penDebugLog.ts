@@ -5,7 +5,8 @@ export type PenDebugEventName =
   | 'lostpointercapture'
   | 'stroke-saved'
   | 'longtask'
-  | 'canvas-metrics';
+  | 'canvas-metrics'
+  | 'seen-id';
 
 export interface InkCanvasMetrics {
   key: string;
@@ -53,6 +54,10 @@ type PointerLikeEvent = {
   pressure?: number;
   buttons?: number;
   timeStamp?: number;
+  clientX?: number;
+  clientY?: number;
+  width?: number;
+  height?: number;
 };
 
 interface StrokeTracker {
@@ -61,6 +66,11 @@ interface StrokeTracker {
   downTs: number | null;
   downPressure: number | null;
   downButtons: number | null;
+  downX: number | null;
+  downY: number | null;
+  downW: number | null;
+  downH: number | null;
+  maxMoveDist: number;
   firstMoveTs: number | null;
   firstMovePressure: number | null;
   firstMoveButtons: number | null;
@@ -79,6 +89,8 @@ let lastTimestamp: number | null = null;
 let entries: PenDebugEntry[] = [];
 let notifyTimer: number | null = null;
 let longTaskObserverStarted = false;
+let windowIdObserverStarted = false;
+const loggedUnseenIds = new Set<number>();
 
 const activeTrackers = new Map<number, StrokeTracker>();
 const canvasMetricsMap = new Map<string, InkCanvasMetrics>();
@@ -112,8 +124,112 @@ export function isPenDebugEnabled(): boolean {
   }
   if (cachedEnabled) {
     ensureLongTaskObserver();
+    ensureWindowIdObserver();
   }
   return cachedEnabled;
+}
+
+function describeTarget(target: EventTarget | null): string {
+  if (!(target instanceof Element)) return target ? String(target) : 'null';
+  const tag = target.tagName.toLowerCase();
+  const layer =
+    target.getAttribute('data-stylus-layer') ||
+    target.closest('[data-stylus-layer]')?.getAttribute('data-stylus-layer') ||
+    '';
+  const cls = typeof target.className === 'string'
+    ? target.className.trim().split(/\s+/).slice(0, 2).join('.')
+    : '';
+  const extra = target.getAttribute('data-pen-debug-panel')
+    ? 'debugPanel'
+    : target.getAttribute('data-bare-pen-canvas')
+      ? 'bareCanvas'
+      : '';
+  return [tag, extra || layer || cls].filter(Boolean).join(':').slice(0, 36);
+}
+
+function ensureWindowIdObserver(): void {
+  if (windowIdObserverStarted || typeof window === 'undefined') return;
+  windowIdObserverStarted = true;
+
+  const onAnyPointer = (ev: PointerEvent) => {
+    if (!isPenDebugEnabled()) return;
+    if (ev.target instanceof Element && ev.target.closest('[data-pen-debug-panel="true"]')) {
+      return;
+    }
+    const id = ev.pointerId;
+    if (typeof id !== 'number' || id < 0) return;
+
+    // On StylusInkLayer's liveCanvas, handlePointerDown / finishPointer already log down/up/cancel.
+    // Here we ONLY log pointerIds that haven't been seen yet on pointerdown/up/cancel OR
+    // non-liveCanvas events, so we immediately reveal what those skipped IDs (13, 15, 25...) are!
+    const isTargetCanvas =
+      ev.target instanceof HTMLCanvasElement &&
+      Boolean(ev.target.closest('[data-stylus-layer]'));
+
+    if (ev.type === 'pointerdown' && !isTargetCanvas) {
+      loggedUnseenIds.add(id);
+      pushEntry({
+        event: 'seen-id',
+        pointerType: ev.pointerType,
+        pointerId: id,
+        pressure: round3(ev.pressure),
+        buttons: ev.buttons,
+        eventTs: round1(ev.timeStamp),
+        handler: `win:${ev.type}(${describeTarget(ev.target)})`,
+        note: `wh=${Math.round(ev.width)}x${Math.round(ev.height)} xy=${Math.round(ev.clientX)},${Math.round(ev.clientY)}`,
+      });
+      return;
+    }
+
+    if (
+      (ev.type === 'pointerup' || ev.type === 'pointercancel') &&
+      !isTargetCanvas &&
+      !activeTrackers.has(id) &&
+      !loggedUnseenIds.has(id)
+    ) {
+      loggedUnseenIds.add(id);
+      pushEntry({
+        event: 'seen-id',
+        pointerType: ev.pointerType,
+        pointerId: id,
+        pressure: round3(ev.pressure),
+        buttons: ev.buttons,
+        eventTs: round1(ev.timeStamp),
+        handler: `win:${ev.type}(${describeTarget(ev.target)})`,
+        note: `wh=${Math.round(ev.width)}x${Math.round(ev.height)} xy=${Math.round(ev.clientX)},${Math.round(ev.clientY)}`,
+      });
+      return;
+    }
+
+    // Hover/enter with a brand-new pointerId (not already started by pointerdown)
+    if (
+      (ev.type === 'pointerenter' || ev.type === 'pointerrawupdate') &&
+      ev.pointerType !== 'mouse' &&
+      !activeTrackers.has(id) &&
+      !loggedUnseenIds.has(id)
+    ) {
+      loggedUnseenIds.add(id);
+      if (loggedUnseenIds.size > 400) {
+        loggedUnseenIds.clear();
+        loggedUnseenIds.add(id);
+      }
+      pushEntry({
+        event: 'seen-id',
+        pointerType: ev.pointerType,
+        pointerId: id,
+        pressure: round3(ev.pressure),
+        buttons: ev.buttons,
+        eventTs: round1(ev.timeStamp),
+        handler: `win:${ev.type}(${describeTarget(ev.target)})`,
+        note: `hover/raw wh=${Math.round(ev.width)}x${Math.round(ev.height)}`,
+      });
+    }
+  };
+
+  window.addEventListener('pointerdown', onAnyPointer, {capture: true, passive: true});
+  window.addEventListener('pointerup', onAnyPointer, {capture: true, passive: true});
+  window.addEventListener('pointercancel', onAnyPointer, {capture: true, passive: true});
+  window.addEventListener('pointerenter', onAnyPointer, {capture: true, passive: true});
 }
 
 function ensureLongTaskObserver(): void {
@@ -200,12 +316,18 @@ export function recordPenDebugEvent(
   const eventTs = eventTsRaw === null ? null : round1(eventTsRaw);
 
   if (event === 'pointerdown') {
+    loggedUnseenIds.add(pointerId);
     activeTrackers.set(pointerId, {
       pointerId,
       pointerType,
       downTs: eventTs,
       downPressure: pressure,
       downButtons: buttons,
+      downX: toNumOrNull(ev.clientX),
+      downY: toNumOrNull(ev.clientY),
+      downW: toNumOrNull(ev.width),
+      downH: toNumOrNull(ev.height),
+      maxMoveDist: 0,
       firstMoveTs: null,
       firstMovePressure: null,
       firstMoveButtons: null,
@@ -223,6 +345,12 @@ export function recordPenDebugEvent(
     if (!tr.endedBy && endedBy) tr.endedBy = endedBy;
   }
 
+  const sizeNote =
+    event === 'pointerdown' && (typeof ev.width === 'number' || typeof ev.height === 'number')
+      ? `wh=${Math.round(ev.width ?? 0)}x${Math.round(ev.height ?? 0)}`
+      : '';
+  const mergedNote = [extra?.note, sizeNote].filter(Boolean).join(' ') || undefined;
+
   pushEntry({
     event,
     pointerType,
@@ -238,7 +366,7 @@ export function recordPenDebugEvent(
     firstMoveTs: tr && event !== 'pointerdown' ? tr.firstMoveTs : null,
     upTs: event !== 'pointerdown' ? eventTs : null,
     endedBy,
-    note: extra?.note,
+    note: mergedNote,
   });
 }
 
@@ -253,6 +381,12 @@ export function recordPenDebugMove(
   if (!tr) return;
   tr.moveCount += 1;
   tr.coalescedCount += Math.max(1, coalescedCount);
+  const cx = toNumOrNull(ev.clientX);
+  const cy = toNumOrNull(ev.clientY);
+  if (cx !== null && cy !== null && tr.downX !== null && tr.downY !== null) {
+    const d = Math.hypot(cx - tr.downX, cy - tr.downY);
+    if (d > tr.maxMoveDist) tr.maxMoveDist = d;
+  }
   if (tr.firstMoveTs === null) {
     const rawTs = toNumOrNull(ev.timeStamp);
     tr.firstMoveTs = rawTs === null ? null : round1(rawTs);
@@ -273,6 +407,8 @@ export function recordPenDebugStroke(
   if (!isPenDebugEnabled()) return;
   const tr = activeTrackers.get(pointerId);
   const lowPoints = points < 3;
+  const distTag = tr ? `maxD=${tr.maxMoveDist.toFixed(1)}px` : '';
+  const mergedNote = [note, distTag].filter(Boolean).join(' ') || undefined;
   pushEntry({
     event: 'stroke-saved',
     pointerType,
@@ -289,7 +425,7 @@ export function recordPenDebugStroke(
     upTs: tr?.lastUpTs ?? null,
     endedBy: endedBy ?? tr?.endedBy ?? handler,
     lowPoints,
-    note,
+    note: mergedNote,
   });
   activeTrackers.delete(pointerId);
 }
@@ -348,6 +484,7 @@ export function clearPenDebugLog(): void {
   seqCounter = 0;
   lastTimestamp = null;
   activeTrackers.clear();
+  loggedUnseenIds.clear();
   listeners.forEach((fn) => {
     try {
       fn();

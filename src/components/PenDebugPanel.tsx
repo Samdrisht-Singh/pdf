@@ -47,6 +47,8 @@ function eventBadgeClass(entry: PenDebugEntry): string {
       return 'text-amber-300 font-bold';
     case 'canvas-metrics':
       return 'text-cyan-300';
+    case 'seen-id':
+      return 'text-fuchsia-300 font-semibold';
   }
 }
 
@@ -60,12 +62,284 @@ function rowHighlightClass(entry: PenDebugEntry): string {
   if (entry.event === 'canvas-metrics') {
     return 'bg-cyan-950/35 text-cyan-100 border-b border-cyan-900/50';
   }
+  if (entry.event === 'seen-id') {
+    return 'bg-fuchsia-950/35 text-fuchsia-100 border-b border-fuchsia-900/50';
+  }
   return 'border-b border-slate-800/70 hover:bg-slate-800/60';
 }
 
 function fmtOpt(v: number | null | undefined): string {
   return typeof v === 'number' && Number.isFinite(v) ? v.toFixed(1) : '-';
 }
+
+interface BareStrokeLog {
+  id: number;
+  type: string;
+  downTs: number;
+  durMs: number;
+  moves: number;
+  coal: number;
+  maxDist: number;
+  ended: string;
+  gapFromPrevId: number;
+}
+
+const BarePenTestOverlay: React.FC<{onClose: () => void}> = ({onClose}) => {
+  const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
+  const useCaptureRef = React.useRef(true);
+  const [useCapture, setUseCapture] = useState(true);
+  const [summary, setSummary] = useState('Write with pen below — zero React updates during strokes.');
+  const [copied, setCopied] = useState(false);
+  const logsRef = React.useRef<BareStrokeLog[]>([]);
+  const activeRef = React.useRef<{
+    id: number;
+    type: string;
+    downTs: number;
+    lastX: number;
+    lastY: number;
+    startX: number;
+    startY: number;
+    moves: number;
+    coal: number;
+    maxDist: number;
+  } | null>(null);
+  const lastPenIdRef = React.useRef<number | null>(null);
+
+  useEffect(() => {
+    useCaptureRef.current = useCapture;
+  }, [useCapture]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const resize = () => {
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      canvas.width = Math.max(1, Math.round(w * dpr));
+      canvas.height = Math.max(1, Math.round(h * dpr));
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+      }
+    };
+    resize();
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+
+  const updateSummary = () => {
+    const penLogs = logsRef.current.filter((l) => l.type === 'pen');
+    const shortDots = penLogs.filter((l) => l.moves <= 2 || l.durMs < 20).length;
+    const skipped = penLogs.filter((l) => l.gapFromPrevId > 1).length;
+    const last = penLogs[penLogs.length - 1];
+    setSummary(
+      `pen=${penLogs.length} short(<20ms or <=2mv)=${shortDots} idSkips=${skipped}` +
+        (last
+          ? ` | last: id=${last.id} dur=${last.durMs.toFixed(1)}ms mv/coal=${last.moves}/${last.coal} dist=${last.maxDist.toFixed(1)}px ${last.ended}`
+          : '')
+    );
+  };
+
+  const handleDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (e.pointerType !== 'pen' && e.pointerType !== 'mouse') return;
+    if (useCaptureRef.current) {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    activeRef.current = {
+      id: e.pointerId,
+      type: e.pointerType,
+      downTs: e.timeStamp,
+      lastX: x,
+      lastY: y,
+      startX: x,
+      startY: y,
+      moves: 0,
+      coal: 0,
+      maxDist: 0,
+    };
+    const ctx = e.currentTarget.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#0ea5e9';
+      ctx.beginPath();
+      ctx.arc(x, y, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+
+  const handleMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.stopPropagation();
+    const a = activeRef.current;
+    if (!a || a.id !== e.pointerId) return;
+    const ne = e.nativeEvent as PointerEvent & {getCoalescedEvents?: () => PointerEvent[]};
+    const list = typeof ne.getCoalescedEvents === 'function' ? ne.getCoalescedEvents() : [];
+    const pts = list.length > 0 ? list : [ne];
+    a.moves += 1;
+    a.coal += pts.length;
+    const ctx = e.currentTarget.getContext('2d');
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (ctx) {
+      ctx.strokeStyle = '#0284c7';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(a.lastX, a.lastY);
+      for (const p of pts) {
+        const x = p.clientX - rect.left;
+        const y = p.clientY - rect.top;
+        const d = Math.hypot(x - a.startX, y - a.startY);
+        if (d > a.maxDist) a.maxDist = d;
+        ctx.lineTo(x, y);
+        a.lastX = x;
+        a.lastY = y;
+      }
+      ctx.stroke();
+    }
+  };
+
+  const handleEnd = (e: React.PointerEvent<HTMLCanvasElement>, ended: string) => {
+    e.stopPropagation();
+    const a = activeRef.current;
+    if (!a || a.id !== e.pointerId) return;
+    activeRef.current = null;
+    if (useCaptureRef.current) {
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    const durMs = Math.max(0, e.timeStamp - a.downTs);
+    const gap =
+      a.type === 'pen' && lastPenIdRef.current !== null ? a.id - lastPenIdRef.current : 1;
+    if (a.type === 'pen') lastPenIdRef.current = a.id;
+    logsRef.current.push({
+      id: a.id,
+      type: a.type,
+      downTs: a.downTs,
+      durMs,
+      moves: a.moves,
+      coal: a.coal,
+      maxDist: a.maxDist,
+      ended,
+      gapFromPrevId: gap,
+    });
+    if (durMs < 20 || a.moves <= 2) {
+      const ctx = e.currentTarget.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#e11d48';
+        ctx.beginPath();
+        ctx.arc(a.startX, a.startY, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    updateSummary();
+  };
+
+  const handleCopyBare = async () => {
+    const header = [
+      `BareCanvasTest capture=${useCapture} ua=${navigator.userAgent}`,
+      'id | type | gapId | durMs | moves/coal | maxDistPx | ended | downTs',
+    ];
+    const rows = logsRef.current.map(
+      (l) =>
+        `${l.id} | ${l.type} | ${l.gapFromPrevId} | ${l.durMs.toFixed(1)} | ${l.moves}/${l.coal} | ${l.maxDist.toFixed(1)} | ${l.ended} | ${l.downTs.toFixed(1)}`
+    );
+    const text = [...header, ...rows].join('\n');
+    let ok = false;
+    try {
+      await navigator.clipboard?.writeText(text);
+      ok = true;
+    } catch {
+      ok = copyTextFallback(text);
+    }
+    setCopied(ok);
+    window.setTimeout(() => setCopied(false), 1500);
+  };
+
+  const handleClear = () => {
+    logsRef.current = [];
+    lastPenIdRef.current = null;
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (canvas && ctx) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.restore();
+    }
+    setSummary('Cleared — write with pen below.');
+  };
+
+  return (
+    <div
+      data-pen-debug-panel="true"
+      className="fixed inset-0 z-[120] bg-white flex flex-col select-none"
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-900 text-slate-100 text-[11px] font-sans">
+        <div className="flex items-center gap-3">
+          <span className="font-semibold">Bare Pen Canvas Test</span>
+          <label className="flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={useCapture}
+              onChange={(e) => setUseCapture(e.target.checked)}
+            />
+            setPointerCapture
+          </label>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleCopyBare}
+            className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white cursor-pointer"
+          >
+            {copied ? 'Copied!' : 'Copy bare log'}
+          </button>
+          <button
+            type="button"
+            onClick={handleClear}
+            className="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-white cursor-pointer"
+          >
+            Clear
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white cursor-pointer"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+      <div className="px-3 py-1 bg-slate-800 text-cyan-200 font-mono text-[10px]">
+        {summary} (red dot = &lt;20ms or &lt;=2 moves)
+      </div>
+      <canvas
+        ref={canvasRef}
+        data-bare-pen-canvas="true"
+        onPointerDown={handleDown}
+        onPointerMove={handleMove}
+        onPointerUp={(e) => handleEnd(e, 'up')}
+        onPointerCancel={(e) => handleEnd(e, 'cancel')}
+        className="flex-1 w-full h-full touch-none cursor-crosshair bg-white"
+      />
+    </div>
+  );
+};
 
 export const PenDebugPanel: React.FC = () => {
   const enabled = isPenDebugEnabled();
@@ -76,6 +350,7 @@ export const PenDebugPanel: React.FC = () => {
     enabled ? getLatestInkCanvasMetrics() : null
   );
   const [collapsed, setCollapsed] = useState(false);
+  const [showBareTest, setShowBareTest] = useState(false);
   const [copied, setCopied] = useState<'idle' | 'ok' | 'err'>('idle');
 
   useEffect(() => {
@@ -138,6 +413,13 @@ export const PenDebugPanel: React.FC = () => {
           <span className="text-slate-400 font-mono text-[10px]">({entries.length}/200)</span>
         </button>
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowBareTest(true)}
+            className="flex items-center gap-1 px-2 py-1 rounded bg-fuchsia-700 hover:bg-fuchsia-600 text-white font-sans text-[10px] font-medium cursor-pointer"
+          >
+            Bare test
+          </button>
           <button
             type="button"
             onClick={handleCopy}
@@ -263,6 +545,7 @@ export const PenDebugPanel: React.FC = () => {
           )}
         </div>
       )}
+      {showBareTest && <BarePenTestOverlay onClose={() => setShowBareTest(false)} />}
     </div>
   );
 };
