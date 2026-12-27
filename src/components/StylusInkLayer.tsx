@@ -71,7 +71,7 @@ export interface StylusInkLayerProps {
   onPreviewPageStrokes?: (nextPageStrokes: StylusStroke[]) => void;
   /** Called if a hardware stylus ('pen') touches the page while doodle mode is closed */
   onAutoActivateStylus?: () => void;
-  /** Called on any hardware stylus ('pen') event so Palm Rejection auto-enables */
+  /** Called on hardware stylus ('pen') event so Palm Rejection can auto-enable */
   onPenDetected?: () => void;
   /** Optional subtle feedback callback (e.g. shape snapped) */
   onHint?: (message: string) => void;
@@ -223,14 +223,11 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   const shouldMountLive = effectiveActive;
 
   // Palm rejection + multi-touch tracking
-  const isPenDownRef = useRef<boolean>(false);
   const palmTrackerRef = useRef<PalmRejectionTracker>({
     activePenId: null,
     lastPenUpTime: 0,
   });
   const activeTouchIdsRef = useRef<Set<number>>(new Set());
-  const pinchGuardActiveRef = useRef<boolean>(false);
-  const touchPanRef = useRef<{id: number; lastX: number; lastY: number} | null>(null);
 
   // Live drawing state kept strictly in refs for zero-lag 120Hz+ rAF painting
   const drawingRef = useRef<{
@@ -319,7 +316,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   );
 
   useEffect(() => {
-    if (!effectiveActive || !onConvertStrokesToText) return;
+    if (!active || !onConvertStrokesToText) return;
     const onConvertPage = (e: Event) => {
       const detail = (e as CustomEvent<{pageNumber?: number; surface?: StylusSurface}>).detail;
       if (detail?.pageNumber !== undefined && detail.pageNumber !== pageNumber) return;
@@ -344,7 +341,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     };
     window.addEventListener('ff-convert-page-ink', onConvertPage);
     return () => window.removeEventListener('ff-convert-page-ink', onConvertPage);
-  }, [effectiveActive, onConvertStrokesToText, pageNumber, surface, projectStrokesToSurfaceNorm]);
+  }, [active, onConvertStrokesToText, pageNumber, surface, projectStrokesToSurfaceNorm]);
 
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const selectedAnnIdSet = useMemo(() => new Set(selectedAnnIds), [selectedAnnIds]);
@@ -357,12 +354,12 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
 
   // Clear lasso selection when switching away from lasso or closing doodle mode
   useEffect(() => {
-    if (!effectiveActive || settings.tool !== 'lasso') {
+    if (!active || settings.tool !== 'lasso') {
       setSelectedIds((prev) => (prev.length === 0 ? prev : []));
       setSelectedAnnIds((prev) => (prev.length === 0 ? prev : []));
       setLassoOcrRect(null);
     }
-  }, [effectiveActive, settings.tool]);
+  }, [active, settings.tool]);
 
   // Prune any selected stroke IDs that no longer exist (e.g. after undo)
   useEffect(() => {
@@ -405,7 +402,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   // Support Delete / Backspace / Escape for multi-item lasso selection
   useEffect(() => {
     if (
-      !effectiveActive ||
+      !active ||
       settings.tool !== 'lasso' ||
       (selectedIds.length === 0 && selectedAnnIds.length === 0)
     ) {
@@ -434,7 +431,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [effectiveActive, settings.tool, selectedIds.length, selectedAnnIds.length, handleDeleteCurrentSelection]);
+  }, [active, settings.tool, selectedIds.length, selectedAnnIds.length, handleDeleteCurrentSelection]);
 
   const readBlockRects = useCallback((): {
     list: BlockRect[];
@@ -761,7 +758,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       cursor.visible &&
       (draw?.mode === 'eraser-stroke' ||
         draw?.mode === 'eraser-area' ||
-        (effectiveActive &&
+        (active &&
           (settings.tool === 'eraser-stroke' ||
             settings.tool === 'eraser-area')))
     ) {
@@ -781,7 +778,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       ctx.stroke();
       ctx.restore();
     }
-  }, [effectiveActive, shouldMountLive, width, height, performanceMode, settings, isDarkSurface]);
+  }, [active, shouldMountLive, width, height, performanceMode, settings, isDarkSurface]);
 
   const scheduleLivePaint = useCallback(() => {
     if (rafPendingRef.current) return;
@@ -796,23 +793,40 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     }
   };
 
-  // Auto-detect stylus pen contact (always auto-enables palm rejection; auto-activates doodle mode only if enabled)
+  // Auto-activate on pen contact ONLY when user explicitly turns Auto pen ON (off by default so pen acts like a hand for reading)
   useEffect(() => {
     const host = hostRef.current?.parentElement;
-    if (!host) return;
+    if (!host || active || !settings.autoActivateOnPen) return;
     const onPenContact = (e: PointerEvent) => {
       if (e.pointerType === 'pen' && e.isPrimary) {
-        onPenDetected?.();
-        if (!active && settings.autoActivateOnPen) {
-          onAutoActivateStylus?.();
-        }
+        onAutoActivateStylus?.();
       }
     };
     host.addEventListener('pointerdown', onPenContact, {capture: true, passive: true});
     return () => {
       host.removeEventListener('pointerdown', onPenContact, {capture: true});
     };
-  }, [active, settings.autoActivateOnPen, onAutoActivateStylus, onPenDetected]);
+  }, [active, settings.autoActivateOnPen, onAutoActivateStylus]);
+
+  // One-finger scrolling done in code: the canvas uses touch-action: none so the
+  // browser can never take over a pen stroke and cancel it.
+  const fingerPanRef = useRef<{id: number; x: number; y: number} | null>(null);
+
+  const scrollFrom = (el: HTMLElement, dx: number, dy: number) => {
+    let node: HTMLElement | null = el;
+    while (node && (dx !== 0 || dy !== 0)) {
+      const style = getComputedStyle(node);
+      if (dx !== 0 && /(auto|scroll)/.test(style.overflowX) && node.scrollWidth > node.clientWidth) {
+        node.scrollLeft += dx;
+        dx = 0;
+      }
+      if (dy !== 0 && /(auto|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight) {
+        node.scrollTop += dy;
+        dy = 0;
+      }
+      node = node.parentElement;
+    }
+  };
 
   const toLocalPoint = (
     clientX: number,
@@ -830,27 +844,11 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!effectiveActive) return;
 
-    // 1) Hardware stylus ('pen') takes immediate priority over any finger pan or pinch
-    if (e.pointerType === 'pen') {
-      isPenDownRef.current = true;
-      onPenDetected?.();
-      palmTrackerRef.current.activePenId = e.pointerId;
-      touchPanRef.current = null;
-      window.dispatchEvent(new CustomEvent('ff-pen-down'));
-    }
-
-    // 2) While pen is down, strictly ignore ALL finger input
-    if (e.pointerType === 'touch' && isPenDownRef.current) {
-      return;
-    }
-
-    // 3) Track multi-touch so 2-finger pinch-zoom NEVER leaves stray marks
+    // Track multi-touch so 2-finger pinch-zoom NEVER leaves stray marks
     if (e.pointerType === 'touch') {
       activeTouchIdsRef.current.add(e.pointerId);
       if (activeTouchIdsRef.current.size >= 2) {
-        pinchGuardActiveRef.current = true;
-        touchPanRef.current = null;
-        // Discard any in-progress touch stroke immediately and release capture so pinch gets both fingers
+        // Cancel any in-progress touch stroke immediately and release capture so pinch-zoom gets both fingers
         if (drawingRef.current?.pointerType === 'touch') {
           const prevTouchId = drawingRef.current.pointerId;
           clearHoldTimer();
@@ -869,37 +867,39 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         }
         return;
       }
-
-      // Remaining finger after a pinch ended -> ignore until all fingers lift
-      if (pinchGuardActiveRef.current) {
-        return;
-      }
-
-      // 1 finger with Palm Rejection ON -> NEVER draw ink; pan the PDF scroll container
-      if (settings.palmRejection && !settings.fingerDraws) {
-        touchPanRef.current = {
-          id: e.pointerId,
-          lastX: e.clientX,
-          lastY: e.clientY,
-        };
-        return;
-      }
     }
 
-    // Secondary palm rejection checks (active pen lift window & palm contact size)
+    // Palm rejection & finger-scroll discipline
+    if (e.pointerType === 'pen') fingerPanRef.current = null;
     if (shouldRejectPalmPointer(e, palmTrackerRef.current, settings)) {
+      // A rejected finger may scroll, unless it looks like a resting palm
+      const tracker = palmTrackerRef.current;
+      const looksLikePalm =
+        tracker.activePenId !== null ||
+        (tracker.lastPenUpTime > 0 && e.timeStamp - tracker.lastPenUpTime < 450) ||
+        e.width > 45 ||
+        e.height > 45;
+      if (
+        e.pointerType === 'touch' &&
+        !settings.fingerDraws &&
+        !looksLikePalm &&
+        activeTouchIdsRef.current.size === 1
+      ) {
+        fingerPanRef.current = {id: e.pointerId, x: e.clientX, y: e.clientY};
+      }
       return;
     }
 
     // Mouse only draws on left button (or hardware pen barrel eraser button === 5)
     const barrelEraser = isPenBarrelEraser(e);
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-
-    // Completely decouple 'laser' — never route laser through ink or lasso handlers
-    if (settings.tool === 'laser') return;
+    if (e.pointerType === 'pen') {
+      onPenDetected?.();
+      palmTrackerRef.current.activePenId = e.pointerId;
+    }
 
     e.preventDefault();
-    // Let touch pointerdown bubble so the viewport's single two-finger pinch handler sees finger #1
+    // Let touch pointerdown bubble so the viewport's two-finger pinch-zoom tracker sees finger #1
     if (e.pointerType !== 'touch') {
       e.stopPropagation();
     }
@@ -916,6 +916,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     const initialPressure = normalizePressure(e.pressure, e.pointerType, 0, 0.55);
 
     // Determine effective tool (hardware pen-button eraser overrides brush temporarily)
+    if (settings.tool === 'laser') return;
     let mode:
       | StylusBrushTool
       | 'eraser-stroke'
@@ -1081,33 +1082,22 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const draw = drawingRef.current;
-
-    if (e.pointerType === 'touch') {
-      if (isPenDownRef.current) return;
-      if (activeTouchIdsRef.current.size >= 2 || pinchGuardActiveRef.current) {
+    const pan = fingerPanRef.current;
+    if (pan && pan.id === e.pointerId) {
+      if (activeTouchIdsRef.current.size >= 2) {
+        fingerPanRef.current = null; // second finger: leave it to pinch zoom
         return;
       }
-      if (touchPanRef.current && touchPanRef.current.id === e.pointerId) {
-        const scroller = hostRef.current?.closest('[data-pdf-viewport]') as HTMLElement | null;
-        if (scroller) {
-          const dx = e.clientX - touchPanRef.current.lastX;
-          const dy = e.clientY - touchPanRef.current.lastY;
-          touchPanRef.current.lastX = e.clientX;
-          touchPanRef.current.lastY = e.clientY;
-          scroller.scrollLeft -= dx;
-          scroller.scrollTop -= dy;
-        }
-        return;
-      }
-      if (settings.palmRejection && !settings.fingerDraws) {
-        return;
-      }
+      scrollFrom(e.currentTarget, pan.x - e.clientX, pan.y - e.clientY);
+      pan.x = e.clientX;
+      pan.y = e.clientY;
+      return;
     }
+    const draw = drawingRef.current;
 
     // Show soft eraser hover ring even before pressing
     if (
-      effectiveActive &&
+      active &&
       (settings.tool === 'eraser-stroke' || settings.tool === 'eraser-area') &&
       !draw
     ) {
@@ -1247,19 +1237,14 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   const finishPointer = (e: React.PointerEvent<HTMLCanvasElement>, cancelled = false) => {
     if (e.pointerType === 'touch') {
       activeTouchIdsRef.current.delete(e.pointerId);
-      if (touchPanRef.current?.id === e.pointerId) {
-        touchPanRef.current = null;
-      }
-      if (activeTouchIdsRef.current.size === 0) {
-        pinchGuardActiveRef.current = false;
-      }
+      if (fingerPanRef.current?.id === e.pointerId) fingerPanRef.current = null;
     }
-    if (e.pointerType === 'pen') {
-      if (palmTrackerRef.current.activePenId === e.pointerId || !drawingRef.current || drawingRef.current.pointerId === e.pointerId) {
-        isPenDownRef.current = false;
-        palmTrackerRef.current.activePenId = null;
-        palmTrackerRef.current.lastPenUpTime = e.timeStamp || Date.now();
-      }
+    if (
+      e.pointerType === 'pen' &&
+      palmTrackerRef.current.activePenId === e.pointerId
+    ) {
+      palmTrackerRef.current.activePenId = null;
+      palmTrackerRef.current.lastPenUpTime = e.timeStamp || Date.now();
     }
 
     const draw = drawingRef.current;
@@ -1280,7 +1265,13 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     liveNeedsFullClearRef.current = true;
     setSnappedBadge(null);
 
-    if (cancelled) {
+    // If the system cancels a pen stroke, keep what was already written
+    const keepPenInk =
+      draw.pointerType === 'pen' &&
+      (draw.mode === 'pen' || draw.mode === 'pencil' || draw.mode === 'highlighter') &&
+      draw.points.length > 1;
+
+    if (cancelled && !keepPenInk) {
       scheduleLivePaint();
       paintCommittedCanvas();
       return;
@@ -1534,8 +1525,8 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     scheduleLivePaint();
   };
 
-  // Always set touch-action: none while pen, highlighter, eraser, or lasso is active
-  // so the browser can never hijack a pen drag as a scroll gesture.
+  // Always touch-action: none while writing. With pan-x/pan-y, tablet browsers can
+  // treat a pen drag as a scroll. Finger scrolling is handled by fingerPanRef.
   const touchActionClass = !effectiveActive
     ? 'pointer-events-none'
     : 'pointer-events-auto touch-none';
@@ -1567,12 +1558,11 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       {shouldMountLive && (
         <canvas
           ref={liveCanvasRef}
-          style={{width, height, touchAction: 'none'}}
+          style={{width, height}}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={(e) => finishPointer(e, false)}
           onPointerCancel={(e) => finishPointer(e, true)}
-          onLostPointerCapture={(e) => finishPointer(e, true)}
           onPointerLeave={() => {
             if (eraserCursorRef.current.visible) {
               eraserCursorRef.current.visible = false;
@@ -1592,7 +1582,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       )}
 
       {/* Run 6C: Lasso Region -> Offline OCR (eng+hin) overlay when user lassos any region on PDF */}
-      {effectiveActive &&
+      {active &&
         settings.tool === 'lasso' &&
         lassoOcrRect &&
         onLassoOcrRequest &&
@@ -1669,7 +1659,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         )}
 
       {/* Dashed outlines around lasso-selected annotations */}
-      {effectiveActive &&
+      {active &&
         settings.tool === 'lasso' &&
         selectedAnnBoxes.map((b) => (
           <div
@@ -1681,7 +1671,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         ))}
 
       {/* Selection corner resize handles (for ink strokes) */}
-      {effectiveActive &&
+      {active &&
         settings.tool === 'lasso' &&
         selectedIds.length > 0 &&
         selectionBounds &&
@@ -1706,7 +1696,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         ))}
 
       {/* Small Floating Menu above selection: count, ink actions, Delete, Close */}
-      {effectiveActive &&
+      {active &&
         settings.tool === 'lasso' &&
         totalSelectedCount > 0 &&
         combinedSelectionBounds && (

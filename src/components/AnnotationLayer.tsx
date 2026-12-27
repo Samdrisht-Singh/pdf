@@ -1618,7 +1618,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       if (inkTouchPanRef.current?.id === e.pointerId) {
         inkTouchPanRef.current = null;
       }
-      if (activeTouchIdsRef.current.size <= 1) {
+      if (activeTouchIdsRef.current.size === 0) {
         inkPinchGuardRef.current = false;
       }
     }
