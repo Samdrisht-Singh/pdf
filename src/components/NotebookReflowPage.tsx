@@ -2237,17 +2237,17 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   const isDarkPaper = isHexDark(resolvedPaperColor);
   const resolvedLineRgba = hexToRgba(
     effectiveTheme.lineColor,
-    isDarkPaper ? 0.24 : 0.28
+    isDarkPaper ? 0.42 : 0.28
   );
   const resolvedGridVRgba = hexToRgba(
     effectiveTheme.lineColor,
-    isDarkPaper ? 0.16 : 0.18
+    isDarkPaper ? 0.30 : 0.18
   );
   const resolvedMarginRgba = hexToRgba(
     effectiveTheme.marginColor,
-    isDarkPaper ? 0.55 : 0.45
+    isDarkPaper ? 0.72 : 0.45
   );
-  const mutedTextColor = isDarkPaper ? '#9ca3af' : '#7A6B55';
+  const mutedTextColor = isDarkPaper ? '#CBD5E1' : '#7A6B55';
   const bodyFontCss = notebookFontFamilyCss(effectiveTheme.fontFamily);
 
   // Loading placeholder sized to exact reserved height so scroll position never collapses
@@ -3675,7 +3675,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                       paddingTop: 0,
                       paddingBottom: 0,
                     }}
-                    className="w-full bg-transparent resize-y focus:outline-none placeholder:opacity-45"
+                    className={`w-full bg-transparent resize-y focus:outline-none ${
+                      isDarkPaper ? 'placeholder:text-[#CBD5E1]/75' : 'placeholder:opacity-55'
+                    }`}
                   />
                 </div>
 
@@ -4078,7 +4080,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                     paddingTop: 0,
                     paddingBottom: 0,
                   }}
-                  className="w-full bg-transparent resize-y focus:outline-none placeholder:opacity-45"
+                  className={`w-full bg-transparent resize-y focus:outline-none ${
+                    isDarkPaper ? 'placeholder:text-[#CBD5E1]/75' : 'placeholder:opacity-55'
+                  }`}
                 />
               </div>
             </div>

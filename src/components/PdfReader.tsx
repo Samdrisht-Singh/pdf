@@ -4011,7 +4011,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               };
               reader.readAsDataURL(imgFile);
             }}
-            className="flex-1 overflow-auto px-2 py-4 sm:px-8 sm:py-6"
+            className={`flex-1 overflow-auto px-2 pb-4 sm:px-8 sm:pb-6 ${
+              stylusActive || laserActive ? 'pt-16 sm:pt-[68px]' : 'pt-4 sm:pt-6'
+            }`}
           >
             {loadingDoc && (
               <div className="h-full flex items-center justify-center text-sm text-[#5A6578] dark:text-slate-400">

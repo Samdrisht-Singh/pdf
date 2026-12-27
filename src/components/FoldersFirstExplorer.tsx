@@ -93,6 +93,8 @@ interface FoldersFirstExplorerProps<T extends ExplorerItem> {
   /** External new-folder trigger helper */
   newFolderOpen?: boolean;
   onNewFolderOpenChange?: (open: boolean) => void;
+  /** Optional set of item IDs matching the parent's reconciled Recent list so counts stay identical */
+  recentItemIds?: string[];
 }
 
 export function FoldersFirstExplorer<T extends ExplorerItem>({
@@ -129,6 +131,7 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
   onConfirmDeleteFolderChange,
   newFolderOpen: controlledNewFolderOpen,
   onNewFolderOpenChange,
+  recentItemIds,
 }: FoldersFirstExplorerProps<T>) {
   const [internalFolderId, setInternalFolderId] = useState<string | null>(null);
   const activeFolderId =
@@ -293,14 +296,39 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
   const q = searchQuery.trim().toLowerCase();
   const isSearchOrChipMode = q.length > 0 || chip !== 'all';
 
+  const recentIdSet = useMemo(
+    () => (recentItemIds ? new Set(recentItemIds) : null),
+    [recentItemIds]
+  );
+
+  const groupedAllCount = useMemo(
+    () => groupNearDuplicateItems(items).length,
+    [items]
+  );
+
+  const recentMatchingItems = useMemo(() => {
+    if (recentIdSet) {
+      return items.filter((it) => recentIdSet.has(it.id));
+    }
+    return groupNearDuplicateItems(
+      items.slice().sort((a, b) => b.updatedAt - a.updatedAt)
+    ).map((g) => g.primary);
+  }, [items, recentIdSet]);
+
+  const duplicateShortNameCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const it of items) {
+      const k = formatShortFileName(it.name).toLowerCase();
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    return counts;
+  }, [items]);
+
   const displayedItems = useMemo(() => {
     let list = items.slice();
     if (isSearchOrChipMode) {
       if (chip === 'recent') {
-        list = list
-          .slice()
-          .sort((a, b) => b.updatedAt - a.updatedAt)
-          .slice(0, 15);
+        list = recentMatchingItems.slice();
       } else if (chip === 'favorites') {
         list = list.filter((it) => it.isFavorite);
       } else if (chip === 'converted') {
@@ -340,6 +368,7 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
     items,
     isSearchOrChipMode,
     chip,
+    recentMatchingItems,
     q,
     activeFolder,
     unfiledItems,
@@ -839,9 +868,14 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
                 )}
                 <span aria-hidden="true">·</span>
                 <span className="font-sans">
-                  {new Date(item.updatedAt).toLocaleDateString()}
+                  {(duplicateShortNameCounts.get(shortName.toLowerCase()) ?? 0) > 1
+                    ? `${new Date(item.updatedAt).toLocaleDateString()} ${new Date(
+                        item.updatedAt
+                      ).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}`
+                    : new Date(item.updatedAt).toLocaleDateString()}
                 </span>
-                {showFolderBadge && (
+                {(showFolderBadge ||
+                  (duplicateShortNameCounts.get(shortName.toLowerCase()) ?? 0) > 1) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1033,19 +1067,32 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
           <div className="flex flex-wrap items-center gap-1">
             {(
               [
-                {id: 'all', label: 'All Files', count: items.length},
-                {id: 'recent', label: 'Recent', count: Math.min(15, items.length)},
+                {
+                  id: 'all',
+                  label: 'All Files',
+                  count: groupedAllCount,
+                  title:
+                    groupedAllCount !== items.length
+                      ? `${groupedAllCount} unique files (${items.length} total including versions)`
+                      : undefined,
+                },
+                {
+                  id: 'recent',
+                  label: 'Recent',
+                  count: recentMatchingItems.length,
+                },
                 ...(showFavorites
                   ? [{id: 'favorites', label: 'Favorites', count: favoritesCount}]
                   : []),
                 ...(showConvertedFilter
                   ? [{id: 'converted', label: 'Converted', count: convertedCount}]
                   : []),
-              ] as Array<{id: ExplorerChipFilter; label: string; count: number}>
+              ] as Array<{id: ExplorerChipFilter; label: string; count: number; title?: string}>
             ).map((c) => (
               <button
                 key={c.id}
                 type="button"
+                title={c.title}
                 onClick={() => {
                   setChip(c.id);
                   if (c.id === 'all') setActiveFolderId(null);

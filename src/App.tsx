@@ -9580,10 +9580,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void handleApplyAnnotationsToPdf()}
-                  className="h-9 px-2.5 rounded-lg bg-[#D93025] text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
-                  title="Changes autosave in My copy · Tap to bake into PDF bytes"
+                  className="h-9 px-2.5 rounded-lg bg-[#D93025] text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                  title="Changes autosave in My copy · Tap to save edits & ink permanently into the PDF file"
                 >
-                  Save ({totalPendingPdfAnnotations})
+                  Save into PDF ({totalPendingPdfAnnotations})
                 </button>
               )}
               <button
@@ -9598,19 +9598,6 @@ export default function App() {
               </button>
               {activeTab && !showStartScreen && isReaderRibbon && (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => handleOpenAssetsHub()}
-                    className={`w-10 h-10 rounded-lg inline-flex items-center justify-center cursor-pointer ${
-                      isAssetsHubOpen
-                        ? 'bg-[#D93025]/10 text-[#D93025]'
-                        : 'text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                    aria-label="Assets Hub"
-                    title="Assets (Stickers, Study Vault & Diagrams)"
-                  >
-                    <Layers className="w-4 h-4" />
-                  </button>
                   <button
                     type="button"
                     onClick={handleToggleNotes}
@@ -9952,7 +9939,7 @@ export default function App() {
                           if (!insertMenuOpen) {
                             const p = clampPopoverPosition({
                               anchorRect: e.currentTarget.getBoundingClientRect(),
-                              popoverWidth: 288,
+                              popoverWidth: 320,
                               estimatedHeight: 420,
                               margin: 8,
                               gap: 6,
@@ -10005,7 +9992,7 @@ export default function App() {
                             maxHeight: `${insertMenuPos.maxHeight}px`,
                             maxWidth: 'calc(100vw - 16px)',
                           }}
-                          className="fixed z-50 w-72 overflow-y-auto rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-2 text-xs ff-popup-enter space-y-1.5"
+                          className="fixed z-50 w-80 overflow-y-auto overflow-x-hidden rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-2 text-xs ff-popup-enter space-y-1.5"
                         >
                           <div className="sticky top-0 z-10 bg-white dark:bg-[#161E2E] pb-1">
                             <input
@@ -10118,15 +10105,6 @@ export default function App() {
                                     icon: MessageCircle,
                                     active: activeTool === 'callout',
                                     onClick: () => pickTool('callout', '#0F766E'),
-                                  },
-                                  {
-                                    label: 'Assets (Stickers, Vault & Diagrams)',
-                                    icon: Layers,
-                                    active: isAssetsHubOpen,
-                                    onClick: () => {
-                                      setInsertMenuOpen(false);
-                                      handleOpenAssetsHub();
-                                    },
                                   },
                                   {
                                     label: 'Quick Icons',
@@ -10510,21 +10488,6 @@ export default function App() {
                       onClick={() => setExamModalTab('cheatsheet')}
                     />
                   )}
-
-                  {totalPendingPdfAnnotations > 0 && (
-                    <>
-                      <ToolbarDivider />
-                      <button
-                        type="button"
-                        onClick={() => void handleApplyAnnotationsToPdf()}
-                        className="h-8 px-2.5 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                        title="Changes already autosave in My copy · Click to permanently bake edits & ink into the PDF file"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Bake ({totalPendingPdfAnnotations})</span>
-                      </button>
-                    </>
-                  )}
                 </div>
               ) : ribbonTab === 'page' ? (
                 <div className="flex items-center gap-1 shrink-0">
@@ -10844,6 +10807,19 @@ export default function App() {
                 </nav>
               )}
 
+              {activeTab && !showStartScreen && isReaderRibbon && totalPendingPdfAnnotations > 0 && (
+                <button
+                  type="button"
+                  data-save-into-pdf-button="true"
+                  onClick={() => void handleApplyAnnotationsToPdf()}
+                  className="h-8 px-2.5 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  title="Changes already autosave in My copy · Click to save edits & ink permanently into the PDF file"
+                >
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span>Save into PDF ({totalPendingPdfAnnotations})</span>
+                </button>
+              )}
+
               {toolbarLayout.showMoreButton && (
                 <div ref={moreMenuRef} className="relative shrink-0">
                   <button
@@ -10853,7 +10829,7 @@ export default function App() {
                       if (!moreMenuOpen) {
                         const p = clampPopoverPosition({
                           anchorRect: e.currentTarget.getBoundingClientRect(),
-                          popoverWidth: 288,
+                          popoverWidth: 320,
                           estimatedHeight: 420,
                           margin: 8,
                           gap: 6,
@@ -10893,7 +10869,7 @@ export default function App() {
                         maxWidth: 'calc(100vw - 16px)',
                         maxHeight: `${moreMenuPos.maxHeight}px`,
                       }}
-                      className="fixed z-50 w-72 overflow-y-auto rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-2 text-xs ff-popup-enter space-y-2"
+                      className="fixed z-50 w-80 overflow-y-auto overflow-x-hidden rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-2 text-xs ff-popup-enter space-y-2"
                     >
                       {/* Overflowed Reader & Page Tools */}
                       {toolbarLayout.overflowIds.some(
@@ -10985,7 +10961,7 @@ export default function App() {
                             {toolbarLayout.overflowIds.includes('lasso') && (
                               <DropdownItem
                                 icon={Lasso}
-                                label="Lasso Select & Delete"
+                                label="Lasso Select"
                                 active={stylusActive && stylusSettings.tool === 'lasso'}
                                 onClick={() => {
                                   handleToggleLasso();
@@ -10998,8 +10974,8 @@ export default function App() {
                                 icon={PenTool}
                                 label={
                                   stylusSettings.autoActivateOnPen
-                                    ? 'Auto Pen (ON)'
-                                    : 'Auto Pen (Off — Read)'
+                                    ? 'Auto Pen (On)'
+                                    : 'Auto Pen (Off)'
                                 }
                                 active={Boolean(stylusSettings.autoActivateOnPen)}
                                 onClick={() => {
@@ -11011,7 +10987,7 @@ export default function App() {
                             {toolbarLayout.overflowIds.includes('laser') && (
                               <DropdownItem
                                 icon={CircleDot}
-                                label="Laser Pointer (L)"
+                                label="Laser Pointer"
                                 active={laserActive}
                                 onClick={() => {
                                   handleToggleLaser();
@@ -11044,7 +11020,7 @@ export default function App() {
                             {toolbarLayout.overflowIds.includes('dictionary') && (
                               <DropdownItem
                                 icon={BookA}
-                                label="Meaning (Alt+D)"
+                                label="Meaning"
                                 active={dictOpen}
                                 onClick={() => {
                                   handleToolbarOpenDictionary();
@@ -11218,22 +11194,24 @@ export default function App() {
                                 />
                                 <DropdownItem
                                   icon={Zap}
-                                  label="Quick Capture (Alt+N)"
+                                  label="Quick Capture"
                                   active={quickCaptureOpen}
                                   onClick={() => {
                                     setQuickCaptureOpen(true);
                                     setMoreMenuOpen(false);
                                   }}
                                 />
-                                <DropdownItem
-                                  icon={Layers}
-                                  label="Assets (Stickers, Vault & Diagrams)"
-                                  active={isAssetsHubOpen}
-                                  onClick={() => {
-                                    handleOpenAssetsHub();
-                                    setMoreMenuOpen(false);
-                                  }}
-                                />
+                                {toolbarLayout.overflowIds.includes('assets') && (
+                                  <DropdownItem
+                                    icon={Layers}
+                                    label="Assets"
+                                    active={isAssetsHubOpen}
+                                    onClick={() => {
+                                      handleOpenAssetsHub();
+                                      setMoreMenuOpen(false);
+                                    }}
+                                  />
+                                )}
                                 <DropdownItem
                                   icon={Ruler}
                                   label="Register & Stamps"
@@ -11434,7 +11412,7 @@ export default function App() {
                           />
                           <DropdownItem
                             icon={Keyboard}
-                            label="Shortcuts (?)"
+                            label="Shortcuts"
                             active={shortcutsOpen}
                             onClick={() => {
                               setShortcutsOpen(true);
@@ -11444,7 +11422,7 @@ export default function App() {
                           {toolbarLayout.overflowIds.includes('download') && (
                             <DropdownItem
                               icon={Download}
-                              label="Download PDF (Ctrl+S)"
+                              label="Download PDF"
                               disabled={!activeTab}
                               onClick={() => {
                                 setMoreMenuOpen(false);
@@ -11466,7 +11444,7 @@ export default function App() {
                           {toolbarLayout.overflowIds.includes('print') && (
                             <DropdownItem
                               icon={Printer}
-                              label="Print PDF (Ctrl+P)"
+                              label="Print PDF"
                               disabled={!activeTab}
                               onClick={() => {
                                 setMoreMenuOpen(false);
@@ -14420,7 +14398,7 @@ const DropdownItem: React.FC<{
     }`}
   >
     <Icon className="w-3.5 h-3.5 shrink-0" />
-    <span className="truncate">{label}</span>
+    <span className="leading-snug whitespace-normal break-words">{label}</span>
   </button>
 );
 
@@ -14496,6 +14474,53 @@ const StartScreen: React.FC<{
       })),
     [pdfVaultFiles]
   );
+
+  const reconciledRecents = useMemo(
+    () => reconcileRecentDocumentsList(recentDocs, pdfVaultFiles),
+    [recentDocs, pdfVaultFiles]
+  );
+
+  const recentItemIds = useMemo(() => {
+    const hashSet = new Set(reconciledRecents.map((r) => r.contentHash));
+    const idSet = new Set(
+      reconciledRecents
+        .map((r) => r.vaultFileId)
+        .filter((id): id is string => Boolean(id))
+    );
+    return pdfVaultFiles
+      .filter((f) => idSet.has(f.id) || (f.contentHash && hashSet.has(f.contentHash)))
+      .map((f) => f.id);
+  }, [reconciledRecents, pdfVaultFiles]);
+
+  const folderNameById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const fl of vaultFolders) m.set(fl.id, fl.name);
+    return m;
+  }, [vaultFolders]);
+
+  const recentFolderByDoc = useMemo(() => {
+    const byId = new Map(pdfVaultFiles.map((f) => [f.id, f]));
+    const byHash = new Map<string, (typeof pdfVaultFiles)[number]>();
+    for (const f of pdfVaultFiles) {
+      if (f.contentHash && !byHash.has(f.contentHash)) byHash.set(f.contentHash, f);
+    }
+    return (doc: RecentDocumentRecord): string => {
+      const match =
+        (doc.vaultFileId ? byId.get(doc.vaultFileId) : undefined) ??
+        byHash.get(doc.contentHash);
+      if (!match?.folderId) return 'Not in a folder';
+      return folderNameById.get(match.folderId) ?? 'Not in a folder';
+    };
+  }, [pdfVaultFiles, folderNameById]);
+
+  const duplicateRecentNameCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const doc of reconciledRecents) {
+      const k = formatShortFileName(doc.name).toLowerCase();
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    return counts;
+  }, [reconciledRecents]);
 
   return (
     <div className="flex-1 overflow-auto flex items-start justify-center px-3 sm:px-5 py-5 sm:py-8">
@@ -14600,6 +14625,7 @@ const StartScreen: React.FC<{
             <FoldersFirstExplorer
               items={explorerItems}
               folders={vaultFolders}
+              recentItemIds={recentItemIds}
               activeFolderId={activeFolderId}
               onActiveFolderChange={setActiveFolderId}
               selectedIds={selectedFileIds}
@@ -14631,18 +14657,18 @@ const StartScreen: React.FC<{
         )}
 
         {/* Recent Documents (Microsoft Word-style) */}
-        {recentDocs.length > 0 && (
+        {reconciledRecents.length > 0 && (
           <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#243044] space-y-2.5">
             <div className="flex items-center justify-between">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-                Recent Documents ({recentDocs.length})
+                Recent Documents ({reconciledRecents.length})
               </div>
               <span className="text-[11px] text-[#64748B] dark:text-slate-400">
                 Saved locally · resumes exact page &amp; scroll spot
               </span>
             </div>
             <div className="max-h-56 overflow-y-auto rounded-xl border border-[#E2E8F0] dark:border-[#243044] divide-y divide-[#E2E8F0] dark:divide-[#243044]">
-              {recentDocs.slice(0, 12).map((doc) => (
+              {reconciledRecents.slice(0, 12).map((doc) => (
                 <div
                   key={doc.contentHash}
                   className="px-3 py-2 flex items-center justify-between gap-2.5 hover:bg-[#F8FAFC] dark:hover:bg-[#1A2232] transition-colors"
@@ -14673,12 +14699,30 @@ const StartScreen: React.FC<{
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-[#64748B] dark:text-slate-400 flex flex-wrap items-center gap-x-2">
+                      <div className="text-[11px] text-[#64748B] dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span className="font-mono tabular-nums font-medium text-[#334155] dark:text-slate-300">
                           Page {Math.max(1, doc.lastPage)} of {Math.max(1, doc.numPages)}
                         </span>
                         <span>·</span>
-                        <span>Opened {formatRelativeDateTime(doc.lastOpenedAt)}</span>
+                        <span>
+                          {(duplicateRecentNameCounts.get(
+                            formatShortFileName(doc.name).toLowerCase()
+                          ) ?? 0) > 1
+                            ? `${new Date(doc.lastModifiedAt).toLocaleDateString()} ${new Date(
+                                doc.lastModifiedAt
+                              ).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}`
+                            : `Opened ${formatRelativeDateTime(doc.lastOpenedAt)}`}
+                        </span>
+                        {(duplicateRecentNameCounts.get(
+                          formatShortFileName(doc.name).toLowerCase()
+                        ) ?? 0) > 1 && (
+                          <>
+                            <span>·</span>
+                            <span className="px-1.5 py-0.2 rounded border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] text-[10px] text-[#141B29] dark:text-slate-200">
+                              {recentFolderByDoc(doc)}
+                            </span>
+                          </>
+                        )}
                         <span>·</span>
                         <span>Edited {formatRelativeDateTime(doc.lastModifiedAt)}</span>
                       </div>

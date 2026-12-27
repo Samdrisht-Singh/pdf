@@ -96,9 +96,10 @@ type DragAction =
 function buildWritingLinesBackground(
   paperId: string,
   theme: NotebookCustomTheme,
-  grid: TemplateGridMetrics
+  grid: TemplateGridMetrics,
+  darkPaper = false
 ): React.CSSProperties {
-  const lc = hexToRgba(theme.lineColor, 0.34);
+  const lc = hexToRgba(theme.lineColor, darkPaper ? 0.52 : 0.34);
   const s = grid.lineUnitPx;
   const r = grid.ruleOffsetInLinePx;
   if (paperId === 'blank' || paperId === 'mindmap') return {};
@@ -161,7 +162,7 @@ function buildZoneOverrideLinesBackground(
   darkPaper: boolean
 ): React.CSSProperties | undefined {
   if (!bgMode || bgMode === 'plain' || bgMode === 'shaded') return undefined;
-  const lc = hexToRgba(theme.lineColor, darkPaper ? 0.34 : 0.42);
+  const lc = hexToRgba(theme.lineColor, darkPaper ? 0.52 : 0.42);
   const s = grid.lineUnitPx;
   const r = grid.ruleOffsetInLinePx;
   if (bgMode === 'dot-grid') {
@@ -970,7 +971,8 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
               : buildWritingLinesBackground(
                   isMindMap ? 'mindmap' : def.id,
                   effectiveThemeForRender,
-                  zoneGrid
+                  zoneGrid,
+                  darkPaper
                 );
 
         const isVisualCard = Boolean(
@@ -1014,7 +1016,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                   ? '#D93025'
                   : borderCol
                 : isVisualCard && !isBlankSheet && z.shape !== 'underline'
-                  ? hexToRgba(effectiveThemeForRender.lineColor, darkPaper ? 0.35 : 0.48)
+                  ? hexToRgba(effectiveThemeForRender.lineColor, darkPaper ? 0.52 : 0.48)
                   : undefined,
               backgroundColor: zoneBg,
               zIndex: isSelected ? 12 : 4,
@@ -1444,7 +1446,9 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                       ? `translateY(${zoneGrid.textShiftPx}px)`
                       : undefined,
                 }}
-                className={`relative z-20 block w-full h-full min-h-0 px-1.5 bg-transparent resize-none overflow-y-auto focus:outline-none placeholder:opacity-40 ${
+                className={`relative z-20 block w-full h-full min-h-0 px-1.5 bg-transparent resize-none overflow-y-auto focus:outline-none ${
+                  darkPaper ? 'placeholder:text-[#CBD5E1]/75' : 'placeholder:opacity-55'
+                } ${
                   disableTextInteraction ? 'pointer-events-none select-none caret-transparent' : 'select-text'
                 }`}
               />

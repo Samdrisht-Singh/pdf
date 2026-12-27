@@ -417,6 +417,48 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
     [recentDocs, files]
   );
 
+  const recentItemIds = useMemo(() => {
+    const hashSet = new Set(reconciledRecents.map((r) => r.contentHash));
+    const idSet = new Set(
+      reconciledRecents
+        .map((r) => r.vaultFileId)
+        .filter((id): id is string => Boolean(id))
+    );
+    return files
+      .filter((f) => idSet.has(f.id) || (f.contentHash && hashSet.has(f.contentHash)))
+      .map((f) => f.id);
+  }, [reconciledRecents, files]);
+
+  const folderNameById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const fl of folders) m.set(fl.id, fl.name);
+    return m;
+  }, [folders]);
+
+  const recentFolderByDoc = useMemo(() => {
+    const byId = new Map(files.map((f) => [f.id, f]));
+    const byHash = new Map<string, (typeof files)[number]>();
+    for (const f of files) {
+      if (f.contentHash && !byHash.has(f.contentHash)) byHash.set(f.contentHash, f);
+    }
+    return (doc: RecentDocumentRecord): string => {
+      const match =
+        (doc.vaultFileId ? byId.get(doc.vaultFileId) : undefined) ??
+        byHash.get(doc.contentHash);
+      if (!match?.folderId) return 'Not in a folder';
+      return folderNameById.get(match.folderId) ?? 'Not in a folder';
+    };
+  }, [files, folderNameById]);
+
+  const duplicateRecentNameCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const doc of reconciledRecents) {
+      const k = formatShortFileName(doc.name).toLowerCase();
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    return counts;
+  }, [reconciledRecents]);
+
   if (!open) return null;
 
   const handleImportToVault = async (fileList: FileList | File[] | null) => {
@@ -704,12 +746,30 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                               </span>
                             )}
                           </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-[#5A6578] dark:text-slate-400">
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#5A6578] dark:text-slate-400">
                             <span className="font-mono tabular-nums font-medium text-[#141B29] dark:text-slate-200">
                               Page {Math.max(1, doc.lastPage)} of {Math.max(1, doc.numPages)}
                             </span>
                             <span>·</span>
-                            <span>Opened {formatRelativeDateTime(doc.lastOpenedAt)}</span>
+                            <span>
+                              {(duplicateRecentNameCounts.get(
+                                formatShortFileName(doc.name).toLowerCase()
+                              ) ?? 0) > 1
+                                ? `${new Date(doc.lastModifiedAt).toLocaleDateString()} ${new Date(
+                                    doc.lastModifiedAt
+                                  ).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}`
+                                : `Opened ${formatRelativeDateTime(doc.lastOpenedAt)}`}
+                            </span>
+                            {(duplicateRecentNameCounts.get(
+                              formatShortFileName(doc.name).toLowerCase()
+                            ) ?? 0) > 1 && (
+                              <>
+                                <span>·</span>
+                                <span className="px-1.5 py-0.2 rounded border border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#0F141E] text-[10px] text-[#141B29] dark:text-slate-200">
+                                  {recentFolderByDoc(doc)}
+                                </span>
+                              </>
+                            )}
                             <span>·</span>
                             <span>Edited {formatRelativeDateTime(doc.lastModifiedAt)}</span>
                           </div>
@@ -865,6 +925,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
               <FoldersFirstExplorer
                 items={explorerItems}
                 folders={folders}
+                recentItemIds={recentItemIds}
                 activeFolderId={activeFolderId}
                 onActiveFolderChange={setActiveFolderId}
                 selectedIds={selectedIds}
