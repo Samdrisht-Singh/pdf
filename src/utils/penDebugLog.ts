@@ -77,7 +77,7 @@ let cachedSearch: string | null = null;
 let seqCounter = 0;
 let lastTimestamp: number | null = null;
 let entries: PenDebugEntry[] = [];
-let rafPending = false;
+let notifyTimer: number | null = null;
 let longTaskObserverStarted = false;
 
 const activeTrackers = new Map<number, StrokeTracker>();
@@ -147,11 +147,12 @@ function ensureLongTaskObserver(): void {
   }
 }
 
+const NOTIFY_THROTTLE_MS = 250;
+
 function scheduleNotify(): void {
-  if (rafPending || typeof window === 'undefined') return;
-  rafPending = true;
-  window.requestAnimationFrame(() => {
-    rafPending = false;
+  if (notifyTimer !== null || typeof window === 'undefined') return;
+  notifyTimer = window.setTimeout(() => {
+    notifyTimer = null;
     listeners.forEach((fn) => {
       try {
         fn();
@@ -159,7 +160,7 @@ function scheduleNotify(): void {
         // ignore listener errors
       }
     });
-  });
+  }, NOTIFY_THROTTLE_MS);
 }
 
 function pushEntry(partial: Omit<PenDebugEntry, 'seq' | 'ts' | 'dt'>): void {

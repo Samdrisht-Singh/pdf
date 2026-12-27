@@ -112,7 +112,8 @@ export const PenDebugPanel: React.FC = () => {
     window.setTimeout(() => setCopied('idle'), 1600);
   };
 
-  const displayRows = entries.slice().reverse();
+  const MAX_DISPLAY_ROWS = 40;
+  const displayRows = entries.slice(-MAX_DISPLAY_ROWS).reverse();
 
   return (
     <div
@@ -198,7 +199,13 @@ export const PenDebugPanel: React.FC = () => {
               Write with the pen to record up to 200 events (strokes &lt; 3 pts highlighted red; Copy log exports chronological order).
             </div>
           ) : (
-            <table className="w-full border-collapse text-left whitespace-nowrap">
+            <>
+              {entries.length > MAX_DISPLAY_ROWS && (
+                <div className="px-1.5 pb-1 text-[9px] font-sans text-slate-400">
+                  Showing newest {MAX_DISPLAY_ROWS} of {entries.length} — Copy log exports all {entries.length}
+                </div>
+              )}
+              <table className="w-full border-collapse text-left whitespace-nowrap">
               <thead>
                 <tr className="text-slate-400 border-b border-slate-700/70">
                   <th className="px-1 py-0.5">#</th>
@@ -251,7 +258,8 @@ export const PenDebugPanel: React.FC = () => {
                   </tr>
                 ))}
               </tbody>
-            </table>
+              </table>
+            </>
           )}
         </div>
       )}

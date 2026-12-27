@@ -629,7 +629,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       const canvas = committedCanvasRef.current;
       if (!canvas || !shouldMountCommitted || width < 2 || height < 2) return;
       const visibleRect = getVisibleRectRelativeToHost();
-      const marginPx = performanceMode ? 24 : 40;
+      const marginPx = performanceMode ? 8 : 40;
       const existingSlice = committedSliceRef.current;
       const slice =
         existingSlice &&
@@ -862,7 +862,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       // Never resize or move the pointer-capture canvas mid-stroke
       if (drawingRef.current) return;
       const visibleRect = getVisibleRectRelativeToHost();
-      const marginPx = performanceMode ? 24 : 40;
+      const marginPx = performanceMode ? 8 : 40;
       const prev = liveSliceRef.current;
       if (
         !force &&
@@ -918,7 +918,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       sliceScrollRafRef.current = window.requestAnimationFrame(() => {
         sliceScrollRafRef.current = null;
         const visibleRect = getVisibleRectRelativeToHost();
-        const marginPx = performanceMode ? 24 : 40;
+        const marginPx = performanceMode ? 8 : 40;
         const cSlice = committedSliceRef.current;
         const lSlice = liveSliceRef.current;
         const committedOk =

@@ -4880,30 +4880,117 @@ export default function App() {
     });
   }, [stylusSettings.autoActivateOnPen, handlePatchStylusSettings]);
 
+  const pendingInkSaveRef = useRef<{docKey: string; strokes: StylusStroke[]} | null>(null);
+  const pendingInkSaveTimerRef = useRef<number | null>(null);
+  const inkCommitPendingDocKeyRef = useRef<string | null>(null);
+
+  const flushPendingInkSave = useCallback(() => {
+    if (pendingInkSaveTimerRef.current !== null) {
+      window.clearTimeout(pendingInkSaveTimerRef.current);
+      pendingInkSaveTimerRef.current = null;
+    }
+    const pending = pendingInkSaveRef.current;
+    pendingInkSaveRef.current = null;
+    if (pending) {
+      saveDocumentStylusStrokes(pending.docKey, pending.strokes);
+    }
+  }, []);
+
+  const cancelPendingInkSave = useCallback((docKey?: string | null) => {
+    if (!docKey || pendingInkSaveRef.current?.docKey === docKey) {
+      if (pendingInkSaveTimerRef.current !== null) {
+        window.clearTimeout(pendingInkSaveTimerRef.current);
+        pendingInkSaveTimerRef.current = null;
+      }
+      pendingInkSaveRef.current = null;
+    }
+    if (!docKey || inkCommitPendingDocKeyRef.current === docKey) {
+      inkCommitPendingDocKeyRef.current = null;
+    }
+  }, []);
+
+  const schedulePendingInkSave = useCallback(
+    (docKey: string, strokes: StylusStroke[]) => {
+      if (pendingInkSaveRef.current && pendingInkSaveRef.current.docKey !== docKey) {
+        flushPendingInkSave();
+      }
+      pendingInkSaveRef.current = {docKey, strokes};
+      if (pendingInkSaveTimerRef.current !== null) {
+        window.clearTimeout(pendingInkSaveTimerRef.current);
+      }
+      pendingInkSaveTimerRef.current = window.setTimeout(() => {
+        pendingInkSaveTimerRef.current = null;
+        const pending = pendingInkSaveRef.current;
+        pendingInkSaveRef.current = null;
+        if (pending) {
+          saveDocumentStylusStrokes(pending.docKey, pending.strokes);
+        }
+      }, 350);
+    },
+    [flushPendingInkSave]
+  );
+
+  useEffect(() => {
+    if (
+      activeDocKey &&
+      inkCommitPendingDocKeyRef.current === activeDocKey
+    ) {
+      inkCommitPendingDocKeyRef.current = null;
+      schedulePendingInkSave(activeDocKey, stylusHistory.strokes);
+    }
+  }, [activeDocKey, stylusHistory.strokes, schedulePendingInkSave]);
+
+  useEffect(() => {
+    if (pendingInkSaveRef.current && pendingInkSaveRef.current.docKey !== activeDocKey) {
+      flushPendingInkSave();
+    }
+  }, [activeDocKey, flushPendingInkSave]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden) flushPendingInkSave();
+    };
+    const onPageHide = () => flushPendingInkSave();
+    const onBeforeUnload = () => flushPendingInkSave();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      flushPendingInkSave();
+    };
+  }, [flushPendingInkSave]);
+
   const handleCommitStylusStrokes = useCallback(
     (
       surface: StylusSurface,
       pageNumber: number,
       nextPageStrokes: StylusStroke[]
     ) => {
+      if (activeDocKey) {
+        inkCommitPendingDocKeyRef.current = activeDocKey;
+      }
       setStylusHistory((prev) => {
         const others = prev.strokes.filter(
           (s) => !(s.surface === surface && s.pageNumber === pageNumber)
         );
         const merged = [...others, ...nextPageStrokes];
-        if (activeDocKey) {
-          saveDocumentStylusStrokes(activeDocKey, merged);
-        }
         return commitStylusChange(prev, merged);
       });
-      if (surface === 'pdf') {
+      if (
+        surface === 'pdf' &&
+        activeTabId &&
+        !tabsRef.current.find((t) => t.id === activeTabId)?.isDirty
+      ) {
         updateActiveTab({isDirty: true});
       }
       if (notePowerStore.feel.penSound) {
         playSubtleTactileSound('pen-tick');
       }
     },
-    [activeDocKey, updateActiveTab, notePowerStore.feel.penSound]
+    [activeDocKey, activeTabId, updateActiveTab, notePowerStore.feel.penSound]
   );
 
   const handleQuietMarkerAction = useCallback(
@@ -5043,20 +5130,22 @@ export default function App() {
   );
 
   const handleUndoStylus = useCallback(() => {
+    cancelPendingInkSave(activeDocKey);
     setStylusHistory((prev) => {
       const next = undoStylusHistory(prev);
       if (activeDocKey) saveDocumentStylusStrokes(activeDocKey, next.strokes);
       return next;
     });
-  }, [activeDocKey]);
+  }, [activeDocKey, cancelPendingInkSave]);
 
   const handleRedoStylus = useCallback(() => {
+    cancelPendingInkSave(activeDocKey);
     setStylusHistory((prev) => {
       const next = redoStylusHistory(prev);
       if (activeDocKey) saveDocumentStylusStrokes(activeDocKey, next.strokes);
       return next;
     });
-  }, [activeDocKey]);
+  }, [activeDocKey, cancelPendingInkSave]);
 
   const handleInsertBlankPageAfterCurrent = useCallback(async () => {
     if (!activeTab) return;
@@ -5071,6 +5160,7 @@ export default function App() {
       const shiftedStrokes = stylusHistory.strokes.map((s) =>
         s.pageNumber > afterPage ? {...s, pageNumber: s.pageNumber + 1} : s
       );
+      cancelPendingInkSave(activeDocKey);
       saveDocumentStylusStrokes(nextDocKey, shiftedStrokes);
       setStylusHistory({
         strokes: shiftedStrokes,
