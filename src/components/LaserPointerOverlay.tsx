@@ -8,6 +8,7 @@ import {
   type LaserStroke,
 } from '../engines/laserPointerEngine';
 import {computeSafeCanvasDimensions} from '../engines/pdfViewportLayout';
+import {recordPenDebugEvent} from '../utils/penDebugLog';
 import type {LaserPointerSettings} from '../types/document';
 
 interface LaserPointerOverlayProps {
@@ -254,6 +255,12 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
   }, [active, settings, performanceMode]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    recordPenDebugEvent(
+      'pointerdown',
+      e,
+      'LaserPointerOverlay',
+      active ? undefined : {note: 'inactive'}
+    );
     if (!active) return;
 
     // 1) Hardware Stylus ('pen') always takes immediate priority
@@ -423,7 +430,11 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
     schedulePaint();
   };
 
-  const handlePointerFinish = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerFinish = (
+    e: React.PointerEvent<HTMLCanvasElement>,
+    eventName: 'pointerup' | 'pointercancel' | 'lostpointercapture' = 'pointerup'
+  ) => {
+    recordPenDebugEvent(eventName, e, 'LaserPointerOverlay');
     if (e.pointerType === 'pen') {
       isPenDownRef.current = false;
     }
@@ -480,9 +491,9 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
       data-laser-overlay="true"
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerFinish}
-      onPointerCancel={handlePointerFinish}
-      onLostPointerCapture={handlePointerFinish}
+      onPointerUp={(e) => handlePointerFinish(e, 'pointerup')}
+      onPointerCancel={(e) => handlePointerFinish(e, 'pointercancel')}
+      onLostPointerCapture={(e) => handlePointerFinish(e, 'lostpointercapture')}
       onPointerLeave={handlePointerLeave}
       onContextMenu={(e) => e.preventDefault()}
       style={{

@@ -5,6 +5,7 @@ import {
   type AppUpdateState,
 } from './engines/appUpdateEngine';
 import {UpdateReadyBanner} from './components/UpdateReadyBanner';
+import {PenDebugPanel} from './components/PenDebugPanel';
 import {
   AlertCircle,
   ArrowRight,
@@ -13344,6 +13345,9 @@ export default function App() {
         onReloadWithSafety={handleReloadForUpdate}
         onDismiss={() => setUpdateBannerDismissed(true)}
       />
+
+      {/* Opt-in on-screen pen input debugger (?pendebug=1 only) */}
+      <PenDebugPanel />
 
       {/* Protective double-back exit confirmation toast */}
       {showExitPrompt && (

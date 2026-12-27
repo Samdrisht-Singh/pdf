@@ -26,6 +26,7 @@ import {renderChartToSvg} from '../engines/chartEngine';
 import {renderDiagramToSvg} from '../engines/diagramEngine';
 import {recordUserCorrection} from '../engines/handwritingLexiconEngine';
 import {sanitizeSafeUrl} from '../utils/safeUrl';
+import {recordPenDebugEvent, recordPenDebugStroke} from '../utils/penDebugLog';
 import {
   DEFAULT_IMAGE_FORMAT,
   buildImageCssFilter,
@@ -1100,6 +1101,14 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       close();
     };
     const onPointerDown = (e: PointerEvent) => {
+      if (e.pointerType === 'pen') {
+        recordPenDebugEvent(
+          'pointerdown',
+          e,
+          `AnnotationLayer:docCapture(p${pageNumber})`,
+          {note: `markup=${selectedMarkupId ?? 'none'}`}
+        );
+      }
       if (
         markupPopoverRef.current &&
         e.target instanceof Node &&
@@ -1145,6 +1154,14 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   const inkPinchGuardRef = useRef(false);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'pen' || activeTool === 'ink') {
+      recordPenDebugEvent(
+        'pointerdown',
+        e,
+        `AnnotationLayer(p${pageNumber})`,
+        {note: `tool=${activeTool}`}
+      );
+    }
     if (activeTool === 'ink' && e.pointerType === 'pen') {
       isPenDownRef.current = true;
       inkTouchPanRef.current = null;
@@ -1610,7 +1627,18 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     }
   };
 
-  const handlePointerUp = (e?: React.PointerEvent<HTMLDivElement>) => {
+  const handlePointerUp = (
+    e?: React.PointerEvent<HTMLDivElement>,
+    eventName: 'pointerup' | 'pointercancel' | 'lostpointercapture' = 'pointerup'
+  ) => {
+    if (e && (e.pointerType === 'pen' || activeTool === 'ink')) {
+      recordPenDebugEvent(
+        eventName,
+        e,
+        `AnnotationLayer(p${pageNumber})`,
+        {note: `tool=${activeTool}`}
+      );
+    }
     if (e?.pointerType === 'pen') {
       isPenDownRef.current = false;
     }
@@ -1678,6 +1706,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           strokeWidth,
           createdAt: Date.now(),
         });
+        recordPenDebugStroke(
+          `AnnotationLayer(p${pageNumber})`,
+          e?.pointerType ?? '?',
+          e?.pointerId ?? -1,
+          draft.points.length,
+          'saved-ink'
+        );
       }
       setDraft(null);
       return;
@@ -1901,9 +1936,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       data-annotation-layer="true"
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerUp}
-      onLostPointerCapture={handlePointerUp}
+      onPointerUp={(e) => handlePointerUp(e, 'pointerup')}
+      onPointerCancel={(e) => handlePointerUp(e, 'pointercancel')}
+      onLostPointerCapture={(e) => handlePointerUp(e, 'lostpointercapture')}
       style={{width, height}}
       className={`absolute left-0 top-0 z-10 ${
         isTransforming

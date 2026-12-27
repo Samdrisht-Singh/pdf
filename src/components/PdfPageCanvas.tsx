@@ -27,6 +27,7 @@ import {
   computeSafeCanvasDimensions,
   type PdfRenderQueue,
 } from '../engines/pdfViewportLayout';
+import {recordPenDebugEvent} from '../utils/penDebugLog';
 import {
   buildSoftQuadSvgPath,
   computeNormalizedBounds,
@@ -1619,6 +1620,15 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   );
 
   const handleCustomLayerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'pen') {
+      const laserOn = Boolean(wrapperRef.current?.closest('[data-laser-active="true"]'));
+      recordPenDebugEvent(
+        'pointerdown',
+        e,
+        `CustomSelectionLayer(p${pageNumber})`,
+        stylusActive ? {note: 'early-exit:stylusActive'} : laserOn ? {note: 'early-exit:laserActive'} : undefined
+      );
+    }
     if (stylusActive) return;
     if (wrapperRef.current?.closest('[data-laser-active="true"]')) return;
 
@@ -1870,6 +1880,13 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   };
 
   const handleCustomLayerPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'pen') {
+      recordPenDebugEvent(
+        e.type === 'pointercancel' ? 'pointercancel' : 'pointerup',
+        e,
+        `CustomSelectionLayer(p${pageNumber})`
+      );
+    }
     const activeHold = holdDragRef.current;
     if (activeHold && activeHold.pointerId === e.pointerId) {
       if (activeHold.timer !== null) {

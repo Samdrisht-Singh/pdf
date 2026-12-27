@@ -7,6 +7,7 @@ import {
 } from '../engines/handwritingNeatenEngine';
 import {recognizeStrokes} from '../engines/handwritingRecognitionEngine';
 import {computeSafeCanvasDimensions} from '../engines/pdfViewportLayout';
+import {recordPenDebugEvent, recordPenDebugStroke} from '../utils/penDebugLog';
 import {
   applyAreaEraseToStrokes,
   computeStrokesBounds,
@@ -801,6 +802,11 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     if (!host || active || !settings.autoActivateOnPen) return;
     const onPenContact = (e: PointerEvent) => {
       if (e.pointerType === 'pen' && e.isPrimary) {
+        recordPenDebugEvent(
+          'pointerdown',
+          e,
+          `StylusInkLayer:autoActivate(${surface} p${pageNumber})`
+        );
         onAutoActivateStylus?.();
       }
     };
@@ -928,6 +934,12 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    recordPenDebugEvent(
+      'pointerdown',
+      e,
+      `StylusInkLayer(${surface} p${pageNumber})`,
+      effectiveActive ? undefined : {note: 'inactive'}
+    );
     if (!effectiveActive) return;
 
     // 1) Hardware stylus takes immediate priority: abort any finger pan or pinch in progress
@@ -1340,7 +1352,21 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     }
   };
 
-  const finishPointer = (e: React.PointerEvent<HTMLCanvasElement>, cancelled = false) => {
+  const finishPointer = (
+    e: React.PointerEvent<HTMLCanvasElement>,
+    cancelled = false,
+    eventName: 'pointerup' | 'pointercancel' | 'lostpointercapture' = cancelled
+      ? 'pointercancel'
+      : 'pointerup'
+  ) => {
+    recordPenDebugEvent(
+      eventName,
+      e,
+      `StylusInkLayer(${surface} p${pageNumber})`,
+      drawingRef.current?.pointerId === e.pointerId
+        ? {points: drawingRef.current.points.length}
+        : {note: 'no-active-draw'}
+    );
     if (e.pointerType === 'touch') {
       activeTouchIdsRef.current.delete(e.pointerId);
       if (fingerPanRef.current?.id === e.pointerId) fingerPanRef.current = null;
@@ -1385,6 +1411,13 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       draw.points.length > 1;
 
     if (cancelled && !keepPenInk) {
+      recordPenDebugStroke(
+        `StylusInkLayer(${surface} p${pageNumber})`,
+        draw.pointerType,
+        draw.pointerId,
+        draw.points.length,
+        `dropped-on-${eventName}`
+      );
       scheduleLivePaint();
       paintCommittedCanvas();
       return;
@@ -1583,6 +1616,13 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
 
       // Conservative scribble-over-text erase gesture check (skips normal strokes)
       if (!isHl && !shapeKind && onScribbleStrokeEnded?.(newStroke)) {
+        recordPenDebugStroke(
+          `StylusInkLayer(${surface} p${pageNumber})`,
+          draw.pointerType,
+          draw.pointerId,
+          newStroke.points.length,
+          'scribble-consumed'
+        );
         scheduleLivePaint();
         return;
       }
@@ -1619,6 +1659,13 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       const nextPageStrokes = [...strokesRef.current, newStroke];
       strokesRef.current = nextPageStrokes;
       onCommitPageStrokes(nextPageStrokes);
+      recordPenDebugStroke(
+        `StylusInkLayer(${surface} p${pageNumber})`,
+        draw.pointerType,
+        draw.pointerId,
+        newStroke.points.length,
+        cancelled ? `kept-on-${eventName}` : 'saved'
+      );
 
       // Quiet "write smaller" hint sent ONLY to Stylus panel status line (never a pop-up!)
       if (!isHl && !shapeKind && onInkSizeHint) {
@@ -1704,9 +1751,9 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
           style={{width, height, touchAction: effectiveActive ? 'none' : undefined}}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
-          onPointerUp={(e) => finishPointer(e, false)}
-          onPointerCancel={(e) => finishPointer(e, true)}
-          onLostPointerCapture={(e) => finishPointer(e, true)}
+          onPointerUp={(e) => finishPointer(e, false, 'pointerup')}
+          onPointerCancel={(e) => finishPointer(e, true, 'pointercancel')}
+          onLostPointerCapture={(e) => finishPointer(e, true, 'lostpointercapture')}
           onPointerLeave={() => {
             if (eraserCursorRef.current.visible) {
               eraserCursorRef.current.visible = false;
