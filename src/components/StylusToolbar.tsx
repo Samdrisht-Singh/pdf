@@ -242,6 +242,7 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [popoverSlot, setPopoverSlot] = useState<StudioSlot | 'favorites' | null>(null);
+  const [showMorePenOptions, setShowMorePenOptions] = useState(false);
   const [favorites, setFavorites] = useState<PenFavoritePreset[]>(loadPenFavorites);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const lastPenVariantRef = useRef<'pen' | 'pencil'>(
@@ -436,36 +437,40 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
     savePenFavorites(updated);
   };
 
-  const fingerPansActive = settings.palmRejection && !settings.fingerDraws;
+  const penOnlyActive = settings.palmRejection && !settings.fingerDraws;
 
   const renderPalmRejectionToggle = () => (
-    <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-black/35 p-0.5 text-[11px]">
+    <div
+      className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-black/35 p-0.5 text-[11px]"
+      role="group"
+      aria-label="Input mode"
+    >
       <button
         type="button"
         data-palm-rejection-pans="true"
         onClick={() => onPatchSettings({palmRejection: true, fingerDraws: false})}
-        aria-pressed={fingerPansActive}
+        aria-pressed={penOnlyActive}
         className={`flex-1 h-7 px-2 rounded-md inline-flex items-center justify-center gap-1 font-medium cursor-pointer whitespace-nowrap transition-colors ${
-          fingerPansActive
+          penOnlyActive
             ? 'bg-[#2563EB] text-white shadow-sm'
             : 'text-[#475569] dark:text-slate-300 hover:bg-white dark:hover:bg-white/10'
         }`}
       >
         <Hand className="w-3 h-3 shrink-0" />
-        <span>Finger Pans (Palm Rejection)</span>
+        <span>Pen only</span>
       </button>
       <button
         type="button"
         data-palm-rejection-draws="true"
         onClick={() => onPatchSettings({palmRejection: false, fingerDraws: true})}
-        aria-pressed={!fingerPansActive}
-        className={`h-7 px-2.5 rounded-md inline-flex items-center justify-center font-medium cursor-pointer whitespace-nowrap transition-colors ${
-          !fingerPansActive
+        aria-pressed={!penOnlyActive}
+        className={`flex-1 h-7 px-2.5 rounded-md inline-flex items-center justify-center font-medium cursor-pointer whitespace-nowrap transition-colors ${
+          !penOnlyActive
             ? 'bg-[#2563EB] text-white shadow-sm'
             : 'text-[#475569] dark:text-slate-300 hover:bg-white dark:hover:bg-white/10'
         }`}
       >
-        <span>Finger Draws</span>
+        <span>Touch draws</span>
       </button>
     </div>
   );
@@ -475,7 +480,7 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
       <div
         ref={rootRef}
         onPointerDown={(e) => e.stopPropagation()}
-        className="fixed top-[88px] md:top-[96px] left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/95 dark:bg-[#1E2025]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-white/12 shadow-lg select-none"
+        className="absolute top-2.5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/95 dark:bg-[#1E2025]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-white/12 shadow-lg select-none"
         role="toolbar"
         aria-label="Studio toolbar (collapsed)"
       >
@@ -528,7 +533,7 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
     <div
       ref={rootRef}
       onPointerDown={(e) => e.stopPropagation()}
-      className="fixed top-[88px] md:top-[96px] left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-16px)] flex flex-col items-center gap-2 select-none"
+      className="absolute top-2.5 left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-16px)] flex flex-col items-center gap-2 select-none"
       role="toolbar"
       aria-label="NoteIn-style Studio Toolbar"
     >
@@ -739,7 +744,7 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
       {popoverSlot && (
         <div
           data-studio-popover={popoverSlot}
-          className="w-[360px] max-w-[calc(100vw-20px)] rounded-xl bg-white/98 dark:bg-[#1A1C22]/98 backdrop-blur-md border border-[#E2E8F0] dark:border-white/12 shadow-2xl p-3 space-y-2.5 text-xs text-[#141B29] dark:text-slate-100"
+          className="w-[320px] max-w-[calc(100vw-20px)] max-h-[calc(100dvh-160px)] overflow-y-auto rounded-xl bg-white/98 dark:bg-[#1A1C22]/98 backdrop-blur-md border border-[#E2E8F0] dark:border-white/12 shadow-2xl p-3 space-y-2.5 text-xs text-[#141B29] dark:text-slate-100"
         >
           <div className="flex items-center justify-between">
             <span className="text-[11.5px] font-semibold capitalize">
@@ -747,7 +752,9 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
                 ? 'Saved Pen Favorites'
                 : popoverSlot === 'laser'
                   ? 'Glowing Laser Pointer Settings'
-                  : `${popoverSlot} Settings`}
+                  : popoverSlot === 'pen' || popoverSlot === 'highlighter'
+                    ? 'Pen & Highlighter'
+                    : `${popoverSlot} Settings`}
             </span>
             <button
               type="button"
@@ -797,239 +804,297 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
             </div>
           )}
 
-          {popoverSlot === 'pen' && (
+          {(popoverSlot === 'pen' || popoverSlot === 'highlighter') && (
             <div className="space-y-2.5">
-              <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-black/35 p-0.5 text-[11px]">
-                {(['pen', 'pencil'] as const).map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    onClick={() => onPatchSettings({tool: v})}
-                    className={`flex-1 h-7 rounded-md capitalize font-medium cursor-pointer ${
-                      settings.tool === v
-                        ? 'bg-[#2563EB] text-white'
-                        : 'text-[#475569] dark:text-slate-300 hover:bg-white dark:hover:bg-white/10'
-                    }`}
-                  >
-                    {v === 'pen' ? 'Fountain / Gel Pen' : 'Graphite Pencil'}
-                  </button>
-                ))}
-              </div>
-              <label className="block space-y-1">
-                <div className="flex justify-between text-[11px]">
-                  <span className="text-[#5A6578] dark:text-slate-400">Size</span>
-                  <span className="font-mono tabular-nums">{settings.width.toFixed(1)}px</span>
+              {/* 1. Style: Pen / Pencil (plus Highlighter switch so either tool opens the exact same panel) */}
+              <div className="space-y-1">
+                <div className="text-[10.5px] font-medium text-[#5A6578] dark:text-slate-400">
+                  Style
                 </div>
-                <input
-                  type="range"
-                  min={thicknessMin}
-                  max={thicknessMax}
-                  step={thicknessStep}
-                  value={settings.width}
-                  onChange={(e) => handleThicknessChange(Number(e.target.value))}
-                  className="w-full accent-[#3B82F6] cursor-pointer"
-                />
-              </label>
-              <div className="grid grid-cols-3 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => onPatchSettings({shapeStraighten: !settings.shapeStraighten})}
-                  aria-pressed={settings.shapeStraighten}
-                  className={`h-8 px-2 rounded-lg inline-flex items-center justify-center gap-1 text-[10.5px] font-medium border cursor-pointer ${
-                    settings.shapeStraighten
-                      ? 'border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#2563EB] dark:text-[#60A5FA]'
-                      : 'border-[#E2E8F0] dark:border-white/12'
-                  }`}
-                >
-                  <Shapes className="w-3 h-3" />
-                  <span>Snap</span>
-                </button>
-                <button
-                  type="button"
-                  data-mouse-smooth-toggle="true"
-                  onClick={() => onPatchSettings({mouseSmoothing: !settings.mouseSmoothing})}
-                  aria-pressed={Boolean(settings.mouseSmoothing)}
-                  className={`h-8 px-2 rounded-lg inline-flex items-center justify-center gap-1 text-[10.5px] font-medium border cursor-pointer ${
-                    settings.mouseSmoothing
-                      ? 'border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#2563EB] dark:text-[#60A5FA]'
-                      : 'border-[#E2E8F0] dark:border-white/12'
-                  }`}
-                >
-                  <Sparkles className="w-3 h-3" />
-                  <span>Smooth</span>
-                </button>
-                <button
-                  type="button"
-                  data-auto-pen-toggle="true"
-                  onClick={() =>
-                    onPatchSettings({autoActivateOnPen: !settings.autoActivateOnPen})
-                  }
-                  aria-pressed={Boolean(settings.autoActivateOnPen)}
-                  className={`h-8 px-2 rounded-lg inline-flex items-center justify-center gap-1 text-[10.5px] font-medium border cursor-pointer ${
-                    settings.autoActivateOnPen
-                      ? 'border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#2563EB] dark:text-[#60A5FA]'
-                      : 'border-[#E2E8F0] dark:border-white/12'
-                  }`}
-                >
-                  <PenTool className="w-3 h-3" />
-                  <span>Auto pen</span>
-                </button>
-              </div>
-              {renderPalmRejectionToggle()}
-
-              {handwritingSettings && onUpdateHandwritingSettings && (
-                <div
-                  data-stylus-ink-to-text-bar="true"
-                  className="flex flex-col gap-1.5 pt-2 border-t border-[#E2E8F0] dark:border-white/10"
-                >
-                  <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-black/35 p-0.5 text-[11px]">
+                  {(
+                    [
+                      {id: 'pen', label: 'Pen'},
+                      {id: 'pencil', label: 'Pencil'},
+                      {id: 'highlighter', label: 'Highlighter'},
+                    ] as const
+                  ).map((v) => (
                     <button
+                      key={v.id}
                       type="button"
-                      onClick={() =>
-                        onUpdateHandwritingSettings({enabled: !handwritingSettings.enabled})
-                      }
-                      className={`h-7 px-2 rounded-lg inline-flex items-center gap-1 text-[10.5px] font-semibold border cursor-pointer ${
-                        handwritingSettings.enabled
-                          ? 'border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#2563EB] dark:text-[#60A5FA]'
-                          : 'border-[#E2E8F0] dark:border-white/12'
+                      onClick={() => {
+                        onPatchSettings({tool: v.id});
+                        setPopoverSlot(v.id === 'highlighter' ? 'highlighter' : 'pen');
+                      }}
+                      aria-pressed={settings.tool === v.id}
+                      className={`flex-1 h-7 rounded-md font-medium cursor-pointer transition-colors ${
+                        settings.tool === v.id
+                          ? 'bg-[#2563EB] text-white shadow-sm'
+                          : 'text-[#475569] dark:text-slate-300 hover:bg-white dark:hover:bg-white/10'
                       }`}
                     >
-                      <Sparkles className="w-3 h-3" />
-                      <span>Ink to text</span>
+                      {v.label}
                     </button>
-                    <div className="flex items-center gap-0.5 rounded-lg border border-[#E2E8F0] dark:border-white/12 p-0.5 text-[10px]">
-                      {(['manual', 'auto', 'write-box'] as HandwritingMode[]).map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() =>
-                            onUpdateHandwritingSettings({enabled: true, mode: m})
-                          }
-                          className={`px-1.5 py-0.5 rounded font-medium cursor-pointer ${
-                            handwritingSettings.enabled && handwritingSettings.mode === m
-                              ? 'bg-[#2563EB] text-white'
-                              : 'text-[#5A6578] dark:text-slate-300'
-                          }`}
-                        >
-                          {m === 'manual' ? 'Lasso' : m === 'auto' ? 'Auto' : 'Box'}
-                        </button>
-                      ))}
-                    </div>
-                    {onConvertPageInk && (
-                      <button
-                        type="button"
-                        onClick={onConvertPageInk}
-                        disabled={hwRecognizing || strokeCountOnPage === 0}
-                        className="h-7 px-2 rounded-lg text-[10px] font-semibold bg-[#2563EB] text-white disabled:opacity-40 cursor-pointer"
-                      >
-                        Convert
-                      </button>
-                    )}
-                  </div>
-                  <div className="flex items-center justify-between gap-2 text-[10px] text-[#5A6578] dark:text-slate-400">
-                    <div className="flex items-center gap-1">
-                      {(['raw', 'neat'] as const).map((dm) => (
-                        <button
-                          key={dm}
-                          type="button"
-                          onClick={() => onUpdateHandwritingSettings({displayMode: dm})}
-                          className={`px-1.5 py-0.5 rounded border cursor-pointer ${
-                            (handwritingSettings.displayMode ?? 'raw') === dm
-                              ? 'bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29] border-transparent'
-                              : 'border-[#E2E8F0] dark:border-white/12'
-                          }`}
-                        >
-                          {dm === 'raw' ? 'Raw' : 'Neat'}
-                        </button>
-                      ))}
-                      {onOpenWriteBox && (
-                        <button
-                          type="button"
-                          onClick={onOpenWriteBox}
-                          className="px-1.5 py-0.5 rounded border border-[#E2E8F0] dark:border-white/12 cursor-pointer"
-                        >
-                          Write box
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateHandwritingSettings({
-                            keepOriginalInkVisible: !handwritingSettings.keepOriginalInkVisible,
-                          })
-                        }
-                        className="w-6 h-5 rounded border border-[#E2E8F0] dark:border-white/12 inline-flex items-center justify-center cursor-pointer"
-                        title="Toggle original ink visibility after conversion"
-                      >
-                        {handwritingSettings.keepOriginalInkVisible ? (
-                          <Eye className="w-3 h-3" />
-                        ) : (
-                          <EyeOff className="w-3 h-3" />
-                        )}
-                      </button>
-                    </div>
-                    <span className="truncate">
-                      {hwRecognizing ? (
-                        <span className="text-[#3B82F6] inline-flex items-center gap-1">
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                          Converting…
-                        </span>
-                      ) : hwWriteTooLarge ? (
-                        'Write smaller'
-                      ) : hwStatusNote ? (
-                        hwStatusNote
-                      ) : hasStrongHwEngine ? (
-                        activeHwEngineLabel ?? 'Ready'
-                      ) : (
-                        'Offline EN/HI'
-                      )}
-                    </span>
-                  </div>
-                  {!hasStrongHwEngine && onOpenHandwritingSettings && (
-                    <button
-                      type="button"
-                      onClick={onOpenHandwritingSettings}
-                      className="self-start text-[10px] font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline cursor-pointer"
-                    >
-                      Handwriting settings
-                    </button>
-                  )}
+                  ))}
                 </div>
-              )}
-            </div>
-          )}
+              </div>
 
-          {popoverSlot === 'highlighter' && (
-            <div className="space-y-2.5">
+              {/* 2. Colour swatches */}
+              <div className="space-y-1">
+                <div className="text-[10.5px] font-medium text-[#5A6578] dark:text-slate-400">
+                  Colour
+                </div>
+                <div className="flex items-center flex-wrap gap-1.5">
+                  {palette.map((c) => {
+                    const selected = activeColor.toLowerCase() === c.hex.toLowerCase();
+                    return (
+                      <button
+                        key={`pop-${c.id}`}
+                        type="button"
+                        onClick={() => handleColorSelect(c.hex)}
+                        aria-label={`Colour ${c.label}`}
+                        title={c.label}
+                        className={`w-6 h-6 rounded-full border cursor-pointer transition-transform ${
+                          c.hex.toLowerCase() === '#ffffff'
+                            ? 'border-slate-300 dark:border-white/30'
+                            : 'border-black/15 dark:border-white/15'
+                        } ${
+                          selected
+                            ? 'ring-2 ring-offset-1 ring-[#3B82F6] dark:ring-offset-[#1A1C22] scale-110'
+                            : 'hover:scale-105'
+                        }`}
+                        style={{backgroundColor: c.hex}}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 3. Thickness slider */}
               <label className="block space-y-1">
                 <div className="flex justify-between text-[11px]">
-                  <span className="text-[#5A6578] dark:text-slate-400">Marker width</span>
-                  <span className="font-mono tabular-nums">{settings.highlighterWidth}px</span>
+                  <span className="text-[#5A6578] dark:text-slate-400">Thickness</span>
+                  <span className="font-mono tabular-nums">
+                    {isHighlighter
+                      ? `${settings.highlighterWidth}px`
+                      : `${settings.width.toFixed(1)}px`}
+                  </span>
                 </div>
                 <input
                   type="range"
-                  min={10}
-                  max={36}
-                  step={1}
-                  value={settings.highlighterWidth}
+                  min={isHighlighter ? 10 : 0.8}
+                  max={isHighlighter ? 36 : 18}
+                  step={isHighlighter ? 1 : 0.2}
+                  value={isHighlighter ? settings.highlighterWidth : settings.width}
                   onChange={(e) => handleThicknessChange(Number(e.target.value))}
                   className="w-full accent-[#3B82F6] cursor-pointer"
                 />
               </label>
+
+              {/* 4. Shape straightening */}
               <button
                 type="button"
                 onClick={() => onPatchSettings({shapeStraighten: !settings.shapeStraighten})}
                 aria-pressed={settings.shapeStraighten}
-                className={`w-full h-8 px-2.5 rounded-lg inline-flex items-center justify-center gap-1.5 text-[11px] font-medium border cursor-pointer ${
+                className={`w-full h-8 px-2.5 rounded-lg inline-flex items-center justify-between text-[11px] font-medium border cursor-pointer transition-colors ${
                   settings.shapeStraighten
                     ? 'border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#2563EB] dark:text-[#60A5FA]'
-                    : 'border-[#E2E8F0] dark:border-white/12'
+                    : 'border-[#E2E8F0] dark:border-white/12 text-[#334155] dark:text-slate-200'
                 }`}
               >
-                <Shapes className="w-3.5 h-3.5" />
-                <span>Straighten lines when held</span>
+                <span className="inline-flex items-center gap-1.5">
+                  <Shapes className="w-3.5 h-3.5" />
+                  <span>Shape straightening</span>
+                </span>
+                <span className="text-[10px] font-semibold">
+                  {settings.shapeStraighten ? 'On' : 'Off'}
+                </span>
               </button>
+
+              {/* 5. Pen only / Touch draws */}
               {renderPalmRejectionToggle()}
+
+              {/* Secondary pen & ink-to-text controls tucked cleanly below (zero features removed) */}
+              <div className="pt-1 border-t border-[#E2E8F0] dark:border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setShowMorePenOptions((v) => !v)}
+                  className="w-full flex items-center justify-between py-1 text-[10.5px] font-medium text-[#5A6578] dark:text-slate-400 hover:text-[#141B29] dark:hover:text-white cursor-pointer"
+                  aria-expanded={showMorePenOptions}
+                >
+                  <span>More options (Smooth, Auto pen, Ink to text)</span>
+                  {showMorePenOptions ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                </button>
+
+                {showMorePenOptions && (
+                  <div className="pt-2 space-y-2.5">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        data-mouse-smooth-toggle="true"
+                        onClick={() =>
+                          onPatchSettings({mouseSmoothing: !settings.mouseSmoothing})
+                        }
+                        aria-pressed={Boolean(settings.mouseSmoothing)}
+                        className={`h-8 px-2 rounded-lg inline-flex items-center justify-center gap-1 text-[10.5px] font-medium border cursor-pointer ${
+                          settings.mouseSmoothing
+                            ? 'border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#2563EB] dark:text-[#60A5FA]'
+                            : 'border-[#E2E8F0] dark:border-white/12'
+                        }`}
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        <span>Smooth</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-auto-pen-toggle="true"
+                        onClick={() =>
+                          onPatchSettings({autoActivateOnPen: !settings.autoActivateOnPen})
+                        }
+                        aria-pressed={Boolean(settings.autoActivateOnPen)}
+                        className={`h-8 px-2 rounded-lg inline-flex items-center justify-center gap-1 text-[10.5px] font-medium border cursor-pointer ${
+                          settings.autoActivateOnPen
+                            ? 'border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#2563EB] dark:text-[#60A5FA]'
+                            : 'border-[#E2E8F0] dark:border-white/12'
+                        }`}
+                      >
+                        <PenTool className="w-3 h-3" />
+                        <span>Auto pen</span>
+                      </button>
+                    </div>
+
+                    {handwritingSettings && onUpdateHandwritingSettings && (
+                      <div
+                        data-stylus-ink-to-text-bar="true"
+                        className="flex flex-col gap-1.5 pt-2 border-t border-[#E2E8F0] dark:border-white/10"
+                      >
+                        <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateHandwritingSettings({
+                                enabled: !handwritingSettings.enabled,
+                              })
+                            }
+                            className={`h-7 px-2 rounded-lg inline-flex items-center gap-1 text-[10.5px] font-semibold border cursor-pointer ${
+                              handwritingSettings.enabled
+                                ? 'border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#2563EB] dark:text-[#60A5FA]'
+                                : 'border-[#E2E8F0] dark:border-white/12'
+                            }`}
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            <span>Ink to text</span>
+                          </button>
+                          <div className="flex items-center gap-0.5 rounded-lg border border-[#E2E8F0] dark:border-white/12 p-0.5 text-[10px]">
+                            {(['manual', 'auto', 'write-box'] as HandwritingMode[]).map((m) => (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() =>
+                                  onUpdateHandwritingSettings({enabled: true, mode: m})
+                                }
+                                className={`px-1.5 py-0.5 rounded font-medium cursor-pointer ${
+                                  handwritingSettings.enabled &&
+                                  handwritingSettings.mode === m
+                                    ? 'bg-[#2563EB] text-white'
+                                    : 'text-[#5A6578] dark:text-slate-300'
+                                }`}
+                              >
+                                {m === 'manual' ? 'Lasso' : m === 'auto' ? 'Auto' : 'Box'}
+                              </button>
+                            ))}
+                          </div>
+                          {onConvertPageInk && (
+                            <button
+                              type="button"
+                              onClick={onConvertPageInk}
+                              disabled={hwRecognizing || strokeCountOnPage === 0}
+                              className="h-7 px-2 rounded-lg text-[10px] font-semibold bg-[#2563EB] text-white disabled:opacity-40 cursor-pointer"
+                            >
+                              Convert
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[10px] text-[#5A6578] dark:text-slate-400">
+                          <div className="flex items-center gap-1">
+                            {(['raw', 'neat'] as const).map((dm) => (
+                              <button
+                                key={dm}
+                                type="button"
+                                onClick={() =>
+                                  onUpdateHandwritingSettings({displayMode: dm})
+                                }
+                                className={`px-1.5 py-0.5 rounded border cursor-pointer ${
+                                  (handwritingSettings.displayMode ?? 'raw') === dm
+                                    ? 'bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29] border-transparent'
+                                    : 'border-[#E2E8F0] dark:border-white/12'
+                                }`}
+                              >
+                                {dm === 'raw' ? 'Raw' : 'Neat'}
+                              </button>
+                            ))}
+                            {onOpenWriteBox && (
+                              <button
+                                type="button"
+                                onClick={onOpenWriteBox}
+                                className="px-1.5 py-0.5 rounded border border-[#E2E8F0] dark:border-white/12 cursor-pointer"
+                              >
+                                Write box
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateHandwritingSettings({
+                                  keepOriginalInkVisible:
+                                    !handwritingSettings.keepOriginalInkVisible,
+                                })
+                              }
+                              className="w-6 h-5 rounded border border-[#E2E8F0] dark:border-white/12 inline-flex items-center justify-center cursor-pointer"
+                              title="Toggle original ink visibility after conversion"
+                            >
+                              {handwritingSettings.keepOriginalInkVisible ? (
+                                <Eye className="w-3 h-3" />
+                              ) : (
+                                <EyeOff className="w-3 h-3" />
+                              )}
+                            </button>
+                          </div>
+                          <span className="truncate">
+                            {hwRecognizing ? (
+                              <span className="text-[#3B82F6] inline-flex items-center gap-1">
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                Converting…
+                              </span>
+                            ) : hwWriteTooLarge ? (
+                              'Write smaller'
+                            ) : hwStatusNote ? (
+                              hwStatusNote
+                            ) : hasStrongHwEngine ? (
+                              activeHwEngineLabel ?? 'Ready'
+                            ) : (
+                              'Offline EN/HI'
+                            )}
+                          </span>
+                        </div>
+                        {!hasStrongHwEngine && onOpenHandwritingSettings && (
+                          <button
+                            type="button"
+                            onClick={onOpenHandwritingSettings}
+                            className="self-start text-[10px] font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline cursor-pointer"
+                          >
+                            Handwriting settings
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

@@ -22,6 +22,7 @@ import {
   MousePointer2,
   PenTool,
   Scissors,
+  Shapes,
   SlidersHorizontal,
   StickyNote,
   Table2,
@@ -33,6 +34,7 @@ import {
 import {renderChartToSvg} from '../engines/chartEngine';
 import {renderDiagramToSvg} from '../engines/diagramEngine';
 import {getInkOnPaperBlendStyle} from '../engines/realNotebookEngine';
+import {recognizeAndStraightenShape} from '../engines/stylusInkEngine';
 import {
   computeInfiniteCanvasBounds,
   createCanvasItem,
@@ -222,6 +224,8 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
   const [tool, setTool] = useState<CanvasTool>('select');
   const [penColor, setPenColor] = useState(isDarkStage ? '#F8FAFC' : '#141B29');
   const [penWidth, setPenWidth] = useState(2.5);
+  const [penStyle, setPenStyle] = useState<'pen' | 'pencil'>('pen');
+  const [shapeStraighten, setShapeStraighten] = useState(true);
   const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
   const [selectedStrokeIds, setSelectedStrokeIds] = useState<string[]>([]);
   const [arrowStartItemId, setArrowStartItemId] = useState<string | null>(null);
@@ -233,7 +237,7 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [frameMenuOpen, setFrameMenuOpen] = useState(false);
-  const [stylusBarCollapsed, setStylusBarCollapsed] = useState(false);
+  const [penPopoverOpen, setPenPopoverOpen] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
   const [draftStroke, setDraftStroke] = useState<CanvasInkStroke | null>(null);
   const [lassoPoly, setLassoPoly] = useState<Array<{x: number; y: number}> | null>(null);
@@ -513,7 +517,8 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
         const stroke: CanvasInkStroke = {
           id: makeCanvasId('stk'),
           color: penColor,
-          width: penWidth,
+          width: penStyle === 'pencil' ? Math.max(1, penWidth * 0.9) : penWidth,
+          opacity: penStyle === 'pencil' ? 0.58 : 0.96,
           smoothing,
           points: [pt],
         };
@@ -535,9 +540,18 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
           activeStrokeRef.current = null;
           setDraftStroke(null);
           if (done && done.points.length >= 2) {
+            let finalPoints = smoothStrokePoints(done.points, done.smoothing ?? smoothing);
+            if (shapeStraighten && done.points.length >= 5) {
+              const snapped = recognizeAndStraightenShape(
+                done.points.map((p) => ({x: p.x, y: p.y, p: 0.5}))
+              );
+              if (snapped) {
+                finalPoints = snapped.points.map((p) => ({x: p.x, y: p.y}));
+              }
+            }
             const smoothed: CanvasInkStroke = {
               ...done,
-              points: smoothStrokePoints(done.points, done.smoothing ?? smoothing),
+              points: finalPoints,
             };
             updateCanvas((prev) => ({
               ...prev,
@@ -1165,7 +1179,12 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                 type="button"
                 data-canvas-tool={t.id}
                 onClick={() => {
-                  setTool(t.id);
+                  if (t.id === 'pen' && tool === 'pen') {
+                    setPenPopoverOpen((v) => !v);
+                  } else {
+                    setPenPopoverOpen(false);
+                    setTool(t.id);
+                  }
                   setArrowStartItemId(null);
                 }}
                 title={t.label}
@@ -1786,102 +1805,146 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
           </div>
         )}
 
-        {/* Compact Collapsible Floating Stylus Toolbar */}
-        {tool === 'pen' && (
+        {/* Compact Pen Customization Panel (tap active Stylus button again to toggle) */}
+        {tool === 'pen' && penPopoverOpen && (
           <div
             onPointerDown={(e) => e.stopPropagation()}
             data-canvas-stylus-bar="true"
-            className="absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 flex-col items-center gap-1.5 rounded-2xl border border-slate-200 bg-white/95 px-3 py-2 text-[11px] shadow-xl backdrop-blur dark:border-slate-700 dark:bg-[#161D2B]/95"
+            className="absolute top-3 left-3 z-30 w-[300px] max-w-[calc(100%-24px)] space-y-2.5 rounded-xl border border-slate-200 bg-white/98 p-3 text-xs text-[#141B29] shadow-2xl backdrop-blur dark:border-slate-700 dark:bg-[#161D2B]/98 dark:text-slate-100"
           >
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1">
-                {penSwatches.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setPenColor(c)}
-                    aria-label={`Pen color ${c}`}
-                    style={{backgroundColor: c}}
-                    className={`h-5 w-5 rounded-full border cursor-pointer ${
-                      penColor === c
-                        ? 'scale-110 ring-2 ring-emerald-500'
-                        : 'border-slate-300 dark:border-slate-600'
-                    }`}
-                  />
-                ))}
-              </div>
+            <div className="flex items-center justify-between">
+              <span className="text-[11.5px] font-semibold">Pen settings</span>
               <button
                 type="button"
-                onClick={() => setStylusBarCollapsed((v) => !v)}
-                className="rounded p-0.5 text-slate-500 hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
-                title={stylusBarCollapsed ? 'Show stylus options' : 'Collapse stylus options'}
+                onClick={() => setPenPopoverOpen(false)}
+                className="rounded px-1.5 py-0.5 text-[11px] text-slate-500 hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
+                aria-label="Close pen settings"
               >
-                {stylusBarCollapsed ? (
-                  <ChevronUp className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5" />
-                )}
+                Done
               </button>
             </div>
 
-            {!stylusBarCollapsed && (
-              <div className="flex flex-wrap items-center justify-center gap-3 border-t border-slate-200/80 pt-1.5 dark:border-slate-700">
-                <div className="flex items-center gap-1">
-                  {PEN_WIDTHS.map((w) => (
-                    <button
-                      key={w}
-                      type="button"
-                      onClick={() => setPenWidth(w)}
-                      title={`${w}px`}
-                      className={`flex h-6 w-6 items-center justify-center rounded-md cursor-pointer ${
-                        penWidth === w
-                          ? 'bg-emerald-600/15 ring-1 ring-emerald-600'
-                          : 'hover:bg-slate-100 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <span
-                        className="rounded-full"
-                        style={{
-                          width: Math.max(3, Math.min(12, w + 2)),
-                          height: Math.max(3, Math.min(12, w + 2)),
-                          backgroundColor: penColor,
-                        }}
-                      />
-                    </button>
-                  ))}
-                </div>
+            {/* Style: Pen / Pencil */}
+            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-0.5 text-[11px] dark:bg-black/35">
+              {(['pen', 'pencil'] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setPenStyle(st)}
+                  aria-pressed={penStyle === st}
+                  className={`flex-1 h-7 rounded-md font-medium capitalize cursor-pointer ${
+                    penStyle === st
+                      ? 'bg-[#2563EB] text-white shadow-sm'
+                      : 'text-[#475569] dark:text-slate-300'
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
 
-                <label className="flex items-center gap-1 font-medium text-slate-700 cursor-pointer dark:text-slate-200">
-                  <input
-                    type="checkbox"
-                    checked={palmRejection}
-                    onChange={(e) =>
-                      updateCanvas((p) => ({...p, palmRejection: e.target.checked}))
-                    }
-                    className="accent-emerald-600"
-                  />
-                  <span>Palm Rejection</span>
-                </label>
+            {/* Colour */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {penSwatches.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => setPenColor(c)}
+                  aria-label={`Pen color ${c}`}
+                  style={{backgroundColor: c}}
+                  className={`h-6 w-6 rounded-full border cursor-pointer ${
+                    penColor === c
+                      ? 'scale-110 ring-2 ring-[#3B82F6] ring-offset-1 dark:ring-offset-[#161D2B]'
+                      : 'border-slate-300 dark:border-slate-600'
+                  }`}
+                />
+              ))}
+            </div>
 
-                <div className="flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
-                  <span className="px-1 text-[10px] font-semibold text-slate-500">Smooth</span>
-                  {SMOOTH_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => updateCanvas((p) => ({...p, smoothing: opt.id}))}
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer ${
-                        smoothing === opt.id
-                          ? 'bg-emerald-600 text-white'
-                          : 'text-slate-600 dark:text-slate-300'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
+            {/* Thickness */}
+            <label className="block space-y-1">
+              <div className="flex justify-between text-[11px]">
+                <span className="text-[#5A6578] dark:text-slate-400">Thickness</span>
+                <span className="font-mono tabular-nums">{penWidth.toFixed(1)}px</span>
               </div>
-            )}
+              <input
+                type="range"
+                min={1}
+                max={12}
+                step={0.5}
+                value={penWidth}
+                onChange={(e) => setPenWidth(Number(e.target.value))}
+                className="w-full accent-[#3B82F6] cursor-pointer"
+              />
+            </label>
+
+            {/* Shape straightening */}
+            <button
+              type="button"
+              onClick={() => setShapeStraighten((v) => !v)}
+              aria-pressed={shapeStraighten}
+              className={`w-full h-8 px-2.5 rounded-lg inline-flex items-center justify-between text-[11px] font-medium border cursor-pointer ${
+                shapeStraighten
+                  ? 'border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#2563EB] dark:text-[#60A5FA]'
+                  : 'border-[#E2E8F0] dark:border-slate-700'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Shapes className="w-3.5 h-3.5" />
+                <span>Shape straightening</span>
+              </span>
+              <span className="text-[10px] font-semibold">{shapeStraighten ? 'On' : 'Off'}</span>
+            </button>
+
+            {/* Pen only / Touch draws */}
+            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-0.5 text-[11px] dark:bg-black/35">
+              <button
+                type="button"
+                onClick={() => updateCanvas((p) => ({...p, palmRejection: true}))}
+                aria-pressed={palmRejection}
+                className={`flex-1 h-7 rounded-md inline-flex items-center justify-center gap-1 font-medium cursor-pointer ${
+                  palmRejection
+                    ? 'bg-[#2563EB] text-white shadow-sm'
+                    : 'text-[#475569] dark:text-slate-300'
+                }`}
+              >
+                <Hand className="w-3 h-3" />
+                <span>Pen only</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => updateCanvas((p) => ({...p, palmRejection: false}))}
+                aria-pressed={!palmRejection}
+                className={`flex-1 h-7 rounded-md font-medium cursor-pointer ${
+                  !palmRejection
+                    ? 'bg-[#2563EB] text-white shadow-sm'
+                    : 'text-[#475569] dark:text-slate-300'
+                }`}
+              >
+                Touch draws
+              </button>
+            </div>
+
+            {/* Existing smoothing selector preserved */}
+            <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-200/80 dark:border-slate-700">
+              <span className="text-[10.5px] font-medium text-slate-500">Smoothing</span>
+              <div className="flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
+                {SMOOTH_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => updateCanvas((p) => ({...p, smoothing: opt.id}))}
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                      smoothing === opt.id
+                        ? 'bg-[#2563EB] text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         )}
 

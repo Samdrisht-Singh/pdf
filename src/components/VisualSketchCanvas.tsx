@@ -4,6 +4,7 @@ import {
   Download,
   Eraser,
   FileDown,
+  Hand,
   Highlighter,
   ImagePlus,
   Maximize2,
@@ -12,6 +13,7 @@ import {
   PenLine,
   Plus,
   Redo2,
+  Shapes,
   Square,
   Trash2,
   Type,
@@ -19,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
+import {recognizeAndStraightenShape} from '../engines/stylusInkEngine';
 import type {
   SketchImageItem,
   SketchPage,
@@ -164,6 +167,10 @@ export const VisualSketchCanvas: React.FC<VisualSketchCanvasProps> = ({
   const currentPage = pages[safeIdx];
 
   const [tool, setTool] = useState<SketchToolType>('pen');
+  const [penStyle, setPenStyle] = useState<'pen' | 'pencil'>('pen');
+  const [shapeStraighten, setShapeStraighten] = useState(true);
+  const [penOnly, setPenOnly] = useState(false);
+  const [penPopoverOpen, setPenPopoverOpen] = useState(false);
   const [color, setColor] = useState('#141B29');
   const [widthPx, setWidthPx] = useState(3);
   const [textStyle, setTextStyle] =
@@ -223,6 +230,7 @@ export const VisualSketchCanvas: React.FC<VisualSketchCanvasProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (penOnly && e.pointerType === 'touch') return;
     e.preventDefault();
     const pt = getNormPt(e);
 
@@ -260,7 +268,7 @@ export const VisualSketchCanvas: React.FC<VisualSketchCanvasProps> = ({
       tool,
       color,
       width: isHL ? widthPx * 4.5 : widthPx,
-      opacity: isHL ? 0.34 : 0.96,
+      opacity: isHL ? 0.34 : penStyle === 'pencil' ? 0.6 : 0.96,
       points: [pt],
     };
     setRedoStack([]);
@@ -293,7 +301,25 @@ export const VisualSketchCanvas: React.FC<VisualSketchCanvasProps> = ({
     const done = activeStrokeRef.current;
     activeStrokeRef.current = null;
     if (done.points.length >= 2) {
-      updateCurrentPage((p) => ({...p, strokes: [...p.strokes, done]}));
+      let nextStroke = done;
+      if (
+        shapeStraighten &&
+        (done.tool === 'pen' || done.tool === 'highlighter') &&
+        done.points.length >= 5
+      ) {
+        const w = Math.max(1, stageRef.current?.clientWidth ?? 600);
+        const h = Math.max(1, stageRef.current?.clientHeight ?? 400);
+        const snapped = recognizeAndStraightenShape(
+          done.points.map((p) => ({x: p.x * w, y: p.y * h, p: 0.5}))
+        );
+        if (snapped) {
+          nextStroke = {
+            ...done,
+            points: snapped.points.map((p) => ({x: p.x / w, y: p.y / h})),
+          };
+        }
+      }
+      updateCurrentPage((p) => ({...p, strokes: [...p.strokes, nextStroke]}));
     }
     repaint();
   };
@@ -551,7 +577,136 @@ export const VisualSketchCanvas: React.FC<VisualSketchCanvasProps> = ({
       </div>
 
       {/* GoodNotes-style Tool Strip */}
-      <div className="px-2 py-1.5 border-b border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#101622] flex flex-wrap items-center gap-1.5">
+      <div className="relative px-2 py-1.5 border-b border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#101622] flex flex-wrap items-center gap-1.5">
+        {penPopoverOpen && (tool === 'pen' || tool === 'highlighter') && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            data-sketch-pen-popover="true"
+            className="absolute left-2 top-full mt-1.5 z-30 w-[280px] max-w-[calc(100%-16px)] rounded-xl border border-[#E2E8F0] dark:border-[#243044] bg-white/98 dark:bg-[#161E2E]/98 shadow-2xl p-3 space-y-2.5 text-xs text-[#141B29] dark:text-slate-100"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[11.5px] font-semibold">Pen &amp; Highlighter</span>
+              <button
+                type="button"
+                onClick={() => setPenPopoverOpen(false)}
+                className="p-0.5 rounded text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Close pen settings"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-black/35 p-0.5 text-[11px]">
+              {(
+                [
+                  {id: 'pen', label: 'Pen'},
+                  {id: 'pencil', label: 'Pencil'},
+                  {id: 'highlighter', label: 'Highlighter'},
+                ] as const
+              ).map((v) => {
+                const active =
+                  v.id === 'highlighter'
+                    ? tool === 'highlighter'
+                    : tool === 'pen' && penStyle === v.id;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => {
+                      if (v.id === 'highlighter') {
+                        setTool('highlighter');
+                      } else {
+                        setTool('pen');
+                        setPenStyle(v.id);
+                      }
+                    }}
+                    aria-pressed={active}
+                    className={`flex-1 h-7 rounded-md font-medium cursor-pointer ${
+                      active
+                        ? 'bg-[#2563EB] text-white shadow-sm'
+                        : 'text-[#475569] dark:text-slate-300'
+                    }`}
+                  >
+                    {v.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {COLOR_DOTS.map((c) => (
+                <button
+                  key={`pop-${c}`}
+                  type="button"
+                  onClick={() => setColor(c)}
+                  aria-label={`Colour ${c}`}
+                  style={{backgroundColor: c}}
+                  className={`w-5 h-5 rounded-full border cursor-pointer ${
+                    color.toLowerCase() === c.toLowerCase()
+                      ? 'ring-2 ring-offset-1 ring-[#3B82F6] scale-110'
+                      : 'border-black/15'
+                  }`}
+                />
+              ))}
+            </div>
+            <label className="block space-y-1">
+              <div className="flex justify-between text-[11px]">
+                <span className="text-[#5A6578] dark:text-slate-400">Thickness</span>
+                <span className="font-mono tabular-nums">{widthPx}px</span>
+              </div>
+              <input
+                type="range"
+                min={1}
+                max={12}
+                step={0.5}
+                value={widthPx}
+                onChange={(e) => setWidthPx(Number(e.target.value))}
+                className="w-full accent-[#3B82F6] cursor-pointer"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() => setShapeStraighten((v) => !v)}
+              aria-pressed={shapeStraighten}
+              className={`w-full h-8 px-2.5 rounded-lg inline-flex items-center justify-between text-[11px] font-medium border cursor-pointer ${
+                shapeStraighten
+                  ? 'border-[#3B82F6]/60 bg-[#3B82F6]/15 text-[#2563EB] dark:text-[#60A5FA]'
+                  : 'border-[#E2E8F0] dark:border-[#243044]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Shapes className="w-3.5 h-3.5" />
+                <span>Shape straightening</span>
+              </span>
+              <span className="text-[10px] font-semibold">{shapeStraighten ? 'On' : 'Off'}</span>
+            </button>
+            <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-black/35 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setPenOnly(true)}
+                aria-pressed={penOnly}
+                className={`flex-1 h-7 rounded-md inline-flex items-center justify-center gap-1 font-medium cursor-pointer ${
+                  penOnly
+                    ? 'bg-[#2563EB] text-white shadow-sm'
+                    : 'text-[#475569] dark:text-slate-300'
+                }`}
+              >
+                <Hand className="w-3 h-3" />
+                <span>Pen only</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPenOnly(false)}
+                aria-pressed={!penOnly}
+                className={`flex-1 h-7 rounded-md font-medium cursor-pointer ${
+                  !penOnly
+                    ? 'bg-[#2563EB] text-white shadow-sm'
+                    : 'text-[#475569] dark:text-slate-300'
+                }`}
+              >
+                Touch draws
+              </button>
+            </div>
+          </div>
+        )}
         {/* Drawing & Shape Tools */}
         <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#E2E8F0] dark:border-[#243044]">
           {(
@@ -569,7 +724,14 @@ export const VisualSketchCanvas: React.FC<VisualSketchCanvasProps> = ({
             <button
               key={id}
               type="button"
-              onClick={() => setTool(id)}
+              onClick={() => {
+                if ((id === 'pen' || id === 'highlighter') && tool === id) {
+                  setPenPopoverOpen((v) => !v);
+                } else {
+                  setPenPopoverOpen(false);
+                  setTool(id);
+                }
+              }}
               title={title}
               className={`p-1.5 rounded-lg cursor-pointer transition-colors ${
                 tool === id
