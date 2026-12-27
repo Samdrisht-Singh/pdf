@@ -6,8 +6,16 @@ import {
   neatenStrokes,
 } from '../engines/handwritingNeatenEngine';
 import {recognizeStrokes} from '../engines/handwritingRecognitionEngine';
-import {computeSafeCanvasDimensions} from '../engines/pdfViewportLayout';
-import {recordPenDebugEvent, recordPenDebugStroke} from '../utils/penDebugLog';
+import {
+  computeViewportCanvasSlice,
+  type CanvasSlice,
+} from '../engines/pdfViewportLayout';
+import {
+  recordInkCanvasMetrics,
+  recordPenDebugEvent,
+  recordPenDebugMove,
+  recordPenDebugStroke,
+} from '../utils/penDebugLog';
 import {
   applyAreaEraseToStrokes,
   computeStrokesBounds,
@@ -218,6 +226,10 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   // Tracks how many points of the current live pen/pencil stroke have already been painted incrementally
   const liveDrawnCountRef = useRef<number>(0);
   const liveNeedsFullClearRef = useRef<boolean>(true);
+  // Active viewport canvas slices (full-page when sharp, or visible viewport + overscan at high zoom)
+  const committedSliceRef = useRef<CanvasSlice | null>(null);
+  const liveSliceRef = useRef<CanvasSlice | null>(null);
+  const sliceScrollRafRef = useRef<number | null>(null);
 
   const effectiveActive = active && settings.tool !== 'laser';
   const shouldMountCommitted = !hidden && (strokes.length > 0 || effectiveActive);
@@ -496,24 +508,88 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
 
   const totalSelectedCount = selectedIds.length + selectedAnnIds.length;
 
-  // Repaint the committed strokes canvas (only runs when strokes / layout / selection change)
+  const computeCurrentSlice = useCallback((): CanvasSlice => {
+    const host = hostRef.current;
+    let visibleRect: {left: number; top: number; right: number; bottom: number} | null = null;
+    if (host && width >= 2 && height >= 2) {
+      const hostRect = host.getBoundingClientRect();
+      if (hostRect.width > 0 && hostRect.height > 0) {
+        const scroller = host.closest('[data-pdf-viewport]') as HTMLElement | null;
+        const clipLeft = scroller ? Math.max(0, scroller.getBoundingClientRect().left) : 0;
+        const clipTop = scroller ? Math.max(0, scroller.getBoundingClientRect().top) : 0;
+        const clipRight = scroller
+          ? Math.min(window.innerWidth || hostRect.right, scroller.getBoundingClientRect().right)
+          : window.innerWidth || hostRect.right;
+        const clipBottom = scroller
+          ? Math.min(window.innerHeight || hostRect.bottom, scroller.getBoundingClientRect().bottom)
+          : window.innerHeight || hostRect.bottom;
+        const left = Math.max(0, clipLeft - hostRect.left);
+        const top = Math.max(0, clipTop - hostRect.top);
+        const right = Math.min(width, clipRight - hostRect.left);
+        const bottom = Math.min(height, clipBottom - hostRect.top);
+        if (right > left && bottom > top) {
+          visibleRect = {left, top, right, bottom};
+        }
+      }
+    }
+    return computeViewportCanvasSlice(
+      width,
+      height,
+      visibleRect,
+      window.devicePixelRatio || 1,
+      performanceMode,
+      160
+    );
+  }, [width, height, performanceMode]);
+
+  const applySliceToCanvas = useCallback(
+    (canvas: HTMLCanvasElement, slice: CanvasSlice, logKey: string) => {
+      canvas.style.left = `${slice.x}px`;
+      canvas.style.top = `${slice.y}px`;
+      canvas.style.width = `${slice.w}px`;
+      canvas.style.height = `${slice.h}px`;
+      if (canvas.width !== slice.pixelW || canvas.height !== slice.pixelH) {
+        canvas.width = slice.pixelW;
+        canvas.height = slice.pixelH;
+      }
+      recordInkCanvasMetrics({
+        key: logKey,
+        cssW: slice.w,
+        cssH: slice.h,
+        backingW: canvas.width,
+        backingH: canvas.height,
+        dpr: window.devicePixelRatio || 1,
+        effectiveDpr: slice.effectiveDpr,
+        tileX: slice.x,
+        tileY: slice.y,
+        tileW: slice.w,
+        tileH: slice.h,
+        isTiled: slice.isTiled,
+        pageW: width,
+        pageH: height,
+      });
+    },
+    [width, height]
+  );
+
+  // Repaint the committed strokes canvas (only runs when strokes / layout / selection / viewport slice change)
   const paintCommittedCanvas = useCallback(() => {
     const canvas = committedCanvasRef.current;
     if (!canvas || !shouldMountCommitted || width < 2 || height < 2) return;
-    const dims = computeSafeCanvasDimensions(
-      width,
-      height,
-      window.devicePixelRatio || 1,
-      performanceMode
-    );
-    if (canvas.width !== dims.pixelW || canvas.height !== dims.pixelH) {
-      canvas.width = dims.pixelW;
-      canvas.height = dims.pixelH;
-    }
+    const slice = computeCurrentSlice();
+    committedSliceRef.current = slice;
+    applySliceToCanvas(canvas, slice, `committed(${surface} p${pageNumber})`);
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.setTransform(dims.effectiveDpr, 0, 0, dims.effectiveDpr, 0, 0);
-    ctx.clearRect(0, 0, width, height);
+    ctx.setTransform(
+      slice.effectiveDpr,
+      0,
+      0,
+      slice.effectiveDpr,
+      -slice.x * slice.effectiveDpr,
+      -slice.y * slice.effectiveDpr
+    );
+    ctx.clearRect(slice.x, slice.y, slice.w, slice.h);
 
     if (hidden) return;
 
@@ -561,6 +637,29 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         pts = projected.map((p) => ({x: p.x + dragDx, y: p.y + dragDy, p: p.p}));
       }
 
+      if (slice.isTiled) {
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        for (let i = 0; i < pts.length; i++) {
+          const p = pts[i];
+          if (p.x < minX) minX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y > maxY) maxY = p.y;
+        }
+        const pad = Math.max(12, strokeWidthPx * 1.5);
+        if (
+          maxX + pad < slice.x ||
+          minX - pad > slice.x + slice.w ||
+          maxY + pad < slice.y ||
+          minY - pad > slice.y + slice.h
+        ) {
+          continue;
+        }
+      }
+
       drawStylusStrokeOnCanvas(ctx, pts, {
         tool: stroke.tool,
         color: stroke.color,
@@ -595,7 +694,6 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     shouldMountCommitted,
     width,
     height,
-    performanceMode,
     hidden,
     strokes,
     selectedIdSet,
@@ -604,6 +702,10 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     inkDisplayMode,
     ruledLineHeightPx,
     showConvertedInk,
+    computeCurrentSlice,
+    applySliceToCanvas,
+    surface,
+    pageNumber,
   ]);
 
   useEffect(() => {
@@ -611,22 +713,67 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   }, [paintCommittedCanvas, layoutRevision]);
 
   // Size the live canvas whenever surface dimensions change or stylus activates
-  useEffect(() => {
+  const syncLiveCanvasSlice = useCallback(() => {
     const canvas = liveCanvasRef.current;
     if (!canvas || !shouldMountLive || width < 2 || height < 2) return;
-    const dims = computeSafeCanvasDimensions(
-      width,
-      height,
-      window.devicePixelRatio || 1,
-      performanceMode
-    );
-    if (canvas.width !== dims.pixelW || canvas.height !== dims.pixelH) {
-      canvas.width = dims.pixelW;
-      canvas.height = dims.pixelH;
+    // Never resize or move the pointer-capture canvas mid-stroke
+    if (drawingRef.current) return;
+    const slice = computeCurrentSlice();
+    const prev = liveSliceRef.current;
+    const changed =
+      !prev ||
+      prev.x !== slice.x ||
+      prev.y !== slice.y ||
+      prev.w !== slice.w ||
+      prev.h !== slice.h ||
+      prev.pixelW !== slice.pixelW ||
+      prev.pixelH !== slice.pixelH;
+    liveSliceRef.current = slice;
+    applySliceToCanvas(canvas, slice, `live(${surface} p${pageNumber})`);
+    if (changed) {
       liveDrawnCountRef.current = 0;
       liveNeedsFullClearRef.current = true;
     }
-  }, [shouldMountLive, width, height, performanceMode]);
+  }, [shouldMountLive, width, height, computeCurrentSlice, applySliceToCanvas, surface, pageNumber]);
+
+  useEffect(() => {
+    syncLiveCanvasSlice();
+  }, [syncLiveCanvasSlice, layoutRevision]);
+
+  // Keep tiled canvases aligned with the visible viewport during scrolling at high zoom
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host || (!shouldMountCommitted && !shouldMountLive)) return;
+    const scroller = host.closest('[data-pdf-viewport]') as HTMLElement | null;
+    const target: EventTarget = scroller ?? window;
+    const onScrollOrResize = () => {
+      if (sliceScrollRafRef.current !== null) return;
+      sliceScrollRafRef.current = window.requestAnimationFrame(() => {
+        sliceScrollRafRef.current = null;
+        const cSlice = committedSliceRef.current;
+        const lSlice = liveSliceRef.current;
+        if (!cSlice?.isTiled && !lSlice?.isTiled) {
+          // If neither is tiled yet, only re-check when dimensions genuinely require tiling
+          const next = computeCurrentSlice();
+          if (!next.isTiled) return;
+        }
+        paintCommittedCanvas();
+        if (!drawingRef.current) {
+          syncLiveCanvasSlice();
+        }
+      });
+    };
+    target.addEventListener('scroll', onScrollOrResize, {passive: true});
+    window.addEventListener('resize', onScrollOrResize, {passive: true});
+    return () => {
+      target.removeEventListener('scroll', onScrollOrResize);
+      window.removeEventListener('resize', onScrollOrResize);
+      if (sliceScrollRafRef.current !== null) {
+        window.cancelAnimationFrame(sliceScrollRafRef.current);
+        sliceScrollRafRef.current = null;
+      }
+    };
+  }, [shouldMountCommitted, shouldMountLive, computeCurrentSlice, paintCommittedCanvas, syncLiveCanvasSlice]);
 
   // Release GPU backing stores cleanly on unmount
   useEffect(() => {
@@ -649,15 +796,21 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     rafPendingRef.current = false;
     const canvas = liveCanvasRef.current;
     if (!canvas || !shouldMountLive || width < 2 || height < 2) return;
-    const dims = computeSafeCanvasDimensions(
-      width,
-      height,
-      window.devicePixelRatio || 1,
-      performanceMode
-    );
+    const slice = liveSliceRef.current ?? computeCurrentSlice();
+    if (!liveSliceRef.current) {
+      liveSliceRef.current = slice;
+      applySliceToCanvas(canvas, slice, `live(${surface} p${pageNumber})`);
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.setTransform(dims.effectiveDpr, 0, 0, dims.effectiveDpr, 0, 0);
+    ctx.setTransform(
+      slice.effectiveDpr,
+      0,
+      0,
+      slice.effectiveDpr,
+      -slice.x * slice.effectiveDpr,
+      -slice.y * slice.effectiveDpr
+    );
 
     const draw = drawingRef.current;
 
@@ -689,7 +842,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     }
 
     // Full clear + draw (start/end of stroke, highlighter to prevent alpha stacking, shape snap, lasso, eraser)
-    ctx.clearRect(0, 0, width, height);
+    ctx.clearRect(slice.x, slice.y, slice.w, slice.h);
     liveNeedsFullClearRef.current = false;
 
     if (draw) {
@@ -891,6 +1044,15 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
           !drawingRef.current ||
           drawingRef.current.pointerId === ev.pointerId
         ) {
+          recordPenDebugEvent(
+            ev.type === 'pointercancel' ? 'pointercancel' : 'pointerup',
+            ev,
+            `StylusInkLayer:winCapture(${surface} p${pageNumber})`,
+            {
+              endedBy: `StylusInkLayer:winCapture:${ev.type}`,
+              points: drawingRef.current?.points.length,
+            }
+          );
           isPenDownRef.current = false;
           palmTrackerRef.current.activePenId = null;
           palmTrackerRef.current.lastPenUpTime = ev.timeStamp || performance.now();
@@ -1302,6 +1464,12 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
             },
           ];
 
+    recordPenDebugMove(
+      e,
+      list.length,
+      `StylusInkLayer(${surface} p${pageNumber})`
+    );
+
     let movedSignificantly = false;
     for (const s of list) {
       const local = toLocalPoint(s.clientX, s.clientY, cachedRect);
@@ -1363,9 +1531,12 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       eventName,
       e,
       `StylusInkLayer(${surface} p${pageNumber})`,
-      drawingRef.current?.pointerId === e.pointerId
-        ? {points: drawingRef.current.points.length}
-        : {note: 'no-active-draw'}
+      {
+        endedBy: `StylusInkLayer:${eventName}`,
+        ...(drawingRef.current?.pointerId === e.pointerId
+          ? {points: drawingRef.current.points.length}
+          : {note: 'no-active-draw'}),
+      }
     );
     if (e.pointerType === 'touch') {
       activeTouchIdsRef.current.delete(e.pointerId);
@@ -1416,7 +1587,8 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         draw.pointerType,
         draw.pointerId,
         draw.points.length,
-        `dropped-on-${eventName}`
+        `dropped-on-${eventName}`,
+        `StylusInkLayer:${eventName}`
       );
       scheduleLivePaint();
       paintCommittedCanvas();
@@ -1631,19 +1803,21 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       // while React processes onCommitPageStrokes before paintLiveCanvas clears liveCanvasRef.
       const committedCanvas = committedCanvasRef.current;
       if (committedCanvas && !hidden && width >= 2 && height >= 2) {
-        const dims = computeSafeCanvasDimensions(
-          width,
-          height,
-          window.devicePixelRatio || 1,
-          performanceMode
-        );
-        if (committedCanvas.width !== dims.pixelW || committedCanvas.height !== dims.pixelH) {
-          committedCanvas.width = dims.pixelW;
-          committedCanvas.height = dims.pixelH;
+        const slice = committedSliceRef.current ?? computeCurrentSlice();
+        if (!committedSliceRef.current) {
+          committedSliceRef.current = slice;
+          applySliceToCanvas(committedCanvas, slice, `committed(${surface} p${pageNumber})`);
         }
         const cctx = committedCanvas.getContext('2d');
         if (cctx) {
-          cctx.setTransform(dims.effectiveDpr, 0, 0, dims.effectiveDpr, 0, 0);
+          cctx.setTransform(
+            slice.effectiveDpr,
+            0,
+            0,
+            slice.effectiveDpr,
+            -slice.x * slice.effectiveDpr,
+            -slice.y * slice.effectiveDpr
+          );
           drawStylusStrokeOnCanvas(cctx, finalCanvasPoints, {
             tool: newStroke.tool,
             color: newStroke.color,
@@ -1664,7 +1838,8 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         draw.pointerType,
         draw.pointerId,
         newStroke.points.length,
-        cancelled ? `kept-on-${eventName}` : 'saved'
+        cancelled ? `kept-on-${eventName}` : 'saved',
+        `StylusInkLayer:${eventName}`
       );
 
       // Quiet "write smaller" hint sent ONLY to Stylus panel status line (never a pop-up!)
@@ -1712,6 +1887,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       }
     }
 
+    syncLiveCanvasSlice();
     scheduleLivePaint();
   };
 
@@ -1739,8 +1915,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       {shouldMountCommitted && (
         <canvas
           ref={committedCanvasRef}
-          style={{width, height}}
-          className="absolute inset-0 pointer-events-none"
+          className="absolute top-0 left-0 pointer-events-none"
         />
       )}
 
@@ -1748,7 +1923,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       {shouldMountLive && (
         <canvas
           ref={liveCanvasRef}
-          style={{width, height, touchAction: effectiveActive ? 'none' : undefined}}
+          style={{touchAction: effectiveActive ? 'none' : undefined}}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={(e) => finishPointer(e, false, 'pointerup')}
@@ -1761,7 +1936,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
               scheduleLivePaint();
             }
           }}
-          className={`absolute inset-0 ${touchActionClass} ${cursorClass}`}
+          className={`absolute top-0 left-0 ${touchActionClass} ${cursorClass}`}
         />
       )}
 

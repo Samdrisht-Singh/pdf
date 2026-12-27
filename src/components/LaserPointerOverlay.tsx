@@ -8,7 +8,7 @@ import {
   type LaserStroke,
 } from '../engines/laserPointerEngine';
 import {computeSafeCanvasDimensions} from '../engines/pdfViewportLayout';
-import {recordPenDebugEvent} from '../utils/penDebugLog';
+import {recordPenDebugEvent, recordPenDebugMove} from '../utils/penDebugLog';
 import type {LaserPointerSettings} from '../types/document';
 
 interface LaserPointerOverlayProps {
@@ -406,6 +406,7 @@ const LaserPointerOverlayInner: React.FC<LaserPointerOverlayProps> = ({
           ? nativeEv.getCoalescedEvents()
           : [];
       const samples = coalesced.length > 0 ? coalesced : [nativeEv];
+      recordPenDebugMove(e, samples.length, 'LaserPointerOverlay');
 
       for (let i = 0; i < samples.length; i++) {
         const s = samples[i];

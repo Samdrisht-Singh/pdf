@@ -26,7 +26,7 @@ import {renderChartToSvg} from '../engines/chartEngine';
 import {renderDiagramToSvg} from '../engines/diagramEngine';
 import {recordUserCorrection} from '../engines/handwritingLexiconEngine';
 import {sanitizeSafeUrl} from '../utils/safeUrl';
-import {recordPenDebugEvent, recordPenDebugStroke} from '../utils/penDebugLog';
+import {recordPenDebugEvent, recordPenDebugMove, recordPenDebugStroke} from '../utils/penDebugLog';
 import {
   DEFAULT_IMAGE_FORMAT,
   buildImageCssFilter,
@@ -1591,6 +1591,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   }, [moving, resizing, rotating, width, height]);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'pen' || activeTool === 'ink') {
+      recordPenDebugMove(e, 1, `AnnotationLayer(p${pageNumber})`);
+    }
     if (moving || resizing || rotating) return;
     if (activeTool === 'ink' && e.pointerType === 'touch') {
       if (isPenDownRef.current) return;

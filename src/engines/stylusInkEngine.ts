@@ -391,6 +391,103 @@ export function buildVariableWidthOutline(
   return [...leftRail, ...endCap, ...rightRail.reverse(), ...startCap];
 }
 
+function polygonSignedArea(poly: Array<{x: number; y: number}>): number {
+  let sum = 0;
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % n];
+    sum += a.x * b.y - b.x * a.y;
+  }
+  return sum * 0.5;
+}
+
+function ensurePositiveWinding(
+  poly: Array<{x: number; y: number}>
+): Array<{x: number; y: number}> {
+  return polygonSignedArea(poly) < 0 ? poly.slice().reverse() : poly;
+}
+
+function buildDiscSubpath(
+  cx: number,
+  cy: number,
+  r: number
+): Array<{x: number; y: number}> {
+  const steps = r >= 2.5 ? 12 : 8;
+  const pts: Array<{x: number; y: number}> = new Array(steps);
+  for (let i = 0; i < steps; i++) {
+    const a = (i / steps) * Math.PI * 2;
+    pts[i] = {x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r};
+  }
+  // Positive signed area (CCW in math coords; all discs share the same sign)
+  return pts;
+}
+
+/**
+ * Builds a list of convex, identically wound (positive signed area) closed subpaths
+ * (round discs at every point + exact external-tangent trapezoids between consecutive
+ * points). When filled together in ONE nonzero fill pass (`ctx.fill('nonzero')` or
+ * PDF `f`), winding numbers only add and can NEVER cancel to zero — eliminating white
+ * lines/holes on sharp hairpins ("D"), retraced stems ("a"), and self-crossings ("8"),
+ * with zero double-alpha seam darkening.
+ */
+export function buildSolidStrokeSubpaths(
+  points: CanvasPoint[],
+  baseWidthPx: number
+): Array<Array<{x: number; y: number}>> {
+  const n = points.length;
+  if (n === 0) return [];
+
+  const radii = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const endTaper = n > 4 && (i === 0 || i === n - 1) ? 0.72 : 1.0;
+    radii[i] = Math.max(
+      0.55,
+      (baseWidthPx * (0.35 + points[i].p * 0.85) * endTaper) / 2
+    );
+  }
+
+  const subpaths: Array<Array<{x: number; y: number}>> = [];
+
+  for (let i = 0; i < n; i++) {
+    subpaths.push(buildDiscSubpath(points[i].x, points[i].y, radii[i]));
+  }
+
+  for (let i = 0; i < n - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const rA = radii[i];
+    const rB = radii[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const d = Math.hypot(dx, dy);
+    // If one disc completely contains the other, no bridge quad is needed
+    if (d <= Math.abs(rA - rB) + 1e-3) continue;
+
+    const ux = dx / d;
+    const uy = dy / d;
+    const sinAlpha = Math.max(-1, Math.min(1, (rA - rB) / d));
+    const cosAlpha = Math.sqrt(Math.max(0, 1 - sinAlpha * sinAlpha));
+
+    // Exact outer tangent unit normals for circles (A, rA) and (B, rB)
+    const lx = -uy * cosAlpha + ux * sinAlpha;
+    const ly = ux * cosAlpha + uy * sinAlpha;
+    const rx = uy * cosAlpha + ux * sinAlpha;
+    const ry = -ux * cosAlpha + uy * sinAlpha;
+
+    const quad = [
+      {x: a.x + lx * rA, y: a.y + ly * rA},
+      {x: b.x + lx * rB, y: b.y + ly * rB},
+      {x: b.x + rx * rB, y: b.y + ry * rB},
+      {x: a.x + rx * rA, y: a.y + ry * rA},
+    ];
+    subpaths.push(ensurePositiveWinding(quad));
+  }
+
+  return subpaths;
+}
+
+
 // ============================================================================
 // SHAPE STRAIGHTENING RECOGNIZER (Pure offline math — lines, circles, rects, triangles)
 // ============================================================================
@@ -1861,18 +1958,23 @@ export function drawStylusStrokeOnCanvas(
     return;
   }
 
-  // PEN: smooth pressure-sensitive variable-width filled ink ribbon
-  const outline = buildVariableWidthOutline(smoothed, baseWidthPx);
-  if (outline.length >= 3) {
+  // PEN: smooth pressure-sensitive variable-width ink filled as same-winding subpaths
+  // so sharp turns ("D") and self-crossings ("a", "8") never cancel to zero-winding holes.
+  const subpaths = buildSolidStrokeSubpaths(smoothed, baseWidthPx);
+  if (subpaths.length > 0) {
     ctx.globalAlpha = options.opacity ?? 0.96;
     ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.moveTo(outline[0].x, outline[0].y);
-    for (let i = 1; i < outline.length; i++) {
-      ctx.lineTo(outline[i].x, outline[i].y);
+    for (let s = 0; s < subpaths.length; s++) {
+      const sp = subpaths[s];
+      if (sp.length < 3) continue;
+      ctx.moveTo(sp[0].x, sp[0].y);
+      for (let i = 1; i < sp.length; i++) {
+        ctx.lineTo(sp[i].x, sp[i].y);
+      }
+      ctx.closePath();
     }
-    ctx.closePath();
-    ctx.fill();
+    ctx.fill('nonzero');
   }
   ctx.restore();
 }

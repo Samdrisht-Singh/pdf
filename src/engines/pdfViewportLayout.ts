@@ -101,6 +101,106 @@ export function computeSafeCanvasDimensions(
   };
 }
 
+export interface CanvasSlice {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  pixelW: number;
+  pixelH: number;
+  effectiveDpr: number;
+  isTiled: boolean;
+}
+
+/**
+ * Returns a full-page canvas slice when it fits at sharp DPR inside the device
+ * pixel cap; otherwise slices to the visible viewport rectangle (+ overscan)
+ * so zoomed-in tablet pages (e.g. 400% on Android DPR 1.25) stay crisp without
+ * exceeding MAX_CANVAS_PIXELS_TABLET.
+ */
+export function computeViewportCanvasSlice(
+  pageW: number,
+  pageH: number,
+  visibleRect: {left: number; top: number; right: number; bottom: number} | null,
+  devicePixelRatio = 1,
+  performanceMode = false,
+  overscanPx = 160
+): CanvasSlice {
+  const safePageW = Math.max(1, pageW);
+  const safePageH = Math.max(1, pageH);
+  const isCoarseTouch =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches;
+
+  const desiredDpr = performanceMode
+    ? Math.min(1.25, Math.max(1.0, devicePixelRatio || 1))
+    : isCoarseTouch
+      ? Math.min(devicePixelRatio || 1, MAX_TABLET_DPR)
+      : Math.min(Math.max(2.0, devicePixelRatio || 1), 3.0);
+
+  const full = computeSafeCanvasDimensions(
+    safePageW,
+    safePageH,
+    devicePixelRatio,
+    performanceMode
+  );
+
+  // Use full-page canvas whenever it already hits full sharpness or no viewport rect is known
+  if (!visibleRect || full.effectiveDpr >= desiredDpr - 0.01) {
+    return {
+      x: 0,
+      y: 0,
+      w: safePageW,
+      h: safePageH,
+      pixelW: full.pixelW,
+      pixelH: full.pixelH,
+      effectiveDpr: full.effectiveDpr,
+      isTiled: false,
+    };
+  }
+
+  const x0 = Math.max(0, Math.floor(visibleRect.left - overscanPx));
+  const y0 = Math.max(0, Math.floor(visibleRect.top - overscanPx));
+  const x1 = Math.min(safePageW, Math.ceil(visibleRect.right + overscanPx));
+  const y1 = Math.min(safePageH, Math.ceil(visibleRect.bottom + overscanPx));
+
+  const w = Math.max(1, x1 - x0);
+  const h = Math.max(1, y1 - y0);
+
+  // If the expanded slice already spans virtually the whole page, avoid tiling
+  if (w >= safePageW - 2 && h >= safePageH - 2) {
+    return {
+      x: 0,
+      y: 0,
+      w: safePageW,
+      h: safePageH,
+      pixelW: full.pixelW,
+      pixelH: full.pixelH,
+      effectiveDpr: full.effectiveDpr,
+      isTiled: false,
+    };
+  }
+
+  const sliceDims = computeSafeCanvasDimensions(
+    w,
+    h,
+    devicePixelRatio,
+    performanceMode
+  );
+
+  return {
+    x: x0,
+    y: y0,
+    w,
+    h,
+    pixelW: sliceDims.pixelW,
+    pixelH: sliceDims.pixelH,
+    effectiveDpr: sliceDims.effectiveDpr,
+    isTiled: true,
+  };
+}
+
 /**
  * Computes exact scaled dimensions and cumulative Y offsets for every page 1..numPages.
  * Used for both Original PDF view (exact `baseSize * scale`) and Notebook Reflow view

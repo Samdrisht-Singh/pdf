@@ -3,9 +3,11 @@ import React, {useEffect, useState} from 'react';
 import {
   clearPenDebugLog,
   formatPenDebugLog,
+  getLatestInkCanvasMetrics,
   getPenDebugEntries,
   isPenDebugEnabled,
   subscribePenDebugLog,
+  type InkCanvasMetrics,
   type PenDebugEntry,
 } from '../utils/penDebugLog';
 
@@ -28,8 +30,9 @@ function copyTextFallback(text: string): boolean {
   }
 }
 
-function eventBadgeClass(event: PenDebugEntry['event']): string {
-  switch (event) {
+function eventBadgeClass(entry: PenDebugEntry): string {
+  if (entry.lowPoints) return 'text-rose-300 font-bold';
+  switch (entry.event) {
     case 'pointerdown':
       return 'text-sky-300';
     case 'pointerup':
@@ -40,7 +43,28 @@ function eventBadgeClass(event: PenDebugEntry['event']): string {
       return 'text-amber-300 font-semibold';
     case 'stroke-saved':
       return 'text-violet-300';
+    case 'longtask':
+      return 'text-amber-300 font-bold';
+    case 'canvas-metrics':
+      return 'text-cyan-300';
   }
+}
+
+function rowHighlightClass(entry: PenDebugEntry): string {
+  if (entry.lowPoints) {
+    return 'bg-rose-950/75 text-rose-100 border-b border-rose-800/70';
+  }
+  if (entry.event === 'longtask') {
+    return 'bg-amber-950/50 text-amber-100 border-b border-amber-800/60';
+  }
+  if (entry.event === 'canvas-metrics') {
+    return 'bg-cyan-950/35 text-cyan-100 border-b border-cyan-900/50';
+  }
+  return 'border-b border-slate-800/70 hover:bg-slate-800/60';
+}
+
+function fmtOpt(v: number | null | undefined): string {
+  return typeof v === 'number' && Number.isFinite(v) ? v.toFixed(1) : '-';
 }
 
 export const PenDebugPanel: React.FC = () => {
@@ -48,14 +72,19 @@ export const PenDebugPanel: React.FC = () => {
   const [entries, setEntries] = useState<PenDebugEntry[]>(() =>
     enabled ? getPenDebugEntries() : []
   );
+  const [metrics, setMetrics] = useState<InkCanvasMetrics | null>(() =>
+    enabled ? getLatestInkCanvasMetrics() : null
+  );
   const [collapsed, setCollapsed] = useState(false);
   const [copied, setCopied] = useState<'idle' | 'ok' | 'err'>('idle');
 
   useEffect(() => {
     if (!enabled) return;
     setEntries(getPenDebugEntries());
+    setMetrics(getLatestInkCanvasMetrics());
     return subscribePenDebugLog(() => {
       setEntries(getPenDebugEntries());
+      setMetrics(getLatestInkCanvasMetrics());
     });
   }, [enabled]);
 
@@ -93,8 +122,8 @@ export const PenDebugPanel: React.FC = () => {
       onPointerUp={stop}
       className="fixed bottom-14 left-2.5 z-[95] pointer-events-auto select-text rounded-lg border border-slate-600/80 bg-[#0F172A]/95 text-slate-100 shadow-2xl font-mono text-[10px] leading-tight"
       style={{
-        width: collapsed ? 'auto' : 'min(94vw, 680px)',
-        maxHeight: collapsed ? 'auto' : '42vh',
+        width: collapsed ? 'auto' : 'min(96vw, 880px)',
+        maxHeight: collapsed ? 'auto' : '46vh',
       }}
     >
       <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 border-b border-slate-700/80">
@@ -105,7 +134,7 @@ export const PenDebugPanel: React.FC = () => {
         >
           {collapsed ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
           <span>Pen Debug</span>
-          <span className="text-slate-400 font-mono text-[10px]">({entries.length}/50)</span>
+          <span className="text-slate-400 font-mono text-[10px]">({entries.length}/200)</span>
         </button>
         <div className="flex items-center gap-1.5">
           <button
@@ -139,11 +168,34 @@ export const PenDebugPanel: React.FC = () => {
         </div>
       </div>
 
+      {!collapsed && metrics && (
+        <div className="px-2.5 py-1 border-b border-slate-700/70 bg-slate-900/90 text-[10px] text-cyan-200 flex flex-wrap gap-x-3 gap-y-0.5">
+          <span>{metrics.key}</span>
+          <span>
+            page {Math.round(metrics.pageW)}×{Math.round(metrics.pageH)}
+          </span>
+          <span>
+            CSS {Math.round(metrics.cssW)}×{Math.round(metrics.cssH)}
+          </span>
+          <span>
+            backing {metrics.backingW}×{metrics.backingH}
+          </span>
+          <span>
+            effDPR {metrics.effectiveDpr.toFixed(3)} / DPR {metrics.dpr}
+          </span>
+          <span className={metrics.isTiled ? 'text-emerald-300 font-semibold' : 'text-slate-300'}>
+            {metrics.isTiled
+              ? `tiled(${Math.round(metrics.tileX)},${Math.round(metrics.tileY)})`
+              : 'full-page'}
+          </span>
+        </div>
+      )}
+
       {!collapsed && (
-        <div className="overflow-auto max-h-[34vh] p-1.5">
+        <div className="overflow-auto max-h-[36vh] p-1.5">
           {displayRows.length === 0 ? (
             <div className="px-2 py-3 text-slate-400 font-sans text-[11px]">
-              Write with the pen to record the last 50 events (newest on top; Copy log exports chronological order).
+              Write with the pen to record up to 200 events (strokes &lt; 3 pts highlighted red; Copy log exports chronological order).
             </div>
           ) : (
             <table className="w-full border-collapse text-left whitespace-nowrap">
@@ -156,16 +208,18 @@ export const PenDebugPanel: React.FC = () => {
                   <th className="px-1 py-0.5">id</th>
                   <th className="px-1 py-0.5">p</th>
                   <th className="px-1 py-0.5">btn</th>
-                  <th className="px-1 py-0.5">handler</th>
+                  <th className="px-1 py-0.5">mv/coal</th>
+                  <th className="px-1 py-0.5">evTs(d/1st/u)</th>
+                  <th className="px-1 py-0.5">endedBy</th>
                   <th className="px-1 py-0.5">pts / note</th>
                 </tr>
               </thead>
               <tbody>
                 {displayRows.map((e) => (
-                  <tr key={e.seq} className="border-b border-slate-800/70 hover:bg-slate-800/60">
+                  <tr key={e.seq} className={rowHighlightClass(e)}>
                     <td className="px-1 py-0.5 text-slate-500">{e.seq}</td>
                     <td className="px-1 py-0.5 text-slate-300">+{e.dt.toFixed(1)}</td>
-                    <td className={`px-1 py-0.5 ${eventBadgeClass(e.event)}`}>{e.event}</td>
+                    <td className={`px-1 py-0.5 ${eventBadgeClass(e)}`}>{e.event}</td>
                     <td className="px-1 py-0.5">{e.pointerType}</td>
                     <td className="px-1 py-0.5 text-slate-300">{e.pointerId}</td>
                     <td className="px-1 py-0.5 text-slate-300">
@@ -174,9 +228,23 @@ export const PenDebugPanel: React.FC = () => {
                     <td className="px-1 py-0.5 text-slate-300">
                       {e.buttons === null ? '-' : e.buttons}
                     </td>
-                    <td className="px-1 py-0.5 text-slate-200">{e.handler}</td>
+                    <td className="px-1 py-0.5 text-slate-200">
+                      {typeof e.moves === 'number' ? `${e.moves}/${e.coalesced ?? 0}` : '-'}
+                    </td>
                     <td className="px-1 py-0.5 text-slate-300">
-                      {typeof e.points === 'number' ? `${e.points}pts` : ''}
+                      {e.downTs !== undefined || e.firstMoveTs !== undefined || e.upTs !== undefined
+                        ? `${fmtOpt(e.downTs)}/${fmtOpt(e.firstMoveTs)}/${fmtOpt(e.upTs)}`
+                        : fmtOpt(e.eventTs)}
+                    </td>
+                    <td className="px-1 py-0.5 text-slate-200">{e.endedBy ?? e.handler}</td>
+                    <td className="px-1 py-0.5">
+                      {typeof e.points === 'number' ? (
+                        <span className={e.lowPoints ? 'text-rose-300 font-bold' : ''}>
+                          {e.points}pts
+                        </span>
+                      ) : (
+                        ''
+                      )}
                       {typeof e.points === 'number' && e.note ? ' ' : ''}
                       {e.note ?? ''}
                     </td>

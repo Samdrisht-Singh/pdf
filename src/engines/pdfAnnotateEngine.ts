@@ -41,7 +41,7 @@ import {
   measureMixedScriptWidth,
 } from './handwritingFontsEngine';
 import {
-  buildVariableWidthOutline,
+  buildSolidStrokeSubpaths,
   scaleStrokeWidthForSurface,
   smoothCanvasPoints,
 } from './stylusInkEngine';
@@ -305,14 +305,18 @@ export function addStylusStrokeToPdfPage(
   const streamLines: string[] = ['q', '/GS1 gs'];
 
   if (stroke.tool === 'pen') {
-    const outline = buildVariableWidthOutline(smoothed, baseWidthPt);
-    if (outline.length >= 3) {
+    const subpaths = buildSolidStrokeSubpaths(smoothed, baseWidthPt);
+    if (subpaths.length > 0) {
       streamLines.push(`${r} ${g} ${b} rg`);
-      streamLines.push(`${outline[0].x.toFixed(2)} ${outline[0].y.toFixed(2)} m`);
-      for (let i = 1; i < outline.length; i++) {
-        streamLines.push(`${outline[i].x.toFixed(2)} ${outline[i].y.toFixed(2)} l`);
+      for (const sp of subpaths) {
+        if (sp.length < 3) continue;
+        streamLines.push(`${sp[0].x.toFixed(2)} ${sp[0].y.toFixed(2)} m`);
+        for (let i = 1; i < sp.length; i++) {
+          streamLines.push(`${sp[i].x.toFixed(2)} ${sp[i].y.toFixed(2)} l`);
+        }
+        streamLines.push('h');
       }
-      streamLines.push('h f');
+      streamLines.push('f');
     }
   } else {
     // Highlighter (multiply blend, thick round cap) or Pencil (soft graphite stroke)
