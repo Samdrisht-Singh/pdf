@@ -76,21 +76,186 @@ interface BareStrokeLog {
   id: number;
   type: string;
   downTs: number;
+  upTs: number;
   durMs: number;
   moves: number;
   coal: number;
   maxDist: number;
   ended: string;
   gapFromPrevId: number;
+  isDot: boolean;
+  startX: number;
+  startY: number;
+  touchSessionId: number | null;
+}
+
+interface BareTouchSession {
+  seq: number;
+  touchId: number;
+  startTs: number;
+  endTs: number | null;
+  ended: string | null;
+  startX: number;
+  startY: number;
+  lastX: number;
+  lastY: number;
+  maxDist: number;
+  lastMoveTs: number | null;
+  moveTimestamps: number[];
+  maxForce: number;
+  touchType: string;
+}
+
+interface BareTimelineEvent {
+  ts: number;
+  dt: number;
+  source: 'ptr' | 'touch';
+  event: string;
+  id: number;
+  touches: string;
+  x: number;
+  y: number;
+  force: number;
+  meta: string;
+}
+
+interface DotTouchVerdict {
+  status: 'YES' | 'NO' | 'NO-TOUCH';
+  duringMoves: number;
+  afterMoves: number;
+  sessionDurMs: number | null;
+  sessionMaxDist: number | null;
+  sessionEnded: string;
+  maxForce: number | null;
+  touchType: string;
+  touchId: number | null;
+  reason: string;
+}
+
+const MAX_TIMELINE_EVENTS = 400;
+
+function readTouchType(t: Touch): string {
+  const ext = t as Touch & {touchType?: string};
+  return typeof ext.touchType === 'string' && ext.touchType ? ext.touchType : '-';
+}
+
+function evaluateDotTouch(
+  stroke: BareStrokeLog,
+  nextStrokeDownTs: number | null,
+  sessions: BareTouchSession[],
+  timeline: BareTimelineEvent[]
+): DotTouchVerdict {
+  const windowEnd =
+    nextStrokeDownTs !== null
+      ? Math.min(nextStrokeDownTs, stroke.downTs + 1000)
+      : stroke.downTs + 1000;
+
+  let session: BareTouchSession | null = null;
+  if (stroke.touchSessionId !== null) {
+    session = sessions.find((s) => s.seq === stroke.touchSessionId) ?? null;
+  }
+  if (!session) {
+    let bestDelta = Infinity;
+    for (const s of sessions) {
+      const overlaps =
+        s.startTs <= stroke.upTs + 25 && (s.endTs === null || s.endTs >= stroke.downTs - 25);
+      const delta = Math.abs(s.startTs - stroke.downTs);
+      if ((overlaps || delta <= 35) && delta < bestDelta) {
+        bestDelta = delta;
+        session = s;
+      }
+    }
+  }
+
+  let duringMoves = 0;
+  let afterMoves = 0;
+  if (session) {
+    for (const mts of session.moveTimestamps) {
+      if (mts >= stroke.downTs - 2 && mts <= stroke.upTs + 1) {
+        duringMoves += 1;
+      } else if (mts > stroke.upTs + 1 && mts <= windowEnd) {
+        afterMoves += 1;
+      }
+    }
+  } else {
+    for (const ev of timeline) {
+      if (ev.source !== 'touch' || ev.event !== 'touchmove') continue;
+      if (ev.ts >= stroke.downTs - 2 && ev.ts <= stroke.upTs + 1) {
+        duringMoves += 1;
+      } else if (ev.ts > stroke.upTs + 1 && ev.ts <= windowEnd) {
+        afterMoves += 1;
+      }
+    }
+  }
+
+  if (!session && duringMoves === 0 && afterMoves === 0) {
+    return {
+      status: 'NO-TOUCH',
+      duringMoves: 0,
+      afterMoves: 0,
+      sessionDurMs: null,
+      sessionMaxDist: null,
+      sessionEnded: '-',
+      maxForce: null,
+      touchType: '-',
+      touchId: null,
+      reason: 'no overlapping touch events',
+    };
+  }
+
+  const sessionDurMs =
+    session && session.endTs !== null ? Math.max(0, session.endTs - session.startTs) : null;
+  const sessionMaxDist = session ? session.maxDist : null;
+  const sessionEnded = session ? (session.ended ?? 'open') : '-';
+
+  const continuedAfterUp = afterMoves > 0;
+  const movedMoreThanPtr = sessionMaxDist !== null && sessionMaxDist > Math.max(5, stroke.maxDist + 3);
+  const stayedDownLonger = sessionDurMs !== null && sessionDurMs > stroke.durMs + 25;
+  const stillOpen = session !== null && session.endTs === null;
+
+  const reasons: string[] = [];
+  if (continuedAfterUp) reasons.push(`+${afterMoves} touchmove after up`);
+  if (movedMoreThanPtr && sessionMaxDist !== null) {
+    reasons.push(`touch moved ${sessionMaxDist.toFixed(1)}px vs ptr ${stroke.maxDist.toFixed(1)}px`);
+  }
+  if (stayedDownLonger && sessionDurMs !== null) {
+    reasons.push(`touch lasted ${sessionDurMs.toFixed(1)}ms vs ptr ${stroke.durMs.toFixed(1)}ms`);
+  }
+  if (stillOpen) reasons.push('touch still open');
+
+  const keptMoving = continuedAfterUp || movedMoreThanPtr || stayedDownLonger;
+
+  return {
+    status: keptMoving ? 'YES' : 'NO',
+    duringMoves,
+    afterMoves,
+    sessionDurMs,
+    sessionMaxDist,
+    sessionEnded,
+    maxForce: session ? session.maxForce : null,
+    touchType: session ? session.touchType : '-',
+    touchId: session ? session.touchId : null,
+    reason: keptMoving
+      ? reasons.join(', ')
+      : `touch stopped with ptr (${duringMoves}mv, ${sessionDurMs !== null ? `${sessionDurMs.toFixed(1)}ms` : 'open'}, ${sessionMaxDist !== null ? `${sessionMaxDist.toFixed(1)}px` : '-'})`,
+  };
 }
 
 const BarePenTestOverlay: React.FC<{onClose: () => void}> = ({onClose}) => {
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const useCaptureRef = React.useRef(true);
   const [useCapture, setUseCapture] = useState(true);
-  const [summary, setSummary] = useState('Write with pen below — zero React updates during strokes.');
+  const [summary, setSummary] = useState(
+    'Write with pen below — blue=pointer, amber=touch, red=dot (<20ms or <=2 moves). Non-passive touch listeners with preventDefault.'
+  );
   const [copied, setCopied] = useState(false);
   const logsRef = React.useRef<BareStrokeLog[]>([]);
+  const touchSessionsRef = React.useRef<BareTouchSession[]>([]);
+  const activeTouchSessionsRef = React.useRef<Map<number, BareTouchSession>>(new Map());
+  const touchSeqRef = React.useRef(0);
+  const touchCountsRef = React.useRef({start: 0, move: 0, end: 0, cancel: 0});
+  const timelineRef = React.useRef<BareTimelineEvent[]>([]);
+  const lastTimelineTsRef = React.useRef<number | null>(null);
   const activeRef = React.useRef<{
     id: number;
     type: string;
@@ -102,8 +267,56 @@ const BarePenTestOverlay: React.FC<{onClose: () => void}> = ({onClose}) => {
     moves: number;
     coal: number;
     maxDist: number;
+    touchSessionId: number | null;
   } | null>(null);
   const lastPenIdRef = React.useRef<number | null>(null);
+
+  const pushTimeline = (
+    ts: number,
+    source: 'ptr' | 'touch',
+    event: string,
+    id: number,
+    touches: string,
+    x: number,
+    y: number,
+    force: number,
+    meta: string
+  ) => {
+    const dt = lastTimelineTsRef.current === null ? 0 : Math.max(0, ts - lastTimelineTsRef.current);
+    lastTimelineTsRef.current = ts;
+    const arr = timelineRef.current;
+    arr.push({ts, dt, source, event, id, touches, x, y, force, meta});
+    if (arr.length > MAX_TIMELINE_EVENTS) {
+      arr.splice(0, arr.length - MAX_TIMELINE_EVENTS);
+    }
+  };
+
+  const updateSummary = () => {
+    const logs = logsRef.current;
+    const penLogs = logs.filter((l) => l.type === 'pen');
+    const dotIndices = penLogs
+      .map((l, idx) => ({l, idx}))
+      .filter(({l}) => l.isDot);
+    let touchYes = 0;
+    let touchNo = 0;
+    let touchNone = 0;
+    for (const {l, idx} of dotIndices) {
+      const next = penLogs[idx + 1]?.downTs ?? null;
+      const v = evaluateDotTouch(l, next, touchSessionsRef.current, timelineRef.current);
+      if (v.status === 'YES') touchYes += 1;
+      else if (v.status === 'NO') touchNo += 1;
+      else touchNone += 1;
+    }
+    const skipped = penLogs.filter((l) => l.gapFromPrevId > 1).length;
+    const tc = touchCountsRef.current;
+    const last = penLogs[penLogs.length - 1];
+    setSummary(
+      `pen=${penLogs.length} dots=${dotIndices.length} (touchKeptMoving: YES=${touchYes} NO=${touchNo} NO-TOUCH=${touchNone}) idSkips=${skipped} | touch(s/m/e/c)=${tc.start}/${tc.move}/${tc.end}/${tc.cancel}` +
+        (last
+          ? ` | last: id=${last.id} dur=${last.durMs.toFixed(1)}ms mv/coal=${last.moves}/${last.coal} dist=${last.maxDist.toFixed(1)}px ${last.ended}`
+          : '')
+    );
+  };
 
   useEffect(() => {
     useCaptureRef.current = useCapture;
@@ -130,22 +343,198 @@ const BarePenTestOverlay: React.FC<{onClose: () => void}> = ({onClose}) => {
     return () => window.removeEventListener('resize', resize);
   }, []);
 
-  const updateSummary = () => {
-    const penLogs = logsRef.current.filter((l) => l.type === 'pen');
-    const shortDots = penLogs.filter((l) => l.moves <= 2 || l.durMs < 20).length;
-    const skipped = penLogs.filter((l) => l.gapFromPrevId > 1).length;
-    const last = penLogs[penLogs.length - 1];
-    setSummary(
-      `pen=${penLogs.length} short(<20ms or <=2mv)=${shortDots} idSkips=${skipped}` +
-        (last
-          ? ` | last: id=${last.id} dur=${last.durMs.toFixed(1)}ms mv/coal=${last.moves}/${last.coal} dist=${last.maxDist.toFixed(1)}px ${last.ended}`
-          : '')
-    );
-  };
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const getPrimaryTouch = (e: TouchEvent): Touch | null =>
+      e.changedTouches.length > 0
+        ? e.changedTouches[0]
+        : e.touches.length > 0
+          ? e.touches[0]
+          : null;
+
+    const onTouchStart = (e: TouchEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      touchCountsRef.current.start += 1;
+      const rect = canvas.getBoundingClientRect();
+      const ctx = canvas.getContext('2d');
+      for (let i = 0; i < e.changedTouches.length; i += 1) {
+        const t = e.changedTouches[i];
+        const x = t.clientX - rect.left;
+        const y = t.clientY - rect.top;
+        const force = typeof t.force === 'number' ? t.force : 0;
+        const touchType = readTouchType(t);
+        const seq = ++touchSeqRef.current;
+        const session: BareTouchSession = {
+          seq,
+          touchId: t.identifier,
+          startTs: e.timeStamp,
+          endTs: null,
+          ended: null,
+          startX: x,
+          startY: y,
+          lastX: x,
+          lastY: y,
+          maxDist: 0,
+          lastMoveTs: null,
+          moveTimestamps: [],
+          maxForce: force,
+          touchType,
+        };
+        touchSessionsRef.current.push(session);
+        activeTouchSessionsRef.current.set(t.identifier, session);
+        if (activeRef.current && activeRef.current.touchSessionId === null) {
+          activeRef.current.touchSessionId = seq;
+        }
+        pushTimeline(
+          e.timeStamp,
+          'touch',
+          'touchstart',
+          t.identifier,
+          `${e.touches.length}/${e.changedTouches.length}`,
+          x,
+          y,
+          force,
+          `tt=${touchType} s#${seq}`
+        );
+        if (ctx) {
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.55)';
+          ctx.beginPath();
+          ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      if (e.changedTouches.length === 0) {
+        const t = getPrimaryTouch(e);
+        pushTimeline(
+          e.timeStamp,
+          'touch',
+          'touchstart',
+          t ? t.identifier : -1,
+          `${e.touches.length}/${e.changedTouches.length}`,
+          0,
+          0,
+          0,
+          'empty'
+        );
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      touchCountsRef.current.move += 1;
+      const rect = canvas.getBoundingClientRect();
+      const ctx = canvas.getContext('2d');
+      for (let i = 0; i < e.changedTouches.length; i += 1) {
+        const t = e.changedTouches[i];
+        const x = t.clientX - rect.left;
+        const y = t.clientY - rect.top;
+        const force = typeof t.force === 'number' ? t.force : 0;
+        const touchType = readTouchType(t);
+        const session = activeTouchSessionsRef.current.get(t.identifier);
+        if (session) {
+          const d = Math.hypot(x - session.startX, y - session.startY);
+          if (d > session.maxDist) session.maxDist = d;
+          if (force > session.maxForce) session.maxForce = force;
+          session.lastMoveTs = e.timeStamp;
+          session.moveTimestamps.push(e.timeStamp);
+          if (ctx) {
+            ctx.strokeStyle = 'rgba(245, 158, 11, 0.72)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(session.lastX, session.lastY);
+            ctx.lineTo(x, y);
+            ctx.stroke();
+          }
+          session.lastX = x;
+          session.lastY = y;
+        }
+        pushTimeline(
+          e.timeStamp,
+          'touch',
+          'touchmove',
+          t.identifier,
+          `${e.touches.length}/${e.changedTouches.length}`,
+          x,
+          y,
+          force,
+          `tt=${touchType}${session ? ` s#${session.seq}` : ''}`
+        );
+      }
+    };
+
+    const onTouchFinish = (e: TouchEvent, kind: 'touchend' | 'touchcancel') => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (kind === 'touchend') touchCountsRef.current.end += 1;
+      else touchCountsRef.current.cancel += 1;
+      const rect = canvas.getBoundingClientRect();
+      for (let i = 0; i < e.changedTouches.length; i += 1) {
+        const t = e.changedTouches[i];
+        const x = t.clientX - rect.left;
+        const y = t.clientY - rect.top;
+        const force = typeof t.force === 'number' ? t.force : 0;
+        const touchType = readTouchType(t);
+        const session = activeTouchSessionsRef.current.get(t.identifier);
+        if (session) {
+          const d = Math.hypot(x - session.startX, y - session.startY);
+          if (d > session.maxDist) session.maxDist = d;
+          if (force > session.maxForce) session.maxForce = force;
+          session.endTs = e.timeStamp;
+          session.ended = kind === 'touchend' ? 'end' : 'cancel';
+          activeTouchSessionsRef.current.delete(t.identifier);
+        }
+        pushTimeline(
+          e.timeStamp,
+          'touch',
+          kind,
+          t.identifier,
+          `${e.touches.length}/${e.changedTouches.length}`,
+          x,
+          y,
+          force,
+          `tt=${touchType}${session ? ` s#${session.seq} mv=${session.moveTimestamps.length} d=${session.maxDist.toFixed(1)}` : ''}`
+        );
+      }
+      updateSummary();
+    };
+
+    const onTouchEnd = (e: TouchEvent) => onTouchFinish(e, 'touchend');
+    const onTouchCancel = (e: TouchEvent) => onTouchFinish(e, 'touchcancel');
+
+    const opts: AddEventListenerOptions = {passive: false};
+    canvas.addEventListener('touchstart', onTouchStart, opts);
+    canvas.addEventListener('touchmove', onTouchMove, opts);
+    canvas.addEventListener('touchend', onTouchEnd, opts);
+    canvas.addEventListener('touchcancel', onTouchCancel, opts);
+    return () => {
+      canvas.removeEventListener('touchstart', onTouchStart, opts);
+      canvas.removeEventListener('touchmove', onTouchMove, opts);
+      canvas.removeEventListener('touchend', onTouchEnd, opts);
+      canvas.removeEventListener('touchcancel', onTouchCancel, opts);
+    };
+  }, []);
 
   const handleDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.stopPropagation();
     e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    pushTimeline(
+      e.timeStamp,
+      'ptr',
+      'pointerdown',
+      e.pointerId,
+      '-',
+      x,
+      y,
+      e.pressure,
+      `${e.pointerType} btn=${e.buttons}`
+    );
     if (e.pointerType !== 'pen' && e.pointerType !== 'mouse') return;
     if (useCaptureRef.current) {
       try {
@@ -154,9 +543,19 @@ const BarePenTestOverlay: React.FC<{onClose: () => void}> = ({onClose}) => {
         // ignore
       }
     }
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
+    let touchSessionId: number | null = null;
+    for (const s of activeTouchSessionsRef.current.values()) {
+      if (Math.abs(e.timeStamp - s.startTs) <= 35) {
+        touchSessionId = s.seq;
+        break;
+      }
+    }
+    if (touchSessionId === null) {
+      const recent = touchSessionsRef.current[touchSessionsRef.current.length - 1];
+      if (recent && Math.abs(e.timeStamp - recent.startTs) <= 25) {
+        touchSessionId = recent.seq;
+      }
+    }
     activeRef.current = {
       id: e.pointerId,
       type: e.pointerType,
@@ -168,6 +567,7 @@ const BarePenTestOverlay: React.FC<{onClose: () => void}> = ({onClose}) => {
       moves: 0,
       coal: 0,
       maxDist: 0,
+      touchSessionId,
     };
     const ctx = e.currentTarget.getContext('2d');
     if (ctx) {
@@ -205,10 +605,35 @@ const BarePenTestOverlay: React.FC<{onClose: () => void}> = ({onClose}) => {
       }
       ctx.stroke();
     }
+    pushTimeline(
+      e.timeStamp,
+      'ptr',
+      'pointermove',
+      e.pointerId,
+      '-',
+      a.lastX,
+      a.lastY,
+      e.pressure,
+      `${e.pointerType} btn=${e.buttons} coal=${pts.length}`
+    );
   };
 
   const handleEnd = (e: React.PointerEvent<HTMLCanvasElement>, ended: string) => {
     e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    pushTimeline(
+      e.timeStamp,
+      'ptr',
+      ended === 'up' ? 'pointerup' : 'pointercancel',
+      e.pointerId,
+      '-',
+      x,
+      y,
+      e.pressure,
+      `${e.pointerType} btn=${e.buttons}`
+    );
     const a = activeRef.current;
     if (!a || a.id !== e.pointerId) return;
     activeRef.current = null;
@@ -222,6 +647,7 @@ const BarePenTestOverlay: React.FC<{onClose: () => void}> = ({onClose}) => {
       }
     }
     const durMs = Math.max(0, e.timeStamp - a.downTs);
+    const isDot = durMs < 20 || a.moves <= 2;
     const gap =
       a.type === 'pen' && lastPenIdRef.current !== null ? a.id - lastPenIdRef.current : 1;
     if (a.type === 'pen') lastPenIdRef.current = a.id;
@@ -229,14 +655,19 @@ const BarePenTestOverlay: React.FC<{onClose: () => void}> = ({onClose}) => {
       id: a.id,
       type: a.type,
       downTs: a.downTs,
+      upTs: e.timeStamp,
       durMs,
       moves: a.moves,
       coal: a.coal,
       maxDist: a.maxDist,
       ended,
       gapFromPrevId: gap,
+      isDot,
+      startX: a.startX,
+      startY: a.startY,
+      touchSessionId: a.touchSessionId,
     });
-    if (durMs < 20 || a.moves <= 2) {
+    if (isDot) {
       const ctx = e.currentTarget.getContext('2d');
       if (ctx) {
         ctx.fillStyle = '#e11d48';
@@ -249,15 +680,65 @@ const BarePenTestOverlay: React.FC<{onClose: () => void}> = ({onClose}) => {
   };
 
   const handleCopyBare = async () => {
+    const logs = logsRef.current;
+    const penLogs = logs.filter((l) => l.type === 'pen');
+    const tc = touchCountsRef.current;
+    const verdicts = logs.map((l) => {
+      if (!l.isDot) return null;
+      const penIdx = penLogs.indexOf(l);
+      const nextDown = penIdx >= 0 ? (penLogs[penIdx + 1]?.downTs ?? null) : null;
+      return evaluateDotTouch(l, nextDown, touchSessionsRef.current, timelineRef.current);
+    });
+    const dotVerdicts = verdicts.filter((v): v is DotTouchVerdict => v !== null);
+    const yesCount = dotVerdicts.filter((v) => v.status === 'YES').length;
+    const noCount = dotVerdicts.filter((v) => v.status === 'NO').length;
+    const noneCount = dotVerdicts.filter((v) => v.status === 'NO-TOUCH').length;
+
     const header = [
-      `BareCanvasTest capture=${useCapture} ua=${navigator.userAgent}`,
-      'id | type | gapId | durMs | moves/coal | maxDistPx | ended | downTs',
+      `BareCanvasTest capture=${useCapture} touchPassive=false touchPreventDefault=true dpr=${window.devicePixelRatio || 1} ua=${navigator.userAgent}`,
+      `summary: pen=${penLogs.length} dots=${dotVerdicts.length} touchKeptMoving(YES=${yesCount} NO=${noCount} NO-TOUCH=${noneCount}) touchCounts(s/m/e/c)=${tc.start}/${tc.move}/${tc.end}/${tc.cancel}`,
+      '',
+      '=== STROKES ===',
+      'id | type | gapId | durMs | moves/coal | maxDistPx | ended | downTs | dot | touchKeptMoving | tDuring/tAfter | tSessDurMs | tMaxDistPx | tEnd | tMaxForce',
     ];
-    const rows = logsRef.current.map(
-      (l) =>
-        `${l.id} | ${l.type} | ${l.gapFromPrevId} | ${l.durMs.toFixed(1)} | ${l.moves}/${l.coal} | ${l.maxDist.toFixed(1)} | ${l.ended} | ${l.downTs.toFixed(1)}`
+    const strokeRows = logs.map((l, i) => {
+      const v = verdicts[i];
+      if (!v) {
+        return `${l.id} | ${l.type} | ${l.gapFromPrevId} | ${l.durMs.toFixed(1)} | ${l.moves}/${l.coal} | ${l.maxDist.toFixed(1)} | ${l.ended} | ${l.downTs.toFixed(1)} | - | - | - | - | - | - | -`;
+      }
+      return `${l.id} | ${l.type} | ${l.gapFromPrevId} | ${l.durMs.toFixed(1)} | ${l.moves}/${l.coal} | ${l.maxDist.toFixed(1)} | ${l.ended} | ${l.downTs.toFixed(1)} | DOT | ${v.status} | ${v.duringMoves}/${v.afterMoves} | ${v.sessionDurMs !== null ? v.sessionDurMs.toFixed(1) : 'open'} | ${v.sessionMaxDist !== null ? v.sessionMaxDist.toFixed(1) : '-'} | ${v.sessionEnded} | ${v.maxForce !== null ? v.maxForce.toFixed(3) : '-'}`;
+    });
+
+    const dotHeader = ['', '=== DOTS DETAIL (did touch keep receiving movement?) ==='];
+    const dotRows =
+      dotVerdicts.length === 0
+        ? ['(none)']
+        : logs
+            .map((l, i) => {
+              const v = verdicts[i];
+              if (!v) return null;
+              return `id=${l.id} downTs=${l.downTs.toFixed(1)} ptr(${l.durMs.toFixed(1)}ms ${l.moves}/${l.coal} ${l.maxDist.toFixed(1)}px ${l.ended}) -> touchKeptMoving=${v.status} [tid=${v.touchId ?? '-'} tt=${v.touchType}] ${v.reason}`;
+            })
+            .filter((row): row is string => row !== null);
+
+    const timelineHeader = [
+      '',
+      `=== INTERLEAVED POINTER + TOUCH TIMELINE (last ${timelineRef.current.length}/${MAX_TIMELINE_EVENTS} events) ===`,
+      'ts | +dt | src | event | id | touches/chg | x,y | force/p | meta',
+    ];
+    const timelineRows = timelineRef.current.map(
+      (ev) =>
+        `${ev.ts.toFixed(1)} | +${ev.dt.toFixed(1)} | ${ev.source} | ${ev.event} | ${ev.id} | ${ev.touches} | ${ev.x.toFixed(1)},${ev.y.toFixed(1)} | ${ev.force.toFixed(3)} | ${ev.meta}`
     );
-    const text = [...header, ...rows].join('\n');
+
+    const text = [
+      ...header,
+      ...strokeRows,
+      ...dotHeader,
+      ...dotRows,
+      ...timelineHeader,
+      ...timelineRows,
+    ].join('\n');
     let ok = false;
     try {
       await navigator.clipboard?.writeText(text);
@@ -271,6 +752,13 @@ const BarePenTestOverlay: React.FC<{onClose: () => void}> = ({onClose}) => {
 
   const handleClear = () => {
     logsRef.current = [];
+    touchSessionsRef.current = [];
+    activeTouchSessionsRef.current.clear();
+    touchSeqRef.current = 0;
+    touchCountsRef.current = {start: 0, move: 0, end: 0, cancel: 0};
+    timelineRef.current = [];
+    lastTimelineTsRef.current = null;
+    activeRef.current = null;
     lastPenIdRef.current = null;
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
@@ -280,7 +768,7 @@ const BarePenTestOverlay: React.FC<{onClose: () => void}> = ({onClose}) => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.restore();
     }
-    setSummary('Cleared — write with pen below.');
+    setSummary('Cleared — write with pen below (blue=pointer, amber=touch, red=dot).');
   };
 
   return (
@@ -291,7 +779,7 @@ const BarePenTestOverlay: React.FC<{onClose: () => void}> = ({onClose}) => {
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-900 text-slate-100 text-[11px] font-sans">
         <div className="flex items-center gap-3">
-          <span className="font-semibold">Bare Pen Canvas Test</span>
+          <span className="font-semibold">Bare Pen + Touch Canvas Test</span>
           <label className="flex items-center gap-1.5 cursor-pointer">
             <input
               type="checkbox"
@@ -300,6 +788,9 @@ const BarePenTestOverlay: React.FC<{onClose: () => void}> = ({onClose}) => {
             />
             setPointerCapture
           </label>
+          <span className="text-amber-300 text-[10px]">
+            touch: passive=false, preventDefault
+          </span>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -326,7 +817,7 @@ const BarePenTestOverlay: React.FC<{onClose: () => void}> = ({onClose}) => {
         </div>
       </div>
       <div className="px-3 py-1 bg-slate-800 text-cyan-200 font-mono text-[10px]">
-        {summary} (red dot = &lt;20ms or &lt;=2 moves)
+        {summary}
       </div>
       <canvas
         ref={canvasRef}
