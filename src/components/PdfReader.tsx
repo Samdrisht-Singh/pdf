@@ -469,7 +469,7 @@ interface PdfReaderProps {
   ) => void;
 }
 
-const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4, 6, 8];
+const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4];
 const EMPTY_ANNOTATIONS: PdfAnnotation[] = [];
 const EMPTY_STROKES: StylusStroke[] = [];
 const EMPTY_OCCLUSION_MASKS: ImageOcclusionMask[] = [];
@@ -4359,7 +4359,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                     <input
                       type="range"
                       min={25}
-                      max={800}
+                      max={400}
                       step={5}
                       value={Math.round(effectiveScale * 100)}
                       onChange={(e) => setZoomCustom(Number(e.target.value) / 100)}
@@ -4401,7 +4401,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                   type="button"
                   onClick={() => setZoomPopoverOpen((v) => !v)}
                   className="h-8 pl-3 pr-2 font-mono tabular-nums text-[11.5px] font-semibold text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
-                  title="Adjust zoom (25%–800%)"
+                  title="Adjust zoom (25%–400%)"
                   aria-label="Open zoom presets"
                 >
                   {Math.round(effectiveScale * 100)}%
@@ -4951,7 +4951,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             <input
               type="range"
               min={25}
-              max={800}
+              max={400}
               step={5}
               value={Math.round(effectiveScale * 100)}
               onChange={(e) => setZoomCustom(Number(e.target.value) / 100)}

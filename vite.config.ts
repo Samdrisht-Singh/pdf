@@ -84,13 +84,8 @@ export default defineConfig(() => {
       },
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: [
-          'icon.svg',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-        ],
+        // Icons are matched by globPatterns below; keep empty to avoid duplicate precache entries.
+        includeAssets: [],
         // PERMANENT APP IDENTITY — DO NOT CHANGE without a migration note in PROGRESS.md.
         // Uses the deployed base ('./' on generic deploys, '/pdf/' on GitHub Pages) so
         // id, start_url, scope, and icons always match the Service Worker scope and remain
@@ -140,11 +135,9 @@ export default defineConfig(() => {
         workbox: {
           skipWaiting: true,
           clientsClaim: true,
-          // Precache core app shell, self-hosted Latin/Devanagari/Gurmukhi fonts,
-          // PDF.js worker, Tesseract worker, and dictionary manifest.
-          // Heavy immutable vendor assets (Tesseract WASM cores/lang, dictionary .gz packs,
-          // PDF.js cMaps/standard_fonts, Korean font subsets) use a long-lived CacheFirst
-          // bucket preserved across Force Refresh so updates and reloads stay fast.
+          // Precache full offline runtime: app shell, self-hosted Latin/Devanagari/Gurmukhi fonts,
+          // PDF.js worker + 168 cMaps + 14 standard fonts, Tesseract worker + 3 WASM cores +
+          // eng/hin OCR models, and offline dictionary packs + manifest.
           globPatterns: [
             '**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,bcmap,pfb,ttf,otf,wasm,gz,json}',
           ],
@@ -155,31 +148,13 @@ export default defineConfig(() => {
             'assets/*.woff',
             'assets/KaTeX_*.ttf',
             'assets/nanum-pen-script-[0-9]*.woff2',
-            'tesseract/core/**',
-            'tesseract/lang/**',
-            'dictionary/*.gz',
-            'pdfjs/cmaps/**',
-            'pdfjs/standard_fonts/**',
-            'pdfjs/pdf.worker.min.mjs',
           ],
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [/\/sw\.js$/, /\/registerSW\.js$/, /\/workbox-/],
-          // Raise cache ceiling to 12 MiB so large worker/bundle files are never skipped.
+          // Raise cache ceiling to 12 MiB so large worker/WASM/dictionary files are never skipped.
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           runtimeCaching: [
-            {
-              urlPattern: ({request}) => request.mode === 'navigate',
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'folioforge-html-nav',
-                networkTimeoutSeconds: 2,
-                expiration: {
-                  maxEntries: 8,
-                  maxAgeSeconds: 60 * 60 * 24,
-                },
-              },
-            },
             {
               urlPattern: ({url}) =>
                 /(?:^|\/)(?:tesseract\/(?:core|lang)\/|dictionary\/[^/]+\.gz$|pdfjs\/(?:cmaps|standard_fonts|pdf\.worker\.min\.mjs)|assets\/nanum-pen-script-\d+-)/i.test(
@@ -198,7 +173,21 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /\/(sw\.js|registerSW\.js|workbox-[^/]+\.js|manifest\.webmanifest)$/i,
+              urlPattern: ({url}) => /(?:^|\/)vault\/assets\/.+\.webp$/i.test(url.pathname),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'folioforge-vault-assets-v1',
+                expiration: {
+                  maxEntries: 600,
+                  maxAgeSeconds: 60 * 60 * 24 * 180,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/(sw\.js|registerSW\.js|workbox-[^/]+\.js)$/i,
               handler: 'NetworkOnly',
             },
           ],

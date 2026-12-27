@@ -274,20 +274,23 @@ export function computeNotebookPageMetrics(
   overrides?: NotebookMetricsOverrides
 ): NotebookPageMetrics {
   const clampedBase = Math.max(20, Math.min(32, Math.round(baseLineHeightPx)));
-  const clampedZoom = Math.max(0.6, Math.min(2.2, zoomFactor));
+  const clampedZoom = Math.max(0.5, Math.min(4.0, zoomFactor));
   // Keep unitPx an exact integer so CSS repeating-linear-gradient never drifts sub-pixel over 50+ lines
-  const unitPx = Math.max(14, Math.min(56, Math.round(clampedBase * clampedZoom)));
+  const unitPx = Math.max(14, Math.min(128, Math.round(clampedBase * clampedZoom)));
 
   const baseSheetW = overrides?.pageWidthPx
     ? Math.max(560, Math.min(1120, Math.round(overrides.pageWidthPx)))
     : 820;
   const isPhone = containerWidthPx < 640;
+  const scaledSheetW = Math.round(baseSheetW * clampedZoom);
   const maxSheetW = isPhone
     ? Math.max(280, containerWidthPx - 16)
-    : Math.min(
-        Math.max(520, containerWidthPx - 48),
-        Math.round(baseSheetW * Math.max(0.85, Math.min(1.25, clampedZoom)))
-      );
+    : clampedZoom > 1.0
+      ? Math.max(520, scaledSheetW)
+      : Math.min(
+          Math.max(520, containerWidthPx - 48),
+          Math.round(baseSheetW * Math.max(0.5, clampedZoom))
+        );
 
   const sideUnits = overrides?.sideMarginUnits
     ? Math.max(0.75, Math.min(3.5, overrides.sideMarginUnits))

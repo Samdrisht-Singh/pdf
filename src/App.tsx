@@ -573,10 +573,13 @@ import {
   EMPTY_STYLUS_HISTORY,
   commitStylusChange,
   loadDocumentStylusStrokes,
+  loadDocumentStylusStrokesAsync,
   loadStylusSettings,
+  migrateLegacyLocalStorageInkToIdb,
   redoStylusHistory,
   saveDocumentStylusStrokes,
   saveStylusSettings,
+  subscribeStylusSaveError,
   undoStylusHistory,
   type StylusHistoryState,
 } from './utils/stylusStorage';
@@ -1556,6 +1559,32 @@ export default function App() {
     },
     []
   );
+
+  // Stage 2: Migrate any legacy localStorage stylus ink into IndexedDB on startup
+  // and surface any ink/settings storage failure visibly (never swallow errors).
+  useEffect(() => {
+    let lastErrorKey = '';
+    let lastErrorAt = 0;
+    const unsubscribe = subscribeStylusSaveError((err) => {
+      const key = `${err.scope}:${err.message}`;
+      const now = Date.now();
+      if (key === lastErrorKey && now - lastErrorAt < 4000) return;
+      lastErrorKey = key;
+      lastErrorAt = now;
+      notify(
+        'error',
+        err.scope === 'migration'
+          ? 'Old ink migration failed'
+          : err.scope === 'settings'
+            ? 'Pen settings not saved'
+            : 'Ink not saved',
+        err.message,
+        {durationMs: 8000}
+      );
+    });
+    void migrateLegacyLocalStorageInkToIdb();
+    return unsubscribe;
+  }, [notify]);
 
   const logHistory = useCallback(
     (
@@ -4387,19 +4416,51 @@ export default function App() {
     ? docPositionKey(activeTab.name, activeTab.bytes.byteLength)
     : '';
 
-  // Load autosaved Stylus Doodle ink whenever active document changes
+  // Load autosaved Stylus Doodle ink from IndexedDB whenever active document changes
   useEffect(() => {
     if (!activeDocKey) {
       setStylusHistory(EMPTY_STYLUS_HISTORY);
       return;
     }
-    const legacyNb = loadNotebookDocState(activeDocKey).inkStrokes;
-    const loaded = loadDocumentStylusStrokes(activeDocKey, legacyNb);
+    let cancelled = false;
+    const docKey = activeDocKey;
+    const legacyNb = loadNotebookDocState(docKey).inkStrokes;
+    // Show any already-cached / unmigrated legacy strokes immediately while IDB hydrates
+    const syncPreview = loadDocumentStylusStrokes(docKey, legacyNb);
     setStylusHistory({
-      strokes: loaded,
+      strokes: syncPreview,
       undoStack: [],
       redoStack: [],
     });
+
+    void loadDocumentStylusStrokesAsync(docKey, legacyNb).then((loaded) => {
+      if (cancelled) return;
+      setStylusHistory((prev) => {
+        // Preserve any strokes the user already drew before IndexedDB finished hydrating
+        if (prev.undoStack.length === 0 && prev.redoStack.length === 0) {
+          return {
+            strokes: loaded,
+            undoStack: [],
+            redoStack: [],
+          };
+        }
+        const seen = new Set(prev.strokes.map((s) => s.id));
+        const merged = prev.strokes.slice();
+        let added = false;
+        for (const s of loaded) {
+          if (seen.has(s.id)) continue;
+          seen.add(s.id);
+          merged.push(s);
+          added = true;
+        }
+        if (!added) return prev;
+        return {...prev, strokes: merged};
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [activeDocKey]);
 
   // Step 8 & 11: Quietly record pages read today & chapter progress when navigating pages
@@ -13664,7 +13725,7 @@ export default function App() {
           numPages={activeTab.numPages}
           annotations={activeTab.annotations}
           stylusStrokes={
-            activeDocKey ? loadDocumentStylusStrokes(activeDocKey) : EMPTY_STYLUS_STROKES
+            activeDocKey ? stylusHistory.strokes : EMPTY_STYLUS_STROKES
           }
           notebookDocState={notebookDocStateRef.current ?? undefined}
           getPagePlainText={async (pNum: number) =>
