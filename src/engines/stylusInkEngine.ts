@@ -92,8 +92,14 @@ export function shouldRejectPalmPointer(
     }
     if (settings.palmRejection) {
       if (tracker.activePenId !== null) return true;
-      const now = typeof e.timeStamp === 'number' && e.timeStamp > 0 ? e.timeStamp : Date.now();
-      if (tracker.lastPenUpTime > 0 && now - tracker.lastPenUpTime < 450) {
+      const now =
+        typeof e.timeStamp === 'number' && e.timeStamp > 0
+          ? e.timeStamp
+          : typeof performance !== 'undefined'
+            ? performance.now()
+            : Date.now();
+      const dt = now - tracker.lastPenUpTime;
+      if (tracker.lastPenUpTime > 0 && dt >= 0 && dt < 450) {
         return true;
       }
       if ((e.width ?? 0) > 28 || (e.height ?? 0) > 28) {
