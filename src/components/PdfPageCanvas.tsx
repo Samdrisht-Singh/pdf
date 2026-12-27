@@ -2843,6 +2843,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
             spellCheck={templateSpellcheck}
             defaultWritingFont={defaultWritingFont}
             overlayOnPdf={true}
+            performanceMode={performanceMode}
             drawMode={stylusActive}
             disableTextInteraction={activeTool !== 'select' || stylusActive}
             showMiniToolbar={false}

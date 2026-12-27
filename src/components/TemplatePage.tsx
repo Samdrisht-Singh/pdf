@@ -61,6 +61,7 @@ export interface TemplatePageProps {
   onDrawModeChange?: (next: boolean) => void;
   /** When mounted on an existing PDF page canvas, keep paper backdrop crisp & mask only zone labels/Mind Map */
   overlayOnPdf?: boolean;
+  performanceMode?: boolean;
   /** Show compact floating Type/Stylus + Mind Map Add Branch bar */
   showMiniToolbar?: boolean;
   /** Optional 1-click handler to turn off an active PDF overlay without deleting the sheet */
@@ -195,6 +196,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
   drawMode: controlledDrawMode,
   onDrawModeChange,
   overlayOnPdf = false,
+  performanceMode = false,
   showMiniToolbar = true,
   onDismissOverlay,
   onRemoveTemplate,
@@ -1463,26 +1465,30 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
         );
       })}
 
-      {/* Stylus Ink Layer directly over template sheet (pen writes ink, finger scrolls) */}
-      <StylusInkLayer
-        pageNumber={instance.pageNumber}
-        surface="notebook"
-        width={width}
-        height={height}
-        active={drawMode && !readOnly}
-        hidden={false}
-        isDarkSurface={darkPaper}
-        showConvertedInk={false}
-        settings={stylusSettings}
-        handwritingCaseMode={loadPreferences().handwritingSettings?.caseMode ?? 'preserve'}
-        strokes={instance.stylusStrokes}
-        layoutRevision={`${instance.id}-${zones.length}`}
-        onCommitPageStrokes={(nextStrokes: StylusStroke[]) => {
-          patchInstance((prev) => ({
-            ...prev,
-            stylusStrokes: nextStrokes,
-          }));
-        }}
+      {/* Stylus Ink Layer directly over template sheet (pen writes ink, finger scrolls).
+          When overlayOnPdf=true, PdfPageCanvas already mounts the active z-25 StylusInkLayer,
+          so never mount a duplicate live capture canvas here (keeps legacy strokes visible read-only). */}
+      {(!overlayOnPdf || instance.stylusStrokes.length > 0) && (
+        <StylusInkLayer
+          pageNumber={instance.pageNumber}
+          surface="notebook"
+          width={width}
+          height={height}
+          active={drawMode && !readOnly && !overlayOnPdf}
+          hidden={false}
+          isDarkSurface={darkPaper}
+          performanceMode={performanceMode}
+          showConvertedInk={false}
+          settings={stylusSettings}
+          handwritingCaseMode={loadPreferences().handwritingSettings?.caseMode ?? 'preserve'}
+          strokes={instance.stylusStrokes}
+          layoutRevision={`${instance.id}-${zones.length}`}
+          onCommitPageStrokes={(nextStrokes: StylusStroke[]) => {
+            patchInstance((prev) => ({
+              ...prev,
+              stylusStrokes: nextStrokes,
+            }));
+          }}
         onConvertStrokesToText={
           readOnly
             ? undefined
@@ -1546,7 +1552,8 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
         onAutoActivateStylus={() => {
           if (!readOnly) setDrawMode(true);
         }}
-      />
+        />
+      )}
 
       {tplHwNotice && !tplUndoChip && (
         <div

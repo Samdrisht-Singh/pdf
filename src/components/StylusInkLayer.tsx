@@ -230,6 +230,13 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   const committedSliceRef = useRef<CanvasSlice | null>(null);
   const liveSliceRef = useRef<CanvasSlice | null>(null);
   const sliceScrollRafRef = useRef<number | null>(null);
+  // Tracks what was already painted on committedCanvasRef so appending a stroke is O(1)
+  const committedPaintedStateRef = useRef<{
+    key: string;
+    strokeIds: string[];
+    count: number;
+  } | null>(null);
+  const immediatePaintedStrokeRef = useRef<{id: string; key: string} | null>(null);
 
   const effectiveActive = active && settings.tool !== 'laser';
   const shouldMountCommitted = !hidden && (strokes.length > 0 || effectiveActive);
@@ -508,46 +515,74 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
 
   const totalSelectedCount = selectedIds.length + selectedAnnIds.length;
 
-  const computeCurrentSlice = useCallback((): CanvasSlice => {
+  const getVisibleRectRelativeToHost = useCallback((): {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  } | null => {
     const host = hostRef.current;
-    let visibleRect: {left: number; top: number; right: number; bottom: number} | null = null;
-    if (host && width >= 2 && height >= 2) {
-      const hostRect = host.getBoundingClientRect();
-      if (hostRect.width > 0 && hostRect.height > 0) {
-        const scroller = host.closest('[data-pdf-viewport]') as HTMLElement | null;
-        const clipLeft = scroller ? Math.max(0, scroller.getBoundingClientRect().left) : 0;
-        const clipTop = scroller ? Math.max(0, scroller.getBoundingClientRect().top) : 0;
-        const clipRight = scroller
-          ? Math.min(window.innerWidth || hostRect.right, scroller.getBoundingClientRect().right)
-          : window.innerWidth || hostRect.right;
-        const clipBottom = scroller
-          ? Math.min(window.innerHeight || hostRect.bottom, scroller.getBoundingClientRect().bottom)
-          : window.innerHeight || hostRect.bottom;
-        const left = Math.max(0, clipLeft - hostRect.left);
-        const top = Math.max(0, clipTop - hostRect.top);
-        const right = Math.min(width, clipRight - hostRect.left);
-        const bottom = Math.min(height, clipBottom - hostRect.top);
-        if (right > left && bottom > top) {
-          visibleRect = {left, top, right, bottom};
-        }
-      }
-    }
+    if (!host || width < 2 || height < 2) return null;
+    const hostRect = host.getBoundingClientRect();
+    if (hostRect.width <= 0 || hostRect.height <= 0) return null;
+    const scroller = host.closest('[data-pdf-viewport]') as HTMLElement | null;
+    const scrollerRect = scroller ? scroller.getBoundingClientRect() : null;
+    const vw = window.innerWidth || hostRect.right;
+    const vh = window.innerHeight || hostRect.bottom;
+    const clipLeft = scrollerRect ? Math.max(0, scrollerRect.left) : 0;
+    const clipTop = scrollerRect ? Math.max(0, scrollerRect.top) : 0;
+    const clipRight = scrollerRect ? Math.min(vw, scrollerRect.right) : vw;
+    const clipBottom = scrollerRect ? Math.min(vh, scrollerRect.bottom) : vh;
+    const left = Math.max(0, clipLeft - hostRect.left);
+    const top = Math.max(0, clipTop - hostRect.top);
+    const right = Math.min(width, clipRight - hostRect.left);
+    const bottom = Math.min(height, clipBottom - hostRect.top);
+    return right > left && bottom > top ? {left, top, right, bottom} : null;
+  }, [width, height]);
+
+  const sliceStillCoversViewport = useCallback(
+    (
+      slice: CanvasSlice | null,
+      visibleRect: {left: number; top: number; right: number; bottom: number} | null,
+      marginPx: number
+    ): boolean => {
+      if (!slice || !visibleRect) return false;
+      if (!slice.isTiled) return true;
+      const leftOk = slice.x <= 1 || visibleRect.left >= slice.x + marginPx;
+      const topOk = slice.y <= 1 || visibleRect.top >= slice.y + marginPx;
+      const rightOk =
+        slice.x + slice.w >= width - 1 || visibleRect.right <= slice.x + slice.w - marginPx;
+      const bottomOk =
+        slice.y + slice.h >= height - 1 || visibleRect.bottom <= slice.y + slice.h - marginPx;
+      return leftOk && topOk && rightOk && bottomOk;
+    },
+    [width, height]
+  );
+
+  const computeCurrentSlice = useCallback((): CanvasSlice => {
+    const visibleRect = getVisibleRectRelativeToHost();
+    // Tighter overscan in Performance mode so tablet 2.4M cap still achieves full 1.25 DPR
+    const overscanPx = performanceMode ? 64 : 160;
     return computeViewportCanvasSlice(
       width,
       height,
       visibleRect,
       window.devicePixelRatio || 1,
       performanceMode,
-      160
+      overscanPx
     );
-  }, [width, height, performanceMode]);
+  }, [width, height, performanceMode, getVisibleRectRelativeToHost]);
 
   const applySliceToCanvas = useCallback(
     (canvas: HTMLCanvasElement, slice: CanvasSlice, logKey: string) => {
-      canvas.style.left = `${slice.x}px`;
-      canvas.style.top = `${slice.y}px`;
-      canvas.style.width = `${slice.w}px`;
-      canvas.style.height = `${slice.h}px`;
+      const nextLeft = `${slice.x}px`;
+      const nextTop = `${slice.y}px`;
+      const nextW = `${slice.w}px`;
+      const nextH = `${slice.h}px`;
+      if (canvas.style.left !== nextLeft) canvas.style.left = nextLeft;
+      if (canvas.style.top !== nextTop) canvas.style.top = nextTop;
+      if (canvas.style.width !== nextW) canvas.style.width = nextW;
+      if (canvas.style.height !== nextH) canvas.style.height = nextH;
       if (canvas.width !== slice.pixelW || canvas.height !== slice.pixelH) {
         canvas.width = slice.pixelW;
         canvas.height = slice.pixelH;
@@ -572,33 +607,130 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     [width, height]
   );
 
-  // Repaint the committed strokes canvas (only runs when strokes / layout / selection / viewport slice change)
-  const paintCommittedCanvas = useCallback(() => {
-    const canvas = committedCanvasRef.current;
-    if (!canvas || !shouldMountCommitted || width < 2 || height < 2) return;
-    const slice = computeCurrentSlice();
-    committedSliceRef.current = slice;
-    applySliceToCanvas(canvas, slice, `committed(${surface} p${pageNumber})`);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.setTransform(
-      slice.effectiveDpr,
-      0,
-      0,
-      slice.effectiveDpr,
-      -slice.x * slice.effectiveDpr,
-      -slice.y * slice.effectiveDpr
-    );
-    ctx.clearRect(slice.x, slice.y, slice.w, slice.h);
+  const makeCommittedPaintKey = useCallback(
+    (slice: CanvasSlice) =>
+      `${slice.x},${slice.y},${slice.w},${slice.h},${slice.pixelW},${slice.pixelH},${slice.effectiveDpr.toFixed(4)}|${width}x${height}|${hidden ? 1 : 0}|${isDarkSurface ? 1 : 0}|${inkDisplayMode}|${showConvertedInk ? 1 : 0}|${ruledLineHeightPx ?? ''}|${selectedIds.join(',')}|${layoutRevision ?? ''}`,
+    [
+      width,
+      height,
+      hidden,
+      isDarkSurface,
+      inkDisplayMode,
+      showConvertedInk,
+      ruledLineHeightPx,
+      selectedIds,
+      layoutRevision,
+    ]
+  );
 
-    if (hidden) return;
+  // Repaint the committed strokes canvas (O(1) incremental when only strokes are appended!)
+  const paintCommittedCanvas = useCallback(
+    (forceFullRepaint = false) => {
+      const canvas = committedCanvasRef.current;
+      if (!canvas || !shouldMountCommitted || width < 2 || height < 2) return;
+      const visibleRect = getVisibleRectRelativeToHost();
+      const marginPx = performanceMode ? 24 : 40;
+      const existingSlice = committedSliceRef.current;
+      const slice =
+        existingSlice &&
+        !forceFullRepaint &&
+        sliceStillCoversViewport(existingSlice, visibleRect, marginPx) &&
+        (existingSlice.isTiled || !computeCurrentSlice().isTiled)
+          ? existingSlice
+          : computeCurrentSlice();
+      const sliceChanged =
+        !existingSlice ||
+        existingSlice.x !== slice.x ||
+        existingSlice.y !== slice.y ||
+        existingSlice.w !== slice.w ||
+        existingSlice.h !== slice.h ||
+        existingSlice.pixelW !== slice.pixelW ||
+        existingSlice.pixelH !== slice.pixelH;
+      committedSliceRef.current = slice;
+      if (sliceChanged || canvas.width !== slice.pixelW || canvas.height !== slice.pixelH) {
+        applySliceToCanvas(canvas, slice, `committed(${surface} p${pageNumber})`);
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(
+        slice.effectiveDpr,
+        0,
+        0,
+        slice.effectiveDpr,
+        -slice.x * slice.effectiveDpr,
+        -slice.y * slice.effectiveDpr
+      );
+
+      const draggingLasso = drawingRef.current?.mode === 'lasso-drag';
+      const resizingLasso = drawingRef.current?.mode === 'lasso-resize';
+      const paintKey = makeCommittedPaintKey(slice);
+      const prevState = committedPaintedStateRef.current;
+
+      // Fast O(1) incremental path: if nothing changed except appending 1+ strokes
+      // (and no lasso transform or neat reflow re-layout is active), only draw new strokes!
+      if (
+        !forceFullRepaint &&
+        !sliceChanged &&
+        !hidden &&
+        !draggingLasso &&
+        !resizingLasso &&
+        inkDisplayMode !== 'neat' &&
+        selectedIdSet.size === 0 &&
+        prevState &&
+        prevState.key === paintKey &&
+        strokes.length >= prevState.count
+      ) {
+        let prefixMatches = true;
+        for (let i = 0; i < prevState.count; i++) {
+          if (strokes[i]?.id !== prevState.strokeIds[i]) {
+            prefixMatches = false;
+            break;
+          }
+        }
+        if (prefixMatches) {
+          const {map} = readBlockRects();
+          const immediate = immediatePaintedStrokeRef.current;
+          for (let i = prevState.count; i < strokes.length; i++) {
+            const stroke = strokes[i];
+            if (!showConvertedInk && stroke.hiddenByConversionId) continue;
+            if (immediate && immediate.id === stroke.id && immediate.key === paintKey) {
+              continue;
+            }
+            const projected = projectStrokeToCanvas(stroke, width, height, map);
+            if (!projected || projected.length === 0) continue;
+            const strokeWidthPx = scaleStrokeWidthForSurface(stroke.width, width);
+            drawStylusStrokeOnCanvas(ctx, projected, {
+              tool: stroke.tool,
+              color: stroke.color,
+              baseWidthPx: strokeWidthPx,
+              opacity: stroke.opacity,
+              isDarkSurface,
+              seed: hashStrokeSeed(stroke.id),
+              shapeKind: stroke.shapeKind,
+            });
+          }
+          immediatePaintedStrokeRef.current = null;
+          committedPaintedStateRef.current = {
+            key: paintKey,
+            strokeIds: strokes.map((s) => s.id),
+            count: strokes.length,
+          };
+          return;
+        }
+      }
+
+      immediatePaintedStrokeRef.current = null;
+      ctx.clearRect(slice.x, slice.y, slice.w, slice.h);
+
+      if (hidden) {
+        committedPaintedStateRef.current = {key: paintKey, strokeIds: [], count: 0};
+        return;
+      }
 
     const {map} = readBlockRects();
-    const draggingLasso = drawingRef.current?.mode === 'lasso-drag';
     const dragDx = draggingLasso ? drawingRef.current!.lassoDragDx : 0;
     const dragDy = draggingLasso ? drawingRef.current!.lassoDragDy : 0;
 
-    const resizingLasso = drawingRef.current?.mode === 'lasso-resize';
     const resizeAnchor = resizingLasso ? drawingRef.current!.resizeAnchorBounds : null;
     const resizeNext = resizingLasso ? drawingRef.current!.resizeNextBounds : null;
 
@@ -690,6 +822,12 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         ctx.restore();
       }
     }
+    // Save painted state so subsequent stroke appends run in O(1) instead of redrawing the page
+    committedPaintedStateRef.current = {
+      key: paintKey,
+      strokeIds: strokes.map((s) => s.id),
+      count: strokes.length,
+    };
   }, [
     shouldMountCommitted,
     width,
@@ -702,8 +840,12 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     inkDisplayMode,
     ruledLineHeightPx,
     showConvertedInk,
+    performanceMode,
+    getVisibleRectRelativeToHost,
+    sliceStillCoversViewport,
     computeCurrentSlice,
     applySliceToCanvas,
+    makeCommittedPaintKey,
     surface,
     pageNumber,
   ]);
@@ -713,34 +855,59 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
   }, [paintCommittedCanvas, layoutRevision]);
 
   // Size the live canvas whenever surface dimensions change or stylus activates
-  const syncLiveCanvasSlice = useCallback(() => {
-    const canvas = liveCanvasRef.current;
-    if (!canvas || !shouldMountLive || width < 2 || height < 2) return;
-    // Never resize or move the pointer-capture canvas mid-stroke
-    if (drawingRef.current) return;
-    const slice = computeCurrentSlice();
-    const prev = liveSliceRef.current;
-    const changed =
-      !prev ||
-      prev.x !== slice.x ||
-      prev.y !== slice.y ||
-      prev.w !== slice.w ||
-      prev.h !== slice.h ||
-      prev.pixelW !== slice.pixelW ||
-      prev.pixelH !== slice.pixelH;
-    liveSliceRef.current = slice;
-    applySliceToCanvas(canvas, slice, `live(${surface} p${pageNumber})`);
-    if (changed) {
-      liveDrawnCountRef.current = 0;
-      liveNeedsFullClearRef.current = true;
-    }
-  }, [shouldMountLive, width, height, computeCurrentSlice, applySliceToCanvas, surface, pageNumber]);
+  const syncLiveCanvasSlice = useCallback(
+    (force = false) => {
+      const canvas = liveCanvasRef.current;
+      if (!canvas || !shouldMountLive || width < 2 || height < 2) return;
+      // Never resize or move the pointer-capture canvas mid-stroke
+      if (drawingRef.current) return;
+      const visibleRect = getVisibleRectRelativeToHost();
+      const marginPx = performanceMode ? 24 : 40;
+      const prev = liveSliceRef.current;
+      if (
+        !force &&
+        prev &&
+        sliceStillCoversViewport(prev, visibleRect, marginPx) &&
+        (prev.isTiled || !computeCurrentSlice().isTiled)
+      ) {
+        return;
+      }
+      const slice = computeCurrentSlice();
+      const changed =
+        !prev ||
+        prev.x !== slice.x ||
+        prev.y !== slice.y ||
+        prev.w !== slice.w ||
+        prev.h !== slice.h ||
+        prev.pixelW !== slice.pixelW ||
+        prev.pixelH !== slice.pixelH;
+      liveSliceRef.current = slice;
+      if (changed || canvas.width !== slice.pixelW || canvas.height !== slice.pixelH) {
+        applySliceToCanvas(canvas, slice, `live(${surface} p${pageNumber})`);
+        liveDrawnCountRef.current = 0;
+        liveNeedsFullClearRef.current = true;
+      }
+    },
+    [
+      shouldMountLive,
+      width,
+      height,
+      performanceMode,
+      getVisibleRectRelativeToHost,
+      sliceStillCoversViewport,
+      computeCurrentSlice,
+      applySliceToCanvas,
+      surface,
+      pageNumber,
+    ]
+  );
 
   useEffect(() => {
-    syncLiveCanvasSlice();
+    syncLiveCanvasSlice(true);
   }, [syncLiveCanvasSlice, layoutRevision]);
 
   // Keep tiled canvases aligned with the visible viewport during scrolling at high zoom
+  // Uses overscan hysteresis so small scrolls perform ZERO GPU reallocations or repaints.
   useEffect(() => {
     const host = hostRef.current;
     if (!host || (!shouldMountCommitted && !shouldMountLive)) return;
@@ -750,17 +917,22 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
       if (sliceScrollRafRef.current !== null) return;
       sliceScrollRafRef.current = window.requestAnimationFrame(() => {
         sliceScrollRafRef.current = null;
+        const visibleRect = getVisibleRectRelativeToHost();
+        const marginPx = performanceMode ? 24 : 40;
         const cSlice = committedSliceRef.current;
         const lSlice = liveSliceRef.current;
-        if (!cSlice?.isTiled && !lSlice?.isTiled) {
-          // If neither is tiled yet, only re-check when dimensions genuinely require tiling
-          const next = computeCurrentSlice();
-          if (!next.isTiled) return;
-        }
-        paintCommittedCanvas();
-        if (!drawingRef.current) {
-          syncLiveCanvasSlice();
-        }
+        const committedOk =
+          !shouldMountCommitted ||
+          (sliceStillCoversViewport(cSlice, visibleRect, marginPx) &&
+            (cSlice?.isTiled || !computeCurrentSlice().isTiled));
+        const liveOk =
+          !shouldMountLive ||
+          Boolean(drawingRef.current) ||
+          (sliceStillCoversViewport(lSlice, visibleRect, marginPx) &&
+            (lSlice?.isTiled || !computeCurrentSlice().isTiled));
+        if (committedOk && liveOk) return;
+        if (!committedOk) paintCommittedCanvas(true);
+        if (!liveOk && !drawingRef.current) syncLiveCanvasSlice(true);
       });
     };
     target.addEventListener('scroll', onScrollOrResize, {passive: true});
@@ -773,7 +945,16 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
         sliceScrollRafRef.current = null;
       }
     };
-  }, [shouldMountCommitted, shouldMountLive, computeCurrentSlice, paintCommittedCanvas, syncLiveCanvasSlice]);
+  }, [
+    shouldMountCommitted,
+    shouldMountLive,
+    performanceMode,
+    getVisibleRectRelativeToHost,
+    sliceStillCoversViewport,
+    computeCurrentSlice,
+    paintCommittedCanvas,
+    syncLiveCanvasSlice,
+  ]);
 
   // Release GPU backing stores cleanly on unmount
   useEffect(() => {
@@ -1827,6 +2008,10 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
             seed: hashStrokeSeed(newStroke.id),
             shapeKind: newStroke.shapeKind,
           });
+          immediatePaintedStrokeRef.current = {
+            id: newStroke.id,
+            key: makeCommittedPaintKey(slice),
+          };
         }
       }
 
