@@ -79,6 +79,8 @@ export interface DesktopToolbarLayoutOptions {
   highlightActive: boolean;
   hasPendingAnnotations: boolean;
   hasActiveTab: boolean;
+  /** Extra width used by customizable Group 1 buttons (e.g. Notebooks, Import, Customize). */
+  extraOverheadPx?: number;
 }
 
 export interface DesktopToolbarLayoutResult {
@@ -375,10 +377,19 @@ export function computeDesktopToolbarLayout(
   toolbarWidthPx: number,
   options: DesktopToolbarLayoutOptions
 ): DesktopToolbarLayoutResult {
-  const {mode, activeStudio, highlightActive, hasPendingAnnotations, hasActiveTab} =
-    options;
+  const {
+    mode,
+    activeStudio,
+    highlightActive,
+    hasPendingAnnotations,
+    hasActiveTab,
+    extraOverheadPx = 0,
+  } = options;
 
-  const availableWidthPx = Math.max(0, Math.floor(toolbarWidthPx - TOOLBAR_CHROME_OVERHEAD_PX));
+  const availableWidthPx = Math.max(
+    0,
+    Math.floor(toolbarWidthPx - TOOLBAR_CHROME_OVERHEAD_PX - Math.max(0, extraOverheadPx))
+  );
 
   // Build pinned set and ordered overflowable candidate list for the active mode
   const pinnedIds = new Set<ToolbarItemId>();

@@ -119,7 +119,7 @@ import {
   ExamPowerToolsModal,
   type ExamPowerTab,
 } from './components/ExamPowerToolsModal';
-import {FilesDrawer} from './components/FilesDrawer';
+import {FilesDrawer, type DrawerSection} from './components/FilesDrawer';
 import {FontPicker} from './components/FontPicker';
 import {HandwritingWriteBox} from './components/HandwritingWriteBox';
 import {HandwritingAlternativesPopup} from './components/HandwritingAlternativesPopup';
@@ -980,7 +980,7 @@ export default function App() {
   >([]);
   const [drawerSectionRequest, setDrawerSectionRequest] = useState<{
     nonce: number;
-    section: 'settings';
+    section: DrawerSection;
     scrollToId?: string;
   } | null>(null);
   const [lastFocusedFieldLabel, setLastFocusedFieldLabel] = useState('');
@@ -1027,6 +1027,14 @@ export default function App() {
       nonce: Date.now(),
       section: 'settings',
       scrollToId: 'settings-handwriting-section',
+    });
+  }, []);
+
+  const handleOpenNotebooksDrawer = useCallback(() => {
+    setFilesDrawerOpen(true);
+    setDrawerSectionRequest({
+      nonce: Date.now(),
+      section: 'notebooks',
     });
   }, []);
 
@@ -9088,6 +9096,14 @@ export default function App() {
   const totalPendingPdfAnnotations =
     (activeTab?.annotations.length ?? 0) + pendingPdfStylusCount;
 
+  const extraToolbarOverheadPx = useMemo(() => {
+    let extra = 28; // buffer for variable "Aa <Font>" label width
+    if (!fileBarHiddenSet.has('notebooks')) extra += 116;
+    if (!fileBarHiddenSet.has('import')) extra += 38;
+    if (!fileBarHiddenSet.has('customize')) extra += 38;
+    return extra;
+  }, [fileBarHiddenSet]);
+
   const toolbarLayout = useMemo(
     () =>
       computeDesktopToolbarLayout(toolbarWidth, {
@@ -9099,6 +9115,7 @@ export default function App() {
             (activeTab.annotations.length > 0 || hasPendingPdfStylusStrokes)
         ),
         hasActiveTab: Boolean(activeTab),
+        extraOverheadPx: extraToolbarOverheadPx,
       }),
     [
       toolbarWidth,
@@ -9108,6 +9125,7 @@ export default function App() {
       activeTool,
       activeTab,
       hasPendingPdfStylusStrokes,
+      extraToolbarOverheadPx,
     ]
   );
 
@@ -9642,6 +9660,15 @@ export default function App() {
               )}
               <button
                 type="button"
+                onClick={handleOpenNotebooksDrawer}
+                className="w-10 h-10 rounded-lg inline-flex items-center justify-center text-[#0F766E] dark:text-teal-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                aria-label="Notebooks and Bundles"
+                title="Notebooks & Workbook Bundles"
+              >
+                <BookOpen className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
                 onClick={() => setToolFinderOpen(true)}
                 data-tool-finder-trigger="true"
                 className="w-10 h-10 rounded-lg inline-flex items-center justify-center text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
@@ -9704,6 +9731,20 @@ export default function App() {
                       >
                         <Menu className="w-3.5 h-3.5" />
                         <span>Files</span>
+                      </button>
+                    );
+                  case 'notebooks':
+                    return (
+                      <button
+                        key="notebooks"
+                        type="button"
+                        data-topbar-notebooks-btn="true"
+                        onClick={handleOpenNotebooksDrawer}
+                        className="h-8 inline-flex items-center gap-1.5 rounded-lg border border-[#0F766E]/30 dark:border-teal-500/35 bg-[#F0FDFA] dark:bg-[#0D1E1D] hover:border-[#0F766E] px-2.5 text-xs font-semibold text-[#0F766E] dark:text-teal-300 transition-colors cursor-pointer whitespace-nowrap"
+                        title="Open Notebooks & Workbook Bundles"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        <span>Notebooks</span>
                       </button>
                     );
                   case 'import':
@@ -9788,7 +9829,7 @@ export default function App() {
             </div>
 
             {/* Group 2: Contextual Tools for Active Workspace (Select · Mark up · Add · View · Study) */}
-            <div className="flex items-center gap-1 min-w-0 flex-1 justify-center overflow-hidden">
+            <div className="flex items-center gap-1 min-w-0 flex-1 justify-start xl:justify-center overflow-x-auto no-scrollbar">
               {showStartScreen || !activeTab ? (
                 isReaderRibbon && (
                   <span className="text-xs text-[#64748B] dark:text-slate-400 truncate">
@@ -11481,6 +11522,14 @@ export default function App() {
                               />
                             </>
                           )}
+                          <DropdownItem
+                            icon={BookOpen}
+                            label="Notebooks & Bundles"
+                            onClick={() => {
+                              handleOpenNotebooksDrawer();
+                              setMoreMenuOpen(false);
+                            }}
+                          />
                           <DropdownItem
                             icon={BookPlus}
                             label="New Notebook PDF"
@@ -13443,6 +13492,19 @@ export default function App() {
         onOpenShortcuts={() => {
           setShortcutsOpen(true);
         }}
+        notebooks={studyNotebooks}
+        activeNotebookId={activeNotebookId}
+        onSelectNotebook={(id) => {
+          setActiveNotebookId(id);
+          setNotesOpen(true);
+        }}
+        onCreateNotebook={(tpl) => {
+          const created = handleCreateNotebook(tpl);
+          setActiveNotebookId(created.id);
+          setNotesOpen(true);
+        }}
+        onDeleteNotebook={handleDeleteNotebook}
+        onImportNotebooks={handleImportNotebooks}
         initialSectionRequest={drawerSectionRequest}
         onNotify={notify}
       />
@@ -14801,6 +14863,20 @@ const StartScreen: React.FC<{
           >
             <Save className="w-4 h-4 text-[#64748B] dark:text-slate-400" />
             <span>File Library</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const el = document.querySelector('[data-notebooks-shelf="true"]');
+              if (el) {
+                el.scrollIntoView({behavior: 'smooth', block: 'start'});
+              }
+            }}
+            className="h-10 px-3.5 rounded-lg border border-[#0F766E]/35 dark:border-teal-500/35 bg-[#F0FDFA] dark:bg-[#0D1E1D] hover:border-[#0F766E] text-sm font-semibold text-[#0F766E] dark:text-teal-300 inline-flex items-center gap-2 transition-colors cursor-pointer"
+          >
+            <Package className="w-4 h-4" />
+            <span>Notebooks &amp; Bundles ({notebooks.length})</span>
           </button>
 
           {hasOpenDocument && activeDocumentName && (

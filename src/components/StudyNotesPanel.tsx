@@ -916,40 +916,55 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
         }}
       />
 
-      {/* Top Panel Header */}
-      <div className="h-11 px-3 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between gap-2 shrink-0 select-none bg-white dark:bg-[#151C28]">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          <BookOpen className="w-4 h-4 text-[#D93025] shrink-0" />
-          <select
-            value={activeNotebook.id}
-            onChange={(e) => {
-              if (e.target.value === '__new__') {
-                onCreateNotebook(activeNotebook.template);
-              } else {
-                onSelectNotebook(e.target.value);
-              }
-            }}
-            className="min-w-0 max-w-[165px] h-7 rounded-md border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] px-1.5 text-xs font-semibold truncate focus:outline-none focus:border-[#D93025] cursor-pointer"
-            aria-label="Select study notebook"
-          >
-            {notebooks.map((nb) => (
-              <option key={nb.id} value={nb.id}>
-                {nb.title || 'Untitled Notes'}
-              </option>
-            ))}
-            <option value="__new__">+ New study sheet…</option>
-          </select>
+      {/* Top Panel Header (two clean rows so actions never clip above the panel on tablets) */}
+      <div className="border-b border-[#E2E8F0] dark:border-[#243044] shrink-0 select-none bg-white dark:bg-[#151C28]">
+        {/* Row 1: Notebook switcher + Save status + Close */}
+        <div className="h-10 px-2.5 flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <BookOpen className="w-4 h-4 text-[#D93025] shrink-0" />
+            <select
+              value={activeNotebook.id}
+              onChange={(e) => {
+                if (e.target.value === '__new__') {
+                  onCreateNotebook(activeNotebook.template);
+                } else {
+                  onSelectNotebook(e.target.value);
+                }
+              }}
+              className="min-w-0 flex-1 max-w-[240px] h-7 rounded-md border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] px-1.5 text-xs font-semibold truncate focus:outline-none focus:border-[#D93025] cursor-pointer"
+              aria-label="Select study notebook"
+            >
+              {notebooks.map((nb) => (
+                <option key={nb.id} value={nb.id}>
+                  {nb.title || 'Untitled Notes'}
+                </option>
+              ))}
+              <option value="__new__">+ New study sheet…</option>
+            </select>
 
-          <span className="text-[10px] text-[#64748B] dark:text-slate-400 whitespace-nowrap shrink-0">
-            {saveStatus === 'saving' ? 'Saving…' : 'Saved'}
-          </span>
+            <span className="text-[10.5px] text-[#64748B] dark:text-slate-400 whitespace-nowrap shrink-0">
+              {saveStatus === 'saving' ? 'Saving…' : 'Saved'}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-7 w-7 rounded-lg inline-flex items-center justify-center text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer shrink-0"
+            title="Close Notes"
+            aria-label="Close Study Notes"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-0.5 min-w-0">
+        {/* Row 2: Single-line horizontally scrollable actions (zero clipping, zero wrapping) */}
+        <div className="px-2 py-1 border-t border-[#E2E8F0]/70 dark:border-[#243044]/70 flex items-center justify-between gap-1 overflow-x-auto no-scrollbar">
+          <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             onClick={() => setRevisionMode((v) => !v)}
-            className={`h-8 px-2 rounded-lg inline-flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            className={`h-7 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               revisionMode
                 ? 'bg-[#D93025] text-white'
                 : 'text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
@@ -996,7 +1011,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
           <button
             type="button"
             onClick={() => setSearchOpen((v) => !v)}
-            className={`h-8 w-8 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer ${
+            className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
               searchOpen
                 ? 'bg-[#D93025]/10 text-[#D93025]'
                 : 'text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
@@ -1004,7 +1019,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
             title="Search across all notes"
             aria-label="Search across all notes"
           >
-            <Search className="w-4 h-4" />
+            <Search className="w-3.5 h-3.5" />
           </button>
 
           <button
@@ -1017,7 +1032,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
                     : 'handwriting',
               })
             }
-            className={`h-8 w-8 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer ${
+            className={`h-7 w-7 rounded-md inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
               isHandwriting
                 ? 'bg-[#D93025]/10 text-[#D93025]'
                 : 'text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
@@ -1029,15 +1044,16 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
             }
             aria-label="Toggle handwriting or normal font"
           >
-            <Type className="w-4 h-4" />
+            <Type className="w-3.5 h-3.5" />
           </button>
+          </div>
 
           {/* Export & Backup Menu */}
-          <div ref={exportMenuRef} className="relative">
+          <div ref={exportMenuRef} className="relative shrink-0">
             <button
               type="button"
               onClick={() => setExportMenuOpen((v) => !v)}
-              className={`h-8 w-8 rounded-lg inline-flex items-center justify-center transition-colors cursor-pointer ${
+              className={`h-7 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 exportMenuOpen
                   ? 'bg-[#D93025]/10 text-[#D93025]'
                   : 'text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
@@ -1045,7 +1061,8 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
               title="Export & Backup notes"
               aria-label="Export and Backup notes"
             >
-              <Download className="w-4 h-4" />
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Export</span>
             </button>
 
             {exportMenuOpen && (
@@ -1180,16 +1197,6 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
               </div>
             )}
           </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 w-8 rounded-lg inline-flex items-center justify-center text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer"
-            title="Close Notes"
-            aria-label="Close Study Notes"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </div>
       </div>
 
@@ -1408,15 +1415,15 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
         </div>
       )}
 
-      {/* Template Switcher + Formatting Bar */}
-      <div className="px-2.5 py-1.5 border-b border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#111723] flex flex-wrap items-center justify-between gap-1.5 shrink-0 select-none min-w-0">
-        <div className="flex flex-wrap items-center gap-0.5 min-w-0">
+      {/* Template Switcher + Formatting Bar (single clean scrollable row) */}
+      <div className="px-2 py-1 border-b border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#111723] flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 select-none min-w-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           {TEMPLATES.map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => patchNotebook({template: t.id})}
-              className={`h-6 px-2 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`h-6 px-2 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeNotebook.template === t.id
                   ? 'bg-[#D93025]/10 text-[#D93025] font-semibold'
                   : 'text-[#64748B] dark:text-slate-400 hover:text-[#141B29] dark:hover:text-white'
@@ -1426,6 +1433,8 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
             </button>
           ))}
         </div>
+
+        <span className="w-px h-4 bg-[#E2E8F0] dark:bg-[#243044] shrink-0" />
 
         <button
           type="button"

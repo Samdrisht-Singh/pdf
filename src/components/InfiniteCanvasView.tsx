@@ -1176,330 +1176,342 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
         onChange={handleImageFileChange}
       />
 
-      {/* Primary Top Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[#E5E9F0] bg-[#F8FAFC] px-2.5 py-1.5 text-[11px] dark:border-[#252D3D] dark:bg-[#161D2B]">
-        {/* Mode tools */}
-        <div className="flex flex-wrap items-center gap-1">
-          {[
-            {id: 'select' as const, icon: MousePointer2, label: 'Select'},
-            {id: 'lasso' as const, icon: Lasso, label: 'Lasso'},
-            {id: 'pan' as const, icon: Hand, label: 'Pan'},
-            {id: 'pen' as const, icon: PenTool, label: 'Stylus'},
-            {id: 'eraser' as const, icon: Eraser, label: 'Erase'},
-            {id: 'arrow' as const, icon: ArrowRight, label: 'Arrow'},
-          ].map((t) => {
-            const Icon = t.icon;
-            return (
+      {/* Primary Top Toolbar: spacious when fullscreen/expanded, compact 2-row scrollable when docked inside the side panel */}
+      {(() => {
+        const isCompactPanel = !fullPageMode && !expanded;
+        return (
+          <div className="border-b border-[#E5E9F0] bg-[#F8FAFC] text-[11px] dark:border-[#252D3D] dark:bg-[#161D2B] shrink-0">
+            {/* Row 1: Mode tools + Zoom + Expand */}
+            <div className={`flex items-center justify-between gap-1.5 px-2 py-1 ${isCompactPanel ? 'overflow-x-auto no-scrollbar' : 'flex-wrap'}`}>
+              <div className="flex items-center gap-0.5 shrink-0">
+                {[
+                  {id: 'select' as const, icon: MousePointer2, label: 'Select'},
+                  {id: 'lasso' as const, icon: Lasso, label: 'Lasso'},
+                  {id: 'pan' as const, icon: Hand, label: 'Pan'},
+                  {id: 'pen' as const, icon: PenTool, label: 'Stylus'},
+                  {id: 'eraser' as const, icon: Eraser, label: 'Erase'},
+                  {id: 'arrow' as const, icon: ArrowRight, label: 'Arrow'},
+                ].map((t) => {
+                  const Icon = t.icon;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      data-canvas-tool={t.id}
+                      onClick={() => {
+                        if (t.id === 'pen' && tool === 'pen') {
+                          setPenPopoverOpen((v) => !v);
+                        } else {
+                          setPenPopoverOpen(false);
+                          setTool(t.id);
+                        }
+                        setArrowStartItemId(null);
+                      }}
+                      title={t.label}
+                      aria-label={t.label}
+                      className={`h-7 flex items-center gap-1 rounded px-2 font-medium cursor-pointer whitespace-nowrap shrink-0 ${
+                        tool === t.id
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'text-[#334155] hover:bg-[#E2E8F0] dark:text-[#CBD5E1] dark:hover:bg-[#232C3F]'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5 shrink-0" />
+                      {(!isCompactPanel || tool === t.id) && (
+                        <span>{t.label}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center rounded border border-[#DCE1EA] bg-white dark:border-[#2C3548] dark:bg-[#1E2534] shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const step = canvas.zoom > 6 ? 1 : canvas.zoom > 2.5 ? 0.5 : 0.15;
+                      zoomAtPoint(canvas.zoom - step);
+                    }}
+                    className="rounded-l p-1 hover:bg-[#E2E8F0] cursor-pointer dark:hover:bg-[#232C3F]"
+                    title="Zoom out"
+                  >
+                    <ZoomOut className="h-3.5 w-3.5" />
+                  </button>
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setZoomMenuOpen((v) => !v)}
+                      className="px-1.5 py-0.5 font-mono text-[10px] hover:bg-[#E2E8F0] cursor-pointer dark:hover:bg-[#232C3F] whitespace-nowrap"
+                      title="Zoom presets"
+                    >
+                      {Math.round(canvas.zoom * 100)}%
+                    </button>
+                    {zoomMenuOpen && (
+                      <div className="absolute right-0 top-full z-40 mt-1 w-28 rounded-lg border border-[#CBD5E1] bg-white p-1 shadow-xl dark:border-[#334155] dark:bg-[#161D2B]">
+                        {ZOOM_PRESETS.map((z) => (
+                          <button
+                            key={z}
+                            type="button"
+                            onClick={() => {
+                              zoomAtPoint(z);
+                              setZoomMenuOpen(false);
+                            }}
+                            className="flex w-full items-center justify-between rounded px-2 py-1 text-[11px] hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
+                          >
+                            <span>{Math.round(z * 100)}%</span>
+                            {Math.abs(canvas.zoom - z) < 0.03 && (
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
+                            )}
+                          </button>
+                        ))}
+                        <div className="my-0.5 border-t border-slate-200 dark:border-slate-700" />
+                        <button
+                          type="button"
+                          onClick={handleFitView}
+                          className="w-full rounded px-2 py-1 text-left text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50 cursor-pointer dark:text-emerald-300 dark:hover:bg-emerald-900/20"
+                        >
+                          Fit Content
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const step = canvas.zoom >= 6 ? 1 : canvas.zoom >= 2.5 ? 0.5 : 0.15;
+                      zoomAtPoint(canvas.zoom + step);
+                    }}
+                    className="rounded-r p-1 hover:bg-[#E2E8F0] cursor-pointer dark:hover:bg-[#232C3F]"
+                    title="Zoom in"
+                  >
+                    <ZoomIn className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {!fullPageMode && (
+                  <button
+                    type="button"
+                    onClick={() => setExpanded((v) => !v)}
+                    className="h-7 w-7 inline-flex items-center justify-center rounded hover:bg-[#E2E8F0] cursor-pointer dark:hover:bg-[#232C3F] shrink-0"
+                    title={expanded ? 'Exit full canvas' : 'Expand canvas'}
+                  >
+                    {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Row 2: Insert items, Frame, Grid, Map & Exports — single slim scrollable strip */}
+            <div className={`flex items-center gap-1 border-t border-[#E5E9F0]/70 dark:border-[#252D3D]/70 px-2 py-1 ${isCompactPanel ? 'overflow-x-auto no-scrollbar' : 'flex-wrap'}`}>
               <button
-                key={t.id}
                 type="button"
-                data-canvas-tool={t.id}
-                onClick={() => {
-                  if (t.id === 'pen' && tool === 'pen') {
-                    setPenPopoverOpen((v) => !v);
-                  } else {
-                    setPenPopoverOpen(false);
-                    setTool(t.id);
-                  }
-                  setArrowStartItemId(null);
-                }}
-                title={t.label}
-                className={`flex items-center gap-1 rounded px-2 py-1 font-medium cursor-pointer ${
-                  tool === t.id
-                    ? 'bg-emerald-600 text-white shadow-xs'
+                onClick={() => addItem('text')}
+                title="Add Text Box"
+                className="h-6 flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer whitespace-nowrap shrink-0 dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
+              >
+                <Type className="h-3 w-3 shrink-0" />
+                <span>Text</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => addItem('sticky')}
+                title="Add Sticky Note"
+                className="h-6 flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 text-[#334155] hover:bg-[#FEF9C3] cursor-pointer whitespace-nowrap shrink-0 dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
+              >
+                <StickyNote className="h-3 w-3 text-[#CA8A04] shrink-0" />
+                <span>Sticky</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => triggerImageUpload('image')}
+                title="Add Image (or press Ctrl+V)"
+                className="h-6 flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer whitespace-nowrap shrink-0 dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
+              >
+                <ImageIcon className="h-3 w-3 shrink-0" />
+                <span>Img</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => triggerImageUpload('snip')}
+                title="Place PDF Snip image"
+                className="h-6 flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 text-[#334155] hover:bg-[#EFF6FF] cursor-pointer whitespace-nowrap shrink-0 dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
+              >
+                <Scissors className="h-3 w-3 text-[#2563EB] shrink-0" />
+                <span>Snip</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => addItem('table')}
+                title="Place Formula Table"
+                className="h-6 flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer whitespace-nowrap shrink-0 dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
+              >
+                <Table2 className="h-3 w-3 shrink-0" />
+                <span>Table</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => addItem('chart')}
+                title="Place Chart"
+                className="h-6 flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer whitespace-nowrap shrink-0 dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
+              >
+                <BarChart3 className="h-3 w-3 shrink-0" />
+                <span>Chart</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => addItem('code')}
+                title="Place Code Block"
+                className="h-6 flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer whitespace-nowrap shrink-0 dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
+              >
+                <Code2 className="h-3 w-3 shrink-0" />
+                <span>Code</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => addItem('diagram')}
+                title="Place Vector Diagram"
+                className="h-6 flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer whitespace-nowrap shrink-0 dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
+              >
+                <GitBranch className="h-3 w-3 text-[#D93025] shrink-0" />
+                <span>Diagram</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setVaultModalOpen(true)}
+                title="Open Study Asset Vault (50+ offline STEM & study diagrams)"
+                className="h-6 flex items-center gap-1 rounded border border-[#0F766E]/40 bg-[#F0FDFA] px-1.5 font-medium text-[#0F766E] hover:bg-[#CCFBF1] cursor-pointer whitespace-nowrap shrink-0 dark:border-teal-500/40 dark:bg-teal-950/50 dark:text-teal-300"
+              >
+                <Layers className="h-3 w-3 shrink-0" />
+                <span>{isCompactPanel ? 'Vault' : 'Study Vault'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setRealLookOpen((v) => !v)}
+                title="Real Notebook Appearance (binding, paper grain, ink blend, Mildliner swatches)"
+                className={`h-6 flex items-center gap-1 rounded border px-1.5 font-medium cursor-pointer whitespace-nowrap shrink-0 ${
+                  realLookOpen
+                    ? 'border-[#141B29] bg-[#141B29] text-white dark:border-slate-100 dark:bg-slate-100 dark:text-[#141B29]'
+                    : 'border-[#DCE1EA] bg-white text-[#334155] hover:bg-[#F1F5F9] dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]'
+                }`}
+              >
+                <BookOpen className="h-3 w-3 shrink-0" />
+                <span>{isCompactPanel ? 'Look' : 'Real Look'}</span>
+              </button>
+
+              {/* Add Export Frame Menu */}
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  data-canvas-add-frame="true"
+                  onClick={() => setFrameMenuOpen((v) => !v)}
+                  title="Add PDF Export Frame"
+                  className="h-6 flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 font-medium text-emerald-700 hover:bg-emerald-500/20 cursor-pointer whitespace-nowrap dark:text-emerald-300"
+                >
+                  <Frame className="h-3 w-3 shrink-0" />
+                  <span>Frame</span>
+                  {frameCount > 0 && (
+                    <span className="rounded bg-emerald-600 px-1 text-[9px] text-white">
+                      {frameCount}
+                    </span>
+                  )}
+                </button>
+                {frameMenuOpen && (
+                  <div className="absolute right-0 top-full z-40 mt-1 w-40 rounded-lg border border-[#CBD5E1] bg-white p-1 shadow-xl dark:border-[#334155] dark:bg-[#161D2B]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addItem('frame', {frameOrientation: 'portrait'});
+                        setFrameMenuOpen(false);
+                      }}
+                      className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[11px] hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
+                    >
+                      <span>A4 Portrait Frame</span>
+                      <span className="h-3.5 w-2.5 rounded-[1px] border border-emerald-600" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addItem('frame', {frameOrientation: 'landscape'});
+                        setFrameMenuOpen(false);
+                      }}
+                      className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[11px] hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
+                    >
+                      <span>A4 Landscape Frame</span>
+                      <span className="h-2.5 w-3.5 rounded-[1px] border border-emerald-600" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <span className="w-px h-4 bg-[#E2E8F0] dark:bg-[#2C3548] shrink-0 mx-0.5" />
+
+              <button
+                type="button"
+                data-canvas-customize-toggle="true"
+                onClick={() => setCustomizeOpen((v) => !v)}
+                title="Canvas background, grid & theme settings"
+                className={`h-6 flex items-center gap-1 rounded px-1.5 font-medium cursor-pointer whitespace-nowrap shrink-0 ${
+                  customizeOpen
+                    ? 'bg-emerald-600 text-white'
+                    : 'border border-[#DCE1EA] bg-white text-[#334155] hover:bg-slate-100 dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]'
+                }`}
+              >
+                <SlidersHorizontal className="h-3 w-3 shrink-0" />
+                <span>Grid</span>
+              </button>
+
+              <button
+                type="button"
+                data-canvas-minimap-toggle="true"
+                onClick={() =>
+                  updateCanvas((p) => ({...p, showMinimap: !p.showMinimap}))
+                }
+                title="Toggle minimap"
+                className={`h-6 w-6 inline-flex items-center justify-center rounded cursor-pointer shrink-0 ${
+                  showMinimap
+                    ? 'bg-emerald-600 text-white'
                     : 'text-[#334155] hover:bg-[#E2E8F0] dark:text-[#CBD5E1] dark:hover:bg-[#232C3F]'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">{t.label}</span>
+                <MapIcon className="h-3.5 w-3.5" />
               </button>
-            );
-          })}
-        </div>
 
-        {/* Add placeable items + Frames */}
-        <div className="flex flex-wrap items-center gap-1">
-          <button
-            type="button"
-            onClick={() => addItem('text')}
-            title="Add Text Box"
-            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
-          >
-            <Type className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Text</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => addItem('sticky')}
-            title="Add Sticky Note"
-            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#FEF9C3] cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
-          >
-            <StickyNote className="h-3.5 w-3.5 text-[#CA8A04]" />
-            <span className="hidden sm:inline">Sticky</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => triggerImageUpload('image')}
-            title="Add Image (or press Ctrl+V)"
-            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
-          >
-            <ImageIcon className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Img</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => triggerImageUpload('snip')}
-            title="Place PDF Snip image"
-            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#EFF6FF] cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
-          >
-            <Scissors className="h-3.5 w-3.5 text-[#2563EB]" />
-            <span className="hidden lg:inline">Snip</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => addItem('table')}
-            title="Place Formula Table"
-            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
-          >
-            <Table2 className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Table</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => addItem('chart')}
-            title="Place Chart"
-            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
-          >
-            <BarChart3 className="h-3.5 w-3.5" />
-            <span className="hidden xl:inline">Chart</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => addItem('code')}
-            title="Place Code Block"
-            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
-          >
-            <Code2 className="h-3.5 w-3.5" />
-            <span className="hidden xl:inline">Code</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => addItem('diagram')}
-            title="Place Vector Diagram"
-            className="flex items-center gap-1 rounded border border-[#DCE1EA] bg-white px-1.5 py-1 text-[#334155] hover:bg-[#F1F5F9] cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]"
-          >
-            <GitBranch className="h-3.5 w-3.5 text-[#D93025]" />
-            <span className="hidden xl:inline">Diagram</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setVaultModalOpen(true)}
-            title="Open Study Asset Vault (50+ offline STEM & study diagrams)"
-            className="flex items-center gap-1 rounded border border-[#0F766E]/40 bg-[#F0FDFA] px-1.5 py-1 font-medium text-[#0F766E] hover:bg-[#CCFBF1] cursor-pointer dark:border-teal-500/40 dark:bg-teal-950/50 dark:text-teal-300"
-          >
-            <Layers className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Study Vault</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setRealLookOpen((v) => !v)}
-            title="Real Notebook Appearance (binding, paper grain, ink blend, Mildliner swatches)"
-            className={`flex items-center gap-1 rounded border px-1.5 py-1 font-medium cursor-pointer ${
-              realLookOpen
-                ? 'border-[#141B29] bg-[#141B29] text-white dark:border-slate-100 dark:bg-slate-100 dark:text-[#141B29]'
-                : 'border-[#DCE1EA] bg-white text-[#334155] hover:bg-[#F1F5F9] dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]'
-            }`}
-          >
-            <BookOpen className="h-3.5 w-3.5" />
-            <span className="hidden xl:inline">Real Look</span>
-          </button>
-
-          {/* Add Export Frame Menu */}
-          <div className="relative">
-            <button
-              type="button"
-              data-canvas-add-frame="true"
-              onClick={() => setFrameMenuOpen((v) => !v)}
-              title="Add PDF Export Frame"
-              className="flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-1 font-medium text-emerald-700 hover:bg-emerald-500/20 cursor-pointer dark:text-emerald-300"
-            >
-              <Frame className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Frame</span>
               {frameCount > 0 && (
-                <span className="rounded bg-emerald-600 px-1 text-[9px] text-white">
-                  {frameCount}
-                </span>
+                <button
+                  type="button"
+                  disabled={exporting !== null}
+                  onClick={() => void handleExportPdf('frames')}
+                  className="h-6 flex items-center gap-1 rounded bg-emerald-600 px-2 font-medium text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                  title="Export each labeled Frame as an A4 PDF page"
+                >
+                  <Download className="h-3 w-3 shrink-0" />
+                  <span>Frames ({frameCount})</span>
+                </button>
               )}
-            </button>
-            {frameMenuOpen && (
-              <div className="absolute right-0 top-full z-40 mt-1 w-40 rounded-lg border border-[#CBD5E1] bg-white p-1 shadow-xl dark:border-[#334155] dark:bg-[#161D2B]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    addItem('frame', {frameOrientation: 'portrait'});
-                    setFrameMenuOpen(false);
-                  }}
-                  className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[11px] hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
-                >
-                  <span>A4 Portrait Frame</span>
-                  <span className="h-3.5 w-2.5 rounded-[1px] border border-emerald-600" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    addItem('frame', {frameOrientation: 'landscape'});
-                    setFrameMenuOpen(false);
-                  }}
-                  className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-[11px] hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
-                >
-                  <span>A4 Landscape Frame</span>
-                  <span className="h-2.5 w-3.5 rounded-[1px] border border-emerald-600" />
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Canvas Settings, Minimap, Zoom Presets, Export */}
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            data-canvas-customize-toggle="true"
-            onClick={() => setCustomizeOpen((v) => !v)}
-            title="Canvas background, grid & theme settings"
-            className={`flex items-center gap-1 rounded px-2 py-1 font-medium cursor-pointer ${
-              customizeOpen
-                ? 'bg-emerald-600 text-white'
-                : 'border border-[#DCE1EA] bg-white text-[#334155] hover:bg-slate-100 dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#CBD5E1]'
-            }`}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Grid</span>
-          </button>
-
-          <button
-            type="button"
-            data-canvas-minimap-toggle="true"
-            onClick={() =>
-              updateCanvas((p) => ({...p, showMinimap: !p.showMinimap}))
-            }
-            title="Toggle minimap"
-            className={`rounded p-1 cursor-pointer ${
-              showMinimap
-                ? 'bg-emerald-600 text-white'
-                : 'text-[#334155] hover:bg-[#E2E8F0] dark:text-[#CBD5E1] dark:hover:bg-[#232C3F]'
-            }`}
-          >
-            <MapIcon className="h-3.5 w-3.5" />
-          </button>
-
-          <div className="flex items-center rounded border border-[#DCE1EA] bg-white dark:border-[#2C3548] dark:bg-[#1E2534]">
-            <button
-              type="button"
-              onClick={() => {
-                const step = canvas.zoom > 6 ? 1 : canvas.zoom > 2.5 ? 0.5 : 0.15;
-                zoomAtPoint(canvas.zoom - step);
-              }}
-              className="rounded-l p-1 hover:bg-[#E2E8F0] cursor-pointer dark:hover:bg-[#232C3F]"
-              title="Zoom out"
-            >
-              <ZoomOut className="h-3.5 w-3.5" />
-            </button>
-            <div className="relative">
               <button
                 type="button"
-                onClick={() => setZoomMenuOpen((v) => !v)}
-                className="px-1.5 py-0.5 font-mono text-[10px] hover:bg-[#E2E8F0] cursor-pointer dark:hover:bg-[#232C3F]"
-                title="Zoom presets"
+                disabled={exporting !== null}
+                onClick={() => void handleExportPdf('region')}
+                className="h-6 flex items-center gap-1 rounded bg-[#141B29] px-2 font-medium text-white hover:bg-[#1E293B] disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0 dark:bg-[#EDF1F7] dark:text-[#141B29]"
+                title="Export single-page Region PDF"
               >
-                {Math.round(canvas.zoom * 100)}%
+                <Download className="h-3 w-3 shrink-0" />
+                <span>{isCompactPanel ? 'Region' : 'Region PDF'}</span>
               </button>
-              {zoomMenuOpen && (
-                <div className="absolute right-0 top-full z-40 mt-1 w-28 rounded-lg border border-[#CBD5E1] bg-white p-1 shadow-xl dark:border-[#334155] dark:bg-[#161D2B]">
-                  {ZOOM_PRESETS.map((z) => (
-                    <button
-                      key={z}
-                      type="button"
-                      onClick={() => {
-                        zoomAtPoint(z);
-                        setZoomMenuOpen(false);
-                      }}
-                      className="flex w-full items-center justify-between rounded px-2 py-1 text-[11px] hover:bg-slate-100 cursor-pointer dark:hover:bg-slate-800"
-                    >
-                      <span>{Math.round(z * 100)}%</span>
-                      {Math.abs(canvas.zoom - z) < 0.03 && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
-                      )}
-                    </button>
-                  ))}
-                  <div className="my-0.5 border-t border-slate-200 dark:border-slate-700" />
-                  <button
-                    type="button"
-                    onClick={handleFitView}
-                    className="w-full rounded px-2 py-1 text-left text-[11px] font-semibold text-emerald-700 hover:bg-emerald-50 cursor-pointer dark:text-emerald-300 dark:hover:bg-emerald-900/20"
-                  >
-                    Fit Content
-                  </button>
-                </div>
-              )}
+              <button
+                type="button"
+                disabled={exporting !== null}
+                onClick={() => void handleExportPdf('tiled')}
+                className="h-6 flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 font-medium text-[#141B29] hover:bg-[#F1F5F9] disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0 dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#EDF1F7]"
+                title="Export multi-page Tiled A4 PDF"
+              >
+                <Download className="h-3 w-3 shrink-0" />
+                <span>{isCompactPanel ? 'Tiled' : 'Tiled PDF'}</span>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                const step = canvas.zoom >= 6 ? 1 : canvas.zoom >= 2.5 ? 0.5 : 0.15;
-                zoomAtPoint(canvas.zoom + step);
-              }}
-              className="rounded-r p-1 hover:bg-[#E2E8F0] cursor-pointer dark:hover:bg-[#232C3F]"
-              title="Zoom in"
-            >
-              <ZoomIn className="h-3.5 w-3.5" />
-            </button>
           </div>
-
-          {frameCount > 0 && (
-            <button
-              type="button"
-              disabled={exporting !== null}
-              onClick={() => void handleExportPdf('frames')}
-              className="flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 font-medium text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
-              title="Export each labeled Frame as an A4 PDF page"
-            >
-              <Download className="h-3 w-3" />
-              Frames PDF ({frameCount})
-            </button>
-          )}
-          <button
-            type="button"
-            disabled={exporting !== null}
-            onClick={() => void handleExportPdf('region')}
-            className="flex items-center gap-1 rounded bg-[#141B29] px-2 py-1 font-medium text-white hover:bg-[#1E293B] disabled:opacity-50 cursor-pointer dark:bg-[#EDF1F7] dark:text-[#141B29]"
-            title="Export single-page Region PDF"
-          >
-            <Download className="h-3 w-3" />
-            <span className="hidden sm:inline">Region PDF</span>
-          </button>
-          <button
-            type="button"
-            disabled={exporting !== null}
-            onClick={() => void handleExportPdf('tiled')}
-            className="flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-1 font-medium text-[#141B29] hover:bg-[#F1F5F9] disabled:opacity-50 cursor-pointer dark:border-[#2C3548] dark:bg-[#1E2534] dark:text-[#EDF1F7]"
-            title="Export multi-page Tiled A4 PDF"
-          >
-            <Download className="h-3 w-3" />
-            <span className="hidden md:inline">Tiled PDF</span>
-          </button>
-          {!fullPageMode && (
-            <button
-              type="button"
-              onClick={() => setExpanded((v) => !v)}
-              className="rounded p-1 hover:bg-[#E2E8F0] cursor-pointer dark:hover:bg-[#232C3F]"
-              title={expanded ? 'Exit full canvas' : 'Expand canvas'}
-            >
-              {expanded ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-            </button>
-          )}
-        </div>
-      </div>
+        );
+      })()}
 
       {/* Live Canvas Customization Strip (Background, Grid Spacing, Opacity, Paper Theme, Snap) */}
       {customizeOpen && (

@@ -103,11 +103,14 @@ import type {
   ReadingWidthMode,
   SelectionMode,
   StudyNoteFont,
+  StudyNoteTemplate,
+  StudyNotebook,
   ThemeMode,
   VaultFile,
   VaultFolder,
 } from '../types/document';
 import {downloadBlob, formatBytes} from '../utils/download';
+import {NotebooksShelf} from './NotebooksShelf';
 import {PWAInstallButton} from './PWAInstallButton';
 import {FontPicker} from './FontPicker';
 import {FavoriteFontsSection} from './FavoriteFontsSection';
@@ -165,6 +168,15 @@ interface FilesDrawerProps {
   onOpenDictionarySources?: () => void;
   onOpenWriteBox?: () => void;
   onOpenShortcuts?: () => void;
+  notebooks?: StudyNotebook[];
+  activeNotebookId?: string | null;
+  onSelectNotebook?: (id: string) => void;
+  onCreateNotebook?: (template?: StudyNoteTemplate) => void;
+  onDeleteNotebook?: (id: string) => void;
+  onImportNotebooks?: (
+    notebooks: StudyNotebook[],
+    mode: 'merge' | 'copy'
+  ) => Promise<void> | void;
   /** Optional one-shot request to jump directly to a drawer section & scroll to an element ID */
   initialSectionRequest?: {
     nonce: number;
@@ -174,7 +186,7 @@ interface FilesDrawerProps {
   onNotify: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }
 
-type DrawerSection = 'library' | 'recent' | 'documents' | 'history' | 'settings' | 'status';
+export type DrawerSection = 'library' | 'notebooks' | 'recent' | 'documents' | 'history' | 'settings' | 'status';
 
 function formatAppBuildDate(): string {
   try {
@@ -222,6 +234,12 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   onOpenDictionarySources,
   onOpenWriteBox,
   onOpenShortcuts,
+  notebooks = [],
+  activeNotebookId = null,
+  onSelectNotebook,
+  onCreateNotebook,
+  onDeleteNotebook,
+  onImportNotebooks,
   initialSectionRequest,
   onNotify,
 }) => {
@@ -607,6 +625,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
               {(
                 [
                   {id: 'library', label: `File Library (${groupedLibraryCount})`},
+                  {id: 'notebooks', label: `Notebooks & Bundles (${notebooks.length})`},
                   {id: 'recent', label: `Recent (${reconciledRecents.length})`},
                   {id: 'documents', label: 'Quick Actions'},
                   {id: 'history', label: `History (${history.length})`},
@@ -650,6 +669,44 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
 
         {/* Right Backstage Workspace */}
         <div className="flex-1 overflow-y-auto p-6 space-y-5 text-[#141B29] dark:text-slate-100">
+          {section === 'notebooks' && (
+            <div className="space-y-4">
+              <div>
+                <h2
+                  className="text-base font-semibold"
+                  style={{fontFamily: 'var(--font-display)'}}
+                >
+                  Notebooks &amp; Workbook Bundles
+                </h2>
+                <p className="text-xs text-[#5A6578] dark:text-slate-400">
+                  Open, create, import, or export individual notebooks and multi-subject workbook packs from any screen.
+                </p>
+              </div>
+              {onSelectNotebook && onCreateNotebook && onDeleteNotebook && onImportNotebooks ? (
+                <NotebooksShelf
+                  notebooks={notebooks}
+                  activeNotebookId={activeNotebookId}
+                  folders={folders}
+                  onSelectNotebook={(id) => {
+                    onSelectNotebook(id);
+                    onClose();
+                  }}
+                  onCreateNotebook={(tpl) => {
+                    onCreateNotebook(tpl);
+                    onClose();
+                  }}
+                  onDeleteNotebook={onDeleteNotebook}
+                  onImportNotebooks={onImportNotebooks}
+                  onNotify={onNotify}
+                />
+              ) : (
+                <div className="rounded-xl border border-dashed border-[#CBD2DD] dark:border-[#283347] p-8 text-center text-xs text-[#5A6578] dark:text-slate-400">
+                  Notebooks are unavailable right now.
+                </div>
+              )}
+            </div>
+          )}
+
           {section === 'recent' && (
             <>
               <div className="flex flex-wrap items-center justify-between gap-3">

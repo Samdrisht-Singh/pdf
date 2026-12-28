@@ -335,6 +335,56 @@ export const NotebooksShelf: React.FC<NotebooksShelfProps> = ({
         </div>
       </div>
 
+      {/* Ready-to-Use 8-Subject Semester Workbook Strip (prominently at top) */}
+      <div
+        data-semester-bundle-strip="true"
+        className="rounded-xl border border-[#0F766E]/25 dark:border-teal-500/25 bg-[#F0FDFA]/70 dark:bg-[#0D1E1D] px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+      >
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-[#141B29] dark:text-slate-100">
+            <Package className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400 shrink-0" />
+            <span>Semester 8-Subject Workbook</span>
+            <span className="font-mono tabular-nums text-[10.5px] font-normal text-[#0F766E] dark:text-teal-300/80">
+              8 notebooks
+            </span>
+          </div>
+          <p className="text-[11px] text-[#475569] dark:text-slate-400 leading-snug">
+            Biochemistry · Molecular Biology · Computer · Genetics · Statistical Biology · Perl Programming · German · Open Elective
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <a
+            href={SEMESTER_BUNDLE_URL}
+            download="semester-8-subject-workbook.workbook.json"
+            onClick={(e) => {
+              e.preventDefault();
+              handleDownloadSemesterWorkbook();
+            }}
+            className="h-8 px-2.5 rounded-lg border border-[#CBD5E1] dark:border-[#2A3B3B] bg-white dark:bg-[#132224] hover:border-[#0F766E] dark:hover:border-teal-400 text-[11px] font-medium text-[#141B29] dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400" />
+            <span>Download .workbook.json</span>
+          </a>
+          <button
+            type="button"
+            disabled={busyImport}
+            data-load-sem8-workbook="true"
+            onClick={() => void handleLoadSemesterWorkbook()}
+            className="h-8 px-2.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-50 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            {semesterPackAlreadyLoaded ? (
+              <>
+                <Check className="w-3.5 h-3.5" />
+                <span>Refresh 8</span>
+              </>
+            ) : (
+              <span>Load all 8</span>
+            )}
+          </button>
+        </div>
+      </div>
+
       {/* Search (when there are multiple notebooks) */}
       {notebooks.length > 2 && (
         <div className="relative">
@@ -549,53 +599,6 @@ export const NotebooksShelf: React.FC<NotebooksShelfProps> = ({
           </div>
         </div>
       )}
-
-      {/* Ready-to-Use 8-Subject Semester Workbook Strip */}
-      <div className="rounded-xl border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#101622] px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-        <div className="min-w-0 space-y-0.5">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-[#141B29] dark:text-slate-100">
-            <Package className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400 shrink-0" />
-            <span>Semester 8-Subject Workbook</span>
-            <span className="font-mono tabular-nums text-[10.5px] font-normal text-[#64748B] dark:text-slate-400">
-              8 notebooks
-            </span>
-          </div>
-          <p className="text-[11px] text-[#64748B] dark:text-slate-400 leading-snug">
-            Biochemistry · Molecular Biology · Computer · Genetics · Statistical Biology · Perl Programming · German · Open Elective
-          </p>
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <a
-            href={SEMESTER_BUNDLE_URL}
-            download="semester-8-subject-workbook.workbook.json"
-            onClick={(e) => {
-              e.preventDefault();
-              handleDownloadSemesterWorkbook();
-            }}
-            className="h-8 px-2.5 rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#161E2E] hover:border-[#94A3B8] dark:hover:border-slate-500 text-[11px] font-medium text-[#141B29] dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5 text-[#64748B] dark:text-slate-400" />
-            <span>Download .workbook.json</span>
-          </a>
-          <button
-            type="button"
-            disabled={busyImport}
-            data-load-sem8-workbook="true"
-            onClick={() => void handleLoadSemesterWorkbook()}
-            className="h-8 px-2.5 rounded-lg bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-50 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-          >
-            {semesterPackAlreadyLoaded ? (
-              <>
-                <Check className="w-3.5 h-3.5" />
-                <span>Refresh 8</span>
-              </>
-            ) : (
-              <span>Load all 8</span>
-            )}
-          </button>
-        </div>
-      </div>
 
       {/* Export Workbook Modal */}
       {exportModalOpen && (

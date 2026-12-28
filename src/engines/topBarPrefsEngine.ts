@@ -11,6 +11,7 @@ export type CopyBarItemId = 'original' | 'myCopy' | 'savedStatus' | 'copyMenu';
 
 export type FileBarItemId =
   | 'files'
+  | 'notebooks'
   | 'import'
   | 'download'
   | 'saveVault'
@@ -53,6 +54,11 @@ export const FILE_BAR_ITEMS: TopBarItemMeta<FileBarItemId>[] = [
     id: 'files',
     label: 'Files',
     description: 'Return to library, notebooks shelf, and folders',
+  },
+  {
+    id: 'notebooks',
+    label: 'Notebooks & Bundles',
+    description: 'Jump directly to your notebooks shelf and workbook bundles',
   },
   {
     id: 'import',
@@ -109,6 +115,7 @@ const DEFAULT_COPY_ORDER: CopyBarItemId[] = [
 
 const DEFAULT_FILE_ORDER: FileBarItemId[] = [
   'files',
+  'notebooks',
   'import',
   'download',
   'saveVault',

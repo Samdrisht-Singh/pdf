@@ -4343,7 +4343,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             <div
               data-floating-zoom-pill="true"
               onPointerDown={(e) => e.stopPropagation()}
-              className="fixed bottom-[calc(68px+env(safe-area-inset-bottom))] md:bottom-[calc(44px+env(safe-area-inset-bottom))] right-3 md:right-4 z-[39] flex flex-col items-end gap-1.5 select-none"
+              className="absolute bottom-3 right-3 z-[29] flex flex-col items-end gap-1.5 select-none"
             >
               {zoomPopoverOpen && (
                 <div className="w-56 rounded-xl bg-white/95 dark:bg-[#1E2025]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-white/12 shadow-2xl p-3 space-y-2.5 text-xs text-[#141B29] dark:text-slate-100">
