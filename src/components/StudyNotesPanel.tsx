@@ -14,6 +14,12 @@ import {
   FoldersFirstExplorer,
   type ConfirmDeleteFolderState,
 } from './FoldersFirstExplorer';
+import {NotebooksShelf} from './NotebooksShelf';
+import {
+  exportSingleNotebookJson,
+  exportWorkbookBundleJson,
+  parseNotebookImportFile,
+} from '../engines/notebookWorkbookEngine';
 import {
   Bold,
   BookA,
@@ -105,6 +111,11 @@ interface StudyNotesPanelProps {
   onUpdateNotebook: (updated: StudyNotebook) => void;
   onDeleteNotebook: (id: string) => void;
   onRestoreBackup: (restored: StudyNotebook[]) => Promise<void>;
+  onImportNotebooks?: (
+    imported: StudyNotebook[],
+    mode: 'merge' | 'copy'
+  ) => Promise<void> | void;
+  standalone?: boolean;
   onJumpToPage: (pageNumber: number) => void;
   onOpenExportedPdfTab?: (bytes: Uint8Array, fileName: string) => Promise<void>;
   /** Run 5C: Active PDF annotations for 1-click Highlights → Structured Note */
@@ -161,6 +172,8 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
   onUpdateNotebook,
   onDeleteNotebook,
   onRestoreBackup,
+  onImportNotebooks,
+  standalone = false,
   onJumpToPage,
   onOpenExportedPdfTab,
   pdfAnnotations = [],
@@ -182,6 +195,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [foldersViewOpen, setFoldersViewOpen] = useState(false);
+  const [libraryDrawerTab, setLibraryDrawerTab] = useState<'shelf' | 'folders'>('shelf');
   const [localFolders, setLocalFolders] = useState<VaultFolder[]>([]);
   const [confirmDeleteFolder, setConfirmDeleteFolder] =
     useState<ConfirmDeleteFolderState | null>(null);
@@ -717,13 +731,54 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
     );
   };
 
+  const handleExportSingleNotebook = () => {
+    const {json, fileName} = exportSingleNotebookJson(activeNotebook);
+    downloadBlob(
+      new Blob([json], {type: 'application/json;charset=utf-8'}),
+      fileName
+    );
+    setExportMenuOpen(false);
+    onNotify('success', `Exported "${activeNotebook.title}"`, fileName);
+  };
+
+  const handleExportAllWorkbook = () => {
+    const {json, fileName} = exportWorkbookBundleJson(notebooks, {
+      title: 'FolioForge Study Workbook',
+    });
+    downloadBlob(
+      new Blob([json], {type: 'application/json;charset=utf-8'}),
+      fileName
+    );
+    setExportMenuOpen(false);
+    onNotify(
+      'success',
+      `Exported ${notebooks.length} notebook${notebooks.length === 1 ? '' : 's'} as workbook`,
+      fileName
+    );
+  };
+
   const handleRestoreFile = async (file: File | undefined) => {
     if (!file) return;
     try {
       const text = await file.text();
+      const parsedBundle = parseNotebookImportFile(text);
+      if (parsedBundle.valid) {
+        if (onImportNotebooks) {
+          await onImportNotebooks(parsedBundle.notebooks, 'merge');
+        } else {
+          await onRestoreBackup(parsedBundle.notebooks);
+        }
+        setExportMenuOpen(false);
+        onNotify(
+          'success',
+          `Imported ${parsedBundle.notebooks.length} notebook${parsedBundle.notebooks.length === 1 ? '' : 's'}`,
+          parsedBundle.kind === 'workbook' ? parsedBundle.title : undefined
+        );
+        return;
+      }
       const {notebooks: parsed, error} = parseStudyNotesBackup(text);
       if (error) {
-        onNotify('error', 'Restore failed', error);
+        onNotify('error', 'Import failed', parsedBundle.error || error);
         return;
       }
       await onRestoreBackup(parsed);
@@ -735,7 +790,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
     } catch (err) {
       onNotify(
         'error',
-        'Could not read backup file',
+        'Could not read file',
         err instanceof Error ? err.message : String(err)
       );
     }
@@ -772,7 +827,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
       aria-label="Study Notes"
       style={{
         '--nb-unit': `${unitPx}px`,
-        ...(viewportW >= 768
+        ...(viewportW >= 768 && !standalone
           ? {
               width: notesCollapsed
                 ? '36px'
@@ -781,10 +836,14 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
             }
           : {}),
       } as React.CSSProperties}
-      className="fixed inset-0 z-40 md:static md:inset-auto md:z-10 w-full min-w-0 shrink-0 flex flex-col relative border-l border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 select-text overflow-hidden"
+      className={
+        standalone
+          ? 'flex-1 min-h-0 w-full min-w-0 flex flex-col relative bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 select-text overflow-hidden'
+          : 'fixed inset-0 z-40 md:static md:inset-auto md:z-10 w-full min-w-0 shrink-0 flex flex-col relative border-l border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 select-text overflow-hidden'
+      }
     >
       {/* Desktop resize handle (left edge) */}
-      {!notesCollapsed && viewportW >= 768 && (
+      {!standalone && !notesCollapsed && viewportW >= 768 && (
         <div
           role="separator"
           aria-orientation="vertical"
@@ -835,7 +894,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
       <input
         ref={restoreInputRef}
         type="file"
-        accept=".json,application/json"
+        accept=".json,.notebook.json,.workbook.json,application/json"
         className="hidden"
         onChange={(e) => {
           void handleRestoreFile(e.target.files?.[0]);
@@ -927,11 +986,11 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
                 ? 'bg-[#D93025] text-white'
                 : 'text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
             }`}
-            title="Organize study notes into Folders & Not in a folder"
+            title="Browse Notebooks shelf, import/export workbooks, and organize folders"
             aria-pressed={foldersViewOpen}
           >
             <FolderOpen className="w-3.5 h-3.5" />
-            <span>Folders</span>
+            <span>Notebooks</span>
           </button>
 
           <button
@@ -1067,6 +1126,25 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
                   <span>Quick Sheet PDF (no cover)</span>
                 </button>
                 <div className="h-px bg-[#E2E8F0] dark:bg-[#243044] my-1" />
+                <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
+                  Notebooks &amp; Workbooks
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportSingleNotebook}
+                  className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer text-left"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400 shrink-0" />
+                  <span>Export this notebook (.notebook.json)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportAllWorkbook}
+                  className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer text-left"
+                >
+                  <Package className="w-3.5 h-3.5 text-[#475569] dark:text-slate-300 shrink-0" />
+                  <span>Export workbook bundle (.workbook.json)</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleBackupAll}
@@ -1081,7 +1159,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
                   className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer text-left"
                 >
                   <Upload className="w-3.5 h-3.5 text-[#475569] dark:text-slate-300" />
-                  <span>Restore backup (.json)</span>
+                  <span>Import notebook / workbook / backup</span>
                 </button>
                 {notebooks.length > 1 && (
                   <>
@@ -1116,19 +1194,65 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
       </div>
 
       {foldersViewOpen ? (
-        <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2">
+        <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
           <div className="flex items-center justify-between gap-2 pb-1">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
-              Study Note Folders · Not in a folder
-            </span>
+            <div className="inline-flex rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] p-0.5">
+              <button
+                type="button"
+                onClick={() => setLibraryDrawerTab('shelf')}
+                className={`h-7 px-2.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                  libraryDrawerTab === 'shelf'
+                    ? 'bg-white dark:bg-[#161E2E] text-[#141B29] dark:text-white shadow-xs'
+                    : 'text-[#64748B] dark:text-slate-400 hover:text-[#141B29] dark:hover:text-slate-200'
+                }`}
+              >
+                Shelf
+              </button>
+              <button
+                type="button"
+                onClick={() => setLibraryDrawerTab('folders')}
+                className={`h-7 px-2.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                  libraryDrawerTab === 'folders'
+                    ? 'bg-white dark:bg-[#161E2E] text-[#141B29] dark:text-white shadow-xs'
+                    : 'text-[#64748B] dark:text-slate-400 hover:text-[#141B29] dark:hover:text-slate-200'
+                }`}
+              >
+                Folders
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => setFoldersViewOpen(false)}
-              className="text-[11px] font-semibold text-[#D93025] hover:underline cursor-pointer"
+              className="text-[11px] font-semibold text-[#D93025] hover:underline cursor-pointer whitespace-nowrap"
             >
               Back to active note
             </button>
           </div>
+          {libraryDrawerTab === 'shelf' ? (
+            <NotebooksShelf
+              notebooks={notebooks}
+              activeNotebookId={activeNotebook.id}
+              folders={effectiveFolders}
+              compact={!standalone}
+              onSelectNotebook={(id) => {
+                onSelectNotebook(id);
+                setFoldersViewOpen(false);
+              }}
+              onCreateNotebook={(tpl) => {
+                onCreateNotebook(tpl);
+                setFoldersViewOpen(false);
+              }}
+              onDeleteNotebook={onDeleteNotebook}
+              onImportNotebooks={async (imported, mode) => {
+                if (onImportNotebooks) {
+                  await onImportNotebooks(imported, mode);
+                } else {
+                  await onRestoreBackup(imported);
+                }
+              }}
+              onNotify={onNotify}
+            />
+          ) : (
           <FoldersFirstExplorer
             items={noteExplorerItems}
             folders={effectiveFolders}
@@ -1218,6 +1342,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
             confirmDeleteFolder={confirmDeleteFolder}
             onConfirmDeleteFolderChange={setConfirmDeleteFolder}
           />
+          )}
         </div>
       ) : (
         <>

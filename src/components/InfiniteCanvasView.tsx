@@ -84,7 +84,9 @@ const STICKY_COLORS = ['#FEF08A', '#BFDBFE', '#BBF7D0', '#FBCFE8', '#FED7AA', '#
 const PEN_COLORS_LIGHT = ['#141B29', '#D93025', '#1D4ED8', '#047857', '#7C3AED', '#D97706'];
 const PEN_COLORS_DARK = ['#F8FAFC', '#F87171', '#60A5FA', '#34D399', '#C084FC', '#FBBF24'];
 const PEN_WIDTHS = [1.5, 2.5, 4, 6, 10];
-const ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.5, 2];
+const MIN_CANVAS_ZOOM = 0.25;
+const MAX_CANVAS_ZOOM = 10.0;
+const ZOOM_PRESETS = [0.25, 0.5, 1, 2, 4, 6, 8, 10];
 const BG_OPTIONS: Array<{id: CanvasBackgroundStyle; label: string}> = [
   {id: 'blank', label: 'Blank'},
   {id: 'dots', label: 'Dots'},
@@ -435,7 +437,10 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
   const zoomAtPoint = useCallback(
     (nextZoomRaw: number, screenX?: number, screenY?: number) => {
       const rect = stageRef.current?.getBoundingClientRect();
-      const nextZoom = Math.max(0.25, Math.min(2.5, Number(nextZoomRaw.toFixed(3))));
+      const nextZoom = Math.max(
+        MIN_CANVAS_ZOOM,
+        Math.min(MAX_CANVAS_ZOOM, Number(nextZoomRaw.toFixed(3)))
+      );
       updateCanvas((prev) => {
         if (!rect) return {...prev, zoom: nextZoom};
         const px = screenX ?? rect.width / 2;
@@ -656,12 +661,15 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
         const curMidX = (pts[0].x + pts[1].x) / 2 - (rect?.left ?? 0);
         const curMidY = (pts[0].y + pts[1].y) / 2 - (rect?.top ?? 0);
         const ps = pinchStateRef.current;
-        const nextZoom = Math.max(0.25, Math.min(2.5, ps.origZoom * (dist / ps.dist)));
+        const nextZoom = Math.max(
+          MIN_CANVAS_ZOOM,
+          Math.min(MAX_CANVAS_ZOOM, ps.origZoom * (dist / ps.dist))
+        );
         const wx = (ps.midX - ps.origVx) / ps.origZoom;
         const wy = (ps.midY - ps.origVy) / ps.origZoom;
         updateCanvas((prev) => ({
           ...prev,
-          zoom: Number(nextZoom.toFixed(2)),
+          zoom: Number(nextZoom.toFixed(3)),
           viewportX: Math.round(curMidX - wx * nextZoom),
           viewportY: Math.round(curMidY - wy * nextZoom),
         }));
@@ -1045,9 +1053,9 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
     [flushSave, onNotify, title]
   );
 
-  // Viewport Culling (only render objects intersecting visible screen + generous buffer)
+  // Viewport Culling (only render objects intersecting visible screen + zoom-scaled buffer)
   const visibleBounds = useMemo(() => {
-    const buffer = 220;
+    const buffer = 220 / Math.max(0.25, Math.min(canvas.zoom, 1));
     const minX = -canvas.viewportX / canvas.zoom - buffer;
     const minY = -canvas.viewportY / canvas.zoom - buffer;
     const maxX = (stageSize.w - canvas.viewportX) / canvas.zoom + buffer;
@@ -1073,21 +1081,29 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
     return [...frames, ...regular];
   }, [canvas.items, visibleBounds]);
 
+  // Bounding-box overlap culling so long strokes never vanish at high zoom (e.g. 1000%)
+  // when their individual vertices straddle the viewport edges.
   const visibleStrokes = useMemo(() => {
     const all = draftStroke ? [...canvas.strokes, draftStroke] : canvas.strokes;
     return all.filter((st) => {
       if (st.points.length < 2) return false;
+      let sMinX = Infinity;
+      let sMinY = Infinity;
+      let sMaxX = -Infinity;
+      let sMaxY = -Infinity;
       for (const p of st.points) {
-        if (
-          p.x >= visibleBounds.minX &&
-          p.x <= visibleBounds.maxX &&
-          p.y >= visibleBounds.minY &&
-          p.y <= visibleBounds.maxY
-        ) {
-          return true;
-        }
+        if (p.x < sMinX) sMinX = p.x;
+        if (p.y < sMinY) sMinY = p.y;
+        if (p.x > sMaxX) sMaxX = p.x;
+        if (p.y > sMaxY) sMaxY = p.y;
       }
-      return false;
+      const pad = Math.max(4, st.width);
+      return !(
+        sMaxX + pad < visibleBounds.minX ||
+        sMinX - pad > visibleBounds.maxX ||
+        sMaxY + pad < visibleBounds.minY ||
+        sMinY - pad > visibleBounds.maxY
+      );
     });
   }, [canvas.strokes, draftStroke, visibleBounds]);
 
@@ -1380,7 +1396,10 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
           <div className="flex items-center rounded border border-[#DCE1EA] bg-white dark:border-[#2C3548] dark:bg-[#1E2534]">
             <button
               type="button"
-              onClick={() => zoomAtPoint(canvas.zoom - 0.15)}
+              onClick={() => {
+                const step = canvas.zoom > 6 ? 1 : canvas.zoom > 2.5 ? 0.5 : 0.15;
+                zoomAtPoint(canvas.zoom - step);
+              }}
               className="rounded-l p-1 hover:bg-[#E2E8F0] cursor-pointer dark:hover:bg-[#232C3F]"
               title="Zoom out"
             >
@@ -1426,7 +1445,10 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => zoomAtPoint(canvas.zoom + 0.15)}
+              onClick={() => {
+                const step = canvas.zoom >= 6 ? 1 : canvas.zoom >= 2.5 ? 0.5 : 0.15;
+                zoomAtPoint(canvas.zoom + step);
+              }}
               className="rounded-r p-1 hover:bg-[#E2E8F0] cursor-pointer dark:hover:bg-[#232C3F]"
               title="Zoom in"
             >
@@ -1642,76 +1664,88 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
             className="pointer-events-none absolute inset-0 h-full w-full"
           >
             <defs>
-              {bgStyle === 'dots' && (
-                <pattern
-                  id="ic-bg-dots"
-                  width={scaledStep}
-                  height={scaledStep}
-                  patternUnits="userSpaceOnUse"
-                  x={canvas.viewportX}
-                  y={canvas.viewportY}
-                >
-                  <circle
-                    cx={scaledStep / 2}
-                    cy={scaledStep / 2}
-                    r={Math.max(0.8, 1.15 * canvas.zoom)}
-                    fill={patternLineColor}
-                  />
-                </pattern>
-              )}
-              {bgStyle === 'grid' && (
-                <pattern
-                  id="ic-bg-grid"
-                  width={scaledStep}
-                  height={scaledStep}
-                  patternUnits="userSpaceOnUse"
-                  x={canvas.viewportX}
-                  y={canvas.viewportY}
-                >
-                  <path
-                    d={`M ${scaledStep} 0 L 0 0 0 ${scaledStep}`}
-                    fill="none"
-                    stroke={patternLineColor}
-                    strokeWidth={0.85}
-                  />
-                </pattern>
-              )}
-              {bgStyle === 'lined' && (
-                <pattern
-                  id="ic-bg-lined"
-                  width={scaledStep}
-                  height={scaledStep}
-                  patternUnits="userSpaceOnUse"
-                  x={canvas.viewportX}
-                  y={canvas.viewportY}
-                >
-                  <line
-                    x1={0}
-                    y1={scaledStep - 0.5}
-                    x2={scaledStep}
-                    y2={scaledStep - 0.5}
-                    stroke={patternLineColor}
-                    strokeWidth={0.9}
-                  />
-                </pattern>
-              )}
-              {bgStyle === 'isometric' && (
-                <pattern
-                  id="ic-bg-iso"
-                  width={scaledStep}
-                  height={scaledStep * 1.732}
-                  patternUnits="userSpaceOnUse"
-                  x={canvas.viewportX}
-                  y={canvas.viewportY}
-                >
-                  <path
-                    d={`M 0 0 L ${scaledStep} ${scaledStep * 1.732} M ${scaledStep} 0 L 0 ${scaledStep * 1.732} M 0 ${scaledStep * 0.866} L ${scaledStep} ${scaledStep * 0.866}`}
-                    fill="none"
-                    stroke={patternLineColor}
-                    strokeWidth={0.7}
-                  />
-                </pattern>
-              )}
+              {(() => {
+                const wrapMod = (val: number, period: number) =>
+                  period > 0 ? ((val % period) + period) % period : 0;
+                const patX = wrapMod(canvas.viewportX, scaledStep);
+                const patY = wrapMod(canvas.viewportY, scaledStep);
+                const isoH = scaledStep * 1.732;
+                const isoY = wrapMod(canvas.viewportY, isoH);
+                return (
+                  <>
+                    {bgStyle === 'dots' && (
+                      <pattern
+                        id="ic-bg-dots"
+                        width={scaledStep}
+                        height={scaledStep}
+                        patternUnits="userSpaceOnUse"
+                        x={patX}
+                        y={patY}
+                      >
+                        <circle
+                          cx={scaledStep / 2}
+                          cy={scaledStep / 2}
+                          r={Math.max(0.8, Math.min(8, 1.15 * canvas.zoom))}
+                          fill={patternLineColor}
+                        />
+                      </pattern>
+                    )}
+                    {bgStyle === 'grid' && (
+                      <pattern
+                        id="ic-bg-grid"
+                        width={scaledStep}
+                        height={scaledStep}
+                        patternUnits="userSpaceOnUse"
+                        x={patX}
+                        y={patY}
+                      >
+                        <path
+                          d={`M ${scaledStep} 0 L 0 0 0 ${scaledStep}`}
+                          fill="none"
+                          stroke={patternLineColor}
+                          strokeWidth={0.85}
+                        />
+                      </pattern>
+                    )}
+                    {bgStyle === 'lined' && (
+                      <pattern
+                        id="ic-bg-lined"
+                        width={scaledStep}
+                        height={scaledStep}
+                        patternUnits="userSpaceOnUse"
+                        x={patX}
+                        y={patY}
+                      >
+                        <line
+                          x1={0}
+                          y1={scaledStep - 0.5}
+                          x2={scaledStep}
+                          y2={scaledStep - 0.5}
+                          stroke={patternLineColor}
+                          strokeWidth={0.9}
+                        />
+                      </pattern>
+                    )}
+                    {bgStyle === 'isometric' && (
+                      <pattern
+                        id="ic-bg-iso"
+                        width={scaledStep}
+                        height={isoH}
+                        patternUnits="userSpaceOnUse"
+                        x={patX}
+                        y={isoY}
+                      >
+                        <path
+                          d={`M 0 0 L ${scaledStep} ${isoH} M ${scaledStep} 0 L 0 ${isoH} M 0 ${scaledStep * 0.866} L ${scaledStep} ${scaledStep * 0.866}`}
+                          fill="none"
+                          stroke={patternLineColor}
+                          strokeWidth={0.7}
+                        />
+                      </pattern>
+                    )}
+                  </>
+                );
+              })()}
             </defs>
             <rect
               width="100%"
@@ -2031,9 +2065,10 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
 
             {visibleStrokes.map((st) => {
               const d = st.points
-                .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+                .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(2)} ${p.y.toFixed(2)}`)
                 .join(' ');
               const isSel = selectedStrokeIds.includes(st.id);
+              const haloExtra = 6 / Math.max(0.5, canvas.zoom);
               return (
                 <g key={st.id}>
                   {isSel && (
@@ -2042,9 +2077,10 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                       fill="none"
                       stroke="#2563EB"
                       strokeOpacity={0.35}
-                      strokeWidth={st.width + 6}
+                      strokeWidth={st.width + haloExtra}
                       strokeLinecap="round"
                       strokeLinejoin="round"
+                      shapeRendering="geometricPrecision"
                     />
                   )}
                   <path
@@ -2055,6 +2091,7 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                     strokeWidth={st.width}
                     strokeLinecap="round"
                     strokeLinejoin="round"
+                    shapeRendering="geometricPrecision"
                   />
                 </g>
               );

@@ -1,0 +1,500 @@
+{
+  "format": "folioforge-workbook",
+  "version": 1,
+  "title": "Semester 8-Subject Workbook",
+  "description": "Starter workbook containing Biochemistry, Molecular Biology, Computer, Genetics, Statistical Biology, Perl Programming, German, and Open Elective.",
+  "exportedAt": "2026-12-28T09:00:00.000Z",
+  "notebooks": [
+    {
+      "id": "nb-sem8-biochemistry",
+      "docKey": "standalone",
+      "docName": "Biochemistry Notebook",
+      "title": "Biochemistry",
+      "subject": "Biochemistry",
+      "date": "2026-12-28",
+      "template": "cornell",
+      "font": "handwriting",
+      "entries": [
+        {
+          "id": "ne-sem8-biochemistry-1",
+          "cue": "Biomolecules & Amino Acids",
+          "note": "Structure, classification, pKa values, peptide bond formation, and buffering capacity.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448400000,
+          "updatedAt": 1798448400000
+        },
+        {
+          "id": "ne-sem8-biochemistry-2",
+          "cue": "Enzymes & Kinetics",
+          "note": "Michaelis–Menten equation (v = Vmax[S] / (Km + [S])), Lineweaver–Burk plot, and inhibition types.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448401000,
+          "updatedAt": 1798448401000
+        },
+        {
+          "id": "ne-sem8-biochemistry-3",
+          "cue": "Carbohydrate Metabolism",
+          "note": "Glycolysis, Krebs (TCA) cycle, oxidative phosphorylation, and ATP yield per glucose.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448402000,
+          "updatedAt": 1798448402000
+        },
+        {
+          "id": "ne-sem8-biochemistry-4",
+          "cue": "Lipids, Nucleic Acids & Lab",
+          "note": "Beta-oxidation, membrane fluidity, spectrophotometry, and titration observations.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448403000,
+          "updatedAt": 1798448403000
+        }
+      ],
+      "summary": "Core biomolecules, enzyme kinetics, metabolic pathways, and lab notes.",
+      "createdAt": 1798448400000,
+      "updatedAt": 1798448400000
+    },
+    {
+      "id": "nb-sem8-molecular-biology",
+      "docKey": "standalone",
+      "docName": "Molecular Biology Notebook",
+      "title": "Molecular Biology",
+      "subject": "Molecular Biology",
+      "date": "2026-12-28",
+      "template": "cornell",
+      "font": "handwriting",
+      "entries": [
+        {
+          "id": "ne-sem8-molecular-biology-1",
+          "cue": "DNA Structure & Replication",
+          "note": "Antiparallel strands, leading vs. lagging strand, enzymes (helicase, primase, DNA Pol III, ligase).",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448340000,
+          "updatedAt": 1798448340000
+        },
+        {
+          "id": "ne-sem8-molecular-biology-2",
+          "cue": "Transcription & RNA Processing",
+          "note": "Promoters, RNA polymerase, 5′ capping, poly-A tail, and intron splicing.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448341000,
+          "updatedAt": 1798448341000
+        },
+        {
+          "id": "ne-sem8-molecular-biology-3",
+          "cue": "Translation & Protein Synthesis",
+          "note": "Ribosome subunits, tRNA charging, initiation/elongation/termination, and post-translational folding.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448342000,
+          "updatedAt": 1798448342000
+        },
+        {
+          "id": "ne-sem8-molecular-biology-4",
+          "cue": "Gene Regulation & Methods",
+          "note": "Lac/Trp operons, eukaryotic enhancers, PCR, gel electrophoresis, and blotting.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448343000,
+          "updatedAt": 1798448343000
+        }
+      ],
+      "summary": "Central dogma, genome organization, regulation of gene expression, and techniques.",
+      "createdAt": 1798448340000,
+      "updatedAt": 1798448340000
+    },
+    {
+      "id": "nb-sem8-computer",
+      "docKey": "standalone",
+      "docName": "Computer Notebook",
+      "title": "Computer",
+      "subject": "Computer",
+      "date": "2026-12-28",
+      "template": "outline",
+      "font": "handwriting",
+      "entries": [
+        {
+          "id": "ne-sem8-computer-1",
+          "cue": "Computer Architecture & Hardware",
+          "note": "CPU, ALU, memory hierarchy (registers, cache, RAM, storage), and input/output devices.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448280000,
+          "updatedAt": 1798448280000
+        },
+        {
+          "id": "ne-sem8-computer-2",
+          "cue": "Operating Systems & File Management",
+          "note": "Processes, memory allocation, directory trees, permissions, and shell basics.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448281000,
+          "updatedAt": 1798448281000
+        },
+        {
+          "id": "ne-sem8-computer-3",
+          "cue": "Networking & Internet Basics",
+          "note": "IP addressing, HTTP/HTTPS, DNS, client–server model, and safe data transfer.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448282000,
+          "updatedAt": 1798448282000
+        },
+        {
+          "id": "ne-sem8-computer-4",
+          "cue": "Algorithms & Practical Lab Notes",
+          "note": "Flowcharts, pseudocode, time complexity basics, and spreadsheet/document automation.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448283000,
+          "updatedAt": 1798448283000
+        }
+      ],
+      "summary": "Foundations of computing, operating systems, data handling, and everyday workflows.",
+      "createdAt": 1798448280000,
+      "updatedAt": 1798448280000
+    },
+    {
+      "id": "nb-sem8-genetics",
+      "docKey": "standalone",
+      "docName": "Genetics Notebook",
+      "title": "Genetics",
+      "subject": "Genetics",
+      "date": "2026-12-28",
+      "template": "cornell",
+      "font": "handwriting",
+      "entries": [
+        {
+          "id": "ne-sem8-genetics-1",
+          "cue": "Mendelian & Non-Mendelian Inheritance",
+          "note": "Segregation, independent assortment, dominance types, epistasis, and multiple alleles.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448220000,
+          "updatedAt": 1798448220000
+        },
+        {
+          "id": "ne-sem8-genetics-2",
+          "cue": "Linkage, Crossing Over & Mapping",
+          "note": "Recombination frequency, two-point and three-point test crosses, and map units (cM).",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448221000,
+          "updatedAt": 1798448221000
+        },
+        {
+          "id": "ne-sem8-genetics-3",
+          "cue": "Chromosomal Mutations & Pedigrees",
+          "note": "Aneuploidy, translocations, inversions, and autosomal vs. X-linked pedigree analysis.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448222000,
+          "updatedAt": 1798448222000
+        },
+        {
+          "id": "ne-sem8-genetics-4",
+          "cue": "Population & Quantitative Genetics",
+          "note": "Hardy–Weinberg equilibrium (p² + 2pq + q² = 1), drift, selection, and heritability.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448223000,
+          "updatedAt": 1798448223000
+        }
+      ],
+      "summary": "Mendelian inheritance, linkage mapping, chromosomal variations, and population genetics.",
+      "createdAt": 1798448220000,
+      "updatedAt": 1798448220000
+    },
+    {
+      "id": "nb-sem8-statistical-biology",
+      "docKey": "standalone",
+      "docName": "Statistical Biology Notebook",
+      "title": "Statistical Biology",
+      "subject": "Statistical Biology",
+      "date": "2026-12-28",
+      "template": "qa",
+      "font": "handwriting",
+      "entries": [
+        {
+          "id": "ne-sem8-statistical-biology-1",
+          "cue": "What measures summarize central tendency and spread?",
+          "note": "Mean, median, mode; range, variance (s²), standard deviation (s), standard error (SEM), and IQR.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448160000,
+          "updatedAt": 1798448160000
+        },
+        {
+          "id": "ne-sem8-statistical-biology-2",
+          "cue": "When do you use Normal, Binomial, and Poisson distributions?",
+          "note": "Normal: continuous measurements. Binomial: fixed-trial successes. Poisson: rare discrete counts per interval.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448161000,
+          "updatedAt": 1798448161000
+        },
+        {
+          "id": "ne-sem8-statistical-biology-3",
+          "cue": "How do you set up t-tests, ANOVA, and Chi-square?",
+          "note": "State H0/H1, verify assumptions, pick alpha (0.05), compute test statistic, and interpret p-value and effect size.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448162000,
+          "updatedAt": 1798448162000
+        },
+        {
+          "id": "ne-sem8-statistical-biology-4",
+          "cue": "What distinguishes correlation from linear regression?",
+          "note": "Correlation (r) quantifies strength/direction; regression fits y = a + bx for prediction and residual checks.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448163000,
+          "updatedAt": 1798448163000
+        }
+      ],
+      "summary": "Descriptive statistics, probability distributions, hypothesis testing, and biological data analysis.",
+      "createdAt": 1798448160000,
+      "updatedAt": 1798448160000
+    },
+    {
+      "id": "nb-sem8-perl-programming",
+      "docKey": "standalone",
+      "docName": "Perl Programming Notebook",
+      "title": "Perl Programming",
+      "subject": "Perl Programming",
+      "date": "2026-12-28",
+      "template": "blocks",
+      "font": "handwriting",
+      "entries": [
+        {
+          "id": "ne-sem8-perl-programming-1",
+          "cue": "Scalars, Arrays & Hashes",
+          "note": "$scalar, @array, %hash; use strict; use warnings; and lexical my variables.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448100000,
+          "updatedAt": 1798448100000
+        },
+        {
+          "id": "ne-sem8-perl-programming-2",
+          "cue": "Control Flow & Subroutines",
+          "note": "if/elsif/else, foreach/while loops, passing @_ arguments, and returning values cleanly.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448101000,
+          "updatedAt": 1798448101000
+        },
+        {
+          "id": "ne-sem8-perl-programming-3",
+          "cue": "Regular Expressions & FASTA Parsing",
+          "note": "m// matching, s/// substitution, capture groups ($1), and parsing sequence headers & lines.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448102000,
+          "updatedAt": 1798448102000
+        },
+        {
+          "id": "ne-sem8-perl-programming-4",
+          "cue": "File Handling & Useful Snippets",
+          "note": "open(my $fh, \"<\", $path) or die $!; chomp; split/join; and command-line one-liners.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448103000,
+          "updatedAt": 1798448103000
+        }
+      ],
+      "summary": "Perl syntax, sigils, regex text processing, file I/O, and bioinformatics scripting.",
+      "blocks": [
+        {
+          "id": "blk-sem8-perl-programming-h1",
+          "type": "h1",
+          "text": "Perl Programming",
+          "createdAt": 1798448100000,
+          "updatedAt": 1798448100000
+        },
+        {
+          "id": "blk-sem8-perl-programming-intro",
+          "type": "callout",
+          "calloutKind": "summary",
+          "calloutTitle": "Focus",
+          "text": "Perl syntax, sigils, regex text processing, file I/O, and bioinformatics scripting.",
+          "createdAt": 1798448100100,
+          "updatedAt": 1798448100100
+        },
+        {
+          "id": "blk-sem8-perl-programming-code",
+          "type": "code",
+          "codeLanguage": "bash",
+          "codeFilename": "hello.pl",
+          "text": "#!/usr/bin/env perl\nuse strict;\nuse warnings;\n\nmy $topic = \"Bioinformatics\";\nprint \"Studying Perl for $topic\\n\";",
+          "createdAt": 1798448100200,
+          "updatedAt": 1798448100200
+        },
+        {
+          "id": "blk-sem8-perl-programming-t-0",
+          "type": "h2",
+          "text": "Scalars, Arrays & Hashes",
+          "createdAt": 1798448100300,
+          "updatedAt": 1798448100300
+        },
+        {
+          "id": "blk-sem8-perl-programming-p-0",
+          "type": "paragraph",
+          "text": "$scalar, @array, %hash; use strict; use warnings; and lexical my variables.",
+          "createdAt": 1798448100310,
+          "updatedAt": 1798448100310
+        },
+        {
+          "id": "blk-sem8-perl-programming-t-1",
+          "type": "h2",
+          "text": "Control Flow & Subroutines",
+          "createdAt": 1798448100350,
+          "updatedAt": 1798448100350
+        },
+        {
+          "id": "blk-sem8-perl-programming-p-1",
+          "type": "paragraph",
+          "text": "if/elsif/else, foreach/while loops, passing @_ arguments, and returning values cleanly.",
+          "createdAt": 1798448100360,
+          "updatedAt": 1798448100360
+        },
+        {
+          "id": "blk-sem8-perl-programming-t-2",
+          "type": "h2",
+          "text": "Regular Expressions & FASTA Parsing",
+          "createdAt": 1798448100400,
+          "updatedAt": 1798448100400
+        },
+        {
+          "id": "blk-sem8-perl-programming-p-2",
+          "type": "paragraph",
+          "text": "m// matching, s/// substitution, capture groups ($1), and parsing sequence headers & lines.",
+          "createdAt": 1798448100410,
+          "updatedAt": 1798448100410
+        },
+        {
+          "id": "blk-sem8-perl-programming-t-3",
+          "type": "h2",
+          "text": "File Handling & Useful Snippets",
+          "createdAt": 1798448100450,
+          "updatedAt": 1798448100450
+        },
+        {
+          "id": "blk-sem8-perl-programming-p-3",
+          "type": "paragraph",
+          "text": "open(my $fh, \"<\", $path) or die $!; chomp; split/join; and command-line one-liners.",
+          "createdAt": 1798448100460,
+          "updatedAt": 1798448100460
+        }
+      ],
+      "createdAt": 1798448100000,
+      "updatedAt": 1798448100000
+    },
+    {
+      "id": "nb-sem8-german",
+      "docKey": "standalone",
+      "docName": "German Notebook",
+      "title": "German",
+      "subject": "German",
+      "date": "2026-12-28",
+      "template": "twocolumn",
+      "font": "handwriting",
+      "entries": [
+        {
+          "id": "ne-sem8-german-1",
+          "cue": "Greetings & Daily Phrases",
+          "note": "Guten Morgen · Guten Tag · Wie geht es dir? · Entschuldigung · Vielen Dank · Auf Wiedersehen.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448040000,
+          "updatedAt": 1798448040000
+        },
+        {
+          "id": "ne-sem8-german-2",
+          "cue": "Articles & Cases (Nominativ / Akkusativ / Dativ)",
+          "note": "der / die / das — practice gender alongside every new noun plus plural forms.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448041000,
+          "updatedAt": 1798448041000
+        },
+        {
+          "id": "ne-sem8-german-3",
+          "cue": "Core Verbs & Conjugation",
+          "note": "sein (bin/bist/ist), haben (habe/hast/hat), machen, gehen, sprechen, and modal verbs.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448042000,
+          "updatedAt": 1798448042000
+        },
+        {
+          "id": "ne-sem8-german-4",
+          "cue": "Word Order & Practice Sentences",
+          "note": "V2 rule in main clauses; conjugated verb at end in subordinate clauses (weil, dass, wenn).",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798448043000,
+          "updatedAt": 1798448043000
+        }
+      ],
+      "summary": "Vocabulary, grammar tables, article rules (der/die/das), and speaking practice.",
+      "createdAt": 1798448040000,
+      "updatedAt": 1798448040000
+    },
+    {
+      "id": "nb-sem8-open-elective",
+      "docKey": "standalone",
+      "docName": "Open Elective Notebook",
+      "title": "Open Elective",
+      "subject": "Open Elective",
+      "date": "2026-12-28",
+      "template": "cornell",
+      "font": "handwriting",
+      "entries": [
+        {
+          "id": "ne-sem8-open-elective-1",
+          "cue": "Course Details & Syllabus",
+          "note": "Course title, instructor, credit weight, key reference books, and assessment breakdown.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798447980000,
+          "updatedAt": 1798447980000
+        },
+        {
+          "id": "ne-sem8-open-elective-2",
+          "cue": "Unit 1–2 Key Concepts",
+          "note": "Core definitions, frameworks, case studies, and questions raised during lectures.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798447981000,
+          "updatedAt": 1798447981000
+        },
+        {
+          "id": "ne-sem8-open-elective-3",
+          "cue": "Unit 3–4 Applications & Readings",
+          "note": "Reading takeaways, comparative notes, and interdisciplinary links.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798447982000,
+          "updatedAt": 1798447982000
+        },
+        {
+          "id": "ne-sem8-open-elective-4",
+          "cue": "Assignments & Revision Checklist",
+          "note": "Deadlines, project milestones, past-paper topics, and summary notes before finals.",
+          "pageNumber": 1,
+          "indent": 0,
+          "createdAt": 1798447983000,
+          "updatedAt": 1798447983000
+        }
+      ],
+      "summary": "Flexible cross-disciplinary course notes, readings, assignments, and exam revision.",
+      "createdAt": 1798447980000,
+      "updatedAt": 1798447980000
+    }
+  ]
+}

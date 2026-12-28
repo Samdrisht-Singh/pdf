@@ -22,6 +22,14 @@ import type {
   WorkingCopyRecord,
   WorkingCopyViewMode,
 } from '../types/document';
+import type {CopyBarItemId} from '../engines/topBarPrefsEngine';
+
+const DEFAULT_COPY_BAR_ORDER: CopyBarItemId[] = [
+  'original',
+  'myCopy',
+  'savedStatus',
+  'copyMenu',
+];
 
 interface WorkingCopyBarProps {
   variant?: 'bar' | 'inline';
@@ -44,6 +52,8 @@ interface WorkingCopyBarProps {
   syncStatusLabel?: string;
   syncConflictCount?: number;
   onOpenSyncSettings?: () => void;
+  order?: CopyBarItemId[];
+  hiddenIds?: ReadonlySet<CopyBarItemId>;
 }
 
 export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
@@ -67,6 +77,8 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
   syncStatusLabel,
   syncConflictCount = 0,
   onOpenSyncSettings,
+  order = DEFAULT_COPY_BAR_ORDER,
+  hiddenIds,
 }) => {
   const [copyMenuOpen, setCopyMenuOpen] = useState(false);
   const [menuPos, setMenuPos] = useState<{
@@ -180,84 +192,112 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
     ? 'relative z-10 flex items-center gap-1.5 shrink-0 select-none text-xs'
     : 'relative z-10 h-9 w-full max-w-full min-w-0 overflow-x-auto no-scrollbar bg-[#F8FAFC] dark:bg-[#111722] border-b border-[#E2E8F0] dark:border-[#243044] px-2.5 sm:px-3.5 flex items-center justify-between gap-2 text-xs shrink-0 select-none';
 
-  return (
-    <div
-      data-working-copy-bar="true"
-      className={wrapperClass}
-    >
-      {/* Original file | My copy segmented toggle */}
-      <div
-        className={`flex items-center p-0.5 rounded-md ${
-          isInline
-            ? 'bg-white/10'
-            : 'bg-[#E2E8F0]/70 dark:bg-[#1E293B]'
-        }`}
-        role="group"
-        aria-label="Document version view"
-      >
-        <button
-          type="button"
-          onClick={() => onChangeViewMode('original')}
-          aria-pressed={viewMode === 'original'}
-          className={`h-5 px-2 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            viewMode === 'original'
-              ? isInline
-                ? 'bg-white text-[#141B29] shadow-xs'
-                : 'bg-white dark:bg-[#0F141E] text-[#141B29] dark:text-slate-100 shadow-xs'
-              : isInline
-                ? 'text-slate-300 hover:text-white'
-                : 'text-[#5A6578] dark:text-slate-400 hover:text-[#141B29] dark:hover:text-slate-200'
-          }`}
-          title="View immutable read-only original PDF"
-        >
-          Original file
-        </button>
-        <button
-          type="button"
-          onClick={() => onChangeViewMode('copy')}
-          aria-pressed={viewMode === 'copy'}
-          className={`h-5 px-2 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            viewMode === 'copy'
-              ? 'bg-[#D93025] text-white shadow-xs'
-              : isInline
-                ? 'text-slate-300 hover:text-white'
-                : 'text-[#5A6578] dark:text-slate-400 hover:text-[#141B29] dark:hover:text-slate-200'
-          }`}
-          title="Work on your autosaved local copy"
-        >
-          My copy
-        </button>
-      </div>
+  const visibleOrder = order.filter((id) => !hiddenIds?.has(id));
+  if (visibleOrder.length === 0) return null;
 
-      {/* Single clear save state */}
-      <div className="hidden sm:flex items-center shrink-0">{statusNode}</div>
+  const isModeSegmented = (id: CopyBarItemId) => id === 'original' || id === 'myCopy';
+  const renderedBlocks: React.ReactNode[] = [];
 
-      {/* Unified Copy menu (Copies, Snapshots, Sync, Storage, Export) */}
-      <div ref={menuRef} className="relative shrink-0">
-        <button
-          ref={copyBtnRef}
-          type="button"
-          onClick={() => {
-            if (!copyMenuOpen && copyBtnRef.current) {
-              updateMenuPosition();
-            }
-            setCopyMenuOpen((v) => !v);
-          }}
-          aria-expanded={copyMenuOpen}
-          className={`h-6 px-2 rounded inline-flex items-center gap-1 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+  for (let i = 0; i < visibleOrder.length; i++) {
+    const id = visibleOrder[i];
+    if (isModeSegmented(id)) {
+      const segItems: CopyBarItemId[] = [];
+      while (i < visibleOrder.length && isModeSegmented(visibleOrder[i])) {
+        segItems.push(visibleOrder[i]);
+        i++;
+      }
+      i--;
+      renderedBlocks.push(
+        <div
+          key={`seg-${segItems.join('-')}`}
+          className={`flex items-center p-0.5 rounded-md ${
             isInline
-              ? 'text-slate-200 hover:bg-white/10 hover:text-white'
-              : 'text-[#141B29] dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+              ? 'bg-white/10'
+              : 'bg-[#E2E8F0]/70 dark:bg-[#1E293B]'
           }`}
-          title={`Copy & export options (${activeCopy?.name ?? 'My copy'})`}
+          role="group"
+          aria-label="Document version view"
         >
-          <Copy className="w-3 h-3 shrink-0" />
-          <span>Copy</span>
-          {(storageStatus?.isNearLimit || syncConflictCount > 0) && (
-            <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+          {segItems.map((segId) =>
+            segId === 'original' ? (
+              <button
+                key="original"
+                type="button"
+                onClick={() => onChangeViewMode('original')}
+                aria-pressed={viewMode === 'original'}
+                className={`h-5 px-2 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  viewMode === 'original'
+                    ? isInline
+                      ? 'bg-white text-[#141B29] shadow-xs'
+                      : 'bg-white dark:bg-[#0F141E] text-[#141B29] dark:text-slate-100 shadow-xs'
+                    : isInline
+                      ? 'text-slate-300 hover:text-white'
+                      : 'text-[#5A6578] dark:text-slate-400 hover:text-[#141B29] dark:hover:text-slate-200'
+                }`}
+                title="View immutable read-only original copy"
+              >
+                Original copy
+              </button>
+            ) : (
+              <button
+                key="myCopy"
+                type="button"
+                onClick={() => onChangeViewMode('copy')}
+                aria-pressed={viewMode === 'copy'}
+                className={`h-5 px-2 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  viewMode === 'copy'
+                    ? 'bg-[#D93025] text-white shadow-xs'
+                    : isInline
+                      ? 'text-slate-300 hover:text-white'
+                      : 'text-[#5A6578] dark:text-slate-400 hover:text-[#141B29] dark:hover:text-slate-200'
+                }`}
+                title="Work on your autosaved local copy"
+              >
+                My copy
+              </button>
+            )
           )}
-          <ChevronDown className="w-3 h-3 opacity-75 shrink-0" />
-        </button>
+        </div>
+      );
+      continue;
+    }
+
+    if (id === 'savedStatus') {
+      renderedBlocks.push(
+        <div key="savedStatus" className="hidden sm:flex items-center shrink-0">
+          {statusNode}
+        </div>
+      );
+      continue;
+    }
+
+    if (id === 'copyMenu') {
+      renderedBlocks.push(
+        <div key="copyMenu" ref={menuRef} className="relative shrink-0">
+          <button
+            ref={copyBtnRef}
+            type="button"
+            onClick={() => {
+              if (!copyMenuOpen && copyBtnRef.current) {
+                updateMenuPosition();
+              }
+              setCopyMenuOpen((v) => !v);
+            }}
+            aria-expanded={copyMenuOpen}
+            className={`h-6 px-2 rounded inline-flex items-center gap-1 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              isInline
+                ? 'text-slate-200 hover:bg-white/10 hover:text-white'
+                : 'text-[#141B29] dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+            }`}
+            title={`Copy & export options (${activeCopy?.name ?? 'My copy'})`}
+          >
+            <Copy className="w-3 h-3 shrink-0" />
+            <span>Copy</span>
+            {(storageStatus?.isNearLimit || syncConflictCount > 0) && (
+              <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+            )}
+            <ChevronDown className="w-3 h-3 opacity-75 shrink-0" />
+          </button>
 
         {copyMenuOpen &&
           typeof document !== 'undefined' &&
@@ -467,7 +507,14 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
             </div>,
             document.body
           )}
-      </div>
+        </div>
+      );
+    }
+  }
+
+  return (
+    <div data-working-copy-bar="true" className={wrapperClass}>
+      {renderedBlocks}
     </div>
   );
 };

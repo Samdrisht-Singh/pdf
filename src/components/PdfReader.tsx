@@ -44,6 +44,7 @@ import React, {
 import {exportNotebookViewToPdf} from '../engines/notebookExportEngine';
 import {destroyPdfDocument, loadPdfDocument} from '../engines/pdfjsLoader';
 import {
+  computeNotebookPageMetrics,
   detectDocumentRepeatedChrome,
   extractPdfPageReflow,
   type ReflowPageData,
@@ -65,6 +66,7 @@ import {
 } from '../engines/pdfViewportLayout';
 import {getTotalPageExpansionNorm} from '../engines/pageReflowShiftEngine';
 import {
+  MAX_DOC_ZOOM,
   captureContentPointAnchorFromDom,
   clampDocZoom,
   computeAccumulatedWheelPinchScale,
@@ -469,7 +471,7 @@ interface PdfReaderProps {
   ) => void;
 }
 
-const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4];
+const ZOOM_PRESETS = [0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 10];
 const EMPTY_ANNOTATIONS: PdfAnnotation[] = [];
 const EMPTY_STROKES: StylusStroke[] = [];
 const EMPTY_OCCLUSION_MASKS: ImageOcclusionMask[] = [];
@@ -1551,12 +1553,17 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     };
   }, [renderQueue]);
 
-  // Reset measured Notebook page heights when switching notebook mode or theme structure;
-  // do NOT wipe them on tab.zoom/fitMode changes so pages never collapse while ResizeObserver re-measures!
+  const nbZoomFactor = tab.fitMode === 'custom' ? tab.zoom : 1.0;
+
+  // Reset measured Notebook page heights whenever layout-affecting parameters change
+  // (including zoomFactor and readingWidth) so stale heights from a previous zoom/orientation
+  // never cause overlap or massive gaps. defaultNbSize scales immediately via computeNotebookPageMetrics.
   useEffect(() => {
     setNbMeasuredHeights((prev) => (prev.size === 0 ? prev : new Map()));
   }, [
     notebookMode,
+    nbZoomFactor,
+    readingWidth,
     activeNbTheme.paperStyle,
     activeNbTheme.lineHeight,
     activeNbTheme.fontFamily,
@@ -1625,12 +1632,12 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         tab.viewMode === 'double'
           ? Math.min(availW, 1320) / 2 - 14
           : fitWidthCap;
-      raw = Math.max(0.25, Math.min(4, targetW / basePageSize.width));
+      raw = Math.max(0.25, Math.min(MAX_DOC_ZOOM, targetW / basePageSize.width));
     } else if (tab.fitMode === 'page') {
       const targetW = tab.viewMode === 'double' ? availW / 2 - 14 : availW;
       const scaleW = targetW / basePageSize.width;
       const scaleH = availH / basePageSize.height;
-      raw = Math.max(0.25, Math.min(4, Math.min(scaleW, scaleH)));
+      raw = Math.max(0.25, Math.min(MAX_DOC_ZOOM, Math.min(scaleW, scaleH)));
     }
     return Math.round(raw * 1000) / 1000;
   }, [
@@ -1655,12 +1662,23 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         activeNbTheme.pageWidth,
         getReadingWidthCapPx(readingWidth)
       );
+      const nbMetrics = computeNotebookPageMetrics(
+        activeNbTheme.lineHeight,
+        nbZoomFactor,
+        containerSize.w,
+        {
+          pageWidthPx: nbWidthCap,
+          sideMarginUnits: activeNbTheme.sideMarginUnits,
+          showMarginLine: activeNbTheme.showMarginLine,
+          marginLineUnits: activeNbTheme.marginLineUnits,
+        }
+      );
       const defaultNbSize: PageBaseSize = {
-        width: Math.max(
-          280,
-          Math.min(containerSize.w - (isPhone ? 24 : 80), nbWidthCap)
+        width: nbMetrics.pageWidthPx,
+        height: Math.max(
+          nbMetrics.unitPx * 28,
+          Math.round(nbMetrics.pageWidthPx * 1.25)
         ),
-        height: Math.max(activeNbTheme.lineHeight * 38, 920),
       };
       return computeContinuousLayout({
         numPages,
@@ -1713,6 +1731,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     notebookMode,
     activeNbTheme.pageWidth,
     activeNbTheme.lineHeight,
+    activeNbTheme.sideMarginUnits,
+    activeNbTheme.showMarginLine,
+    activeNbTheme.marginLineUnits,
+    nbZoomFactor,
     nbMeasuredHeights,
     effectiveScale,
     pageSizesMap,
@@ -4352,7 +4374,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setZoomCustom(effectiveScale - 0.25)}
+                      onClick={() => {
+                        const step = effectiveScale > 6 ? 1 : effectiveScale > 3 ? 0.5 : 0.25;
+                        setZoomCustom(effectiveScale - step);
+                      }}
                       className="w-7 h-7 rounded-md border border-[#E2E8F0] dark:border-white/12 inline-flex items-center justify-center hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
                       aria-label="Zoom out"
                     >
@@ -4361,7 +4386,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                     <input
                       type="range"
                       min={25}
-                      max={400}
+                      max={1000}
                       step={5}
                       value={Math.round(effectiveScale * 100)}
                       onChange={(e) => setZoomCustom(Number(e.target.value) / 100)}
@@ -4370,15 +4395,18 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                     />
                     <button
                       type="button"
-                      onClick={() => setZoomCustom(effectiveScale + 0.25)}
+                      onClick={() => {
+                        const step = effectiveScale >= 6 ? 1 : effectiveScale >= 3 ? 0.5 : 0.25;
+                        setZoomCustom(effectiveScale + step);
+                      }}
                       className="w-7 h-7 rounded-md border border-[#E2E8F0] dark:border-white/12 inline-flex items-center justify-center hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
                       aria-label="Zoom in"
                     >
                       <Plus className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div className="grid grid-cols-3 gap-1">
-                    {[0.75, 1, 1.5, 2, 3, 4].map((preset) => (
+                  <div className="grid grid-cols-4 gap-1">
+                    {[0.75, 1, 2, 4, 6, 8, 10].map((preset) => (
                       <button
                         key={preset}
                         type="button"
@@ -4386,7 +4414,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                           setZoomCustom(preset);
                           setZoomPopoverOpen(false);
                         }}
-                        className={`h-7 rounded-md font-mono tabular-nums text-[11px] cursor-pointer border ${
+                        className={`h-7 rounded-md font-mono tabular-nums text-[10.5px] cursor-pointer border ${
                           Math.abs(effectiveScale - preset) < 0.02
                             ? 'bg-[#2563EB]/15 border-[#3B82F6] text-[#2563EB] dark:text-[#60A5FA] font-semibold'
                             : 'border-[#E2E8F0] dark:border-white/12 hover:bg-slate-100 dark:hover:bg-white/10'
@@ -4403,7 +4431,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                   type="button"
                   onClick={() => setZoomPopoverOpen((v) => !v)}
                   className="h-8 pl-3 pr-2 font-mono tabular-nums text-[11.5px] font-semibold text-[#141B29] dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
-                  title="Adjust zoom (25%–400%)"
+                  title="Adjust zoom (25%–1000%)"
                   aria-label="Open zoom presets"
                 >
                   {Math.round(effectiveScale * 100)}%

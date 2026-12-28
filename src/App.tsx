@@ -100,6 +100,7 @@ import {
   Underline,
   Undo2,
   Unlock,
+  Upload,
   Volume2,
   WifiOff,
   Wrench,
@@ -172,6 +173,8 @@ import {
   type ConfirmDeleteFolderState,
 } from './components/FoldersFirstExplorer';
 import {StudyNotesPanel} from './components/StudyNotesPanel';
+import {NotebooksShelf} from './components/NotebooksShelf';
+import {MAX_DOC_ZOOM, MIN_DOC_ZOOM} from './engines/pinchZoomEngine';
 import {
   StudyPackModal,
   type StudyPackModalTab,
@@ -183,6 +186,14 @@ import {HighlighterDotBar} from './components/HighlighterDotBar';
 import {HighlighterPalettePopover} from './components/HighlighterPalettePopover';
 import {ToolsStudio, type ToolsSubMode} from './components/ToolsStudio';
 import {WorkingCopyBar} from './components/WorkingCopyBar';
+import {ToolbarCustomizerModal} from './components/ToolbarCustomizerModal';
+import {
+  loadTopBarPrefs,
+  saveTopBarPrefs,
+  type CopyBarItemId,
+  type FileBarItemId,
+  type TopBarPrefs,
+} from './engines/topBarPrefsEngine';
 import {SyncSettingsModal} from './components/SyncSettingsModal';
 import {NewNotebookPdfModal} from './components/NewNotebookPdfModal';
 import {InfiniteCanvasView} from './components/InfiniteCanvasView';
@@ -696,6 +707,22 @@ export default function App() {
     typeof window !== 'undefined' ? window.innerWidth : 1280
   );
   const [dragHover, setDragHover] = useState(false);
+  const [topBarPrefs, setTopBarPrefs] = useState<TopBarPrefs>(() =>
+    loadTopBarPrefs()
+  );
+  const [toolbarCustomizerOpen, setToolbarCustomizerOpen] = useState(false);
+  const handleUpdateTopBarPrefs = useCallback((next: TopBarPrefs) => {
+    setTopBarPrefs(next);
+    saveTopBarPrefs(next);
+  }, []);
+  const copyBarHiddenSet = useMemo(
+    () => new Set<CopyBarItemId>(topBarPrefs.copyBarHidden),
+    [topBarPrefs.copyBarHidden]
+  );
+  const fileBarHiddenSet = useMemo(
+    () => new Set<FileBarItemId>(topBarPrefs.fileBarHidden),
+    [topBarPrefs.fileBarHidden]
+  );
 
   // v1.0 Persistent Session Restore, Recent Documents & New Notebook PDF Creator
   const [recentDocs, setRecentDocs] = useState<RecentDocumentRecord[]>([]);
@@ -3949,15 +3976,19 @@ export default function App() {
         setPreferences((p) => ({...p, notebookMode: !p.notebookMode}));
       } else if (hit('zoom-in') && activeTab && !showStartScreen) {
         e.preventDefault();
+        const curZ = activeTab.zoom ?? 1;
+        const step = curZ < 2.5 ? 0.15 : curZ < 6 ? 0.5 : 1.0;
         updateActiveTab({
           fitMode: 'custom',
-          zoom: Math.min(4, Math.round(((activeTab.zoom ?? 1) + 0.15) * 100) / 100),
+          zoom: Math.min(MAX_DOC_ZOOM, Math.round((curZ + step) * 100) / 100),
         });
       } else if (hit('zoom-out') && activeTab && !showStartScreen) {
         e.preventDefault();
+        const curZ = activeTab.zoom ?? 1;
+        const step = curZ <= 2.5 ? 0.15 : curZ <= 6 ? 0.5 : 1.0;
         updateActiveTab({
           fitMode: 'custom',
-          zoom: Math.max(0.25, Math.round(((activeTab.zoom ?? 1) - 0.15) * 100) / 100),
+          zoom: Math.max(MIN_DOC_ZOOM, Math.round((curZ - step) * 100) / 100),
         });
       } else if (hit('zoom-reset') && activeTab && !showStartScreen) {
         e.preventDefault();
@@ -5524,6 +5555,27 @@ export default function App() {
           setActiveNotebookId(restored[0].id);
         }
         return merged;
+      });
+      setNotesSaveStatus('saved');
+    },
+    []
+  );
+
+  const handleImportNotebooks = useCallback(
+    async (imported: StudyNotebook[], mode: 'merge' | 'copy') => {
+      setStudyNotebooks((prev) => {
+        const next =
+          mode === 'copy'
+            ? [...imported, ...prev]
+            : mergeNotebookLists(prev, imported);
+        saveStudyNotebooksLocal(next);
+        void bulkPutStudyNotesToDb(next).catch(() => {
+          // localStorage mirror remains authoritative if IndexedDB unavailable
+        });
+        if (imported[0]) {
+          setActiveNotebookId(imported[0].id);
+        }
+        return next;
       });
       setNotesSaveStatus('saved');
     },
@@ -9476,6 +9528,8 @@ export default function App() {
                 }
                 syncConflictCount={syncConflicts.length}
                 onOpenSyncSettings={() => setSyncModalOpen(true)}
+                order={topBarPrefs.copyBarOrder}
+                hiddenIds={copyBarHiddenSet}
               />
             )}
             {!isOnline && (
@@ -9635,77 +9689,102 @@ export default function App() {
             data-locked-top-bar="true"
             className="hidden md:flex w-full max-w-full min-w-0 shrink-0 h-11 px-2 lg:px-2.5 items-center justify-between gap-1.5 lg:gap-2 overflow-x-auto no-scrollbar"
           >
-            {/* Group 1: File CTA + Visible File & History Actions */}
+            {/* Group 1: User-customizable File CTA, Import, History & Customize Shortcut */}
             <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => setFilesDrawerOpen(true)}
-                className="h-8 inline-flex items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-white bg-[#D93025] hover:bg-[#B9261C] transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Menu className="w-3.5 h-3.5" />
-                <span>Files</span>
-              </button>
-
-              {(isToolbarItemVisible('download') ||
-                isToolbarItemVisible('saveVault') ||
-                isToolbarItemVisible('print') ||
-                isToolbarItemVisible('undo') ||
-                isToolbarItemVisible('redo')) && <ToolbarDivider />}
-
-              {isToolbarItemVisible('download') && (
-                <ToolbarIconBtn
-                  icon={Download}
-                  title="Download PDF (Ctrl+S)"
-                  disabled={!activeTab}
-                  onClick={() => void handleDownloadActivePdf()}
-                />
-              )}
-              {isToolbarItemVisible('saveVault') && (
-                <ToolbarIconBtn
-                  icon={Save}
-                  title="Save to Local Library"
-                  disabled={!activeTab}
-                  onClick={() => void handleSaveActiveToVault()}
-                />
-              )}
-              {isToolbarItemVisible('print') && (
-                <ToolbarIconBtn
-                  icon={Printer}
-                  title="Print PDF (Ctrl+P)"
-                  disabled={!activeTab}
-                  onClick={() => void handlePrintActivePdf()}
-                />
-              )}
-
-              {(isToolbarItemVisible('download') ||
-                isToolbarItemVisible('saveVault') ||
-                isToolbarItemVisible('print')) &&
-                (isToolbarItemVisible('undo') || isToolbarItemVisible('redo')) && (
-                  <ToolbarDivider />
-                )}
-
-              {isToolbarItemVisible('undo') && (
-                <ToolbarIconBtn
-                  icon={Undo2}
-                  title="Undo (Ctrl+Z)"
-                  disabled={
-                    !activeTab ||
-                    (activeTab.undoStack.length === 0 && !templateHistoryState.canUndo)
-                  }
-                  onClick={handleUndo}
-                />
-              )}
-              {isToolbarItemVisible('redo') && (
-                <ToolbarIconBtn
-                  icon={Redo2}
-                  title="Redo (Ctrl+Shift+Z)"
-                  disabled={
-                    !activeTab ||
-                    (activeTab.redoStack.length === 0 && !templateHistoryState.canRedo)
-                  }
-                  onClick={handleRedo}
-                />
-              )}
+              {topBarPrefs.fileBarOrder.map((itemId) => {
+                if (fileBarHiddenSet.has(itemId)) return null;
+                switch (itemId) {
+                  case 'files':
+                    return (
+                      <button
+                        key="files"
+                        type="button"
+                        onClick={() => setFilesDrawerOpen(true)}
+                        className="h-8 inline-flex items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-white bg-[#D93025] hover:bg-[#B9261C] transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Menu className="w-3.5 h-3.5" />
+                        <span>Files</span>
+                      </button>
+                    );
+                  case 'import':
+                    return (
+                      <ToolbarIconBtn
+                        key="import"
+                        icon={Upload}
+                        title="Import PDF from device"
+                        onClick={() => openFileInputRef.current?.click()}
+                      />
+                    );
+                  case 'download':
+                    return isToolbarItemVisible('download') ? (
+                      <ToolbarIconBtn
+                        key="download"
+                        icon={Download}
+                        title="Download PDF (Ctrl+S)"
+                        disabled={!activeTab}
+                        onClick={() => void handleDownloadActivePdf()}
+                      />
+                    ) : null;
+                  case 'saveVault':
+                    return isToolbarItemVisible('saveVault') ? (
+                      <ToolbarIconBtn
+                        key="saveVault"
+                        icon={Save}
+                        title="Save to Local Library"
+                        disabled={!activeTab}
+                        onClick={() => void handleSaveActiveToVault()}
+                      />
+                    ) : null;
+                  case 'print':
+                    return isToolbarItemVisible('print') ? (
+                      <ToolbarIconBtn
+                        key="print"
+                        icon={Printer}
+                        title="Print PDF (Ctrl+P)"
+                        disabled={!activeTab}
+                        onClick={() => void handlePrintActivePdf()}
+                      />
+                    ) : null;
+                  case 'undo':
+                    return isToolbarItemVisible('undo') ? (
+                      <ToolbarIconBtn
+                        key="undo"
+                        icon={Undo2}
+                        title="Undo (Ctrl+Z)"
+                        disabled={
+                          !activeTab ||
+                          (activeTab.undoStack.length === 0 && !templateHistoryState.canUndo)
+                        }
+                        onClick={handleUndo}
+                      />
+                    ) : null;
+                  case 'redo':
+                    return isToolbarItemVisible('redo') ? (
+                      <ToolbarIconBtn
+                        key="redo"
+                        icon={Redo2}
+                        title="Redo (Ctrl+Shift+Z)"
+                        disabled={
+                          !activeTab ||
+                          (activeTab.redoStack.length === 0 && !templateHistoryState.canRedo)
+                        }
+                        onClick={handleRedo}
+                      />
+                    ) : null;
+                  case 'customize':
+                    return (
+                      <ToolbarIconBtn
+                        key="customize"
+                        icon={SlidersHorizontal}
+                        title="Customize Top Toolbars"
+                        active={toolbarCustomizerOpen}
+                        onClick={() => setToolbarCustomizerOpen(true)}
+                      />
+                    );
+                  default:
+                    return null;
+                }
+              })}
             </div>
 
             {/* Group 2: Contextual Tools for Active Workspace (Select · Mark up · Add · View · Study) */}
@@ -11411,6 +11490,15 @@ export default function App() {
                             }}
                           />
                           <DropdownItem
+                            icon={SlidersHorizontal}
+                            label="Customize Toolbars"
+                            active={toolbarCustomizerOpen}
+                            onClick={() => {
+                              setToolbarCustomizerOpen(true);
+                              setMoreMenuOpen(false);
+                            }}
+                          />
+                          <DropdownItem
                             icon={Keyboard}
                             label="Shortcuts"
                             active={shortcutsOpen}
@@ -11650,6 +11738,20 @@ export default function App() {
             onOpenSampleForm={() => void handleOpenSampleFormPdf()}
             onOpenLibrary={() => setFilesDrawerOpen(true)}
             onGoStudio={(studio) => selectStudio(studio)}
+            notebooks={studyNotebooks}
+            activeNotebookId={activeNotebookId}
+            onOpenNotebook={(id) => {
+              setActiveNotebookId(id);
+              setNotesOpen(true);
+            }}
+            onCreateNotebook={(tpl) => {
+              const created = handleCreateNotebook(tpl);
+              setActiveNotebookId(created.id);
+              setNotesOpen(true);
+            }}
+            onDeleteNotebook={handleDeleteNotebook}
+            onImportNotebooks={handleImportNotebooks}
+            onNotify={notify}
           />
         ) : ribbonTab === 'images' ? (
           <ImagesPdfStudio
@@ -11901,6 +12003,20 @@ export default function App() {
             onOpenSampleForm={() => void handleOpenSampleFormPdf()}
             onOpenLibrary={() => setFilesDrawerOpen(true)}
             onGoStudio={(studio) => selectStudio(studio)}
+            notebooks={studyNotebooks}
+            activeNotebookId={activeNotebookId}
+            onOpenNotebook={(id) => {
+              setActiveNotebookId(id);
+              setNotesOpen(true);
+            }}
+            onCreateNotebook={(tpl) => {
+              const created = handleCreateNotebook(tpl);
+              setActiveNotebookId(created.id);
+              setNotesOpen(true);
+            }}
+            onDeleteNotebook={handleDeleteNotebook}
+            onImportNotebooks={handleImportNotebooks}
+            onNotify={notify}
           />
         ) : isReaderRibbon && readerDisplayTab ? (
           <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden relative">
@@ -12291,6 +12407,7 @@ export default function App() {
                   onUpdateNotebook={handleUpdateNotebook}
                   onDeleteNotebook={handleDeleteNotebook}
                   onRestoreBackup={handleRestoreNotesBackup}
+                  onImportNotebooks={handleImportNotebooks}
                   onJumpToPage={(pageNumber) => {
                     updateActiveTab({
                       currentPage: Math.max(
@@ -13164,6 +13281,68 @@ export default function App() {
         />
       )}
 
+      {/* Drag-and-Drop Top Toolbar & Copy Bar Customizer */}
+      <ToolbarCustomizerModal
+        open={toolbarCustomizerOpen}
+        prefs={topBarPrefs}
+        onChange={handleUpdateTopBarPrefs}
+        onClose={() => setToolbarCustomizerOpen(false)}
+      />
+
+      {/* Standalone Study Notes / Notebook Overlay when opened from StartScreen without an open PDF */}
+      {(showStartScreen || !activeTab) &&
+        !standaloneCanvasNotebookId &&
+        notesOpen &&
+        activeNotebook && (
+          <div className="fixed inset-0 z-[75] flex flex-col bg-[#FDFCF8] dark:bg-[#0D111A]">
+            <StudyNotesPanel
+              standalone
+              open={true}
+              onClose={() => setNotesOpen(false)}
+              notebooks={studyNotebooks}
+              activeNotebook={activeNotebook}
+              vaultFolders={vaultLibraryFolders}
+              onFoldersChanged={refreshVaultLibrary}
+              currentPage={1}
+              numPages={1}
+              notebookMode={preferences.notebookMode}
+              notebookPaper={activeNotebookTheme.paperStyle}
+              notebookLineHeight={activeNotebookTheme.lineHeight}
+              saveStatus={notesSaveStatus}
+              onSelectNotebook={setActiveNotebookId}
+              onCreateNotebook={handleCreateNotebook}
+              onUpdateNotebook={handleUpdateNotebook}
+              onDeleteNotebook={handleDeleteNotebook}
+              onRestoreBackup={handleRestoreNotesBackup}
+              onImportNotebooks={handleImportNotebooks}
+              onJumpToPage={() => {
+                setNotesOpen(false);
+              }}
+              onOpenExportedPdfTab={async (bytes, fileName) => {
+                await openPdfBytesInTab(fileName, bytes, false, undefined, {
+                  isNotebookPdf: true,
+                  initialPage: 1,
+                });
+                setNotesOpen(false);
+                setRibbonTab('home');
+              }}
+              pdfAnnotations={[]}
+              pdfBacklinkSources={[]}
+              onOpenNoteLink={handleOpenNoteLink}
+              onOpenPdfLink={handleOpenPdfLink}
+              onOpenRevisionSlides={(nb) => setRevisionSlidesNotebook(nb)}
+              onCreateNotebookWithBlocks={handleCreateNotebookWithBlocks}
+              onDefineWordText={(selectedText, avoidRect) =>
+                openDictionaryPopup(selectedText, avoidRect, 'lookup')
+              }
+              openDictionaryOnDoubleClick={Boolean(
+                preferences.openDictionaryOnDoubleClick
+              )}
+              onNotify={notify}
+            />
+          </div>
+        )}
+
       {/* Backstage Files Library / History / Settings Drawer */}
       <FilesDrawer
         open={filesDrawerOpen}
@@ -13986,18 +14165,28 @@ export default function App() {
             case 'tool-zoom-in':
               if (activeTab) {
                 ensureReader();
+                const step =
+                  activeTab.zoom < 2.5 ? 0.15 : activeTab.zoom < 6 ? 0.5 : 1.0;
                 updateActiveTab({
                   fitMode: 'custom',
-                  zoom: Math.min(4, Math.round((activeTab.zoom + 0.15) * 100) / 100),
+                  zoom: Math.min(
+                    MAX_DOC_ZOOM,
+                    Math.round((activeTab.zoom + step) * 100) / 100
+                  ),
                 });
               }
               break;
             case 'tool-zoom-out':
               if (activeTab) {
                 ensureReader();
+                const step =
+                  activeTab.zoom <= 2.5 ? 0.15 : activeTab.zoom <= 6 ? 0.5 : 1.0;
                 updateActiveTab({
                   fitMode: 'custom',
-                  zoom: Math.max(0.25, Math.round((activeTab.zoom - 0.15) * 100) / 100),
+                  zoom: Math.max(
+                    MIN_DOC_ZOOM,
+                    Math.round((activeTab.zoom - step) * 100) / 100
+                  ),
                 });
               }
               break;
@@ -14432,6 +14621,20 @@ const StartScreen: React.FC<{
   onOpenSampleForm: () => void;
   onOpenLibrary: () => void;
   onGoStudio: (studio: RibbonTab) => void;
+  notebooks?: StudyNotebook[];
+  activeNotebookId?: string | null;
+  onOpenNotebook?: (id: string) => void;
+  onCreateNotebook?: (template?: StudyNoteTemplate) => void;
+  onDeleteNotebook?: (id: string) => void;
+  onImportNotebooks?: (
+    notebooks: StudyNotebook[],
+    mode: 'merge' | 'copy'
+  ) => Promise<void> | void;
+  onNotify?: (
+    kind: 'success' | 'error' | 'info',
+    title: string,
+    detail?: string
+  ) => void;
 }> = ({
   hasOpenDocument,
   activeDocumentName,
@@ -14454,6 +14657,13 @@ const StartScreen: React.FC<{
   onOpenSampleForm,
   onOpenLibrary,
   onGoStudio,
+  notebooks = [],
+  activeNotebookId,
+  onOpenNotebook,
+  onCreateNotebook,
+  onDeleteNotebook,
+  onImportNotebooks,
+  onNotify,
 }) => {
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
@@ -14524,7 +14734,7 @@ const StartScreen: React.FC<{
 
   return (
     <div className="flex-1 overflow-auto flex items-start justify-center px-3 sm:px-5 py-5 sm:py-8">
-      <div className="w-full max-w-2xl rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-[0_8px_30px_rgba(15,23,42,0.06)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.45)] p-4 sm:p-9 space-y-6">
+      <div className="w-full max-w-4xl rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-[0_8px_30px_rgba(15,23,42,0.06)] dark:shadow-[0_12px_36px_rgba(0,0,0,0.45)] p-4 sm:p-9 space-y-6">
         {/* Editorial Brand Header */}
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
@@ -14604,6 +14814,26 @@ const StartScreen: React.FC<{
             </button>
           )}
         </div>
+
+        {/* Visual Notebooks Shelf + Workbook Import/Export */}
+        {onOpenNotebook &&
+          onCreateNotebook &&
+          onDeleteNotebook &&
+          onImportNotebooks &&
+          onNotify && (
+            <div className="pt-4 border-t border-[#E2E8F0] dark:border-[#243044]">
+              <NotebooksShelf
+                notebooks={notebooks}
+                activeNotebookId={activeNotebookId}
+                folders={vaultFolders}
+                onSelectNotebook={onOpenNotebook}
+                onCreateNotebook={onCreateNotebook}
+                onDeleteNotebook={onDeleteNotebook}
+                onImportNotebooks={onImportNotebooks}
+                onNotify={onNotify}
+              />
+            </div>
+          )}
 
         {/* Folders-First Library Organizer on Start Screen */}
         {(vaultFolders.length > 0 || pdfVaultFiles.length > 0 || newFolderOpen) && (

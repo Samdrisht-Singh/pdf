@@ -4177,14 +4177,14 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   height: chartH,
                   zIndex: isSel ? 16 : 9,
                 }}
-                className={`absolute rounded-lg overflow-hidden shadow-xs bg-white dark:bg-[#18202F] ${
+                className={`absolute overflow-visible bg-transparent ${
                   activeTool === 'select'
                     ? 'pointer-events-auto cursor-move'
                     : 'pointer-events-none'
                 } ${
                   isSel
-                    ? 'ring-2 ring-[#2563EB]'
-                    : 'ring-1 ring-slate-300/70 dark:ring-slate-600/70'
+                    ? 'ring-2 ring-[#2563EB] rounded-sm'
+                    : ''
                 } ${highlightedChangeId === ann.id ? 'ff-change-flash' : ''}`}
               >
                 <img
@@ -4269,14 +4269,14 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   height: diagH,
                   zIndex: isSel ? 16 : 9,
                 }}
-                className={`absolute rounded-lg overflow-hidden shadow-xs bg-white dark:bg-[#18202F] ${
+                className={`absolute overflow-visible bg-transparent ${
                   activeTool === 'select'
                     ? 'pointer-events-auto cursor-move'
                     : 'pointer-events-none'
                 } ${
                   isSel
-                    ? 'ring-2 ring-[#D93025]'
-                    : 'ring-1 ring-slate-300/70 dark:ring-slate-600/70'
+                    ? 'ring-2 ring-[#D93025] rounded-sm'
+                    : ''
                 } ${highlightedChangeId === ann.id ? 'ff-change-flash' : ''}`}
               >
                 <img

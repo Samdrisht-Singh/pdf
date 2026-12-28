@@ -601,9 +601,10 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     const el = sheetRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     let lastReportedH = 0;
-    const syncDims = (w: number, h: number) => {
-      const rw = Math.round(w);
-      const rh = Math.ceil(h);
+    const syncDims = () => {
+      const rect = el.getBoundingClientRect();
+      const rw = Math.round(Math.max(rect.width, el.offsetWidth));
+      const rh = Math.ceil(Math.max(el.offsetHeight, el.scrollHeight, rect.height));
       if (rw > 20 && rh > 20) {
         setSheetSize((prev) =>
           Math.abs(prev.w - rw) < 2 && Math.abs(prev.h - rh) < 2 ? prev : {w: rw, h: rh}
@@ -614,16 +615,16 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
         onMeasuredHeightRef.current?.(pageNumber, rh);
       }
     };
-    const initRect = el.getBoundingClientRect();
-    syncDims(initRect.width, initRect.height);
-    const obs = new ResizeObserver((entries) => {
-      const cr = entries[0]?.contentRect;
-      if (!cr) return;
-      syncDims(cr.width, cr.height);
+    syncDims();
+    const obs = new ResizeObserver(() => {
+      syncDims();
     });
     obs.observe(el);
+    if (contentRef.current) {
+      obs.observe(contentRef.current);
+    }
     return () => obs.disconnect();
-  }, [pageNumber, loading]);
+  }, [pageNumber, loading, zoomFactor]);
 
   const isTextMarkupTool =
     activeTool === 'highlight' ||
@@ -2765,7 +2766,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             className={`w-full flex items-center ${slotJustifyClass}`}
           >
             {block.dataUrl ? (
-              <div className="rounded-md bg-white dark:bg-[#141923] p-1 border border-amber-900/15 dark:border-slate-700 shadow-xs flex items-center justify-center">
+              <div className="flex items-center justify-center">
                 <img
                   src={block.dataUrl}
                   alt={block.caption || `Page ${pageNumber} figure`}
@@ -2773,7 +2774,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                     width: `${snapped.drawW}px`,
                     height: `${snapped.drawH}px`,
                   }}
-                  className="block object-contain rounded-[3px]"
+                  className="block object-contain"
                 />
               </div>
             ) : (
@@ -2892,7 +2893,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                 style={{height: `${snappedImg.slotHeightPx}px`}}
                 className="w-full flex items-center justify-center"
               >
-                <div className="rounded-md bg-white dark:bg-[#141923] p-1 border border-amber-900/15 dark:border-slate-700 shadow-xs flex items-center justify-center">
+                <div className="flex items-center justify-center">
                   <img
                     src={block.fallbackImageDataUrl}
                     alt={block.caption || `Page ${pageNumber} table`}
@@ -2900,7 +2901,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                       width: `${snappedImg.drawW}px`,
                       height: `${snappedImg.drawH}px`,
                     }}
-                    className="block object-contain rounded-[3px]"
+                    className="block object-contain"
                   />
                 </div>
               </div>
@@ -3422,14 +3423,13 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
         ['--nb-unit' as string]: `${unit}px`,
         ['--nb-line-color' as string]: resolvedLineRgba,
         ['--nb-line-color-v' as string]: resolvedGridVRgba,
-        contain: 'layout style',
       }}
       className={`group/sheet relative rounded-[2px] shrink-0 overflow-visible ${
         performanceMode ? 'shadow-none' : 'shadow-sm'
       } ${effectiveTheme.pencilGrain ? 'ff-pencil-stroke-text' : ''} ring-1 ring-black/10 dark:ring-white/10`}
     >
-      {/* Inner sheet frame: unruled header band on top, ruled/grid/dotted writing body below */}
-      <div className="relative w-full h-full rounded-[2px] overflow-hidden flex flex-col">
+      {/* Inner sheet frame: grows naturally to fit all content with zero clipping or page overlap */}
+      <div className="relative w-full rounded-[2px] flex flex-col">
         {effectiveTheme.pencilGrain && (
           <div
             aria-hidden="true"
@@ -3459,11 +3459,11 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           />
         )}
 
-        {/* Clean Unruled Register Header Band — ZERO ruled lines behind header text */}
+        {/* Clean Unruled Register Header Band — calm top margin with zero debug/status clutter */}
         <header
           data-notebook-header="unruled"
           style={{
-            height: `${metrics.paddingTopPx}px`,
+            height: `${Math.max(16, Math.round(metrics.paddingTopPx * 0.7))}px`,
             paddingLeft: `${metrics.marginLeftPx}px`,
             paddingRight: `${metrics.marginRightPx}px`,
             color: mutedTextColor,
@@ -3473,72 +3473,22 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                 }
               : {}),
           }}
-          className="relative shrink-0 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums select-none"
+          className="relative shrink-0 flex items-center justify-end gap-2 text-[11px] font-mono tabular-nums select-none"
         >
-          {!effectiveTheme.hidePageHeader ? (
-            <span data-nb-page-label="true" className="truncate">
-              {effectiveTheme.autoHeaderFooter
-                ? formatRegisterHeaderFooter(
-                    effectiveTheme.headerTemplate ||
-                      '{subject} · {date} · Notebook page {page} of {total} · PDF page {page}',
-                    {
-                      subject: 'Study Register',
-                      date: new Date().toLocaleDateString('en-IN', {
-                        day: '2-digit',
-                        month: 'short',
-                        year: 'numeric',
-                      }),
-                      page: pageNumber,
-                      totalPages: Math.max(pageNumber, numPages ?? pageNumber),
-                    }
-                  )
-                : `Notebook page ${pageNumber} of ${Math.max(pageNumber, numPages ?? pageNumber)} · PDF page ${pageNumber}`}
-            </span>
-          ) : (
-            <span />
+          {forceReflow && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setForceReflow(false);
+              }}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-sans font-medium text-[#D93025] hover:bg-[#D93025]/10 cursor-pointer"
+              title="Switch back to original PDF page"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Original</span>
+            </button>
           )}
-          <div className="flex items-center gap-2 shrink-0">
-            {/* Hidden headers / footers / watermarks toggle */}
-            {hiddenChrome.length > 0 && onPatchDocState && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onPatchDocState((prev) => ({
-                    ...prev,
-                    showHiddenChrome: !prev.showHiddenChrome,
-                  }));
-                }}
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-sans font-medium hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer whitespace-nowrap"
-                style={{color: showChrome ? '#D93025' : mutedTextColor}}
-                title="Show or hide detected headers, footers, page numbers and watermarks"
-              >
-                {showChrome ? (
-                  <EyeOff className="w-3 h-3" />
-                ) : (
-                  <Eye className="w-3 h-3" />
-                )}
-                <span>
-                  {hiddenChrome.length} hidden · {showChrome ? 'Hide' : 'Show'}
-                </span>
-              </button>
-            )}
-            {forceReflow && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setForceReflow(false);
-                }}
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-sans font-medium text-[#D93025] hover:bg-[#D93025]/10 cursor-pointer"
-                title="Switch back to original PDF page"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>Original</span>
-              </button>
-            )}
-            <span>{unit}px</span>
-          </div>
 
           {/* Top double header rule along bottom edge of unruled header */}
           <div
@@ -3610,10 +3560,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                 )}
                 theme={effectiveTheme}
                 stylusSettings={stylusSettings ?? DEFAULT_STYLUS_SETTINGS}
-                width={Math.max(460, Math.min(760, Math.round(metrics.pageWidthPx - 32)))}
+                width={Math.max(240, Math.round(metrics.pageWidthPx - 24))}
                 height={Math.round(
-                  Math.max(460, Math.min(760, Math.round(metrics.pageWidthPx - 32))) *
-                    1.36
+                  Math.max(240, Math.round(metrics.pageWidthPx - 24)) * 1.36
                 )}
                 readOnly={readOnlyOriginal}
                 spellCheck={templateSpellcheck}
@@ -3860,13 +3809,14 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                                 left: `${leftPct}%`,
                                 top: `${10 + idx * 24}%`,
                                 width: `${Math.max(20, Math.min(92, imgItem.widthPct ?? 52))}%`,
-                                border: frame.border,
+                                border: fmt.framePreset === 'none' ? undefined : frame.border,
                                 borderRadius: frame.borderRadius,
-                                boxShadow: frame.boxShadow || '0 6px 20px rgba(0,0,0,0.14)',
-                                padding: frame.padding,
+                                boxShadow: fmt.framePreset === 'none' ? undefined : frame.boxShadow,
+                                padding: fmt.framePreset === 'none' ? undefined : frame.padding,
                                 background:
+                                  fmt.framePreset === 'none' ||
                                   frame.backgroundColor === 'transparent'
-                                    ? '#FFFFFF'
+                                    ? 'transparent'
                                     : frame.backgroundColor,
                                 opacity: fmt.opacity,
                               }}
@@ -4222,7 +4172,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                   <div
                     key={chart.id}
                     data-notebook-flow-chart="true"
-                    className="group/nbchart relative w-full mt-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#151C28] p-2"
+                    className="group/nbchart relative w-full mt-4 bg-transparent"
                   >
                     <img
                       src={src}
@@ -4274,7 +4224,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                   <div
                     key={diagram.id}
                     data-notebook-flow-diagram="true"
-                    className="group/nbdiag relative w-full mt-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#151C28] p-2"
+                    className="group/nbdiag relative w-full mt-4 bg-transparent"
                   >
                     <img
                       src={src}
@@ -5163,7 +5113,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             backgroundColor: pageBookmark.color,
             clipPath: 'polygon(0 0, 100% 0, 100% 100%, 50% 82%, 0 100%)',
           }}
-          className="absolute -top-1 right-4 z-20 min-w-[26px] max-w-[140px] h-9 px-2 pb-2 flex items-center justify-center text-[10px] font-semibold text-white shadow-md hover:brightness-110 transition-all cursor-pointer select-none"
+          className="absolute top-0 right-4 z-20 min-w-[26px] max-w-[140px] h-9 px-2 pb-2 flex items-center justify-center text-[10px] font-semibold text-white shadow-md hover:brightness-110 transition-all cursor-pointer select-none"
           title={`${pageBookmark.title} (${pageBookmark.category})${pageBookmark.note ? ` — ${pageBookmark.note}` : ''}`}
           aria-label={`Bookmark ribbon: ${pageBookmark.title}`}
         >
