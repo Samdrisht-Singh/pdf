@@ -1649,7 +1649,14 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
           <colgroup>
             {!readOnly && <col style={{width: '28px'}} />}
             {colWidths.map((w, c) => (
-              <col key={c} style={{width: `${(w * 100).toFixed(2)}%`}} />
+              <col
+                key={c}
+                style={{
+                  width: !readOnly
+                    ? `calc(${(w * 100).toFixed(2)}% - ${(w * 28).toFixed(2)}px)`
+                    : `${(w * 100).toFixed(2)}%`,
+                }}
+              />
             ))}
           </colgroup>
 

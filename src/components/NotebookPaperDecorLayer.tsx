@@ -160,13 +160,23 @@ export const StudioLayoutLinesOverlay: React.FC<{
  */
 export const NotebookPaperDecorBackdrop: React.FC<{
   studio?: NotebookStudioConfig;
-}> = ({studio}) => {
+  bindingClearance?: {left: number; right: number; top: number; bottom: number};
+}> = ({studio, bindingClearance}) => {
   const border = studio?.border;
   const isMusic = studio?.layout.preset === 'music';
+  const clearTop = Math.max(0, bindingClearance?.top ?? 0);
+  const clearRight = Math.max(0, bindingClearance?.right ?? 0);
+  const clearBottom = Math.max(0, bindingClearance?.bottom ?? 0);
+  const clearLeft = Math.max(0, bindingClearance?.left ?? 0);
 
   if (!isMusic && (!border || (border.style === 'none' && border.cornerOrnament === 'none'))) {
     return null;
   }
+
+  const borderTop = (border?.spacing ?? 14) + clearTop;
+  const borderRight = (border?.spacing ?? 14) + clearRight;
+  const borderBottom = (border?.spacing ?? 14) + clearBottom;
+  const borderLeft = (border?.spacing ?? 14) + clearLeft;
 
   return (
     <div
@@ -176,7 +186,15 @@ export const NotebookPaperDecorBackdrop: React.FC<{
     >
       {/* Music Manuscript 5-Line Staves Background */}
       {isMusic && (
-        <div className="pointer-events-none absolute inset-x-8 top-14 bottom-10 flex flex-col justify-between opacity-75">
+        <div
+          className="pointer-events-none absolute flex flex-col justify-between opacity-75"
+          style={{
+            top: `${Math.max(56, borderTop + 28)}px`,
+            bottom: `${Math.max(40, borderBottom + 20)}px`,
+            left: `${Math.max(32, borderLeft + 18)}px`,
+            right: `${Math.max(32, borderRight + 18)}px`,
+          }}
+        >
           {Array.from({length: 8}).map((_, idx) => (
             <div key={`staff-${idx}`} className="flex flex-col gap-[6px]">
               {Array.from({length: 5}).map((__, l) => (
@@ -194,11 +212,15 @@ export const NotebookPaperDecorBackdrop: React.FC<{
         </div>
       )}
 
-      {/* Full-Page Decorative Border */}
+      {/* Full-Page Decorative Border (respects spiral/binding clearance) */}
       {border && border.style !== 'none' && (
         <div
+          data-notebook-decor-border="true"
           style={{
-            inset: `${border.spacing}px`,
+            top: `${borderTop}px`,
+            right: `${borderRight}px`,
+            bottom: `${borderBottom}px`,
+            left: `${borderLeft}px`,
             borderColor: border.color,
             borderWidth:
               border.style === 'double' || border.style === 'vintage'
@@ -226,17 +248,41 @@ export const NotebookPaperDecorBackdrop: React.FC<{
         />
       )}
 
-      {/* Corner Ornaments */}
+      {/* Corner Ornaments (respect spiral/binding clearance) */}
       {border && border.cornerOrnament !== 'none' && (
         <>
           {(
             [
-              'top-0 left-0',
-              'top-0 right-0 -scale-x-100',
-              'bottom-0 left-0 -scale-y-100',
-              'bottom-0 right-0 -scale-x-100 -scale-y-100',
+              {
+                cls: '',
+                pos: {
+                  top: `${Math.max(2, borderTop - 4)}px`,
+                  left: `${Math.max(2, borderLeft - 4)}px`,
+                },
+              },
+              {
+                cls: '-scale-x-100',
+                pos: {
+                  top: `${Math.max(2, borderTop - 4)}px`,
+                  right: `${Math.max(2, borderRight - 4)}px`,
+                },
+              },
+              {
+                cls: '-scale-y-100',
+                pos: {
+                  bottom: `${Math.max(2, borderBottom - 4)}px`,
+                  left: `${Math.max(2, borderLeft - 4)}px`,
+                },
+              },
+              {
+                cls: '-scale-x-100 -scale-y-100',
+                pos: {
+                  bottom: `${Math.max(2, borderBottom - 4)}px`,
+                  right: `${Math.max(2, borderRight - 4)}px`,
+                },
+              },
             ] as const
-          ).map((cls, i) => (
+          ).map(({cls, pos}, i) => (
             <svg
               key={`cn-${i}`}
               width="34"
@@ -245,7 +291,7 @@ export const NotebookPaperDecorBackdrop: React.FC<{
               style={{
                 color: border.color,
                 opacity: border.opacity,
-                margin: `${Math.max(2, (border.spacing ?? 14) - 4)}px`,
+                ...pos,
               }}
               className={`pointer-events-none absolute ${cls}`}
             >

@@ -183,6 +183,8 @@ interface NotebookReflowPageProps {
   onMeasuredHeight?: (pageNumber: number, heightPx: number) => void;
   /** Zoom multiplier derived from reader effectiveScale (1.0 = Fit Width) */
   zoomFactor: number;
+  /** Optional reading-width cap (px) matching continuousLayout so sheet width never diverges */
+  readingWidthCapPx?: number;
   /** Original scale passed to PdfPageCanvas when showing fallback original page */
   pdfScale: number;
   containerWidth: number;
@@ -430,6 +432,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   expectedHeight,
   onMeasuredHeight,
   zoomFactor,
+  readingWidthCapPx,
   pdfScale,
   containerWidth,
   readingFilter,
@@ -755,6 +758,11 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     setActiveMarkup(null);
   }, [effectiveTheme.lineHeight, zoomFactor, activeTool]);
 
+  const effectivePageWidthCap =
+    typeof readingWidthCapPx === 'number' && Number.isFinite(readingWidthCapPx)
+      ? Math.min(effectiveTheme.pageWidth, readingWidthCapPx)
+      : effectiveTheme.pageWidth;
+
   const metrics = useMemo(
     () =>
       computeNotebookPageMetrics(
@@ -762,7 +770,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
         zoomFactor,
         containerWidth,
         {
-          pageWidthPx: effectiveTheme.pageWidth,
+          pageWidthPx: effectivePageWidthCap,
           sideMarginUnits: effectiveTheme.sideMarginUnits,
           marginLineUnits: effectiveTheme.marginLineUnits,
           showMarginLine: effectiveTheme.showMarginLine,
@@ -771,7 +779,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
       ),
     [
       effectiveTheme.lineHeight,
-      effectiveTheme.pageWidth,
+      effectivePageWidthCap,
       effectiveTheme.sideMarginUnits,
       effectiveTheme.marginLineUnits,
       effectiveTheme.showMarginLine,
@@ -3266,11 +3274,21 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     if (!studio) return metrics.pageWidthPx;
     const preset = studio.paper.pageSizePreset;
     if (preset === 'A4') return metrics.pageWidthPx;
-    const target =
+    const rawTarget =
       preset === 'custom'
         ? studio.paper.customWidthPx
         : (PAGE_SIZE_PRESETS.find((p) => p.id === preset)?.widthPx ?? 820);
-    return Math.max(420, Math.round(target * Math.max(0.4, Math.min(10, zoomFactor || 1))));
+    const target =
+      typeof readingWidthCapPx === 'number' && Number.isFinite(readingWidthCapPx)
+        ? Math.min(rawTarget, readingWidthCapPx)
+        : rawTarget;
+    const clampedZ = Math.max(0.25, Math.min(10, zoomFactor || 1));
+    if (containerWidth < 640) {
+      return Math.max(260, containerWidth - 16);
+    }
+    return clampedZ > 1.0
+      ? Math.max(480, Math.round(target * clampedZ))
+      : Math.min(Math.max(280, containerWidth - 48), Math.round(target * clampedZ));
   })();
   const studioClipPath = studio
     ? buildPaperEdgeClipPath(
@@ -3310,10 +3328,71 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     return undefined;
   })();
 
-  const marginLineLeftPx = studio
+  // Compute physical binding clearance (spiral coils, ring binder, spine cover)
+  // so decorative borders, header rules, margin lines, and text never overlap binding chrome.
+  const bindingClearance = (() => {
+    const empty = {left: 0, right: 0, top: 0, bottom: 0};
+    const b = studio?.binding;
+    const legacy = effectiveTheme.bindingStyle ?? (effectiveTheme.spineStyle === 'spiral' ? 'spiral-left' : effectiveTheme.spineStyle === 'stitched' ? 'stitched' : 'none');
+    const pos = b?.bindingPosition ?? (legacy === 'spiral-top' ? 'top' : 'left');
+    const hasSpiral = studio
+      ? b!.spiralType !== 'none'
+      : legacy === 'spiral-left' || legacy === 'spiral-top';
+    const hasRings = Boolean(b && b.coverStyle === 'ring-binder');
+    const hasSpine = studio
+      ? b!.coverStyle !== 'none' && b!.coverStyle !== 'ring-binder'
+      : legacy === 'stitched';
+    const clearPx = hasSpiral || hasRings
+      ? Math.max(38, Math.round((b?.coilDiameter ?? 18) * 1.45 + 12))
+      : hasSpine
+        ? 22
+        : 0;
+    if (clearPx <= 0) return empty;
+    return {
+      left: pos === 'left' ? clearPx : 0,
+      right: pos === 'right' ? clearPx : 0,
+      top: pos === 'top' ? clearPx : 0,
+      bottom: pos === 'bottom' ? clearPx : 0,
+    };
+  })();
+
+  const hasDecorBorder = Boolean(studio?.border && studio.border.style !== 'none');
+  const decorBorderStrokePx = hasDecorBorder && studio?.border
+    ? studio.border.style === 'double' || studio.border.style === 'vintage'
+      ? Math.max(3, studio.border.thickness * 2)
+      : studio.border.thickness
+    : 0;
+  const decorBorderPadPx = hasDecorBorder && studio?.border
+    ? studio.border.spacing + decorBorderStrokePx
+    : 0;
+  const headerRuleLeftPx = bindingClearance.left + decorBorderPadPx;
+  const headerRuleRightPx = bindingClearance.right + decorBorderPadPx;
+  const headerHeightPx = Math.max(
+    bindingClearance.top + decorBorderPadPx + 14,
+    Math.max(16, Math.round(metrics.paddingTopPx * 0.7))
+  );
+
+  const rawMarginLineLeftPx = studio
     ? Math.max(18, Math.round((studioPageWidthPx * studio.layout.marginLinePositionPct) / 100))
     : Math.max(18, metrics.marginLeftPx - Math.round(unit * 0.55));
+  const marginLineLeftPx = Math.max(
+    rawMarginLineLeftPx,
+    bindingClearance.left + decorBorderPadPx + 8
+  );
   const innerBindingPadPx = studio ? studio.paper.innerMarginPx : 0;
+  const safeContentLeftPx = Math.max(
+    (isCornell ? Math.max(24, Math.round(metrics.marginRightPx)) : metrics.marginLeftPx) +
+      (studio?.binding.bindingPosition === 'left' ? innerBindingPadPx : 0),
+    bindingClearance.left + decorBorderPadPx + 12
+  );
+  const safeContentRightPx = Math.max(
+    metrics.marginRightPx + (studio?.binding.bindingPosition === 'right' ? innerBindingPadPx : 0),
+    bindingClearance.right + decorBorderPadPx + 12
+  );
+  const safeContentBottomPx = Math.max(
+    metrics.paddingBottomPx,
+    bindingClearance.bottom + decorBorderPadPx + 12
+  );
   const effectiveShowShadow = studio ? studio.advanced.showPageShadow && !performanceMode : !performanceMode;
 
   return (
@@ -3530,7 +3609,12 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
         />
 
         {/* Advanced Studio: Passive full-page borders, corner ornaments & music staves */}
-        {studio && <NotebookPaperDecorBackdrop studio={studio} />}
+        {studio && (
+          <NotebookPaperDecorBackdrop
+            studio={studio}
+            bindingClearance={bindingClearance}
+          />
+        )}
 
         {/* Classic Double Vertical Margin Line (customizable colour, position & toggle) */}
         {!pageTemplateInstance && effectiveTheme.showMarginLine && !isCornell && !isTwoCol && (
@@ -3538,11 +3622,13 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             aria-hidden="true"
             style={{
               left: `${marginLineLeftPx}px`,
+              top: `${bindingClearance.top + decorBorderPadPx}px`,
+              bottom: `${bindingClearance.bottom + decorBorderPadPx}px`,
               width: '4px',
               borderLeft: `1px solid ${resolvedMarginRgba}`,
               borderRight: `1px solid ${resolvedMarginRgba}`,
             }}
-            className="pointer-events-none select-none absolute inset-y-0 z-10"
+            className="pointer-events-none select-none absolute z-10"
           />
         )}
 
@@ -3550,15 +3636,10 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
         <header
           data-notebook-header="unruled"
           style={{
-            height: `${Math.max(16, Math.round(metrics.paddingTopPx * 0.7))}px`,
-            paddingLeft: `${metrics.marginLeftPx}px`,
-            paddingRight: `${metrics.marginRightPx}px`,
+            height: `${headerHeightPx}px`,
+            paddingLeft: `${safeContentLeftPx}px`,
+            paddingRight: `${safeContentRightPx}px`,
             color: mutedTextColor,
-            ...(effectiveTheme.indianDoubleMargin
-              ? {
-                  borderBottom: `3px double ${resolvedMarginRgba}`,
-                }
-              : {}),
           }}
           className="relative shrink-0 flex items-center justify-end gap-2 text-[11px] font-mono tabular-nums select-none"
         >
@@ -3577,15 +3658,18 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             </button>
           )}
 
-          {/* Top double header rule along bottom edge of unruled header */}
+          {/* Top double header rule inset inside binding & page border so it never overlaps coils or frame */}
           <div
             aria-hidden="true"
+            data-notebook-header-rule="true"
             style={{
+              left: `${headerRuleLeftPx}px`,
+              right: `${headerRuleRightPx}px`,
               height: '4px',
-              borderTop: `1px solid ${resolvedMarginRgba}`,
-              borderBottom: `1px solid ${resolvedMarginRgba}`,
+              borderTop: `${effectiveTheme.indianDoubleMargin ? 1.5 : 1}px solid ${resolvedMarginRgba}`,
+              borderBottom: `${effectiveTheme.indianDoubleMargin ? 1.5 : 1}px solid ${resolvedMarginRgba}`,
             }}
-            className="pointer-events-none select-none absolute bottom-0 inset-x-0"
+            className="pointer-events-none select-none absolute bottom-0"
           />
         </header>
 
@@ -3595,16 +3679,10 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           className={`relative flex-1 w-full ${surfaceClass}`}
           style={{
             minHeight: `${unit * 20}px`,
-            paddingTop: 0,
-            paddingBottom: pageTemplateInstance ? 16 : `${metrics.paddingBottomPx}px`,
-            paddingLeft: pageTemplateInstance
-              ? 0
-              : isCornell
-                ? `${Math.max(24, Math.round(metrics.marginRightPx)) + (studio?.binding.bindingPosition === 'left' ? innerBindingPadPx : 0)}px`
-                : `${metrics.marginLeftPx + (studio?.binding.bindingPosition === 'left' ? innerBindingPadPx : 0)}px`,
-            paddingRight: pageTemplateInstance
-              ? 0
-              : `${metrics.marginRightPx + (studio?.binding.bindingPosition === 'right' ? innerBindingPadPx : 0)}px`,
+            paddingTop: hasDecorBorder ? 6 : 0,
+            paddingBottom: pageTemplateInstance ? 16 : `${safeContentBottomPx}px`,
+            paddingLeft: pageTemplateInstance ? 0 : `${safeContentLeftPx}px`,
+            paddingRight: pageTemplateInstance ? 0 : `${safeContentRightPx}px`,
             ...(studioSurfaceOverride ?? {}),
           }}
         >

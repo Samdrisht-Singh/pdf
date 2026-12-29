@@ -925,7 +925,7 @@ function dedupeSortedTracks(vals: number[], tol = 4): number[] {
   return clusters.map((c) => c.reduce((s, v) => s + v, 0) / c.length);
 }
 
-function detectRuledTablesAndDiagrams(opts: {
+export function detectRuledTablesAndDiagrams(opts: {
   pageNumber: number;
   geometry: ExtractedVectorGeometry;
   spans: ReflowRawTextSpan[];
@@ -1028,8 +1028,9 @@ function detectRuledTablesAndDiagrams(opts: {
     const tw = maxX - minX;
     const th = maxY - minY;
     if (tw < 80 || th < 32) continue;
-    // Ignore giant outer page frames with empty interiors
-    if (tw > pageWidth * 0.9 && th > pageHeight * 0.88 && compH.length <= 3) continue;
+    // Ignore giant outer page frames / decorative borders enclosing the body text
+    const isPageFrameSized = tw > pageWidth * 0.85 && th > pageHeight * 0.72;
+    if (isPageFrameSized && compH.length <= 5 && xTracks.length <= 4) continue;
 
     // Distinguish true ruled grid tables from vector flowcharts / diagrams:
     // A real table has continuous outer top/bottom (or full-width internal) rules and
@@ -1179,11 +1180,28 @@ function detectRuledTablesAndDiagrams(opts: {
           })
           .sort((a, b) => (Math.abs(a.yTop - b.yTop) <= 4 ? a.x - b.x : a.yTop - b.yTop));
 
-        const text = cellSpans
-          .map((sp) => sp.str)
-          .join(' ')
-          .replace(/\s+/g, ' ')
-          .trim();
+        // Preserve vertical line breaks inside a table cell instead of flattening prose into one line
+        const cellLineBuckets: ReflowRawTextSpan[][] = [];
+        for (const sp of cellSpans) {
+          const prevBucket = cellLineBuckets[cellLineBuckets.length - 1];
+          if (prevBucket && Math.abs(sp.yTop - prevBucket[0].yTop) <= Math.max(3.5, sp.fontSize * 0.55)) {
+            prevBucket.push(sp);
+          } else {
+            cellLineBuckets.push([sp]);
+          }
+        }
+        const cellLines = cellLineBuckets
+          .map((bucket) =>
+            bucket
+              .slice()
+              .sort((a, b) => a.x - b.x)
+              .map((sp) => sp.str)
+              .join(' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+          )
+          .filter((ln) => ln.length > 0 && !WATERMARK_OR_EXPORTER_RE.test(ln));
+        const text = cellLines.join('\n').trim();
         const isCellBold =
           cellSpans.length > 0 &&
           cellSpans.filter((s) => s.isBold).length >= Math.ceil(cellSpans.length * 0.6);
@@ -1197,6 +1215,36 @@ function detectRuledTablesAndDiagrams(opts: {
       }
     }
 
+    // Reject false tables created by page borders / header-footer dividers around normal prose
+    const activeCells = cells.flat().filter((cell) => !cell.mergedInto);
+    const populatedCells = activeCells.filter((cell) => cell.text.length > 0);
+    const totalChars = populatedCells.reduce((sum, cell) => sum + cell.text.length, 0);
+    const maxCellChars = populatedCells.reduce((mx, cell) => Math.max(mx, cell.text.length), 0);
+    const maxCellLines = populatedCells.reduce(
+      (mx, cell) => Math.max(mx, cell.text.split('\n').length),
+      0
+    );
+    const numberedHeadingMatches = populatedCells.reduce((mx, cell) => {
+      const m = cell.text.match(/\b\d+\.\d+\s+[A-Z]/g);
+      return Math.max(mx, m ? m.length : 0);
+    }, 0);
+    const nonEmptyCols = Array.from({length: colCount}, (_, c) =>
+      cells.some((row) => !row[c].mergedInto && row[c].text.length > 0)
+    ).filter(Boolean).length;
+    const fillRatio = populatedCells.length / (activeCells.length || 1);
+    const singleCellDominates =
+      totalChars >= 260 && maxCellChars / Math.max(1, totalChars) >= 0.72;
+    const looksLikeProseBox =
+      nonEmptyCols < 2 ||
+      (isPageFrameSized && (maxCellChars > 260 || maxCellLines >= 6 || fillRatio < 0.45)) ||
+      (singleCellDominates && (maxCellLines >= 5 || maxCellChars > 320)) ||
+      (numberedHeadingMatches >= 2 && maxCellChars > 220) ||
+      (fillRatio < 0.3 && maxCellChars > 180);
+
+    if (looksLikeProseBox) {
+      continue;
+    }
+
     const totalColW = Math.max(1, maxX - minX);
     const colWidths = Array.from(
       {length: colCount},
@@ -1205,9 +1253,6 @@ function detectRuledTablesAndDiagrams(opts: {
     const firstRowHasBold = cells[0].some((cell) => !cell.mergedInto && cell.bold);
     const hasHeaderRow = firstRowHasBold || rowCount >= 3;
 
-    const nonEmptyCells = cells.flat().filter((c) => !c.mergedInto && c.text.length > 0).length;
-    const totalUnmerged = cells.flat().filter((c) => !c.mergedInto).length || 1;
-    const fillRatio = nonEmptyCells / totalUnmerged;
     const confidence = Number(Math.min(0.98, Math.max(0.55, 0.72 + fillRatio * 0.25)).toFixed(2));
 
     const sourceRect = {
@@ -1698,6 +1743,7 @@ export function classifyChromeLine(
 
   const isTopBand = line.yTop <= pageHeight * 0.135;
   const isBottomBand = line.yBottom >= pageHeight * 0.865;
+  const isWideBottomBand = line.yBottom >= pageHeight * 0.78;
   const isEdgeBand = isTopBand || isBottomBand;
 
   // 1. Diagonal rotated watermark text anywhere on the page
@@ -1708,12 +1754,12 @@ export function classifyChromeLine(
     return {kind: 'watermark', reason: 'Rotated watermark text'};
   }
 
-  // 2. Explicit watermark / exporter footer/header (e.g. "Powered by AI Exporter 12 / 84")
+  // 2. Explicit watermark / exporter footer/header (e.g. "Powered by AI Exporter 49 / 114")
   if (WATERMARK_OR_EXPORTER_RE.test(text)) {
-    if (isBottomBand && TRAILING_PAGE_FRACTION_RE.test(text)) {
+    if (isWideBottomBand && TRAILING_PAGE_FRACTION_RE.test(text)) {
       return {kind: 'footer', reason: 'Exporter footer with page number'};
     }
-    if (isEdgeBand || text.length <= 90) {
+    if (isEdgeBand || isWideBottomBand || text.length <= 90) {
       return {kind: 'watermark', reason: 'Watermark or exporter banner'};
     }
   }
@@ -2254,6 +2300,10 @@ export function buildReflowBlocksWithChrome(opts: {
   }
 
   let prevWasHeading = false;
+  let expectingFactorItems = false;
+
+  const NUMBERED_SECTION_RE = /^\d+(?:\.\d+)*\.?\s+[A-Z][\s\S]{1,100}$/;
+  const EXAMPLE_LEAD_RE = /^(?:examples?|note|notes|tip|warning|important)\s*:/i;
 
   for (let ai = 0; ai < activeIndices.length; ai++) {
     const line = lines[activeIndices[ai]];
@@ -2266,13 +2316,25 @@ export function buildReflowBlocksWithChrome(opts: {
     const gapFromPrev = prev ? line.yTop - prev.yTop : 0;
     const lineWidthRatio = (line.xRight - line.xLeft) / bodyColWidth;
 
-    // 1. Heading & Subheading classification (keeps "Introduction", bold subheadings,
-    //    and numbered section headings strictly separate from following paragraphs)
+    // 1. Heading & Subheading classification (keeps "1. ...", "1.1 ...", bold subheadings,
+    //    and standalone short term titles like "Sterilisation" / "Disinfection" separate from body prose)
     const isH1 = line.fontSize >= medianFontSize * 1.42 && text.length <= 140;
     const isH2 =
       !isH1 &&
-      line.fontSize >= medianFontSize * 1.15 &&
-      text.length <= 130;
+      ((line.fontSize >= medianFontSize * 1.15 && text.length <= 130) ||
+        (/^\d+\.\s+[A-Z]/.test(text) &&
+          text.length <= 96 &&
+          lineWidthRatio < 0.85 &&
+          !/[.!?,;]$/.test(text)));
+
+    const isNumberedSubsection =
+      !isH1 &&
+      !isH2 &&
+      NUMBERED_SECTION_RE.test(text) &&
+      text.length <= 110 &&
+      lineWidthRatio < 0.85 &&
+      !/[.!?,;]$/.test(text) &&
+      !text.includes(': ');
 
     const looksLikeStandaloneSectionTitle =
       STANDALONE_HEADING_KEYWORDS_RE.test(text) &&
@@ -2287,10 +2349,34 @@ export function buildReflowBlocksWithChrome(opts: {
       lineWidthRatio < 0.65 &&
       !/[.!?,;]$/.test(text);
 
+    // Short standalone term subheading right before a definition paragraph (e.g. "Sterilisation" before "Sterilisation is the process...")
+    const nextTrim = next?.text.trim() ?? '';
+    const firstWordLower = text.split(/\s+/)[0]?.toLowerCase() ?? '';
+    const nextStartsWithSameTerm =
+      firstWordLower.length >= 4 &&
+      nextTrim.toLowerCase().startsWith(firstWordLower);
+    const isStandaloneTermSubheading =
+      text.length >= 3 &&
+      text.length <= 42 &&
+      text.split(/\s+/).length <= 4 &&
+      /^[A-Z]/.test(text) &&
+      !/[.!?,;:]$/.test(text) &&
+      !EXAMPLE_LEAD_RE.test(text) &&
+      !UNORDERED_BULLET_RE.test(text) &&
+      !ORDERED_LIST_RE.test(text) &&
+      lineWidthRatio < 0.5 &&
+      Boolean(
+        nextTrim.length > text.length + 14 &&
+          (nextStartsWithSameTerm ||
+            line.isBold ||
+            gapFromPrev >= medianLineStep * 1.08)
+      );
+
     const isBoldSubheading =
       line.isBold &&
       text.length <= 95 &&
       !/[,;]$/.test(text) &&
+      !EXAMPLE_LEAD_RE.test(text) &&
       !UNORDERED_BULLET_RE.test(text) &&
       !ORDERED_LIST_RE.test(text) &&
       (lineWidthRatio < 0.72 ||
@@ -2305,13 +2391,16 @@ export function buildReflowBlocksWithChrome(opts: {
       !isH2 &&
       !UNORDERED_BULLET_RE.test(text) &&
       !ORDERED_LIST_RE.test(text) &&
-      (isBoldSubheading ||
+      (isNumberedSubsection ||
+        isBoldSubheading ||
         looksLikeStandaloneSectionTitle ||
-        hasDistinctHeadingColor);
+        hasDistinctHeadingColor ||
+        isStandaloneTermSubheading);
 
     if (isH1 || isH2 || isH3) {
       flushParagraph();
       flushList();
+      expectingFactorItems = false;
       blocks.push({
         id: nextId('h'),
         kind: 'heading',
@@ -2319,7 +2408,7 @@ export function buildReflowBlocksWithChrome(opts: {
         text,
         lang: detectLanguage(text),
         yTop: line.yTop,
-        isBold: line.isBold || looksLikeStandaloneSectionTitle,
+        isBold: line.isBold || looksLikeStandaloneSectionTitle || isNumberedSubsection || isStandaloneTermSubheading,
         colorHex: line.colorHex,
       });
       prevWasHeading = true;
@@ -2334,6 +2423,7 @@ export function buildReflowBlocksWithChrome(opts: {
 
     if (ulMatch || olMatch) {
       flushParagraph();
+      expectingFactorItems = false;
       const ordered = Boolean(olMatch);
       const marker = ordered ? olMatch![1] : '•';
       const itemBody = (ordered ? olMatch![2] : ulMatch![2]).trim();
@@ -2384,7 +2474,8 @@ export function buildReflowBlocksWithChrome(opts: {
       activeList.items.length > 0 &&
       prev &&
       gapFromPrev <= medianLineStep * 1.32 &&
-      line.xLeft >= bodyLeftX + 6
+      line.xLeft >= bodyLeftX + 6 &&
+      !expectingFactorItems
     ) {
       const lastItem = activeList.items[activeList.items.length - 1];
       lastItem.text = `${lastItem.text} ${text}`.replace(/\s+/g, ' ').trim();
@@ -2401,21 +2492,66 @@ export function buildReflowBlocksWithChrome(opts: {
       continue;
     }
 
+    // Unbulleted factor/item lines immediately following a lead-in line ending with ':'
+    const looksLikeStandaloneFactor =
+      expectingFactorItems &&
+      text.length <= 120 &&
+      !EXAMPLE_LEAD_RE.test(text) &&
+      (lineWidthRatio < 0.88 || /[.!?;:]$/.test(text));
+    if (looksLikeStandaloneFactor) {
+      flushParagraph();
+      if (!activeList || activeList.ordered) {
+        flushList();
+        activeList = {
+          id: nextId('list'),
+          kind: 'list',
+          ordered: false,
+          items: [],
+          yTop: line.yTop,
+        };
+      }
+      const itemRuns = buildInlineRunsFromSpans(line.spans, dominantBodyColor);
+      const hasRichList = itemRuns.some((r) => r.bold || r.italic || r.colorHex);
+      activeList.items.push({
+        id: nextId('li'),
+        marker: '•',
+        text,
+        runs: hasRichList ? itemRuns : undefined,
+        lang: detectLanguage(text),
+      });
+      // Stay in factor mode while subsequent lines look like short standalone items
+      continue;
+    }
+
     // 3. Body paragraph flow
+    expectingFactorItems = false;
     flushList();
     if (activeParaLines.length > 0 && prev) {
+      const prevTrim = prev.text.trim();
       const prevWidthRatio = (prev.xRight - prev.xLeft) / bodyColWidth;
       const isLargeVerticalGap = gapFromPrev >= medianLineStep * 1.38;
       const isIndentedNewPara =
         line.xLeft - bodyLeftX >= 14 && prevWidthRatio < 0.94;
       const prevEndedShortSentence =
-        prevWidthRatio < 0.72 && /[.!?।:]$/.test(prev.text.trim());
+        prevWidthRatio < 0.72 && /[.!?।:]$/.test(prevTrim);
+      const startsExampleLine = EXAMPLE_LEAD_RE.test(text);
+      const prevEndedColon = /:$/.test(prevTrim);
 
-      if (isLargeVerticalGap || isIndentedNewPara || prevEndedShortSentence) {
+      if (
+        isLargeVerticalGap ||
+        isIndentedNewPara ||
+        prevEndedShortSentence ||
+        startsExampleLine ||
+        prevEndedColon
+      ) {
         flushParagraph();
       }
     }
     activeParaLines.push(line);
+    if (/:$/.test(text) && text.length <= 130 && !EXAMPLE_LEAD_RE.test(text)) {
+      flushParagraph();
+      expectingFactorItems = true;
+    }
   }
 
   flushParagraph();

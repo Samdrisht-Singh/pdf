@@ -1094,8 +1094,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     } catch {
       // ignore storage errors
     }
-    return {top: 12, right: 16};
+    return {top: 32, right: 16};
   });
+  const [nbToolbarFloating, setNbToolbarFloating] = useState<boolean>(false);
   const [nbToolbarCollapsed, setNbToolbarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('ff_nb_toolbar_collapsed_v1') === '1';
@@ -1140,10 +1141,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       if (!deskRect || deskRect.width <= 0 || deskRect.height <= 0) return;
       const barW = barRect?.width || 48;
       const barH = barRect?.height || 160;
+      const minTop = showRuler ? 28 : 8;
       const maxRight = Math.max(8, Math.floor(deskRect.width - barW - 8));
-      const maxTop = Math.max(8, Math.floor(deskRect.height - barH - 8));
+      const maxTop = Math.max(minTop, Math.floor(deskRect.height - barH - 8));
       setNbToolbarPos((prev) => {
-        const nextTop = Math.max(8, Math.min(maxTop, prev.top));
+        const nextTop = Math.max(minTop, Math.min(maxTop, prev.top));
         const nextRight = Math.max(8, Math.min(maxRight, prev.right));
         if (nextTop === prev.top && nextRight === prev.right) return prev;
         return {top: nextTop, right: nextRight};
@@ -1160,7 +1162,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       window.removeEventListener('orientationchange', clampToDesk);
       window.visualViewport?.removeEventListener('resize', clampToDesk);
     };
-  }, []);
+  }, [showRuler]);
   useEffect(() => {
     try {
       localStorage.setItem(
@@ -1178,21 +1180,32 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       e.stopPropagation();
       const startX = e.clientX;
       const startY = e.clientY;
-      const startTop = nbToolbarPos.top;
-      const startRight = nbToolbarPos.right;
+      const minTop = showRuler ? 28 : 8;
       const deskRect = nbDeskRef.current?.getBoundingClientRect();
       const barRect = nbToolbarRef.current?.getBoundingClientRect();
+      const startTop = nbToolbarFloating
+        ? nbToolbarPos.top
+        : Math.max(minTop, Math.round((barRect?.top ?? 0) - (deskRect?.top ?? 0)));
+      const startRight = nbToolbarFloating
+        ? nbToolbarPos.right
+        : Math.max(8, Math.round((deskRect?.right ?? 0) - (barRect?.right ?? 0)));
       const maxTop = deskRect && barRect
-        ? Math.max(12, deskRect.height - barRect.height - 12)
+        ? Math.max(minTop, deskRect.height - barRect.height - 12)
         : 600;
       const maxRight = deskRect && barRect
         ? Math.max(12, deskRect.width - barRect.width - 12)
         : 800;
 
+      let detached = nbToolbarFloating;
       const onMove = (ev: PointerEvent) => {
         const dx = ev.clientX - startX;
         const dy = ev.clientY - startY;
-        const nextTop = Math.round(Math.max(8, Math.min(maxTop, startTop + dy)));
+        if (!detached && Math.hypot(dx, dy) < 4) return;
+        if (!detached) {
+          detached = true;
+          setNbToolbarFloating(true);
+        }
+        const nextTop = Math.round(Math.max(minTop, Math.min(maxTop, startTop + dy)));
         const nextRight = Math.round(
           Math.max(8, Math.min(maxRight, startRight - dx))
         );
@@ -1205,7 +1218,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
     },
-    [nbToolbarPos]
+    [nbToolbarFloating, nbToolbarPos, showRuler]
   );
 
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -1755,14 +1768,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   }, [renderQueue]);
 
   const nbZoomFactor = tab.fitMode === 'custom' ? tab.zoom : 1.0;
-
-  // Reset measured Notebook page heights whenever layout-affecting parameters change
-  // (including zoomFactor and readingWidth) so stale heights from a previous zoom/orientation
-  // never cause overlap or massive gaps. defaultNbSize scales immediately via computeNotebookPageMetrics.
-  useEffect(() => {
-    setNbMeasuredHeights((prev) => (prev.size === 0 ? prev : new Map()));
-  }, [
-    notebookMode,
+  const nbZoomFactorRef = useRef(nbZoomFactor);
+  nbZoomFactorRef.current = nbZoomFactor;
+  const emptyNbHeightsRef = useRef<Map<number, number>>(new Map());
+  const nbLayoutKey = [
+    notebookMode ? 1 : 0,
     nbZoomFactor,
     readingWidth,
     activeNbTheme.paperStyle,
@@ -1772,10 +1782,23 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     activeNbTheme.pageWidth,
     activeNbTheme.sideMarginUnits,
     activeNbTheme.textAlign,
-    activeNbTheme.showMarginLine,
+    activeNbTheme.showMarginLine ? 1 : 0,
     activeNbTheme.marginLineUnits,
     containerSize.w,
-  ]);
+  ].join('|');
+  const lastNbLayoutKeyRef = useRef<string>(nbLayoutKey);
+  const effectiveNbMeasuredHeights =
+    lastNbLayoutKeyRef.current === nbLayoutKey
+      ? nbMeasuredHeights
+      : emptyNbHeightsRef.current;
+
+  // Reset measured Notebook page heights whenever layout-affecting parameters change
+  // (including zoomFactor and readingWidth) so stale heights from a previous zoom/orientation
+  // never cause overlap or massive gaps. Sync invalidation above prevents useLayoutEffect races.
+  useEffect(() => {
+    lastNbLayoutKeyRef.current = nbLayoutKey;
+    setNbMeasuredHeights((prev) => (prev.size === 0 ? prev : new Map()));
+  }, [nbLayoutKey]);
 
   // Stable callback (NO tab.currentPage dependency!) — prevents re-rendering pages on scroll
   const handlePageDimensions = useCallback(
@@ -1885,7 +1908,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         numPages,
         scale: 1,
         defaultSize: defaultNbSize,
-        measuredHeights: nbMeasuredHeights,
+        measuredHeights: effectiveNbMeasuredHeights,
         gapPx: CONTINUOUS_GAP_PX,
         paddingTopPx: padY,
         paddingBottomPx: padY,
@@ -1936,7 +1959,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     activeNbTheme.showMarginLine,
     activeNbTheme.marginLineUnits,
     nbZoomFactor,
-    nbMeasuredHeights,
+    effectiveNbMeasuredHeights,
     effectiveScale,
     pageSizesMap,
     basePageSize,
@@ -2187,21 +2210,21 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             const desiredVpX = gpuAnchor.targetClientX - vpRect.left;
             const nextLeft = Math.max(
               0,
-              slotLeft + gpuAnchor.relX * slot.width - desiredVpX
+              Math.min(maxScrollLeft, slotLeft + gpuAnchor.relX * slot.width - desiredVpX)
             );
             el.scrollLeft = nextLeft;
-            el.scrollTop = nextTop;
-            resolvedScrollTop = nextTop;
+            el.scrollTop = Math.max(0, Math.min(maxScrollTop, nextTop));
+            resolvedScrollTop = el.scrollTop;
             if (pdfDoc) {
               const anchoredPage = findCurrentPageAtScroll(
                 continuousLayout,
-                nextTop,
+                resolvedScrollTop,
                 Math.max(containerSize.h, 400)
               );
               scrollGuardRef.current.lockForProgrammaticScroll(anchoredPage, 160);
               scrollAnchorRef.current = captureScrollAnchor(
                 continuousLayout,
-                nextTop,
+                resolvedScrollTop,
                 Math.max(containerSize.h, 400)
               );
               reportAnchoredPage(anchoredPage);
@@ -2213,9 +2236,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
       if (!anchoredDone) {
         const isPhone = containerSize.w < 640;
+        const targetScale = notebookMode ? nbZoomFactorRef.current : effectiveScale;
         const nextPos = computeCursorAnchoredScroll({
           oldScale: gpuAnchor.fallbackOldScale,
-          newScale: effectiveScale,
+          newScale: targetScale,
           cursorViewportX: gpuAnchor.fallbackCursorVpX,
           cursorViewportY: gpuAnchor.fallbackCursorVpY,
           scrollLeft: gpuAnchor.fallbackScrollLeft,
@@ -2223,19 +2247,21 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           contentOriginX: isPhone ? 12 : 40,
           contentOriginY: isPhone ? 20 : 32,
         });
-        el.scrollLeft = nextPos.scrollLeft;
-        el.scrollTop = nextPos.scrollTop;
-        resolvedScrollTop = nextPos.scrollTop;
+        const clampedLeft = Math.max(0, Math.min(maxScrollLeft, nextPos.scrollLeft));
+        const clampedTop = Math.max(0, Math.min(maxScrollTop, nextPos.scrollTop));
+        el.scrollLeft = clampedLeft;
+        el.scrollTop = clampedTop;
+        resolvedScrollTop = clampedTop;
         if (tab.viewMode === 'continuous' && pdfDoc) {
           const anchoredPage = findCurrentPageAtScroll(
             continuousLayout,
-            nextPos.scrollTop,
+            clampedTop,
             Math.max(containerSize.h, 400)
           );
           scrollGuardRef.current.lockForProgrammaticScroll(anchoredPage, 160);
           scrollAnchorRef.current = captureScrollAnchor(
             continuousLayout,
-            nextPos.scrollTop,
+            clampedTop,
             Math.max(containerSize.h, 400)
           );
           reportAnchoredPage(anchoredPage);
@@ -2245,9 +2271,12 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       const pinchAnchor = pendingPinchAnchorRef.current;
       pendingPinchAnchorRef.current = null;
       const isPhone = containerSize.w < 640;
+      const maxScrollLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+      const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      const targetScale = notebookMode ? nbZoomFactorRef.current : effectiveScale;
       const nextPos = computeCursorAnchoredScroll({
         oldScale: pinchAnchor.oldScale,
-        newScale: effectiveScale,
+        newScale: targetScale,
         cursorViewportX: pinchAnchor.cursorViewportX,
         cursorViewportY: pinchAnchor.cursorViewportY,
         scrollLeft: pinchAnchor.scrollLeft,
@@ -2255,9 +2284,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         contentOriginX: isPhone ? 12 : 40,
         contentOriginY: isPhone ? 20 : 32,
       });
-      el.scrollLeft = nextPos.scrollLeft;
-      el.scrollTop = nextPos.scrollTop;
-      resolvedScrollTop = nextPos.scrollTop;
+      const clampedLeft = Math.max(0, Math.min(maxScrollLeft, nextPos.scrollLeft));
+      const clampedTop = Math.max(0, Math.min(maxScrollTop, nextPos.scrollTop));
+      el.scrollLeft = clampedLeft;
+      el.scrollTop = clampedTop;
+      resolvedScrollTop = clampedTop;
       if (tab.viewMode === 'continuous' && pdfDoc) {
         const anchoredPage = findCurrentPageAtScroll(
           continuousLayout,
@@ -2309,6 +2340,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         scrollGuardRef.current.lockForProgrammaticScroll(anchor.pageNumber, 240);
         if (Math.abs(el.scrollTop - targetTop) >= 0.5) {
           el.scrollTop = targetTop;
+        }
+        if (el.scrollWidth <= el.clientWidth + 1 || (anchor.pageNumber === 1 && anchor.offsetRatio <= 0.001)) {
+          el.scrollLeft = 0;
         }
         resolvedScrollTop = targetTop;
         const anchoredPage = findCurrentPageAtScroll(
@@ -2374,7 +2408,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               scrollAnchorRef.current.pageNumber,
               140
             );
-            const nextTop = Math.max(0, el.scrollTop + delta);
+            const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+            const nextTop = Math.max(0, Math.min(maxTop, el.scrollTop + delta));
             el.scrollTop = nextTop;
             resolvedScrollTop = nextTop;
             const anchoredPage = findCurrentPageAtScroll(
@@ -2385,6 +2420,21 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             reportAnchoredPage(anchoredPage);
           }
         }
+      }
+    }
+
+    // Final safety clamp: never leave scroll offsets out of bounds after zoom/mode transitions
+    if (el) {
+      const safeMaxLeft = Math.max(0, el.scrollWidth - el.clientWidth);
+      const safeMaxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (el.scrollWidth <= el.clientWidth + 1) {
+        if (el.scrollLeft !== 0) el.scrollLeft = 0;
+      } else if (el.scrollLeft < 0 || el.scrollLeft > safeMaxLeft) {
+        el.scrollLeft = Math.max(0, Math.min(safeMaxLeft, el.scrollLeft));
+      }
+      if (el.scrollTop < 0 || el.scrollTop > safeMaxTop) {
+        el.scrollTop = Math.max(0, Math.min(safeMaxTop, el.scrollTop));
+        resolvedScrollTop = el.scrollTop;
       }
     }
 
@@ -2640,6 +2690,15 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       for (let p = windowRange.startPage; p <= windowRange.endPage; p++) {
         if (p >= 1 && p <= total) pages.push(p);
       }
+      if (pages.length === 0) {
+        pages.push(Math.max(1, Math.min(total, tab.currentPage)));
+      } else if (
+        scrollTopRef.current < 10 &&
+        tab.currentPage === 1 &&
+        !pages.includes(1)
+      ) {
+        pages.unshift(1);
+      }
       return pages;
     }
     if (tab.viewMode === 'double') {
@@ -2793,13 +2852,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         ...captureContentPointAnchorFromDom({
           viewportEl: vpEl,
           stageEl: stEl,
-          oldScale: effectiveScaleRef.current,
+          oldScale: notebookMode ? nbZoomFactorRef.current : effectiveScaleRef.current,
           clientX,
           clientY,
         }),
       };
     },
-    []
+    [notebookMode]
   );
 
   const setZoomCustom = useCallback(
@@ -3861,16 +3920,34 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             </button>
           )}
 
-          {/* Movable, Collapsible Floating Notebook Toolbar */}
+          {/* Docked (default) or Detached Floating Notebook Toolbar — never covers ruler or page by default */}
           {notebookMode && !focusMode && (
             <div
+              className={
+                nbToolbarFloating
+                  ? 'contents'
+                  : 'flex-none relative z-30 flex items-center justify-end px-3 py-1.5 bg-white/95 dark:bg-[#111827]/95 border-b border-[#E2E8F0] dark:border-[#243044]'
+              }
+            >
+            <div
               ref={nbToolbarRef}
-              style={{
-                top: `${searchOpen ? Math.max(56, nbToolbarPos.top) : nbToolbarPos.top}px`,
-                right: `${nbToolbarPos.right}px`,
-                maxWidth: 'calc(100% - 16px)',
-              }}
-              className="absolute z-30 flex items-center gap-1 rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-sm border border-[#E2E8F0] dark:border-[#2A364B] shadow-md px-1.5 py-1"
+              style={
+                nbToolbarFloating
+                  ? {
+                      top: `${Math.max(
+                        showRuler ? 28 : 8,
+                        searchOpen ? Math.max(56, nbToolbarPos.top) : nbToolbarPos.top
+                      )}px`,
+                      right: `${nbToolbarPos.right}px`,
+                      maxWidth: 'calc(100% - 16px)',
+                    }
+                  : undefined
+              }
+              className={`${
+                nbToolbarFloating
+                  ? 'absolute z-30 shadow-md rounded-xl border border-[#E2E8F0] dark:border-[#2A364B] bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-sm'
+                  : 'relative rounded-lg border border-[#E2E8F0]/80 dark:border-[#2A364B]/80 bg-white dark:bg-[#161E2E] shadow-xs max-w-full overflow-x-auto'
+              } flex items-center gap-1 px-1.5 py-1`}
               role="toolbar"
               aria-label="Notebook tools"
             >
@@ -4022,6 +4099,17 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 </>
               )}
 
+              {nbToolbarFloating && (
+                <button
+                  type="button"
+                  onClick={() => setNbToolbarFloating(false)}
+                  className="h-7 px-1.5 rounded-md text-[10.5px] font-medium text-[#5A6578] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                  title="Dock Notebook toolbar above canvas"
+                >
+                  Dock
+                </button>
+              )}
+
               <button
                 type="button"
                 data-collapse-notebook-toolbar="true"
@@ -4036,6 +4124,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                   <ChevronUp className="w-3.5 h-3.5" />
                 )}
               </button>
+            </div>
             </div>
           )}
 
@@ -4170,151 +4259,159 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             </div>
           )}
 
-          {/* Run 3D: Optional Non-Blocking Ruler Overlay (stays strictly inside viewport, never covers top/bottom bars) */}
-          {showRuler && (
-            <>
-              <div
-                data-viewport-ruler="horizontal"
-                aria-hidden="true"
-                className="pointer-events-none absolute top-0 left-5 right-0 h-5 z-20 bg-white/85 dark:bg-[#151C28]/85 border-b border-slate-300/80 dark:border-slate-700/80 flex items-end overflow-hidden text-[8px] font-mono text-slate-500 dark:text-slate-400 select-none"
-                style={{
-                  backgroundImage:
-                    'repeating-linear-gradient(to right, rgba(100,116,139,0.45) 0 1px, transparent 1px 10px)',
-                  backgroundSize: '100% 6px',
-                  backgroundRepeat: 'no-repeat',
-                  backgroundPosition: 'bottom left',
-                }}
-              >
-                {Array.from({length: 28}, (_, i) => (
-                  <span
-                    key={i}
-                    className="inline-block w-[50px] shrink-0 pl-1 pb-1 border-l border-slate-400/60"
-                  >
-                    {i * 50}
-                  </span>
-                ))}
-              </div>
-              <div
-                data-viewport-ruler="vertical"
-                aria-hidden="true"
-                className="pointer-events-none absolute top-5 left-0 bottom-0 w-5 z-20 bg-white/85 dark:bg-[#151C28]/85 border-r border-slate-300/80 dark:border-slate-700/80 flex flex-col overflow-hidden text-[8px] font-mono text-slate-500 dark:text-slate-400 select-none"
-                style={{
-                  backgroundImage:
-                    'repeating-linear-gradient(to bottom, rgba(100,116,139,0.45) 0 1px, transparent 1px 10px)',
-                  backgroundSize: '6px 100%',
-                  backgroundRepeat: 'no-repeat',
-                  backgroundPosition: 'top right',
-                }}
-              >
-                {Array.from({length: 22}, (_, i) => (
-                  <span
-                    key={i}
-                    className="h-[50px] shrink-0 pt-0.5 pl-0.5 border-t border-slate-400/60 leading-none"
-                  >
-                    {i}
-                  </span>
-                ))}
-              </div>
-            </>
-          )}
+          {/* Canvas Stage Wrapper: keeps rulers, gridlines, and scrollable viewport properly layered with zero overlap */}
+          <div className="relative flex-1 min-h-0 min-w-0 overflow-hidden flex flex-col">
+            {/* Run 3D: Optional Non-Blocking Ruler Overlay (sits in reserved 20px gutter outside viewport) */}
+            {showRuler && (
+              <>
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-0 left-0 w-5 h-5 z-20 bg-white/95 dark:bg-[#151C28]/95 border-b border-r border-slate-300/80 dark:border-slate-700/80"
+                />
+                <div
+                  data-viewport-ruler="horizontal"
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-0 left-5 right-0 h-5 z-20 bg-white/95 dark:bg-[#151C28]/95 border-b border-slate-300/80 dark:border-slate-700/80 flex items-end overflow-hidden text-[8px] font-mono text-slate-500 dark:text-slate-400 select-none"
+                  style={{
+                    backgroundImage:
+                      'repeating-linear-gradient(to right, rgba(100,116,139,0.45) 0 1px, transparent 1px 10px)',
+                    backgroundSize: '100% 6px',
+                    backgroundRepeat: 'no-repeat',
+                    backgroundPosition: 'bottom left',
+                  }}
+                >
+                  {Array.from({length: 48}, (_, i) => (
+                    <span
+                      key={i}
+                      className="inline-block w-[50px] shrink-0 pl-1 pb-1 border-l border-slate-400/60"
+                    >
+                      {i * 50}
+                    </span>
+                  ))}
+                </div>
+                <div
+                  data-viewport-ruler="vertical"
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-5 left-0 bottom-0 w-5 z-20 bg-white/95 dark:bg-[#151C28]/95 border-r border-slate-300/80 dark:border-slate-700/80 flex flex-col overflow-hidden text-[8px] font-mono text-slate-500 dark:text-slate-400 select-none"
+                  style={{
+                    backgroundImage:
+                      'repeating-linear-gradient(to bottom, rgba(100,116,139,0.45) 0 1px, transparent 1px 10px)',
+                    backgroundSize: '6px 100%',
+                    backgroundRepeat: 'no-repeat',
+                    backgroundPosition: 'top right',
+                  }}
+                >
+                  {Array.from({length: 30}, (_, i) => (
+                    <span
+                      key={i}
+                      className="h-[50px] shrink-0 pt-0.5 pl-0.5 border-t border-slate-400/60 leading-none"
+                    >
+                      {i}
+                    </span>
+                  ))}
+                </div>
+              </>
+            )}
 
-          {/* Run 3D: Optional Non-Blocking Gridlines Overlay */}
-          {showGridlines && (
+            {/* Run 3D: Optional Desk Gridlines Overlay (strictly behind page paper so it never covers text/dots/spiral) */}
+            {showGridlines && (
+              <div
+                data-viewport-gridlines="true"
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 z-0"
+                style={{
+                  backgroundImage:
+                    'linear-gradient(to right, rgba(37, 99, 235, 0.12) 1px, transparent 1px), linear-gradient(to bottom, rgba(37, 99, 235, 0.12) 1px, transparent 1px)',
+                  backgroundSize: '24px 24px',
+                }}
+              />
+            )}
+
+            {/* Scrollable Centred Paper Canvas — offset clear of rulers, horizontal padding lives inside stage */}
             <div
-              data-viewport-gridlines="true"
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 z-15"
+              ref={viewportRef}
+              data-pdf-viewport="true"
+              data-page-pinch-only={pinchZoomTarget === 'page' ? 'true' : 'false'}
               style={{
-                backgroundImage:
-                  'linear-gradient(to right, rgba(37, 99, 235, 0.12) 1px, transparent 1px), linear-gradient(to bottom, rgba(37, 99, 235, 0.12) 1px, transparent 1px)',
-                backgroundSize: '24px 24px',
+                touchAction: pinchZoomTarget === 'page' ? 'pan-x pan-y' : 'auto',
+                WebkitOverflowScrolling: 'touch',
+                overscrollBehavior: 'contain',
               }}
-            />
-          )}
-
-          {/* Scrollable Centred Paper Canvas */}
-          <div
-            ref={viewportRef}
-            data-pdf-viewport="true"
-            data-page-pinch-only={pinchZoomTarget === 'page' ? 'true' : 'false'}
-            style={{
-              touchAction: pinchZoomTarget === 'page' ? 'pan-x pan-y' : 'auto',
-              WebkitOverflowScrolling: 'touch',
-              overscrollBehavior: 'contain',
-            }}
-            onDragOver={(e) => {
-              if (readOnlyOriginal || !onDropOrPasteImage) return;
-              if (
-                Array.from(e.dataTransfer.items ?? []).some((it) =>
-                  it.type.startsWith('image/')
-                )
-              ) {
+              onDragOver={(e) => {
+                if (readOnlyOriginal || !onDropOrPasteImage) return;
+                if (
+                  Array.from(e.dataTransfer.items ?? []).some((it) =>
+                    it.type.startsWith('image/')
+                  )
+                ) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'copy';
+                }
+              }}
+              onDrop={(e) => {
+                if (readOnlyOriginal || !onDropOrPasteImage) return;
+                const imgFile = Array.from(e.dataTransfer.files ?? []).find((f) =>
+                  f.type.startsWith('image/')
+                );
+                if (!imgFile) return;
                 e.preventDefault();
-                e.dataTransfer.dropEffect = 'copy';
-              }
-            }}
-            onDrop={(e) => {
-              if (readOnlyOriginal || !onDropOrPasteImage) return;
-              const imgFile = Array.from(e.dataTransfer.files ?? []).find((f) =>
-                f.type.startsWith('image/')
-              );
-              if (!imgFile) return;
-              e.preventDefault();
-              e.stopPropagation();
-              const reader = new FileReader();
-              reader.onload = () => {
-                const dataUrl = String(reader.result || '');
-                if (!dataUrl) return;
-                const img = new Image();
-                img.onload = () => {
-                  const aspect =
-                    img.naturalHeight > 0
-                      ? img.naturalWidth / img.naturalHeight
-                      : 1.5;
-                  onDropOrPasteImage(dataUrl, aspect, tab.currentPage);
+                e.stopPropagation();
+                const reader = new FileReader();
+                reader.onload = () => {
+                  const dataUrl = String(reader.result || '');
+                  if (!dataUrl) return;
+                  const img = new Image();
+                  img.onload = () => {
+                    const aspect =
+                      img.naturalHeight > 0
+                        ? img.naturalWidth / img.naturalHeight
+                        : 1.5;
+                    onDropOrPasteImage(dataUrl, aspect, tab.currentPage);
+                  };
+                  img.onerror = () =>
+                    onDropOrPasteImage(dataUrl, 1.5, tab.currentPage);
+                  img.src = dataUrl;
                 };
-                img.onerror = () =>
-                  onDropOrPasteImage(dataUrl, 1.5, tab.currentPage);
-                img.src = dataUrl;
-              };
-              reader.readAsDataURL(imgFile);
-            }}
-            className={`flex-1 overflow-auto px-2 pb-4 sm:px-8 sm:pb-6 ${
-              stylusActive || laserActive ? 'pt-16 sm:pt-[68px]' : 'pt-4 sm:pt-6'
-            }`}
-          >
-            {loadingDoc && (
-              <div className="h-full flex items-center justify-center text-sm text-[#5A6578] dark:text-slate-400">
-                Rendering document locally...
-              </div>
-            )}
+                reader.readAsDataURL(imgFile);
+              }}
+              className={`absolute z-10 overflow-auto ${
+                showRuler ? 'top-5 left-5 right-0 bottom-0' : 'inset-0'
+              }`}
+            >
+              {loadingDoc && (
+                <div className="h-full flex items-center justify-center text-sm text-[#5A6578] dark:text-slate-400">
+                  Rendering document locally...
+                </div>
+              )}
 
-            {loadError && (
-              <div className="max-w-md mx-auto mt-16 rounded-xl bg-white dark:bg-[#161E2E] border border-[#DC2626]/40 p-6 text-center">
-                <p className="text-sm font-semibold text-[#DC2626] mb-1">
-                  Could not open PDF
-                </p>
-                <p className="text-xs text-[#5A6578] dark:text-slate-400">
-                  {loadError}
-                </p>
-              </div>
-            )}
+              {loadError && (
+                <div className="max-w-md mx-auto mt-16 rounded-xl bg-white dark:bg-[#161E2E] border border-[#DC2626]/40 p-6 text-center">
+                  <p className="text-sm font-semibold text-[#DC2626] mb-1">
+                    Could not open PDF
+                  </p>
+                  <p className="text-xs text-[#5A6578] dark:text-slate-400">
+                    {loadError}
+                  </p>
+                </div>
+              )}
 
-            {!loadingDoc && !loadError && pdfDoc && (
-              <div
-                ref={pagesStageRef}
-                data-pinch-stage="true"
-                style={{transformOrigin: '0 0'}}
-                className={`${
-                  tab.viewMode === 'double'
-                    ? 'flex flex-wrap items-start justify-center gap-6 min-h-full w-full'
-                    : 'flex flex-col items-center gap-7 min-h-full w-fit min-w-full'
-                } ${
-                  notePowerStore?.feel.pageTurnAnimation
-                    ? 'transition-opacity duration-200'
-                    : ''
-                } ${pageTurnPulse ? 'opacity-80' : 'opacity-100'}`}
-              >
+              {!loadingDoc && !loadError && pdfDoc && (
+                <div
+                  ref={pagesStageRef}
+                  data-pinch-stage="true"
+                  style={{transformOrigin: '0 0'}}
+                  className={`${
+                    tab.viewMode === 'double'
+                      ? 'flex flex-wrap items-start justify-center gap-6 min-h-full w-full'
+                      : 'flex flex-col items-center gap-7 min-h-full w-fit min-w-full'
+                  } px-2 pb-4 sm:px-8 sm:pb-6 ${
+                    stylusActive || laserActive ? 'pt-16 sm:pt-[68px]' : 'pt-4 sm:pt-6'
+                  } ${
+                    notePowerStore?.feel.pageTurnAnimation
+                      ? 'transition-opacity duration-200'
+                      : ''
+                  } ${pageTurnPulse ? 'opacity-80' : 'opacity-100'}`}
+                >
                 {tab.viewMode === 'continuous' && derivedTopSpacerPx > 0 && (
                   <div
                     aria-hidden="true"
@@ -4364,6 +4461,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onPatchDocState={patchNotebookDocState}
                       onReflowDataReady={handleReflowDataReady}
                       zoomFactor={tab.fitMode === 'custom' ? tab.zoom : 1.0}
+                      readingWidthCapPx={getReadingWidthCapPx(readingWidth)}
                       pdfScale={effectiveScale}
                       containerWidth={containerSize.w}
                       readingFilter={tab.readingFilter}
@@ -4580,6 +4678,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 )}
               </div>
             )}
+          </div>
           </div>
 
           {/* Non-blocking live zoom % indicator controlled via DOM ref during GPU pinch */}
