@@ -105,10 +105,13 @@ import {
   type TemplateDefinition,
   type TemplatePageInstance,
 } from '../engines/templatesEngine';
-import type {NotebookCustomTheme} from '../types/document';
+import type {NotebookCustomTheme, StudioDecorationItem} from '../types/document';
 import {DEFAULT_NOTEBOOK_THEME} from '../utils/notebookTheme';
 import {DEFAULT_STYLUS_SETTINGS} from '../utils/stylusStorage';
 import {TemplatePage} from './TemplatePage';
+import {NotebookBindingOverlay} from './NotebookBindingOverlay';
+import {NotebookPaperDecorLayer} from './NotebookPaperDecorLayer';
+import {buildPaperEdgeClipPath, getPaperFilterCss} from '../engines/notebookStudioEngine';
 import {
   WATCHDOG_INITIAL_DELAY_MS,
   WATCHDOG_MAX_RETRIES,
@@ -301,6 +304,9 @@ interface PdfPageCanvasProps {
   onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
   onDismissTemplateOverlay?: (inst: TemplatePageInstance) => Promise<void> | void;
   onRemoveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
+  studioDecorations?: StudioDecorationItem[];
+  onUpdateStudioDecoration?: (id: string, patch: Partial<StudioDecorationItem>) => void;
+  onDeleteStudioDecoration?: (id: string) => void;
 }
 
 interface TextItemLike {
@@ -432,6 +438,9 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   onSaveTemplateInstance,
   onDismissTemplateOverlay,
   onRemoveTemplateInstance,
+  studioDecorations,
+  onUpdateStudioDecoration,
+  onDeleteStudioDecoration,
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const stylusStrokesRef = useRef(stylusStrokes);
@@ -2348,10 +2357,24 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       {/* Inner paper clipping surface with isolation: isolate so multiply highlights & notebook ink blend directly */}
       <div
         className={`relative w-full h-full overflow-hidden rounded-[2px] ${notebookPaperClass}`}
-        style={{isolation: 'isolate'}}
+        style={{
+          isolation: 'isolate',
+          ...(notebookTheme?.studio
+            ? {
+                clipPath: buildPaperEdgeClipPath(
+                  notebookTheme.studio.paper.edgeStyle,
+                  notebookTheme.studio.paper.tearIntensity,
+                  notebookTheme.studio.paper.edgeIrregularity,
+                  notebookTheme.studio.paper.tearDepth
+                ),
+                filter: getPaperFilterCss(notebookTheme.studio.paper),
+                opacity: notebookTheme.studio.paper.opacity,
+              }
+            : {}),
+        }}
       >
         {/* 0. View-only Indian School Copy / Register Margin, Header Rule & Spine */}
-        {notebookMode && (
+        {notebookMode && !notebookTheme?.studio && (
           <>
             <div
               aria-hidden="true"
@@ -2374,6 +2397,39 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           style={{width: size.w, height: size.h}}
           className={`block ${performanceMode ? '' : 'transition-[filter] duration-150 '} ${filterClass}`}
         />
+
+        {/* 1a. Live Notebook Studio Paper Tint, Binding, Borders, Ribbons & Movable Decorations (Page View) */}
+        {notebookTheme?.studio && (
+          <>
+            {notebookTheme.paperColor &&
+              notebookTheme.paperColor.toLowerCase() !== '#ffffff' && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 z-[1]"
+                  style={{
+                    backgroundColor: notebookTheme.paperColor,
+                    mixBlendMode: 'multiply',
+                    opacity: 0.42,
+                  }}
+                />
+              )}
+            <NotebookBindingOverlay
+              bindingStyle={notebookTheme.bindingStyle}
+              legacySpineStyle={notebookTheme.spineStyle}
+              paperGrain={notebookTheme.paperGrain}
+              paperGrainOpacity={notebookTheme.paperGrainOpacity}
+              studio={notebookTheme.studio}
+            />
+            <NotebookPaperDecorLayer
+              studio={notebookTheme.studio}
+              pageNumber={pageNumber}
+              decorations={studioDecorations ?? []}
+              drawMode={stylusActive}
+              onUpdateDecoration={(id, patch) => onUpdateStudioDecoration?.(id, patch)}
+              onDeleteDecoration={(id) => onDeleteStudioDecoration?.(id)}
+            />
+          </>
+        )}
 
         {/* Calm static exact-height placeholder while queued/rendering first frame (shows Retry after 3 auto-retries) */}
         {!canvasReady && (

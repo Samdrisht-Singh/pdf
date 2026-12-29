@@ -4496,13 +4496,16 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       onNotify={onNotify}
                       pageTemplateInstance={templateInstanceByPage.get(pNum) ?? null}
                       customTemplates={customTemplates}
-                      notebookTheme={activeNbTheme}
+                      notebookTheme={displayNbTheme}
                       readOnlyOriginal={readOnlyOriginal}
                       templateSpellcheck={templateSpellcheck}
                       defaultWritingFont={defaultWritingFont}
                       onSaveTemplateInstance={onSaveTemplateInstance}
                       onDismissTemplateOverlay={onDismissTemplateOverlay}
                       onRemoveTemplateInstance={onRemoveTemplateFromPage}
+                      studioDecorations={studioDecorations}
+                      onUpdateStudioDecoration={handleUpdateStudioDecoration}
+                      onDeleteStudioDecoration={handleDeleteStudioDecoration}
                     />
                   );
                 })}

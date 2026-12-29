@@ -317,7 +317,8 @@ export function loadLeftPanelMode(): LeftPanelMode {
       raw === 'bookmarks' ||
       raw === 'comments' ||
       raw === 'changes' ||
-      raw === 'signatures'
+      raw === 'signatures' ||
+      raw === 'studio'
     ) {
       return raw;
     }

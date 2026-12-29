@@ -14,6 +14,7 @@ import {
   getInkStylePreset,
   isValidNotebookFontFamily,
 } from '../engines/handwritingFontsEngine';
+import {cloneStudioConfig} from '../engines/notebookStudioEngine';
 
 const GLOBAL_THEME_KEY = 'folioforge_nb_theme_global_v1';
 const FILE_THEMES_KEY = 'folioforge_nb_theme_files_v1';
@@ -345,6 +346,18 @@ export function sanitizeNotebookTheme(
               .map(([k, v]) => [k, Number(Math.max(-10, Math.min(10, v)).toFixed(1))])
           ),
         }
+      : {}),
+    ...(src.bindingStyle ? {bindingStyle: src.bindingStyle} : {}),
+    ...(typeof src.paperGrain === 'boolean' ? {paperGrain: src.paperGrain} : {}),
+    ...(typeof src.paperGrainOpacity === 'number' && Number.isFinite(src.paperGrainOpacity)
+      ? {paperGrainOpacity: Math.max(0, Math.min(0.6, src.paperGrainOpacity))}
+      : {}),
+    ...(typeof src.inkBlendMode === 'boolean' ? {inkBlendMode: src.inkBlendMode} : {}),
+    ...(typeof src.highlighterColor === 'string' && src.highlighterColor.trim()
+      ? {highlighterColor: sanitizeHexColor(src.highlighterColor, '#fef08a')}
+      : {}),
+    ...(src.studio && typeof src.studio === 'object'
+      ? {studio: cloneStudioConfig(src.studio)}
       : {}),
   };
 }
