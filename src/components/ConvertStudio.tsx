@@ -23,6 +23,8 @@ import {
 } from '../engines/officeConvertEngine';
 import type {DocumentTab, PageSizeKey} from '../types/document';
 import {downloadBlob, downloadBytes, formatBytes} from '../utils/download';
+import {useLicense} from '../context/LicenseContext';
+import {ProFeatureGateCard} from './ProBadge';
 
 export type ConvertSubMode = 'pdf-to-office' | 'office-to-pdf';
 
@@ -50,6 +52,7 @@ export const ConvertStudio: React.FC<ConvertStudioProps> = ({
   onSaveToVault,
   onNotify,
 }) => {
+  const {isFeatureLocked} = useLicense();
   const [busyFormat, setBusyFormat] = useState<string | null>(null);
   const [officeBusy, setOfficeBusy] = useState(false);
   const [pptxRunOcr, setPptxRunOcr] = useState(true);
@@ -151,6 +154,10 @@ export const ConvertStudio: React.FC<ConvertStudioProps> = ({
       setOfficeBusy(false);
     }
   };
+
+  if (isFeatureLocked('office-convert')) {
+    return <ProFeatureGateCard featureKey="office-convert" />;
+  }
 
   return (
     <div className="flex-1 overflow-y-auto p-6 bg-[#ECEEF2] dark:bg-[#0F141E]">

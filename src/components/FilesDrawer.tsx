@@ -34,7 +34,11 @@ import {
   WifiOff,
   X,
   Zap,
+  Sparkles,
+  KeyRound,
+  CheckCircle2,
 } from 'lucide-react';
+import {useLicense} from '../context/LicenseContext';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   loadHighlighterSettings,
@@ -249,6 +253,13 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   initialSectionRequest,
   onNotify,
 }) => {
+  const {
+    isPro,
+    isDevBypass,
+    licenseInfo,
+    openUpgradeModal,
+    openPrivacyModal,
+  } = useLicense();
   const [diagnosticEntries, setDiagnosticEntries] = useState<RenderDiagnosticEntry[]>(
     () => renderDiagnostics.getEntries()
   );
@@ -1388,6 +1399,85 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
               </div>
 
               <div className="space-y-4">
+                {/* FolioForge Pro License Status Card */}
+                <div
+                  data-testid="settings-license-card"
+                  className={`rounded-xl border p-3.5 space-y-2.5 ${
+                    isPro
+                      ? 'border-emerald-300/70 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/25'
+                      : 'border-[#2997FF]/35 bg-[#F8FAFC] dark:bg-[#0F172A]'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div
+                        className={`h-8 w-8 rounded-lg flex items-center justify-center shrink-0 ${
+                          isPro
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-[#2997FF]/15 text-[#2997FF]'
+                        }`}
+                      >
+                        {isPro ? (
+                          <CheckCircle2 className="w-4 h-4" />
+                        ) : (
+                          <Sparkles className="w-4 h-4" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#0F172A] dark:text-[#F8FAFC] flex items-center gap-1.5">
+                          <span>FolioForge Pro</span>
+                          <span
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${
+                              isPro
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {isDevBypass
+                              ? 'Dev Bypass'
+                              : isPro
+                                ? 'Active'
+                                : 'Free Tier'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#5A6578] dark:text-slate-400 truncate">
+                          {isDevBypass
+                            ? 'VITE_DEV_PRO bypass enabled locally'
+                            : isPro && licenseInfo
+                              ? `${licenseInfo.provider === 'gift' ? 'VIP Gift Key' : 'Gumroad'} · ${licenseInfo.keyDisplay}`
+                              : 'Reader, annotations, Safety Vault & 6 starter templates stay free forever.'}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                  {isPro && licenseInfo?.email && (
+                    <div className="text-[10.5px] text-[#475569] dark:text-slate-400">
+                      Licensed to <span className="font-medium">{licenseInfo.email}</span>
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => openUpgradeModal()}
+                      className={`h-8 px-3 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        isPro
+                          ? 'border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#1E293B] text-[#0F172A] dark:text-[#F8FAFC] hover:bg-slate-100 dark:hover:bg-slate-800'
+                          : 'bg-[#2997FF] hover:bg-[#1E88E5] text-white'
+                      }`}
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>{isPro ? 'Manage License Key' : 'Unlock Pro / Enter Key'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openPrivacyModal}
+                      className="h-8 px-2.5 rounded-lg text-[11px] font-medium text-[#475569] dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Privacy &amp; Terms
+                    </button>
+                  </div>
+                </div>
+
                 <div>
                   <span className="block text-xs font-semibold mb-2">Appearance</span>
                   <div className="grid grid-cols-3 gap-2">

@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import React, {useMemo, useState} from 'react';
 import {FloatingPanel} from './FloatingPanel';
+import {useLicense} from '../context/LicenseContext';
+import {ProFeatureGateCard} from './ProBadge';
 import {
   buildDueTodayQueue,
   type DueTodayCategory,
@@ -57,6 +59,7 @@ export const DueTodayPanel: React.FC<DueTodayPanelProps> = ({
   onJumpToPage,
   onClose,
 }) => {
+  const {isFeatureLocked} = useLicense();
   const [filter, setFilter] = useState<FilterTab>('all');
   const [revealedAnswers, setRevealedAnswers] = useState<Record<string, boolean>>({});
 
@@ -202,6 +205,9 @@ export const DueTodayPanel: React.FC<DueTodayPanelProps> = ({
       defaultHeight={510}
       onClose={onClose}
     >
+      {isFeatureLocked('exam-os') ? (
+        <ProFeatureGateCard featureKey="exam-os" className="!p-4" />
+      ) : (
       <div
         data-due-today-panel="true"
         className="flex flex-col h-full text-xs text-[#141B29] dark:text-slate-100"
@@ -328,6 +334,7 @@ export const DueTodayPanel: React.FC<DueTodayPanelProps> = ({
           )}
         </div>
       </div>
+      )}
     </FloatingPanel>
   );
 };

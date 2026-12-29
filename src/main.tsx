@@ -2,6 +2,7 @@ import {createRoot} from 'react-dom/client';
 import 'katex/dist/katex.min.css';
 import App from './App.tsx';
 import {AppErrorBoundary} from './components/AppErrorBoundary';
+import {LicenseProvider} from './context/LicenseContext';
 import {initAppUpdateManager} from './engines/appUpdateEngine';
 import {syncSystemFontsRegistry} from './engines/systemFontsEngine';
 import {installTabletViewportLock} from './utils/tabletViewportLock';
@@ -23,6 +24,8 @@ initAppUpdateManager();
 
 createRoot(document.getElementById('root')!).render(
   <AppErrorBoundary>
-    <App />
+    <LicenseProvider>
+      <App />
+    </LicenseProvider>
   </AppErrorBoundary>
 );

@@ -25,6 +25,8 @@ import {
 import {destroyPdfDocument, loadPdfDocument} from '../engines/pdfjsLoader';
 import type {DocumentTab} from '../types/document';
 import {downloadBytes, formatBytes} from '../utils/download';
+import {useLicense} from '../context/LicenseContext';
+import {ProFeatureGateCard} from './ProBadge';
 
 export type ProtectSubMode = 'encrypt' | 'unlock' | 'redact';
 
@@ -50,6 +52,7 @@ export const ProtectStudio: React.FC<ProtectStudioProps> = ({
   onSaveToVault,
   onNotify,
 }) => {
+  const {isFeatureLocked} = useLicense();
   // Encrypt state
   const [userPassword, setUserPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -269,6 +272,10 @@ export const ProtectStudio: React.FC<ProtectStudioProps> = ({
       setRedactProgress('');
     }
   };
+
+  if (isFeatureLocked('pdf-toolkit')) {
+    return <ProFeatureGateCard featureKey="pdf-toolkit" />;
+  }
 
   if (subMode === 'encrypt') {
     return (

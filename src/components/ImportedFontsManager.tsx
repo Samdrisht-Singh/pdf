@@ -18,6 +18,8 @@ import {
   subscribeFavouriteFonts,
   toggleFavouriteFont,
 } from '../utils/fontPickerStorage';
+import {useLicense} from '../context/LicenseContext';
+import {ProBadge} from './ProBadge';
 
 interface ImportedFontsManagerProps {
   activeDefaultFont?: string;
@@ -28,6 +30,8 @@ export const ImportedFontsManager: React.FC<ImportedFontsManagerProps> = ({
   activeDefaultFont,
   onUseAsDefault,
 }) => {
+  const {isFeatureLocked, requirePro} = useLicense();
+  const fontsLocked = isFeatureLocked('notebook-studio');
   const [fonts, setFonts] = useState<StoredCustomFontSummary[]>([]);
   const [favourites, setFavourites] = useState<TextEditFontFamily[]>(() =>
     loadFavouriteFonts()
@@ -261,21 +265,29 @@ export const ImportedFontsManager: React.FC<ImportedFontsManagerProps> = ({
             type="button"
             data-testid="settings-import-folder-btn"
             disabled={busy}
-            onClick={() => folderInputRef.current?.click()}
+            onClick={() => {
+              if (!requirePro('notebook-studio', 'Custom Font Import')) return;
+              folderInputRef.current?.click();
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#151C28] hover:border-[#D93025] hover:text-[#D93025] disabled:opacity-60 text-[#141B29] dark:text-slate-100 text-[11px] font-semibold px-2.5 min-h-[38px] xl:min-h-8 cursor-pointer transition-colors"
           >
             <FolderPlus className="w-3.5 h-3.5" />
             <span>Import folder</span>
+            {fontsLocked && <ProBadge compact />}
           </button>
           <button
             type="button"
             data-testid="settings-import-font-btn"
             disabled={busy}
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => {
+              if (!requirePro('notebook-studio', 'Custom Font Import')) return;
+              fileInputRef.current?.click();
+            }}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[#D93025] hover:bg-[#B91C1C] disabled:opacity-60 text-white text-[11px] font-semibold px-3 min-h-[38px] xl:min-h-8 cursor-pointer transition-colors"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>{busy ? 'Importing…' : 'Import files'}</span>
+            {fontsLocked && <ProBadge compact />}
           </button>
         </div>
       </div>

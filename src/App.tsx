@@ -6,6 +6,9 @@ import {
 } from './engines/appUpdateEngine';
 import {UpdateReadyBanner} from './components/UpdateReadyBanner';
 import {PenDebugPanel} from './components/PenDebugPanel';
+import {ProBadge} from './components/ProBadge';
+import {useLicense} from './context/LicenseContext';
+import type {ProFeatureKey} from './config/license';
 import {
   AlertCircle,
   ArrowRight,
@@ -617,7 +620,15 @@ const SWATCH_COLORS = [
 const EMPTY_STYLUS_STROKES: StylusStroke[] = [];
 const EMPTY_TEMPLATE_INSTANCES: TemplatePageInstance[] = [];
 
+function getStudioProFeature(tab: RibbonTab): ProFeatureKey | null {
+  if (tab === 'convert') return 'office-convert';
+  if (tab === 'ocr') return 'offline-ocr';
+  if (tab === 'protect' || tab === 'tools') return 'pdf-toolkit';
+  return null;
+}
+
 export default function App() {
+  const {isFeatureLocked, isPro, openUpgradeModal, openPrivacyModal} = useLicense();
   const [preferences, setPreferences] = useState<AppPreferences>(() =>
     loadPreferences()
   );
@@ -10958,19 +10969,22 @@ export default function App() {
                         (studio.tab === 'home'
                           ? isReaderRibbon
                           : ribbonTab === studio.tab);
+                      const studioProKey = getStudioProFeature(studio.tab);
+                      const studioLocked = studioProKey ? isFeatureLocked(studioProKey) : false;
                       return (
                         <button
                           key={studio.id}
                           type="button"
                           onClick={() => selectStudio(studio.tab)}
-                          className={`h-8 px-2 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          className={`h-8 px-2 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1 ${
                             active
                               ? 'text-[#D93025] bg-[#D93025]/8'
                               : 'text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] hover:text-[#141B29] dark:hover:text-white'
                           }`}
                           style={{fontFamily: 'var(--font-display)'}}
                         >
-                          {studio.label}
+                          <span>{studio.label}</span>
+                          {studioLocked && <ProBadge compact />}
                         </button>
                       );
                     }
@@ -11214,6 +11228,7 @@ export default function App() {
                               <DropdownItem
                                 icon={GraduationCap}
                                 label="Exam Power Tools"
+                                badge={isFeatureLocked('exam-os') ? <ProBadge compact /> : undefined}
                                 active={examModalTab !== 'none' || splitScreenOpen || snipModeActive}
                                 onClick={() => {
                                   setExamModalTab('cheatsheet');
@@ -11357,6 +11372,7 @@ export default function App() {
                                 <DropdownItem
                                   icon={CalendarClock}
                                   label="Due Today"
+                                  badge={isFeatureLocked('exam-os') ? <ProBadge compact /> : undefined}
                                   active={dueTodayOpen}
                                   onClick={() => {
                                     setDueTodayOpen((v) => !v);
@@ -11376,6 +11392,7 @@ export default function App() {
                                   <DropdownItem
                                     icon={Package}
                                     label="Assets"
+                                    badge={isFeatureLocked('asset-vault') ? <ProBadge compact /> : undefined}
                                     active={isAssetsHubOpen}
                                     onClick={() => {
                                       handleOpenAssetsHub();
@@ -11386,6 +11403,7 @@ export default function App() {
                                 <DropdownItem
                                   icon={Stamp}
                                   label="Register & Stamps"
+                                  badge={isFeatureLocked('notebook-studio') ? <ProBadge compact /> : undefined}
                                   active={registerDesignerOpen}
                                   onClick={() => {
                                     setRegisterDesignerOpen(true);
@@ -11395,6 +11413,7 @@ export default function App() {
                                 <DropdownItem
                                   icon={Presentation}
                                   label="Revision Slides"
+                                  badge={isFeatureLocked('exam-os') ? <ProBadge compact /> : undefined}
                                   active={Boolean(revisionSlidesNotebook)}
                                   onClick={() => {
                                     const nb =
@@ -11434,6 +11453,8 @@ export default function App() {
                               (studio.tab === 'home'
                                 ? isReaderRibbon
                                 : ribbonTab === studio.tab);
+                            const studioProKey = getStudioProFeature(studio.tab);
+                            const studioLocked = studioProKey ? isFeatureLocked(studioProKey) : false;
                             return (
                               <button
                                 key={studio.id}
@@ -11442,18 +11463,43 @@ export default function App() {
                                   selectStudio(studio.tab);
                                   setMoreMenuOpen(false);
                                 }}
-                                className={`w-full px-2 py-1.5 rounded-lg text-left text-xs font-semibold transition-colors cursor-pointer ${
+                                className={`w-full px-2 py-1.5 rounded-lg text-left text-xs font-semibold transition-colors cursor-pointer inline-flex items-center justify-between gap-1 ${
                                   active
                                     ? 'bg-[#D93025]/10 text-[#D93025]'
                                     : 'text-[#141B29] dark:text-slate-200 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
                                 }`}
                                 style={{fontFamily: 'var(--font-display)'}}
                               >
-                                {studio.label}
+                                <span className="truncate">{studio.label}</span>
+                                {studioLocked && <ProBadge compact />}
                               </button>
                             );
                           })}
                         </div>
+                      </div>
+
+                      {/* FolioForge Pro & Local Privacy quick links */}
+                      <div className="pt-1.5 border-t border-[#E2E8F0] dark:border-[#243044] flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            openUpgradeModal();
+                            setMoreMenuOpen(false);
+                          }}
+                          className="flex-1 px-2 py-1.5 rounded-lg text-left text-[11px] font-semibold text-[#2997FF] hover:bg-[#2997FF]/10 transition-colors cursor-pointer"
+                        >
+                          {isPro ? 'FolioForge Pro ✓' : 'Unlock Pro'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            openPrivacyModal();
+                            setMoreMenuOpen(false);
+                          }}
+                          className="px-2 py-1.5 rounded-lg text-[11px] font-medium text-[#64748B] dark:text-slate-400 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] transition-colors cursor-pointer"
+                        >
+                          Privacy &amp; Terms
+                        </button>
                       </div>
 
                       {/* Grouped Section: View (includes Rotate Left & Rotate Right out of Undo/Redo cluster) */}
@@ -14689,10 +14735,11 @@ const ToolbarPillBtn: React.FC<{
 const DropdownItem: React.FC<{
   icon: React.ComponentType<{className?: string}>;
   label: string;
+  badge?: React.ReactNode;
   active?: boolean;
   disabled?: boolean;
   onClick: () => void;
-}> = ({icon: Icon, label, active = false, disabled = false, onClick}) => (
+}> = ({icon: Icon, label, badge, active = false, disabled = false, onClick}) => (
   <button
     type="button"
     disabled={disabled}
@@ -14704,7 +14751,8 @@ const DropdownItem: React.FC<{
     }`}
   >
     <Icon className="w-3.5 h-3.5 shrink-0" />
-    <span className="leading-snug whitespace-normal break-words">{label}</span>
+    <span className="leading-snug whitespace-normal break-words flex-1 min-w-0">{label}</span>
+    {badge}
   </button>
 );
 

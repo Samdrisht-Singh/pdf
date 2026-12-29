@@ -66,6 +66,8 @@ import {NotebookBindingOverlay} from './NotebookBindingOverlay';
 import {RealNotebookAppearancePanel} from './RealNotebookAppearancePanel';
 import {StudyAssetVaultModal} from './StudyAssetVaultModal';
 import {VaultAssetViewer} from './VaultAssetViewer';
+import {useLicense} from '../context/LicenseContext';
+import {ProFeatureGateCard} from './ProBadge';
 
 interface InfiniteCanvasViewProps {
   title: string;
@@ -144,6 +146,7 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
   onJumpToPage,
   onNotify,
 }) => {
+  const {isFeatureLocked} = useLicense();
   // Local mirror for 60fps gestures + debounced IndexedDB persistence
   const [localCanvas, setLocalCanvas] = useState<InfiniteCanvasState>(() =>
     state ? {...createEmptyInfiniteCanvas(), ...state} : createEmptyInfiniteCanvas()
@@ -1165,6 +1168,16 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
       : 'flex h-[500px] flex-col overflow-hidden rounded-lg border border-[#DCE1EA] bg-white dark:border-[#2C3548] dark:bg-[#111723]';
 
   const hasSelection = selectedItemIds.length > 0 || selectedStrokeIds.length > 0;
+
+  if (isFeatureLocked('exam-os')) {
+    return (
+      <div className={containerClass} data-infinite-canvas="true">
+        <div className="flex-1 overflow-y-auto flex items-center justify-center p-4">
+          <ProFeatureGateCard featureKey="exam-os" />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={containerClass} data-infinite-canvas="true">

@@ -39,6 +39,8 @@ import {
 } from '../engines/stemDiagramEngine';
 import {useContainedDiagramZoom} from '../hooks/useContainedDiagramZoom';
 import {StemExtraControls} from './StemExtraControls';
+import {useLicense} from '../context/LicenseContext';
+import {ProFeatureGateCard} from './ProBadge';
 import type {
   ChartPaletteId,
   DiagramData,
@@ -90,6 +92,7 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
   onInsert,
   hubTabBar,
 }) => {
+  const {isFeatureLocked} = useLicense();
   const [diagram, setDiagram] = useState<DiagramData>(() =>
     initialDiagram ? JSON.parse(JSON.stringify(initialDiagram)) : createDefaultDiagram('flowchart')
   );
@@ -638,6 +641,12 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
           </div>
         </div>
 
+        {isFeatureLocked('exam-os') ? (
+          <div className="flex-1 overflow-y-auto flex items-center justify-center p-4">
+            <ProFeatureGateCard featureKey="exam-os" />
+          </div>
+        ) : (
+        <>
         {/* Style & Utility Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E5E9F0] bg-[#F8FAFC] px-4 py-1.5 text-[11px] dark:border-[#252D3D] dark:bg-[#131822]">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1511,6 +1520,8 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
             </button>
           </div>
         </div>
+        </>
+        )}
       </div>
     </div>
   );

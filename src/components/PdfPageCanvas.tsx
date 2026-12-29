@@ -1,6 +1,7 @@
 import {ScanText, Square} from 'lucide-react';
 import type {PDFDocumentProxy, PageViewport} from 'pdfjs-dist';
 import React, {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {useLicense} from '../context/LicenseContext';
 import {
   NOTEBOOK_STICKERS,
   STICKY_FLAG_MEANINGS,
@@ -458,6 +459,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   onDeleteStudioDecoration,
   onPatchStudioRibbon,
 }) => {
+  const {requirePro} = useLicense();
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const stylusStrokesRef = useRef(stylusStrokes);
   stylusStrokesRef.current = stylusStrokes;
@@ -540,6 +542,9 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       rect: {x: number; y: number; w: number; h: number};
       target: 'textbox' | 'note';
     }) => {
+      if (!requirePro('offline-ocr', 'Lasso → Offline OCR')) {
+        return;
+      }
       const {rect, target} = payload;
       const canvas = canvasRef.current;
       if (!canvas || canvas.width === 0 || canvas.height === 0) {
@@ -619,6 +624,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       onNotify,
       onSelectTextAnnotation,
       pageNumber,
+      requirePro,
     ]
   );
 

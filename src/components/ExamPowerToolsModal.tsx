@@ -12,6 +12,10 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import {
+  useLicense,
+} from '../context/LicenseContext';
+import {ProFeatureGateCard} from './ProBadge';
 import React, {useEffect, useMemo, useState} from 'react';
 import {
   addLabelPinToSnip,
@@ -98,6 +102,7 @@ export const ExamPowerToolsModal: React.FC<ExamPowerToolsModalProps> = ({
   onSendSnipToNotes,
   onNotify,
 }) => {
+  const {isFeatureLocked} = useLicense();
   const [tab, setTab] = useState<ExamPowerTab>(initialTab);
   const [sheetOpts, setSheetOpts] = useState<ExamCheatSheetOptions>(
     DEFAULT_CHEAT_SHEET_OPTIONS
@@ -291,6 +296,13 @@ export const ExamPowerToolsModal: React.FC<ExamPowerToolsModalProps> = ({
             </button>
           </div>
         </div>
+
+        {isFeatureLocked('exam-os') ? (
+          <div className="flex-1 overflow-y-auto flex items-center justify-center p-4">
+            <ProFeatureGateCard featureKey="exam-os" />
+          </div>
+        ) : (
+        <>
 
         {/* Tab Strip */}
         <div className="px-4 py-2 border-b border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#101622] flex flex-wrap items-center gap-1.5 shrink-0">
@@ -904,6 +916,8 @@ export const ExamPowerToolsModal: React.FC<ExamPowerToolsModalProps> = ({
               )}
             </div>
           </div>
+        )}
+        </>
         )}
       </div>
     </div>

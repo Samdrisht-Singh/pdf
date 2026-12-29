@@ -1,4 +1,6 @@
 import {VisualCornellSheet} from './VisualCornellSheet';
+import {useLicense} from '../context/LicenseContext';
+import {ProBadge} from './ProBadge';
 import {VisualSketchCanvas} from './VisualSketchCanvas';
 import {NoteBlockEditor} from './NoteBlockEditor';
 import {MathInlineText} from './MathRichText';
@@ -186,6 +188,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
   openDictionaryOnDoubleClick = false,
   onNotify,
 }) => {
+  const {isFeatureLocked, requirePro} = useLicense();
   const [revisionMode, setRevisionMode] = useState(false);
   const [backlinksExpanded, setBacklinksExpanded] = useState(false);
   const [previewMode, setPreviewMode] = useState(false);
@@ -462,6 +465,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
   };
 
   const handleExportObsidianMarkdown = () => {
+    if (!requirePro('office-convert', 'Obsidian Markdown (.md) Export')) return;
     const {markdown, fileName} = exportNoteToObsidianMarkdown(activeNotebook);
     downloadBlob(
       new Blob([markdown], {type: 'text/markdown;charset=utf-8'}),
@@ -476,6 +480,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
   };
 
   const handleExportPrintReadyPdf = async (openAsNewTab = false) => {
+    if (!requirePro('office-convert', 'Print-Ready PDF (Cover + TOC)')) return;
     setExportingPdf(true);
     try {
       const {bytes, fileName, pageCount} = await exportNotePrintReadyPdf(
@@ -516,6 +521,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
   };
 
   const handleExportWordDocx = async () => {
+    if (!requirePro('office-convert', 'Word Document (.docx) Export')) return;
     setExportingPdf(true);
     try {
       const {bytes, fileName} = await exportNoteToDocx(activeNotebook);
@@ -1081,8 +1087,11 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
                   className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer text-left disabled:opacity-50 font-semibold text-[#D93025]"
                 >
                   <FileDown className="w-3.5 h-3.5 text-[#D93025] shrink-0" />
-                  <div className="min-w-0">
-                    <div>{exportingPdf ? 'Exporting…' : 'Print-Ready PDF'}</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>{exportingPdf ? 'Exporting…' : 'Print-Ready PDF'}</span>
+                      {isFeatureLocked('office-convert') && <ProBadge compact />}
+                    </div>
                     <div className="text-[10px] font-normal text-[#64748B] dark:text-slate-400">
                       Cover, TOC, page numbers & vectors
                     </div>
@@ -1096,8 +1105,11 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
                   className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer text-left disabled:opacity-50"
                 >
                   <FileText className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="font-medium">Obsidian Markdown (.md)</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2 font-medium">
+                      <span>Obsidian Markdown (.md)</span>
+                      {isFeatureLocked('office-convert') && <ProBadge compact />}
+                    </div>
                     <div className="text-[10px] text-[#64748B] dark:text-slate-400">
                       YAML, [[links]], callouts & LaTeX
                     </div>
@@ -1111,8 +1123,11 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
                   className="w-full px-2.5 py-2 rounded-lg flex items-center gap-2 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] cursor-pointer text-left disabled:opacity-50"
                 >
                   <FileType2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="font-medium">Word Document (.docx)</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2 font-medium">
+                      <span>Word Document (.docx)</span>
+                      {isFeatureLocked('office-convert') && <ProBadge compact />}
+                    </div>
                     <div className="text-[10px] text-[#64748B] dark:text-slate-400">
                       Styled headings, callouts & tables
                     </div>

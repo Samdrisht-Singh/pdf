@@ -1,4 +1,6 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {useLicense} from '../context/LicenseContext';
+import {ProFeatureGateCard} from './ProBadge';
 import {
   ArrowDown,
   ArrowUp,
@@ -210,6 +212,7 @@ export const OcrStudio: React.FC<OcrStudioProps> = ({
   onExportNotebookPage,
   onNotify,
 }) => {
+  const {isFeatureLocked} = useLicense();
   const [sourceMode, setSourceMode] = useState<SourceMode>(
     queuedFromScanner && queuedFromScanner.length > 0
       ? 'upload'
@@ -1602,6 +1605,10 @@ export const OcrStudio: React.FC<OcrStudioProps> = ({
       </div>
     </div>
   );
+
+  if (isFeatureLocked('offline-ocr')) {
+    return <ProFeatureGateCard featureKey="offline-ocr" />;
+  }
 
   return (
     <div className="flex flex-1 min-h-0 flex-col bg-[#ECEEF2] dark:bg-[#0F141E] overflow-hidden">

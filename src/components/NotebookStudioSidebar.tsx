@@ -58,6 +58,8 @@ import type {
   StudioDecorationItem,
   StylusSettings,
 } from '../types/document';
+import {useLicense} from '../context/LicenseContext';
+import {ProBadge} from './ProBadge';
 
 type StudioSectionId =
   | 'binding'
@@ -264,6 +266,8 @@ export const NotebookStudioSidebar: React.FC<NotebookStudioSidebarProps> = ({
   onSave,
   onNotify,
 }) => {
+  const {isFeatureLocked, openUpgradeModal, requirePro} = useLicense();
+  const studioLocked = isFeatureLocked('notebook-studio');
   const studio = resolveStudioConfig(theme);
   const [openSections, setOpenSections] = useState<Record<StudioSectionId, boolean>>({
     binding: true,
@@ -466,8 +470,31 @@ export const NotebookStudioSidebar: React.FC<NotebookStudioSidebarProps> = ({
         </div>
       )}
 
+      {studioLocked && (
+        <div className="mx-2.5 mt-2 rounded-xl border border-[#2997FF]/30 bg-[#2997FF]/[0.08] p-2.5 space-y-1.5 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+              Notebook Studio
+            </span>
+            <ProBadge compact />
+          </div>
+          <p className="text-[10.5px] leading-snug text-[#475569] dark:text-slate-300">
+            Your saved style stays applied and readable. Unlock Pro to edit binding, paper textures, ribbons, and custom themes.
+          </p>
+          <button
+            type="button"
+            onClick={() => openUpgradeModal('notebook-studio')}
+            className="w-full h-7 rounded-lg bg-[#2997FF] hover:bg-[#1E88E5] text-white text-[11px] font-semibold cursor-pointer transition-colors"
+          >
+            Unlock FolioForge Pro
+          </button>
+        </div>
+      )}
+
       {/* Scrollable 10-Category Accordion */}
-      <div className="flex-1 min-h-0 overflow-y-auto">
+      <div className={`flex-1 min-h-0 overflow-y-auto ${studioLocked ? 'opacity-65 pointer-events-none select-none' : ''}`}
+           aria-disabled={studioLocked}
+      >
         {/* 1. NOTEBOOK BINDING */}
         {renderSection(
           'binding',
@@ -1831,7 +1858,10 @@ export const NotebookStudioSidebar: React.FC<NotebookStudioSidebarProps> = ({
           </button>
           <button
             type="button"
-            onClick={onSave}
+            onClick={() => {
+              if (!requirePro('notebook-studio', 'Notebook Customization Studio')) return;
+              onSave();
+            }}
             className="px-3 h-8 rounded bg-[#D93025] hover:bg-[#B9261C] text-white text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />

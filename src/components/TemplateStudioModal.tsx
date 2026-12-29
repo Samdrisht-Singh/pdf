@@ -18,6 +18,7 @@ import {createPortal} from 'react-dom';
 import {
   BUILTIN_TEMPLATES,
   PAPER_TEMPLATES,
+  PAPER_TEMPLATE_IDS,
   createTemplateInstanceFromDef,
   duplicateTemplateInstance,
   exportTemplateInstanceToPdf,
@@ -45,6 +46,9 @@ import {resolveFontSpec} from '../engines/handwritingFontsEngine';
 import {FontPicker} from './FontPicker';
 import {TemplatePage} from './TemplatePage';
 import {WritingStyleControls} from './WritingStyleControls';
+import {useLicense} from '../context/LicenseContext';
+import {isTemplateUnlocked} from '../config/license';
+import {ProBadge} from './ProBadge';
 
 interface TemplateStudioModalProps {
   open: boolean;
@@ -190,6 +194,8 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
   onOpenSampleForm,
   onNotify,
 }) => {
+  const {isPro, isFeatureLocked, requirePro} = useLicense();
+  const templatesLocked = isFeatureLocked('notebook-studio');
   const [view, setView] = useState<'picker' | 'editor'>(() =>
     instances.length > 0 ? 'editor' : 'picker'
   );
@@ -237,6 +243,13 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
     : instances;
 
   const handlePickTemplate = async (def: TemplateDefinition) => {
+    const isPaperOrFree =
+      PAPER_TEMPLATE_IDS.has(def.id) || isTemplateUnlocked(def.id, isPro);
+    if (!isPaperOrFree && !def.isCustom) {
+      if (!requirePro('notebook-studio', `${def.name} Template`)) {
+        return;
+      }
+    }
     if (readOnlyOriginal) {
       onNotify(
         'info',
@@ -473,11 +486,22 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                 </div>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
-                  {filteredTemplates.map((tpl) => (
+                  {filteredTemplates.map((tpl) => {
+                    const tplLocked =
+                      templatesLocked &&
+                      !PAPER_TEMPLATE_IDS.has(tpl.id) &&
+                      !tpl.isCustom &&
+                      !isTemplateUnlocked(tpl.id, isPro);
+                    return (
                     <div
                       key={tpl.id}
                       className="group relative rounded-xl border border-[#E2E8F0] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#101622] hover:border-[#D93025] transition-colors p-2.5 flex flex-col gap-2"
                     >
+                      {tplLocked && (
+                        <span className="absolute top-3.5 left-3.5 z-10">
+                          <ProBadge compact />
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={() => void handlePickTemplate(tpl)}
@@ -512,7 +536,8 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                         </button>
                       )}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -662,6 +687,9 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          if (!requirePro('notebook-studio', 'Custom Template Saving')) {
+                            return;
+                          }
                           setCustomNameInput(`${activeDef.name} Custom`);
                           setSavingCustomName((v) => !v);
                         }}
@@ -670,6 +698,7 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                       >
                         <BookmarkPlus className="w-3 h-3" />
                         <span className="hidden lg:inline">Save Custom</span>
+                        {templatesLocked && <ProBadge compact />}
                       </button>
 
                       <button

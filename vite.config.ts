@@ -70,7 +70,7 @@ export default defineConfig(() => {
             "img-src 'self' data: blob:",
             "font-src 'self' data: blob:",
             "media-src 'self' data: blob:",
-            "connect-src 'self' data: blob:",
+            "connect-src 'self' data: blob: https://api.gumroad.com",
             "worker-src 'self' blob:",
             "object-src 'none'",
             "base-uri 'self'",

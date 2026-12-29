@@ -38,6 +38,8 @@ import {
 } from '../engines/revisionMemoryEngine';
 import type {PdfAnnotation} from '../types/document';
 import {FloatingPanel} from './FloatingPanel';
+import {useLicense} from '../context/LicenseContext';
+import {ProFeatureGateCard} from './ProBadge';
 
 interface RevisionMemoryPanelProps {
   open: boolean;
@@ -68,6 +70,7 @@ export const RevisionMemoryPanel: React.FC<RevisionMemoryPanelProps> = ({
   onClose,
   onNotify,
 }) => {
+  const {isFeatureLocked} = useLicense();
   const [tab, setTab] = useState<'spaced' | 'cards' | 'recall' | 'mistakes'>('spaced');
 
   // Spaced reminder draft
@@ -235,6 +238,9 @@ export const RevisionMemoryPanel: React.FC<RevisionMemoryPanelProps> = ({
       maxWidth={540}
       onClose={onClose}
     >
+      {isFeatureLocked('exam-os') ? (
+        <ProFeatureGateCard featureKey="exam-os" className="!p-4" />
+      ) : (
       <div className="p-2.5 space-y-2.5 text-xs">
         {/* Sub-tabs */}
         <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-[#0F141E]">
@@ -918,6 +924,7 @@ export const RevisionMemoryPanel: React.FC<RevisionMemoryPanelProps> = ({
           </div>
         )}
       </div>
+      )}
     </FloatingPanel>
   );
 };

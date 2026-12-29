@@ -36,6 +36,9 @@ import type {
   VaultAssetRecord,
   VaultSubjectId,
 } from '../types/document';
+import {useLicense} from '../context/LicenseContext';
+import {FREE_VAULT_STARTER_COUNT} from '../config/license';
+import {ProBadge} from './ProBadge';
 
 interface StudyAssetVaultModalProps {
   open: boolean;
@@ -52,9 +55,10 @@ interface StudyAssetVaultModalProps {
 const VaultThumbCard: React.FC<{
   asset: VaultAssetRecord;
   selected: boolean;
+  locked?: boolean;
   darkMode: boolean;
   onSelect: () => void;
-}> = ({asset, selected, darkMode, onSelect}) => {
+}> = ({asset, selected, locked = false, darkMode, onSelect}) => {
   const ref = useRef<HTMLButtonElement | null>(null);
   const [visible, setVisible] = useState(false);
 
@@ -111,6 +115,11 @@ const VaultThumbCard: React.FC<{
         {asset.labelMap.length > 0 && (
           <span className="absolute right-1 bottom-1 rounded bg-white/90 px-1.5 py-0.5 text-[9px] font-semibold text-[#334155] shadow-xs dark:bg-[#0F172A]/85 dark:text-slate-200">
             {asset.labelMap.length} pins
+          </span>
+        )}
+        {locked && (
+          <span className="absolute top-1 right-1 z-10">
+            <ProBadge compact />
           </span>
         )}
         {asset.builtIn === false && (
@@ -185,6 +194,8 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
   onInsert,
   hubTabBar,
 }) => {
+  const {isFeatureLocked, requirePro} = useLicense();
+  const vaultLocked = isFeatureLocked('asset-vault');
   const [mode, setMode] = useState<'browse' | 'import'>('browse');
   const [customAssets, setCustomAssets] = useState<VaultAssetRecord[]>([]);
   const [query, setQuery] = useState('');
@@ -252,6 +263,17 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
+  const freeBuiltInIds = useMemo(
+    () =>
+      new Set(
+        BUILTIN_VAULT_ASSETS.slice(0, FREE_VAULT_STARTER_COUNT).map((a) => a.id)
+      ),
+    []
+  );
+
+  const isAssetLocked = (asset: VaultAssetRecord) =>
+    vaultLocked && asset.builtIn !== false && !freeBuiltInIds.has(asset.id);
+
   const allAssets = useMemo(
     () => [...customAssets, ...BUILTIN_VAULT_ASSETS],
     [customAssets]
@@ -285,6 +307,11 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
 
   const handleInsertSelected = () => {
     if (!selectedAsset) return;
+    if (isAssetLocked(selectedAsset)) {
+      if (!requirePro('asset-vault', `Study Asset Vault — ${selectedAsset.title}`)) {
+        return;
+      }
+    }
     const placed: PlacedVaultAsset = {
       assetId: selectedAsset.id,
       title: selectedAsset.title,
@@ -400,6 +427,9 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
   };
 
   const handleExportPack = () => {
+    if (!requirePro('asset-vault', 'Export Custom Asset Pack')) {
+      return;
+    }
     if (customAssets.length === 0) {
       flash('No custom saved assets to export yet.');
       return;
@@ -471,7 +501,12 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setMode('import')}
+                onClick={() => {
+                  if (!requirePro('asset-vault', 'Import Custom Asset Pack')) {
+                    return;
+                  }
+                  setMode('import');
+                }}
                 className={`inline-flex items-center gap-1 rounded-md px-3 py-1 font-semibold transition-colors cursor-pointer ${
                   mode === 'import'
                     ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#0F172A] dark:text-white'
@@ -480,6 +515,7 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
               >
                 <ImagePlus className="h-3.5 w-3.5" />
                 <span>Import Asset / Pack</span>
+                {vaultLocked && <ProBadge compact />}
               </button>
             </div>
 
@@ -539,12 +575,18 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => packInputRef.current?.click()}
+                  onClick={() => {
+                    if (!requirePro('asset-vault', 'Import Offline Asset Pack')) {
+                      return;
+                    }
+                    packInputRef.current?.click();
+                  }}
                   title="Import offline .json asset pack (500+ assets supported)"
                   className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#334155] hover:bg-[#F1F5F9] cursor-pointer dark:border-[#334155] dark:bg-[#171D29] dark:text-slate-200"
                 >
                   <FolderUp className="h-3.5 w-3.5" />
                   <span>Import Pack</span>
+                  {vaultLocked && <ProBadge compact />}
                 </button>
               </div>
 
@@ -618,6 +660,7 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
                       <VaultThumbCard
                         key={asset.id}
                         asset={asset}
+                        locked={isAssetLocked(asset)}
                         selected={selectedAsset?.id === asset.id}
                         darkMode={darkMode}
                         onSelect={() => setSelectedId(asset.id)}
@@ -729,10 +772,23 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
                     <button
                       type="button"
                       onClick={handleInsertSelected}
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#0D9488] cursor-pointer"
+                      className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-sm cursor-pointer ${
+                        isAssetLocked(selectedAsset)
+                          ? 'bg-[#2997FF] hover:bg-[#1E88E5]'
+                          : 'bg-[#0F766E] hover:bg-[#0D9488]'
+                      }`}
                     >
-                      <Plus className="h-4 w-4" />
-                      <span>Insert to Page</span>
+                      {isAssetLocked(selectedAsset) ? (
+                        <>
+                          <ProBadge compact variant="lock" className="bg-white/20 text-white border-white/30" />
+                          <span>Unlock to Insert</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="h-4 w-4" />
+                          <span>Insert to Page</span>
+                        </>
+                      )}
                     </button>
                   </div>
                 </>

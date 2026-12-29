@@ -16,6 +16,8 @@ import {
 } from '../engines/revisionSlidesEngine';
 import {formatEquationExpression} from '../engines/insertExtrasEngine';
 import type {StudyNotebook} from '../types/document';
+import {useLicense} from '../context/LicenseContext';
+import {ProFeatureGateCard} from './ProBadge';
 
 interface RevisionSlidesModalProps {
   open: boolean;
@@ -36,6 +38,7 @@ export const RevisionSlidesModal: React.FC<RevisionSlidesModalProps> = ({
   onJumpToPage,
   onClose,
 }) => {
+  const {isFeatureLocked} = useLicense();
   const slides = useMemo<RevisionSlide[]>(
     () => (notebook ? buildRevisionSlidesFromNotebook(notebook) : []),
     [notebook]
@@ -203,6 +206,31 @@ export const RevisionSlidesModal: React.FC<RevisionSlidesModalProps> = ({
   }, []);
 
   if (!open || !notebook || !slide) return null;
+
+  if (isFeatureLocked('exam-os')) {
+    return (
+      <div
+        className="fixed inset-0 z-50 flex flex-col bg-[#F8FAFC] dark:bg-[#0F172A]"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Revision Slides (Pro)"
+      >
+        <div className="h-12 px-4 border-b border-[#E2E8F0] dark:border-slate-800 flex items-center justify-between">
+          <span className="text-sm font-semibold text-[#0F172A] dark:text-slate-100">
+            Revision Slides
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <ProFeatureGateCard featureKey="exam-os" title="One-Click Revision Slides" />
+      </div>
+    );
+  }
 
   const progressPct =
     slides.length > 1 ? ((safeIdx + 1) / slides.length) * 100 : 100;

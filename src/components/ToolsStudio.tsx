@@ -32,6 +32,8 @@ import {destroyPdfDocument, loadPdfDocument} from '../engines/pdfjsLoader';
 import {encodeRgbaToImage} from '../engines/scannerEngine';
 import type {DocumentTab} from '../types/document';
 import {downloadBlob, downloadBytes, formatBytes} from '../utils/download';
+import {useLicense} from '../context/LicenseContext';
+import {ProFeatureGateCard} from './ProBadge';
 
 export type ToolsSubMode = 'compress' | 'grayscale' | 'compare' | 'repair' | 'images';
 
@@ -59,6 +61,7 @@ export const ToolsStudio: React.FC<ToolsStudioProps> = ({
   onSaveToVault,
   onNotify,
 }) => {
+  const {isFeatureLocked} = useLicense();
   const [busy, setBusy] = useState(false);
   const [progressText, setProgressText] = useState('');
 
@@ -320,6 +323,10 @@ export const ToolsStudio: React.FC<ToolsStudioProps> = ({
     const blob = await zip.generateAsync({type: 'blob'});
     downloadBlob(blob, `${(activeTab?.name ?? 'pdf').replace(/\.pdf$/i, '')}-images.zip`);
   };
+
+  if (isFeatureLocked('pdf-toolkit')) {
+    return <ProFeatureGateCard featureKey="pdf-toolkit" />;
+  }
 
   return (
     <div className="flex-1 overflow-y-auto p-6 bg-[#ECEEF2] dark:bg-[#0F141E]">

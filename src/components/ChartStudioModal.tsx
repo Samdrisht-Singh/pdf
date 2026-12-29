@@ -11,6 +11,8 @@ import type {
   ChartPaletteId,
   ChartType,
 } from '../types/document';
+import {useLicense} from '../context/LicenseContext';
+import {ProFeatureGateCard} from './ProBadge';
 
 interface ChartStudioModalProps {
   open: boolean;
@@ -39,6 +41,7 @@ export const ChartStudioModal: React.FC<ChartStudioModalProps> = ({
   onDelete,
   onClose,
 }) => {
+  const {isFeatureLocked} = useLicense();
   const [draft, setDraft] = useState<ChartData>(
     () => initialChart ?? createDefaultChart('column-clustered')
   );
@@ -161,6 +164,12 @@ export const ChartStudioModal: React.FC<ChartStudioModalProps> = ({
           </button>
         </div>
 
+        {isFeatureLocked('exam-os') ? (
+          <div className="flex-1 overflow-y-auto flex items-center justify-center p-4">
+            <ProFeatureGateCard featureKey="exam-os" />
+          </div>
+        ) : (
+        <>
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {/* Chart type bar */}
           <div className="flex flex-wrap items-center gap-1.5">
@@ -419,6 +428,8 @@ export const ChartStudioModal: React.FC<ChartStudioModalProps> = ({
             </button>
           </div>
         </div>
+        </>
+        )}
       </div>
     </div>
   );

@@ -24,6 +24,8 @@ import type {
   NotebookCustomTheme,
   RegisterLayoutConfig,
 } from '../types/document';
+import {useLicense} from '../context/LicenseContext';
+import {ProFeatureGateCard} from './ProBadge';
 
 interface RegisterDesignerModalProps {
   open: boolean;
@@ -46,6 +48,7 @@ export const RegisterDesignerModal: React.FC<RegisterDesignerModalProps> = ({
   onCreateRegisterPdf,
   onClose,
 }) => {
+  const {isFeatureLocked} = useLicense();
   const [config, setConfig] = useState<RegisterLayoutConfig>(() => {
     const saved = loadRegisterLayoutConfig();
     return {
@@ -184,6 +187,12 @@ export const RegisterDesignerModal: React.FC<RegisterDesignerModalProps> = ({
           </button>
         </div>
 
+        {isFeatureLocked('notebook-studio') ? (
+          <div className="flex-1 overflow-y-auto flex items-center justify-center p-4">
+            <ProFeatureGateCard featureKey="notebook-studio" />
+          </div>
+        ) : (
+        <>
         {/* Two-Zone Sandbox Layout: Left Visual Preview, Right Controls */}
         <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-12 overflow-y-auto">
           {/* Live Paper Preview */}
@@ -574,6 +583,8 @@ export const RegisterDesignerModal: React.FC<RegisterDesignerModalProps> = ({
             )}
           </div>
         </div>
+        </>
+        )}
       </div>
     </div>
   );
