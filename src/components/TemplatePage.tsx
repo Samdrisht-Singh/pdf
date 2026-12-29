@@ -43,6 +43,7 @@ import {
   learnFromTextEdit,
 } from '../engines/handwritingLexiconEngine';
 import {recognizeStrokes} from '../engines/handwritingRecognitionEngine';
+import {WordPageEditor} from './WordPageEditor';
 import {loadPreferences} from '../utils/storage';
 import {StylusInkLayer} from './StylusInkLayer';
 
@@ -936,8 +937,29 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
         </svg>
       )}
 
-      {/* Writable Template Zones — aligned on the EXACT single lineUnitPx grid */}
-      {zones.map((z) => {
+      {/* Opt-in MS Word-style rich text surface (strictly per-page when wordMode is true) */}
+      {isBlankSheet && instance.wordMode ? (
+        <WordPageEditor
+          html={instance.wordHtml ?? ''}
+          plainTextFallback={instance.zoneValues.body ?? ''}
+          pageWidth={width}
+          readOnly={readOnly}
+          drawMode={drawMode}
+          darkPaper={darkPaper}
+          onChange={(nextHtml, nextPlainText) => {
+            patchInstance((prev) => ({
+              ...prev,
+              wordHtml: nextHtml,
+              zoneValues: {
+                ...prev.zoneValues,
+                body: nextPlainText,
+              },
+            }));
+          }}
+        />
+      ) : (
+        /* Writable Template Zones — aligned on the EXACT single lineUnitPx grid */
+        zones.map((z) => {
         const borderCol = z.accent ? theme.marginColor : theme.lineColor;
         const isCompactHeader = z.h <= 0.085;
         const hideHeaderBand = !isMindMap && shouldHideZoneLabelBand(def.id, z.id);
@@ -1467,7 +1489,8 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
             )}
           </div>
         );
-      })}
+      })
+      )}
 
       {/* Stylus Ink Layer directly over template sheet (pen writes ink, finger scrolls).
           When overlayOnPdf=true, PdfPageCanvas already mounts the active z-25 StylusInkLayer,

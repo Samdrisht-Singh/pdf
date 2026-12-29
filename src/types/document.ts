@@ -141,6 +141,8 @@ export interface NotebookCustomTheme {
   headerFontFamily?: NotebookFontFamily;
   /** Real Notebook Mode: paired readable body font for laptop typing */
   bodyFontFamily?: NotebookFontFamily;
+  /** Advanced Notebook Customization Studio configuration (optional, backward-compatible) */
+  studio?: NotebookStudioConfig;
 }
 
 export type NotebookBindingStyle =
@@ -148,6 +150,224 @@ export type NotebookBindingStyle =
   | 'spiral-top'
   | 'stitched'
   | 'none';
+
+export type SpiralType = 'metal' | 'double-loop' | 'plastic' | 'minimal' | 'none';
+export type SpiralMaterial = 'silver' | 'black' | 'gold' | 'white' | 'transparent' | 'custom';
+export type BindingPosition = 'left' | 'right' | 'top' | 'bottom';
+export type CoverBindingStyle =
+  | 'none'
+  | 'leather'
+  | 'hardcover'
+  | 'softcover'
+  | 'ring-binder'
+  | 'stitched'
+  | 'composition';
+
+export type PaperMaterialId =
+  | 'white'
+  | 'cream'
+  | 'ivory'
+  | 'vintage'
+  | 'recycled'
+  | 'handmade'
+  | 'smooth'
+  | 'aged'
+  | 'bright';
+
+export type PaperEdgeStyle =
+  | 'clean'
+  | 'torn'
+  | 'rough'
+  | 'irregular'
+  | 'perforated'
+  | 'scalloped';
+
+export type StudioPageSizePreset = 'A4' | 'A5' | 'Letter' | 'B5' | 'custom';
+
+export type StudioLayoutPreset =
+  | 'college'
+  | 'wide'
+  | 'narrow'
+  | 'single'
+  | 'graph'
+  | 'dot'
+  | 'blank'
+  | 'cornell'
+  | 'bullet'
+  | 'music';
+
+export type StudioPenType =
+  | 'ballpoint'
+  | 'gel'
+  | 'fountain'
+  | 'fineliner'
+  | 'marker'
+  | 'pencil'
+  | 'brush'
+  | 'calligraphy';
+
+export type StudioInkStyle =
+  | 'blue-ballpoint'
+  | 'black-gel'
+  | 'fountain-ink'
+  | 'vintage-faded'
+  | 'graphite-pencil'
+  | 'calligraphy-ink'
+  | 'custom';
+
+export type StudioHighlighterType =
+  | 'flat'
+  | 'transparent'
+  | 'pastel'
+  | 'brush'
+  | 'marker'
+  | 'double'
+  | 'underline';
+
+export type StudioBorderStyle =
+  | 'none'
+  | 'single'
+  | 'double'
+  | 'dotted'
+  | 'wavy'
+  | 'floral'
+  | 'vintage'
+  | 'geometric'
+  | 'hand-drawn';
+
+export type StudioCornerOrnament =
+  | 'none'
+  | 'floral'
+  | 'geometric'
+  | 'minimal'
+  | 'vintage'
+  | 'hand-drawn';
+
+export type StudioRibbonStyle =
+  | 'classic'
+  | 'folded'
+  | 'double-ended'
+  | 'wavy'
+  | 'vintage'
+  | 'minimal'
+  | 'title';
+
+export type StudioHeadingStyle =
+  | 'cloud'
+  | 'rounded'
+  | 'double-line'
+  | 'wavy'
+  | 'ribbon'
+  | 'floral'
+  | 'dashed'
+  | 'dotted'
+  | 'label'
+  | 'vintage'
+  | 'speech'
+  | 'hand-drawn';
+
+export interface NotebookStudioConfig {
+  binding: {
+    spiralType: SpiralType;
+    spiralMaterial: SpiralMaterial;
+    spiralCustomColor: string;
+    bindingPosition: BindingPosition;
+    coverStyle: CoverBindingStyle;
+    coverColor: string;
+    coilDiameter: number; // 10..30
+    coilThickness: number; // 1.2..5
+    coilSpacing: number; // 18..52
+    coilCount: number; // 6..28
+    spiralLengthPct: number; // 50..100
+    edgeOffset: number; // -8..14
+  };
+  paper: {
+    material: PaperMaterialId;
+    textureIntensity: number; // 0..1
+    grain: number; // 0..1
+    roughness: number; // 0..1
+    brightness: number; // 0.85..1.15
+    warmth: number; // -0.15..0.35
+    opacity: number; // 0.78..1
+    noise: number; // 0..1
+    edgeStyle: PaperEdgeStyle;
+    tearIntensity: number; // 0..1
+    edgeIrregularity: number; // 0..1
+    tearDepth: number; // 2..16
+    pageSizePreset: StudioPageSizePreset;
+    customWidthPx: number; // 520..1120
+    innerMarginPx: number; // 0..72
+  };
+  layout: {
+    preset: StudioLayoutPreset;
+    lineThickness: number; // 0.5..3
+    lineOpacity: number; // 0.08..0.9
+    marginLinePositionPct: number; // 4..30
+    gridSizeX: number; // 12..48
+    gridSizeY: number; // 12..48
+    dotSpacing: number; // 12..40
+    dotSize: number; // 1..4.5
+  };
+  pen: {
+    penType: StudioPenType;
+    inkStyle: StudioInkStyle;
+    color: string;
+    width: number; // 0.8..10
+    opacity: number; // 0.2..1
+    pressureSensitive: boolean;
+    smoothness: number; // 0..1
+    texture: number; // 0..1
+    intensity: number; // 0.2..1
+  };
+  highlighter: {
+    type: StudioHighlighterType;
+    color: string;
+    opacity: number; // 0.12..0.75
+    thickness: number; // 8..42
+    edgeSoftness: number; // 0..1
+    texture: number; // 0..1
+    layeringIntensity: number; // 0.1..0.6
+    capStyle: 'round' | 'flat';
+  };
+  border: {
+    style: StudioBorderStyle;
+    color: string;
+    thickness: number; // 1..4
+    opacity: number; // 0.15..1
+    spacing: number; // 6..36
+    cornerOrnament: StudioCornerOrnament;
+  };
+  ribbon: {
+    enabled: boolean;
+    style: StudioRibbonStyle;
+    color: string;
+    label: string;
+    positionPct: number; // 8..92
+    lengthPx: number; // 44..180
+  };
+  advanced: {
+    exportWithBinding: boolean;
+    blendDecorations: boolean;
+    showPageShadow: boolean;
+  };
+}
+
+export interface StudioDecorationItem {
+  id: string;
+  pageNumber: number;
+  kind: 'heading' | 'sticker' | 'accessory' | 'washi' | 'memo';
+  variant: string;
+  text?: string;
+  color: string;
+  accentColor?: string;
+  xPct: number; // 0..100
+  yPct: number; // 0..100
+  widthPx: number;
+  heightPx: number;
+  rotationDeg: number;
+  opacity: number;
+  createdAt: number;
+}
 
 export interface RealNotebookAppearance {
   bindingStyle: NotebookBindingStyle;
@@ -1203,7 +1423,8 @@ export type LeftPanelMode =
   | 'bookmarks'
   | 'comments'
   | 'changes'
-  | 'signatures';
+  | 'signatures'
+  | 'studio';
 
 export type AnnotationTool =
   | 'select'

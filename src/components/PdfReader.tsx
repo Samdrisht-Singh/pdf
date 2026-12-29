@@ -19,6 +19,7 @@ import {
   MessageSquare,
   Minimize2,
   Minus,
+  Palette,
   PenLine,
   PenTool,
   Plus,
@@ -131,6 +132,7 @@ import type {
   NotebookPaperStyle,
   NotebookPreset,
   NotebookStickyNote,
+  NotebookStudioConfig,
   NotebookTocEntry,
   OriginalPageReflowShift,
   PdfAnnotation,
@@ -141,6 +143,7 @@ import type {
   SearchMatch,
   SelectionMode,
   StampKind,
+  StudioDecorationItem,
   StylusSettings,
   StylusStroke,
   TextEditFormatStyle,
@@ -172,6 +175,14 @@ import {
   NotebookReflowPage,
   type NotebookDrawMode,
 } from './NotebookReflowPage';
+import {NotebookStudioSidebar} from './NotebookStudioSidebar';
+import {
+  DEFAULT_STUDIO_CONFIG,
+  cloneStudioConfig,
+  loadDocDecorations,
+  resolveStudioConfig,
+  saveDocDecorations,
+} from '../engines/notebookStudioEngine';
 import {PdfPageCanvas} from './PdfPageCanvas';
 import {StylusToolbar} from './StylusToolbar';
 import {
@@ -856,6 +867,142 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         : EMPTY_NOTEBOOK_DOC_STATE
   );
   const [customiseOpen, setCustomiseOpen] = useState(false);
+
+  // Advanced Notebook Customization Studio state (decorations, undo/redo, before/after compare)
+  const [studioDecorations, setStudioDecorations] = useState<StudioDecorationItem[]>(() =>
+    loadDocDecorations(effectiveDocKey)
+  );
+  useEffect(() => {
+    setStudioDecorations(loadDocDecorations(effectiveDocKey));
+  }, [effectiveDocKey]);
+  const studioUndoRef = useRef<NotebookStudioConfig[]>([]);
+  const studioRedoRef = useRef<NotebookStudioConfig[]>([]);
+  const studioSessionOriginRef = useRef<NotebookCustomTheme | null>(null);
+  const [studioHistTick, setStudioHistTick] = useState(0);
+  const [studioComparing, setStudioComparing] = useState(false);
+
+  useEffect(() => {
+    if (leftPanel === 'studio') {
+      if (!studioSessionOriginRef.current) {
+        studioSessionOriginRef.current = {
+          ...activeNbTheme,
+          studio: cloneStudioConfig(activeNbTheme.studio),
+        };
+      }
+    } else {
+      studioSessionOriginRef.current = null;
+      setStudioComparing(false);
+    }
+    // Intentionally capture origin on panel open/close only
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leftPanel]);
+
+  const handleAddStudioDecoration = useCallback(
+    (item: Omit<StudioDecorationItem, 'id' | 'createdAt'>) => {
+      const created: StudioDecorationItem = {
+        ...item,
+        id: `sdec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: Date.now(),
+      };
+      setStudioDecorations((prev) => {
+        const next = [...prev, created];
+        saveDocDecorations(effectiveDocKey, next);
+        return next;
+      });
+    },
+    [effectiveDocKey]
+  );
+
+  const handleUpdateStudioDecoration = useCallback(
+    (id: string, patch: Partial<StudioDecorationItem>) => {
+      setStudioDecorations((prev) => {
+        const next = prev.map((d) => (d.id === id ? {...d, ...patch} : d));
+        saveDocDecorations(effectiveDocKey, next);
+        return next;
+      });
+    },
+    [effectiveDocKey]
+  );
+
+  const handleDeleteStudioDecoration = useCallback(
+    (id: string) => {
+      setStudioDecorations((prev) => {
+        const next = prev.filter((d) => d.id !== id);
+        saveDocDecorations(effectiveDocKey, next);
+        return next;
+      });
+    },
+    [effectiveDocKey]
+  );
+
+  const handleUpdateStudioConfig = useCallback(
+    (next: NotebookStudioConfig, recordUndo = true) => {
+      if (recordUndo) {
+        studioUndoRef.current = [
+          ...studioUndoRef.current.slice(-24),
+          resolveStudioConfig(activeNbTheme),
+        ];
+        studioRedoRef.current = [];
+        setStudioHistTick((t) => t + 1);
+      }
+      setStudioComparing(false);
+      onPatchNotebookTheme?.({studio: cloneStudioConfig(next)});
+    },
+    [activeNbTheme, onPatchNotebookTheme]
+  );
+
+  const handleStudioUndo = useCallback(() => {
+    const prev = studioUndoRef.current.pop();
+    if (!prev) return;
+    studioRedoRef.current.push(resolveStudioConfig(activeNbTheme));
+    setStudioHistTick((t) => t + 1);
+    setStudioComparing(false);
+    onPatchNotebookTheme?.({studio: prev});
+  }, [activeNbTheme, onPatchNotebookTheme]);
+
+  const handleStudioRedo = useCallback(() => {
+    const next = studioRedoRef.current.pop();
+    if (!next) return;
+    studioUndoRef.current.push(resolveStudioConfig(activeNbTheme));
+    setStudioHistTick((t) => t + 1);
+    setStudioComparing(false);
+    onPatchNotebookTheme?.({studio: next});
+  }, [activeNbTheme, onPatchNotebookTheme]);
+
+  const handleStudioResetAll = useCallback(() => {
+    studioUndoRef.current.push(resolveStudioConfig(activeNbTheme));
+    studioRedoRef.current = [];
+    setStudioHistTick((t) => t + 1);
+    setStudioComparing(false);
+    onPatchNotebookTheme?.({studio: cloneStudioConfig(DEFAULT_STUDIO_CONFIG)});
+    onNotify?.('info', 'Studio reset', 'Restored default Notebook Studio settings.');
+  }, [activeNbTheme, onPatchNotebookTheme, onNotify]);
+
+  const handleStudioCancel = useCallback(() => {
+    if (studioSessionOriginRef.current) {
+      onPatchNotebookTheme?.(studioSessionOriginRef.current);
+    }
+    studioUndoRef.current = [];
+    studioRedoRef.current = [];
+    studioSessionOriginRef.current = null;
+    setStudioComparing(false);
+    onChangeLeftPanel('none');
+  }, [onPatchNotebookTheme, onChangeLeftPanel]);
+
+  const handleStudioSave = useCallback(() => {
+    studioSessionOriginRef.current = {
+      ...activeNbTheme,
+      studio: cloneStudioConfig(activeNbTheme.studio),
+    };
+    setStudioComparing(false);
+    onNotify?.('success', 'Notebook Studio saved', 'Your custom notebook style is saved locally.');
+  }, [activeNbTheme, onNotify]);
+
+  void studioHistTick;
+  const displayNbTheme: NotebookCustomTheme =
+    studioComparing && studioSessionOriginRef.current
+      ? studioSessionOriginRef.current
+      : activeNbTheme;
   const [laserPanelOpen, setLaserPanelOpen] = useState(true);
   useEffect(() => { if (laserActive) setLaserPanelOpen(true); }, [laserActive]);
   const [tocOpen, setTocOpen] = useState(false);
@@ -3208,17 +3355,26 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     const total = pdfDoc?.numPages ?? tab.numPages;
     for (let pNum = 1; pNum <= total; pNum++) {
       const currentPageId = tab.pageIds?.[pNum - 1];
-      const inst = templateInstances.find(
-        (t) =>
-          (currentPageId && t.pageId
-            ? t.pageId === currentPageId
-            : t.pageNumber === pNum) &&
-          shouldRenderTemplateOnPdfPage(
-            t,
-            Boolean(tab.isNotebookPdf),
-            currentPageId
-          )
-      );
+      const inst =
+        templateInstances.find(
+          (t) =>
+            (currentPageId && t.pageId
+              ? t.pageId === currentPageId
+              : t.pageNumber === pNum) &&
+            shouldRenderTemplateOnPdfPage(
+              t,
+              Boolean(tab.isNotebookPdf),
+              currentPageId
+            )
+        ) ??
+        (Boolean(tab.isNotebookPdf)
+          ? templateInstances.find(
+              (t) =>
+                t.placement === 'page' &&
+                t.pageNumber === pNum &&
+                shouldRenderTemplateOnPdfPage(t, true, t.pageId)
+            )
+          : undefined);
       if (inst) map.set(pNum, inst);
     }
     return map;
@@ -3277,7 +3433,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           ? `Comments (${collectNotesAndComments(tab.annotations, notebookDocState.stickyNotes).length})`
           : leftPanel === 'changes'
             ? `Changes (${totalChangesCount})`
-            : 'Signatures';
+            : leftPanel === 'studio'
+              ? 'Notebook Studio'
+              : 'Signatures';
 
   return (
     <div className="flex flex-col flex-1 min-h-0 min-w-0 w-full max-w-full overflow-hidden">
@@ -3293,6 +3451,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 {id: 'comments', icon: MessageSquare, label: 'Comments & Notes'},
                 {id: 'changes', icon: History, label: 'Changes'},
                 {id: 'signatures', icon: PenTool, label: 'Signatures'},
+                {id: 'studio', icon: Palette, label: 'Notebook Studio'},
               ] as {id: Exclude<LeftPanelMode, 'none'>; icon: typeof FileText; label: string}[]
             ).map(({id, icon: Icon, label}) => (
               <button
@@ -3339,11 +3498,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             />
             <aside
               className={`fixed md:static inset-y-0 left-0 z-[50] md:z-auto w-[min(85vw,320px)] ${
-                leftPanel === 'changes' ||
-                leftPanel === 'comments' ||
-                leftPanel === 'bookmarks'
-                  ? 'md:w-72'
-                  : 'md:w-56'
+                leftPanel === 'studio'
+                  ? 'md:w-80'
+                  : leftPanel === 'changes' ||
+                      leftPanel === 'comments' ||
+                      leftPanel === 'bookmarks'
+                    ? 'md:w-72'
+                    : 'md:w-56'
               } bg-[#F8FAFC] dark:bg-[#121824] border-r border-[#E2E8F0] dark:border-[#243044] flex flex-col shrink-0 min-h-0 shadow-2xl md:shadow-none`}
             >
               <div className="h-12 md:h-10 px-3.5 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between shrink-0">
@@ -3369,6 +3530,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                     {id: 'comments', label: 'Notes'},
                     {id: 'changes', label: `Changes (${totalChangesCount})`},
                     {id: 'signatures', label: 'Signs'},
+                    {id: 'studio', label: 'Studio'},
                   ] as {id: Exclude<LeftPanelMode, 'none'>; label: string}[]
                 ).map((item) => (
                   <button
@@ -3516,6 +3678,33 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 templateInstances={templateInstances}
                 isNotebookPdf={Boolean(tab.isNotebookPdf)}
                 onRepairPageLayout={onRepairPageLayout}
+                onNotify={onNotify}
+              />
+            )}
+
+            {leftPanel === 'studio' && (
+              <NotebookStudioSidebar
+                theme={displayNbTheme}
+                currentPage={tab.currentPage}
+                bookmarks={resolvedBookmarkItems}
+                stylusSettings={stylusSettings}
+                canUndo={studioUndoRef.current.length > 0}
+                canRedo={studioRedoRef.current.length > 0}
+                comparingOriginal={studioComparing}
+                onUndo={handleStudioUndo}
+                onRedo={handleStudioRedo}
+                onToggleCompare={() => setStudioComparing((v) => !v)}
+                onPatchTheme={(patch) => {
+                  setStudioComparing(false);
+                  onPatchNotebookTheme?.(patch);
+                }}
+                onUpdateStudio={handleUpdateStudioConfig}
+                onPatchStylusSettings={onPatchStylusSettings}
+                onAddDecoration={handleAddStudioDecoration}
+                onJumpToPage={goToPage}
+                onResetAll={handleStudioResetAll}
+                onCancel={handleStudioCancel}
+                onSave={handleStudioSave}
                 onNotify={onNotify}
               />
             )}
@@ -4108,9 +4297,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       cachedReflowData={reflowCacheRef.current.get(pNum)}
                       expectedHeight={slot?.height}
                       onMeasuredHeight={handleMeasuredNotebookHeight}
-                      notebookLineHeight={activeNbTheme.lineHeight}
-                      notebookPaper={activeNbTheme.paperStyle}
-                      notebookTheme={activeNbTheme}
+                      notebookLineHeight={displayNbTheme.lineHeight}
+                      notebookPaper={displayNbTheme.paperStyle}
+                      notebookTheme={displayNbTheme}
                       docState={notebookDocState}
                       repeatedChromeSignatures={repeatedChromeSignatures}
                       notebookDrawMode={notebookDrawMode}
@@ -4191,6 +4380,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       defaultWritingFont={defaultWritingFont}
                       onSaveTemplateInstance={onSaveTemplateInstance}
                       onRemoveTemplateInstance={onRemoveTemplateFromPage}
+                      studioDecorations={studioDecorations}
+                      onUpdateStudioDecoration={handleUpdateStudioDecoration}
+                      onDeleteStudioDecoration={handleDeleteStudioDecoration}
                     />
                   ) : (
                     <PdfPageCanvas

@@ -22,6 +22,7 @@ import {
   hexToRgbTuple,
   isHexDark,
 } from '../utils/notebookTheme';
+import {resolveSpiralPalette} from './notebookStudioEngine';
 import {stampOptionalAttributionFooter} from './studyPackEngine';
 import {drawVectorTableOnPdfPage} from './tablePasteEngine';
 import {drawVectorChartOnPdfPage} from './chartEngine';
@@ -119,8 +120,122 @@ function paintNotebookSheetChrome(
     color: paperRgb,
   });
 
-  // 2. Spine treatment
-  if (theme.spineStyle === 'stitched') {
+  const studio = theme.studio;
+  const exportStudio = studio && studio.advanced.exportWithBinding !== false;
+
+  // 2. Spine / Cover & Spiral Binding (legacy OR full Studio config)
+  if (exportStudio) {
+    const b = studio.binding;
+    const covRgb = toPdfRgb(b.coverColor || '#334155');
+    if (b.coverStyle !== 'none') {
+      const spineW =
+        b.coverStyle === 'leather' || b.coverStyle === 'composition'
+          ? 20
+          : b.coverStyle === 'ring-binder'
+            ? 18
+            : 14;
+      const sx = b.bindingPosition === 'right' ? width - spineW : 0;
+      if (b.bindingPosition === 'top' || b.bindingPosition === 'bottom') {
+        page.drawRectangle({
+          x: 0,
+          y: b.bindingPosition === 'top' ? height - spineW : 0,
+          width,
+          height: spineW,
+          color: covRgb,
+          opacity: b.coverStyle === 'stitched' ? 0.16 : 0.72,
+        });
+      } else {
+        page.drawRectangle({
+          x: sx,
+          y: 0,
+          width: spineW,
+          height,
+          color: covRgb,
+          opacity: b.coverStyle === 'stitched' ? 0.14 : 0.72,
+        });
+      }
+      if (b.coverStyle === 'ring-binder') {
+        const ringCount = 3;
+        for (let i = 0; i < ringCount; i++) {
+          const ry = height * (0.2 + i * 0.3);
+          const rx = b.bindingPosition === 'right' ? width - 16 : 16;
+          page.drawCircle({
+            x: rx,
+            y: ry,
+            size: 6,
+            borderWidth: 1.8,
+            borderColor: rgb(0.75, 0.78, 0.84),
+            color: rgb(0.96, 0.97, 0.99),
+          });
+        }
+      }
+    }
+
+    if (b.spiralType !== 'none') {
+      const pal = resolveSpiralPalette(b.spiralMaterial, b.spiralCustomColor);
+      const wireRgb = toPdfRgb(pal.mid.startsWith('#') ? pal.mid : '#64748B');
+      const count = Math.max(6, Math.min(28, b.coilCount));
+      const frac = Math.max(0.5, Math.min(1, b.spiralLengthPct / 100));
+      const thick = Math.max(0.9, b.coilThickness * 0.65);
+
+      if (b.bindingPosition === 'left' || b.bindingPosition === 'right') {
+        const pad = height * ((1 - frac) / 2);
+        const usable = height - pad * 2;
+        const step = count > 1 ? usable / (count - 1) : 0;
+        const isRight = b.bindingPosition === 'right';
+        for (let i = 0; i < count; i++) {
+          const y = pad + i * step;
+          const holeX = isRight ? width - 12 : 12;
+          page.drawCircle({
+            x: holeX,
+            y,
+            size: 2.8,
+            color: rgb(0.15, 0.2, 0.28),
+            opacity: 0.45,
+          });
+          page.drawLine({
+            start: {x: isRight ? width : 0, y},
+            end: {x: holeX, y},
+            thickness: thick,
+            color: wireRgb,
+            opacity: 0.82,
+          });
+          if (b.spiralType === 'double-loop') {
+            page.drawLine({
+              start: {x: isRight ? width : 0, y: y + 2.8},
+              end: {x: holeX, y: y + 2.8},
+              thickness: Math.max(0.8, thick * 0.7),
+              color: wireRgb,
+              opacity: 0.7,
+            });
+          }
+        }
+      } else {
+        const pad = width * ((1 - frac) / 2);
+        const usable = width - pad * 2;
+        const step = count > 1 ? usable / (count - 1) : 0;
+        const isTop = b.bindingPosition === 'top';
+        for (let i = 0; i < count; i++) {
+          const x = pad + i * step;
+          const holeY = isTop ? height - 12 : 12;
+          page.drawCircle({
+            x,
+            y: holeY,
+            size: 2.8,
+            color: rgb(0.15, 0.2, 0.28),
+            opacity: 0.45,
+          });
+          page.drawLine({
+            start: {x, y: isTop ? height : 0},
+            end: {x, y: holeY},
+            thickness: thick,
+            color: wireRgb,
+            opacity: 0.82,
+          });
+        }
+      }
+    }
+  } else if (theme.spineStyle === 'stitched') {
     page.drawRectangle({
       x: 0,
       y: 0,
@@ -176,7 +291,22 @@ function paintNotebookSheetChrome(
   });
 
   // 4. Baseline-locked paper pattern strictly BELOW the unruled header
-  if (
+  const lineOpacity = studio ? Math.max(0.08, Math.min(0.9, studio.layout.lineOpacity)) : 0.28;
+  const lineThick = studio ? Math.max(0.45, studio.layout.lineThickness * 0.55) : 0.55;
+
+  if (studio?.layout.preset === 'music') {
+    for (let y = topStartY - 18; y >= bottomStopY + 26; y -= 62) {
+      for (let s = 0; s < 5; s++) {
+        page.drawLine({
+          start: {x: 24, y: y - s * 6},
+          end: {x: width - 24, y: y - s * 6},
+          thickness: 0.5,
+          color: lineRgb,
+          opacity: lineOpacity * 0.9,
+        });
+      }
+    }
+  } else if (
     theme.paperStyle === 'ruled' ||
     theme.paperStyle === 'cornell' ||
     theme.paperStyle === 'twocolumn'
@@ -185,39 +315,43 @@ function paintNotebookSheetChrome(
       page.drawLine({
         start: {x: 16, y},
         end: {x: width - 16, y},
-        thickness: 0.55,
+        thickness: lineThick,
         color: lineRgb,
-        opacity: 0.28,
+        opacity: lineOpacity,
       });
     }
   } else if (theme.paperStyle === 'grid') {
-    for (let y = topStartY - unitPt * 0.75; y >= bottomStopY; y -= unitPt) {
+    const gx = studio ? Math.max(10, studio.layout.gridSizeX * 0.75) : unitPt;
+    const gy = studio ? Math.max(10, studio.layout.gridSizeY * 0.75) : unitPt;
+    for (let y = topStartY - gy * 0.75; y >= bottomStopY; y -= gy) {
       page.drawLine({
         start: {x: 16, y},
         end: {x: width - 16, y},
-        thickness: 0.5,
+        thickness: lineThick,
         color: lineRgb,
-        opacity: 0.24,
+        opacity: lineOpacity * 0.85,
       });
     }
-    for (let x = 20; x <= width - 16; x += unitPt) {
+    for (let x = 20; x <= width - 16; x += gx) {
       page.drawLine({
         start: {x, y: bottomStopY},
         end: {x, y: headerRuleY - 4},
-        thickness: 0.45,
+        thickness: Math.max(0.35, lineThick * 0.8),
         color: lineRgb,
-        opacity: 0.16,
+        opacity: lineOpacity * 0.65,
       });
     }
   } else if (theme.paperStyle === 'dotted') {
-    for (let y = topStartY - unitPt * 0.75; y >= bottomStopY; y -= unitPt) {
-      for (let x = 22; x <= width - 18; x += unitPt) {
+    const ds = studio ? Math.max(10, studio.layout.dotSpacing * 0.75) : unitPt;
+    const dr = studio ? Math.max(0.6, studio.layout.dotSize * 0.45) : 0.85;
+    for (let y = topStartY - ds * 0.75; y >= bottomStopY; y -= ds) {
+      for (let x = 22; x <= width - 18; x += ds) {
         page.drawCircle({
           x,
           y,
-          size: 0.85,
+          size: dr,
           color: lineRgb,
-          opacity: 0.38,
+          opacity: Math.min(0.85, lineOpacity * 1.15),
         });
       }
     }
@@ -228,7 +362,9 @@ function paintNotebookSheetChrome(
     const lineX =
       theme.paperStyle === 'cornell'
         ? Math.round(width * 0.28)
-        : Math.max(28, marginX - 10);
+        : studio
+          ? Math.max(24, Math.round((width * studio.layout.marginLinePositionPct) / 100))
+          : Math.max(28, marginX - 10);
     page.drawLine({
       start: {x: lineX, y: bottomStopY},
       end: {x: lineX, y: height},
@@ -255,6 +391,62 @@ function paintNotebookSheetChrome(
       color: lineRgb,
       opacity: 0.35,
     });
+  }
+
+  // 6. Optional Studio full-page border, corner accents & bookmark ribbon
+  if (exportStudio) {
+    const br = studio.border;
+    if (br.style !== 'none') {
+      const inset = Math.max(6, Math.min(36, br.spacing));
+      const bCol = toPdfRgb(br.color || '#64748B');
+      const bThick = Math.max(0.6, br.thickness * 0.7);
+      page.drawRectangle({
+        x: inset,
+        y: inset,
+        width: width - inset * 2,
+        height: height - inset * 2,
+        borderColor: bCol,
+        borderWidth: bThick,
+        borderOpacity: br.opacity,
+        borderDashArray:
+          br.style === 'dotted' ? [2, 3] : br.style === 'wavy' || br.style === 'floral' ? [5, 3] : undefined,
+      });
+      if (br.style === 'double' || br.style === 'vintage') {
+        page.drawRectangle({
+          x: inset + 3.5,
+          y: inset + 3.5,
+          width: width - (inset + 3.5) * 2,
+          height: height - (inset + 3.5) * 2,
+          borderColor: bCol,
+          borderWidth: Math.max(0.5, bThick * 0.7),
+          borderOpacity: br.opacity * 0.85,
+        });
+      }
+    }
+
+    const rb = studio.ribbon;
+    if (rb.enabled) {
+      const rw = rb.style === 'title' ? 54 : 18;
+      const rh = Math.max(30, Math.min(140, rb.lengthPx * 0.72));
+      const rx = Math.max(8, Math.min(width - rw - 8, (width * rb.positionPct) / 100 - rw / 2));
+      page.drawRectangle({
+        x: rx,
+        y: height - rh,
+        width: rw,
+        height: rh,
+        color: toPdfRgb(rb.color || '#B91C1C'),
+        opacity: 0.9,
+      });
+      if (rb.label.trim()) {
+        page.drawText(sanitizeWinAnsi(rb.label.slice(0, 10)), {
+          x: rx + 3,
+          y: height - rh + 8,
+          size: 7,
+          font: fontRegular,
+          color: rgb(1, 1, 1),
+        });
+      }
+    }
   }
 }
 

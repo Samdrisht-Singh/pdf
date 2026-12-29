@@ -1,5 +1,11 @@
 import {StickyNoteCard} from './StickyNoteCard';
 import {NotebookBindingOverlay} from './NotebookBindingOverlay';
+import {NotebookPaperDecorLayer} from './NotebookPaperDecorLayer';
+import {
+  PAGE_SIZE_PRESETS,
+  buildPaperEdgeClipPath,
+  getPaperFilterCss,
+} from '../engines/notebookStudioEngine';
 import {
   NOTEBOOK_STICKERS,
   STICKY_FLAG_MEANINGS,
@@ -130,7 +136,12 @@ import {
   normalizeImageFormat,
 } from '../engines/imageFormatEngine';
 import {detectAndParsePastedTable} from '../engines/tablePasteEngine';
-import type {ChartData, DiagramData, StructuredTableData} from '../types/document';
+import type {
+  ChartData,
+  DiagramData,
+  StructuredTableData,
+  StudioDecorationItem,
+} from '../types/document';
 import {NoteBlockEditor} from './NoteBlockEditor';
 import {MathInlineText} from './MathRichText';
 import {containsMathExpression} from '../engines/mathRenderEngine';
@@ -281,6 +292,9 @@ interface NotebookReflowPageProps {
   defaultWritingFont?: NotebookFontFamily;
   onSaveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
   onRemoveTemplateInstance?: (inst: TemplatePageInstance) => Promise<void> | void;
+  studioDecorations?: StudioDecorationItem[];
+  onUpdateStudioDecoration?: (id: string, patch: Partial<StudioDecorationItem>) => void;
+  onDeleteStudioDecoration?: (id: string) => void;
 }
 
 interface PendingReflowSelection {
@@ -474,6 +488,9 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   defaultWritingFont,
   onSaveTemplateInstance,
   onRemoveTemplateInstance,
+  studioDecorations,
+  onUpdateStudioDecoration,
+  onDeleteStudioDecoration,
 }) => {
   // === ALL HOOKS STRICTLY AT TOP (ABOVE ANY CONDITIONAL RETURN) ===
   const sheetRef = useRef<HTMLDivElement | null>(null);
@@ -2236,13 +2253,18 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
         inkStyleId: effectiveTheme.inkStyleId,
       });
   const isDarkPaper = isHexDark(resolvedPaperColor);
+  const studio = effectiveTheme.studio;
   const resolvedLineRgba = hexToRgba(
     effectiveTheme.lineColor,
-    isDarkPaper ? 0.42 : 0.28
+    studio ? Math.max(0.06, Math.min(0.92, studio.layout.lineOpacity)) : isDarkPaper ? 0.42 : 0.28
   );
   const resolvedGridVRgba = hexToRgba(
     effectiveTheme.lineColor,
-    isDarkPaper ? 0.30 : 0.18
+    studio
+      ? Math.max(0.05, Math.min(0.9, studio.layout.lineOpacity * 0.72))
+      : isDarkPaper
+        ? 0.30
+        : 0.18
   );
   const resolvedMarginRgba = hexToRgba(
     effectiveTheme.marginColor,
@@ -3233,10 +3255,59 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     );
   };
 
-  const marginLineLeftPx = Math.max(
-    18,
-    metrics.marginLeftPx - Math.round(unit * 0.55)
-  );
+  const studioPageWidthPx = (() => {
+    if (!studio) return metrics.pageWidthPx;
+    const preset = studio.paper.pageSizePreset;
+    if (preset === 'A4') return metrics.pageWidthPx;
+    const target =
+      preset === 'custom'
+        ? studio.paper.customWidthPx
+        : (PAGE_SIZE_PRESETS.find((p) => p.id === preset)?.widthPx ?? 820);
+    return Math.max(420, Math.round(target * Math.max(0.4, Math.min(10, zoomFactor || 1))));
+  })();
+  const studioClipPath = studio
+    ? buildPaperEdgeClipPath(
+        studio.paper.edgeStyle,
+        studio.paper.tearIntensity,
+        studio.paper.edgeIrregularity,
+        studio.paper.tearDepth
+      )
+    : undefined;
+  const studioPaperFilter = studio ? getPaperFilterCss(studio.paper) : undefined;
+  const studioLineThick = studio ? Math.max(0.5, studio.layout.lineThickness) : 1;
+  const studioSurfaceOverride: React.CSSProperties | undefined = (() => {
+    if (!studio || pageTemplateInstance) return undefined;
+    if (studio.layout.preset === 'music') return {backgroundImage: 'none'};
+    if (paperStyle === 'ruled' || paperStyle === 'cornell' || paperStyle === 'twocolumn') {
+      return {
+        backgroundImage: `repeating-linear-gradient(to bottom, transparent 0px, transparent calc(${unit}px * 0.75), ${resolvedLineRgba} calc(${unit}px * 0.75), ${resolvedLineRgba} calc(${unit}px * 0.75 + ${studioLineThick}px), transparent calc(${unit}px * 0.75 + ${studioLineThick}px), transparent ${unit}px)`,
+        backgroundSize: `100% ${unit}px`,
+      };
+    }
+    if (paperStyle === 'grid') {
+      const gx = Math.max(12, studio.layout.gridSizeX);
+      const gy = Math.max(12, studio.layout.gridSizeY);
+      return {
+        backgroundImage: `repeating-linear-gradient(to bottom, transparent 0px, transparent ${gy - studioLineThick}px, ${resolvedLineRgba} ${gy - studioLineThick}px, ${resolvedLineRgba} ${gy}px), repeating-linear-gradient(to right, transparent 0px, transparent ${gx - studioLineThick}px, ${resolvedGridVRgba} ${gx - studioLineThick}px, ${resolvedGridVRgba} ${gx}px)`,
+        backgroundSize: `${gx}px ${gy}px`,
+      };
+    }
+    if (paperStyle === 'dotted') {
+      const ds = Math.max(12, studio.layout.dotSpacing);
+      const dr = Math.max(0.6, studio.layout.dotSize * 0.55);
+      return {
+        backgroundImage: `radial-gradient(circle at 50% 75%, ${resolvedLineRgba} ${dr}px, transparent ${dr + 0.35}px)`,
+        backgroundSize: `${ds}px ${ds}px`,
+      };
+    }
+    return undefined;
+  })();
+
+  const marginLineLeftPx = studio
+    ? Math.max(18, Math.round((studioPageWidthPx * studio.layout.marginLinePositionPct) / 100))
+    : Math.max(18, metrics.marginLeftPx - Math.round(unit * 0.55));
+  const innerBindingPadPx = studio ? studio.paper.innerMarginPx : 0;
+  const effectiveShowShadow = studio ? studio.advanced.showPageShadow && !performanceMode : !performanceMode;
 
   return (
     <div
@@ -3415,21 +3486,26 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
       }}
       onClick={() => setActiveMarkup(null)}
       style={{
-        width: metrics.pageWidthPx,
+        width: studioPageWidthPx,
         minHeight: unit * 22,
         backgroundColor: resolvedPaperColor,
         color: resolvedInkColor,
         fontFamily: bodyFontCss,
+        opacity: studio ? studio.paper.opacity : 1,
+        filter: studioPaperFilter,
         ['--nb-unit' as string]: `${unit}px`,
         ['--nb-line-color' as string]: resolvedLineRgba,
         ['--nb-line-color-v' as string]: resolvedGridVRgba,
       }}
       className={`group/sheet relative rounded-[2px] shrink-0 overflow-visible ${
-        performanceMode ? 'shadow-none' : 'shadow-sm'
+        effectiveShowShadow ? 'shadow-md' : 'shadow-none'
       } ${effectiveTheme.pencilGrain ? 'ff-pencil-stroke-text' : ''} ring-1 ring-black/10 dark:ring-white/10`}
     >
       {/* Inner sheet frame: grows naturally to fit all content with zero clipping or page overlap */}
-      <div className="relative w-full rounded-[2px] flex flex-col">
+      <div
+        className="relative w-full rounded-[2px] flex flex-col"
+        style={studioClipPath ? {clipPath: studioClipPath} : undefined}
+      >
         {effectiveTheme.pencilGrain && (
           <div
             aria-hidden="true"
@@ -3443,7 +3519,20 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           paperGrain={effectiveTheme.paperGrain}
           paperGrainOpacity={effectiveTheme.paperGrainOpacity}
           isDark={isHexDark(effectiveTheme.paperColor)}
+          studio={studio}
         />
+
+        {/* Advanced Studio: Full-page borders, corner ornaments, music staves, ribbon, movable stickers/headings */}
+        {(studio || (studioDecorations && studioDecorations.length > 0)) && (
+          <NotebookPaperDecorLayer
+            studio={studio}
+            pageNumber={pageNumber}
+            decorations={studioDecorations ?? []}
+            drawMode={stylusActive || notebookDrawMode === 'pen'}
+            onUpdateDecoration={(id, patch) => onUpdateStudioDecoration?.(id, patch)}
+            onDeleteDecoration={(id) => onDeleteStudioDecoration?.(id)}
+          />
+        )}
 
         {/* Classic Double Vertical Margin Line (customizable colour, position & toggle) */}
         {!pageTemplateInstance && effectiveTheme.showMarginLine && !isCornell && !isTwoCol && (
@@ -3513,9 +3602,12 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             paddingLeft: pageTemplateInstance
               ? 0
               : isCornell
-                ? `${Math.max(24, Math.round(metrics.marginRightPx))}px`
-                : `${metrics.marginLeftPx}px`,
-            paddingRight: pageTemplateInstance ? 0 : `${metrics.marginRightPx}px`,
+                ? `${Math.max(24, Math.round(metrics.marginRightPx)) + (studio?.binding.bindingPosition === 'left' ? innerBindingPadPx : 0)}px`
+                : `${metrics.marginLeftPx + (studio?.binding.bindingPosition === 'left' ? innerBindingPadPx : 0)}px`,
+            paddingRight: pageTemplateInstance
+              ? 0
+              : `${metrics.marginRightPx + (studio?.binding.bindingPosition === 'right' ? innerBindingPadPx : 0)}px`,
+            ...(studioSurfaceOverride ?? {}),
           }}
         >
           {/* Optional Revealed Headers / Footers / Watermarks Strip */}

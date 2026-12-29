@@ -11798,6 +11798,10 @@ export default function App() {
               setActiveNotebookId(created.id);
               setNotesOpen(true);
             }}
+            onWorkbookFolderChanged={async () => {
+              await refreshVaultLibrary();
+              setRecentDocs(await listRecentDocuments());
+            }}
             onDeleteNotebook={handleDeleteNotebook}
             onImportNotebooks={handleImportNotebooks}
             onNotify={notify}
@@ -14692,6 +14696,7 @@ const StartScreen: React.FC<{
     notebooks: StudyNotebook[],
     mode: 'merge' | 'copy'
   ) => Promise<void> | void;
+  onWorkbookFolderChanged?: (folder: VaultFolder) => Promise<void> | void;
   onNotify?: (
     kind: 'success' | 'error' | 'info',
     title: string,
@@ -14725,6 +14730,7 @@ const StartScreen: React.FC<{
   onCreateNotebook,
   onDeleteNotebook,
   onImportNotebooks,
+  onWorkbookFolderChanged,
   onNotify,
 }) => {
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
@@ -14906,6 +14912,10 @@ const StartScreen: React.FC<{
                 onCreateNotebook={onCreateNotebook}
                 onDeleteNotebook={onDeleteNotebook}
                 onImportNotebooks={onImportNotebooks}
+                onWorkbookFolderChanged={async (folder) => {
+                  await onWorkbookFolderChanged?.(folder);
+                  setActiveFolderId(folder.id);
+                }}
                 onNotify={onNotify}
               />
             </div>

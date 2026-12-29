@@ -147,6 +147,10 @@ export interface TemplatePageInstance {
   zoneTags?: Record<string, string>;
   /** Typed text content keyed by zone.id */
   zoneValues: Record<string, string>;
+  /** Opt-in per-page MS Word-style rich text mode (never applied globally or by default) */
+  wordMode?: boolean;
+  /** Sanitized rich-text HTML stored only when wordMode is enabled on this page */
+  wordHtml?: string;
   /** Optional overridden/dynamic zones (used by interactive Mind Map drag/resize/add/remove branches) */
   customZones?: TemplateZoneDef[];
   /** Optional local images placed inside individual template zones/boxes (zone.id -> dataUrl) */

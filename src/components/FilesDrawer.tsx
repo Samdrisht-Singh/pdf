@@ -111,6 +111,12 @@ import type {
 } from '../types/document';
 import {downloadBlob, formatBytes} from '../utils/download';
 import {NotebooksShelf} from './NotebooksShelf';
+import {WorkbookFolderModal} from './WorkbookFolderModal';
+import {
+  createWorkbookPdfFolder,
+  exportVaultFolderAsZip,
+  importWorkbookZipToFolder,
+} from '../engines/workbookPdfFolderEngine';
 import {PWAInstallButton} from './PWAInstallButton';
 import {FontPicker} from './FontPicker';
 import {FavoriteFontsSection} from './FavoriteFontsSection';
@@ -286,6 +292,10 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [workbookFolderModal, setWorkbookFolderModal] = useState<{
+    open: boolean;
+    mode: 'create' | 'import-zip';
+  }>({open: false, mode: 'create'});
 
   // Safety Vault & Auto-Mirror settings state
   const [mirrorSettings, setMirrorSettings] = useState<AutoMirrorSettings>(() =>
@@ -697,6 +707,12 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                   }}
                   onDeleteNotebook={onDeleteNotebook}
                   onImportNotebooks={onImportNotebooks}
+                  onWorkbookFolderChanged={async (folder) => {
+                    await refreshVault();
+                    setActiveFolderId(folder.id);
+                    setSection('library');
+                    await onVaultChanged?.();
+                  }}
                   onNotify={onNotify}
                 />
               ) : (
@@ -888,6 +904,47 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                     <FolderPlus className="w-3.5 h-3.5" />
                     <span>+ New Folder</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setWorkbookFolderModal({open: true, mode: 'create'})
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#0F766E]/45 bg-[#0F766E]/[0.07] hover:bg-[#0F766E]/[0.14] px-3 py-1.5 text-xs font-semibold text-[#0F766E] dark:text-teal-300 cursor-pointer whitespace-nowrap"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>+ Workbook Folder</span>
+                  </button>
+                  {activeFolderId && (() => {
+                    const activeFolder = folders.find((f) => f.id === activeFolderId);
+                    if (!activeFolder) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const {blob, fileName, fileCount} =
+                              await exportVaultFolderAsZip(activeFolder, folders, files);
+                            downloadBlob(blob, fileName);
+                            onNotify(
+                              'success',
+                              `Exported "${activeFolder.name}"`,
+                              `${fileCount} PDF${fileCount === 1 ? '' : 's'} packed into ${fileName}.`
+                            );
+                          } catch (err) {
+                            onNotify(
+                              'info',
+                              'Nothing to export',
+                              err instanceof Error ? err.message : String(err)
+                            );
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[#DDE2EA] dark:border-[#283347] hover:border-[#0F766E] px-3 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400" />
+                        <span>Export folder (.zip)</span>
+                      </button>
+                    );
+                  })()}
                   {activeTab && (
                     <button
                       type="button"
@@ -3048,6 +3105,35 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
         className="flex-1 cursor-default"
         aria-label="Dismiss Files Menu"
       />
+      {workbookFolderModal.open && (
+        <WorkbookFolderModal
+          open={workbookFolderModal.open}
+          initialMode={workbookFolderModal.mode}
+          onClose={() => setWorkbookFolderModal((s) => ({...s, open: false}))}
+          onCreateFolder={async (options) => {
+            const result = await createWorkbookPdfFolder(options);
+            await refreshVault();
+            setActiveFolderId(result.folder.id);
+            await onVaultChanged?.();
+            onNotify(
+              'success',
+              `Created folder "${result.folder.name}"`,
+              `${result.files.length} blank PDF${result.files.length === 1 ? '' : 's'} saved. Your defaults were not changed.`
+            );
+          }}
+          onImportZip={async (file, options) => {
+            const result = await importWorkbookZipToFolder(file, options);
+            await refreshVault();
+            setActiveFolderId(result.folder.id);
+            await onVaultChanged?.();
+            onNotify(
+              'success',
+              `Imported ${result.importedFiles.length} PDF${result.importedFiles.length === 1 ? '' : 's'}`,
+              `Saved into folder "${result.folder.name}". Your defaults were not changed.`
+            );
+          }}
+        />
+      )}
     </div>
   );
 };
