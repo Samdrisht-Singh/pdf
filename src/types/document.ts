@@ -344,6 +344,8 @@ export interface NotebookStudioConfig {
     label: string;
     positionPct: number; // 8..92
     lengthPx: number; // 44..180
+    widthPx?: number; // 14..140
+    topPct?: number; // 0..85
   };
   advanced: {
     exportWithBinding: boolean;

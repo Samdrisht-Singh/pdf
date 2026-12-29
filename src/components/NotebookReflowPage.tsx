@@ -1,6 +1,10 @@
 import {StickyNoteCard} from './StickyNoteCard';
 import {NotebookBindingOverlay} from './NotebookBindingOverlay';
-import {NotebookPaperDecorLayer} from './NotebookPaperDecorLayer';
+import {
+  DraggablePageBookmarkTab,
+  NotebookPaperDecorBackdrop,
+  NotebookPaperDecorLayer,
+} from './NotebookPaperDecorLayer';
 import {
   PAGE_SIZE_PRESETS,
   buildPaperEdgeClipPath,
@@ -139,6 +143,7 @@ import {detectAndParsePastedTable} from '../engines/tablePasteEngine';
 import type {
   ChartData,
   DiagramData,
+  NotebookStudioConfig,
   StructuredTableData,
   StudioDecorationItem,
 } from '../types/document';
@@ -295,6 +300,7 @@ interface NotebookReflowPageProps {
   studioDecorations?: StudioDecorationItem[];
   onUpdateStudioDecoration?: (id: string, patch: Partial<StudioDecorationItem>) => void;
   onDeleteStudioDecoration?: (id: string) => void;
+  onPatchStudioRibbon?: (patch: Partial<NotebookStudioConfig['ribbon']>) => void;
 }
 
 interface PendingReflowSelection {
@@ -491,6 +497,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
   studioDecorations,
   onUpdateStudioDecoration,
   onDeleteStudioDecoration,
+  onPatchStudioRibbon,
 }) => {
   // === ALL HOOKS STRICTLY AT TOP (ABOVE ANY CONDITIONAL RETURN) ===
   const sheetRef = useRef<HTMLDivElement | null>(null);
@@ -3522,17 +3529,8 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           studio={studio}
         />
 
-        {/* Advanced Studio: Full-page borders, corner ornaments, music staves, ribbon, movable stickers/headings */}
-        {(studio || (studioDecorations && studioDecorations.length > 0)) && (
-          <NotebookPaperDecorLayer
-            studio={studio}
-            pageNumber={pageNumber}
-            decorations={studioDecorations ?? []}
-            drawMode={stylusActive || notebookDrawMode === 'pen'}
-            onUpdateDecoration={(id, patch) => onUpdateStudioDecoration?.(id, patch)}
-            onDeleteDecoration={(id) => onDeleteStudioDecoration?.(id)}
-          />
-        )}
+        {/* Advanced Studio: Passive full-page borders, corner ornaments & music staves */}
+        {studio && <NotebookPaperDecorBackdrop studio={studio} />}
 
         {/* Classic Double Vertical Margin Line (customizable colour, position & toggle) */}
         {!pageTemplateInstance && effectiveTheme.showMarginLine && !isCornell && !isTwoCol && (
@@ -5192,25 +5190,29 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
         </div>
       )}
 
-      {/* Notebook-style Coloured Page-Edge Bookmark Ribbon Tab */}
+      {/* Advanced Studio: Interactive draggable/resizable ribbon & movable stickers/headings above writing & ink */}
+      {(studio || (studioDecorations && studioDecorations.length > 0)) && (
+        <NotebookPaperDecorLayer
+          studio={studio}
+          pageNumber={pageNumber}
+          decorations={studioDecorations ?? []}
+          drawMode={stylusActive || notebookDrawMode === 'pen'}
+          onUpdateDecoration={(id, patch) => onUpdateStudioDecoration?.(id, patch)}
+          onDeleteDecoration={(id) => onDeleteStudioDecoration?.(id)}
+          onPatchRibbon={onPatchStudioRibbon}
+        />
+      )}
+
+      {/* Notebook-style Draggable Coloured Page-Edge Bookmark Ribbon Tab */}
       {pageBookmark && (
-        <button
-          type="button"
-          data-bookmark-ribbon="true"
-          onClick={(e) => {
-            e.stopPropagation();
-            onClickBookmarkRibbon?.();
-          }}
-          style={{
-            backgroundColor: pageBookmark.color,
-            clipPath: 'polygon(0 0, 100% 0, 100% 100%, 50% 82%, 0 100%)',
-          }}
-          className="absolute top-0 right-4 z-20 min-w-[26px] max-w-[140px] h-9 px-2 pb-2 flex items-center justify-center text-[10px] font-semibold text-white shadow-md hover:brightness-110 transition-all cursor-pointer select-none"
-          title={`${pageBookmark.title} (${pageBookmark.category})${pageBookmark.note ? ` — ${pageBookmark.note}` : ''}`}
-          aria-label={`Bookmark ribbon: ${pageBookmark.title}`}
-        >
-          <span className="truncate">{pageBookmark.title}</span>
-        </button>
+        <DraggablePageBookmarkTab
+          bookmarkId={pageBookmark.id}
+          title={pageBookmark.title}
+          color={pageBookmark.color}
+          tooltip={`${pageBookmark.title} (${pageBookmark.category})${pageBookmark.note ? ` — ${pageBookmark.note}` : ''}`}
+          topOffsetClass="top-0"
+          onClick={() => onClickBookmarkRibbon?.()}
+        />
       )}
     </div>
   );

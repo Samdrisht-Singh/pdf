@@ -110,6 +110,8 @@ export const DEFAULT_STUDIO_CONFIG: NotebookStudioConfig = {
     label: '',
     positionPct: 82,
     lengthPx: 88,
+    widthPx: 26,
+    topPct: 0,
   },
   advanced: {
     exportWithBinding: true,
@@ -531,6 +533,74 @@ export function saveDocDecorations(docKey: string, items: StudioDecorationItem[]
   } catch {
     // Ignore storage quota errors
   }
+}
+
+// --- User Saved Global Default Studio Theme ---
+
+const USER_DEFAULT_STUDIO_KEY = 'folioforge_studio_user_default_v1';
+
+export interface SavedUserDefaultStudio {
+  savedAt: number;
+  themePatch: Partial<NotebookCustomTheme>;
+  studio: NotebookStudioConfig;
+}
+
+export function saveUserDefaultStudio(
+  theme: NotebookCustomTheme,
+  studio: NotebookStudioConfig
+): SavedUserDefaultStudio {
+  const payload: SavedUserDefaultStudio = {
+    savedAt: Date.now(),
+    themePatch: {
+      paperStyle: theme.paperStyle,
+      paperColor: theme.paperColor,
+      deskColor: theme.deskColor,
+      lineColor: theme.lineColor,
+      marginColor: theme.marginColor,
+      inkColor: theme.inkColor,
+      lineHeight: theme.lineHeight,
+      showMarginLine: theme.showMarginLine,
+      fontFamily: theme.fontFamily,
+      paperGrain: theme.paperGrain,
+      paperGrainOpacity: theme.paperGrainOpacity,
+    },
+    studio: cloneStudioConfig(studio),
+  };
+  try {
+    localStorage.setItem(USER_DEFAULT_STUDIO_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore quota errors
+  }
+  return payload;
+}
+
+export function loadUserDefaultStudio(): SavedUserDefaultStudio | null {
+  try {
+    const raw = localStorage.getItem(USER_DEFAULT_STUDIO_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedUserDefaultStudio>;
+    if (!parsed || typeof parsed !== 'object' || !parsed.studio) return null;
+    return {
+      savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+      themePatch:
+        parsed.themePatch && typeof parsed.themePatch === 'object' ? parsed.themePatch : {},
+      studio: cloneStudioConfig(parsed.studio),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearUserDefaultStudio(): void {
+  try {
+    localStorage.removeItem(USER_DEFAULT_STUDIO_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export function hasUserDefaultStudio(): boolean {
+  return loadUserDefaultStudio() !== null;
 }
 
 // --- Deterministic Paper Edge SVG Clip-Path Helper ---

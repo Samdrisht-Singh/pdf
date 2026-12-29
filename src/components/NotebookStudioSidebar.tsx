@@ -88,6 +88,9 @@ interface NotebookStudioSidebarProps {
   onAddDecoration: (item: Omit<StudioDecorationItem, 'id' | 'createdAt'>) => void;
   onJumpToPage: (pageNumber: number) => void;
   onResetAll: () => void;
+  onSetAsDefault?: () => void;
+  onFactoryReset?: () => void;
+  hasUserDefault?: boolean;
   onCancel: () => void;
   onSave: () => void;
   onNotify?: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void;
@@ -176,6 +179,9 @@ export const NotebookStudioSidebar: React.FC<NotebookStudioSidebarProps> = ({
   onAddDecoration,
   onJumpToPage,
   onResetAll,
+  onSetAsDefault,
+  onFactoryReset,
+  hasUserDefault = false,
   onCancel,
   onSave,
   onNotify,
@@ -1466,19 +1472,38 @@ export const NotebookStudioSidebar: React.FC<NotebookStudioSidebarProps> = ({
                 <SliderRow
                   label="Horizontal Position"
                   value={studio.ribbon.positionPct}
-                  min={8}
-                  max={92}
+                  min={4}
+                  max={96}
                   unit="%"
                   onChange={(v) => patchSection('ribbon', {positionPct: v})}
                 />
                 <SliderRow
+                  label="Vertical Position (Top)"
+                  value={studio.ribbon.topPct ?? 0}
+                  min={0}
+                  max={82}
+                  unit="%"
+                  onChange={(v) => patchSection('ribbon', {topPct: v})}
+                />
+                <SliderRow
+                  label="Width"
+                  value={studio.ribbon.widthPx ?? (studio.ribbon.style === 'title' ? 88 : 26)}
+                  min={14}
+                  max={160}
+                  unit="px"
+                  onChange={(v) => patchSection('ribbon', {widthPx: v})}
+                />
+                <SliderRow
                   label="Length"
                   value={studio.ribbon.lengthPx}
-                  min={44}
-                  max={180}
+                  min={36}
+                  max={240}
                   unit="px"
                   onChange={(v) => patchSection('ribbon', {lengthPx: v})}
                 />
+                <p className="text-[10px] text-[#64748B] dark:text-slate-400">
+                  Drag the ribbon directly on the page to move it, drag its corner handle to resize, or click it to edit its label and color.
+                </p>
               </>
             )}
 
@@ -1691,24 +1716,48 @@ export const NotebookStudioSidebar: React.FC<NotebookStudioSidebarProps> = ({
         )}
       </div>
 
-      {/* Bottom Save / Cancel Footer */}
-      <div className="px-3 py-2 border-t border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#151C28] flex items-center justify-end gap-2 shrink-0">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="px-2.5 h-8 rounded border border-[#CBD5E1] dark:border-[#334155] text-[11.5px] font-medium text-[#475569] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer"
-        >
-          <X className="w-3.5 h-3.5" />
-          <span>Cancel</span>
-        </button>
-        <button
-          type="button"
-          onClick={onSave}
-          className="px-3 h-8 rounded bg-[#D93025] hover:bg-[#B9261C] text-white text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
-        >
-          <Save className="w-3.5 h-3.5" />
-          <span>Save</span>
-        </button>
+      {/* Bottom Default / Cancel / Save Footer */}
+      <div className="px-2.5 py-2 border-t border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#151C28] flex flex-col gap-1.5 shrink-0">
+        {onSetAsDefault && (
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={onSetAsDefault}
+              className="flex-1 h-7 rounded border border-[#0F766E]/40 bg-[#0F766E]/10 hover:bg-[#0F766E]/20 text-[#0F766E] dark:text-teal-300 text-[10.5px] font-semibold cursor-pointer transition-colors"
+              title="Save current Studio theme and settings as your global default"
+            >
+              {hasUserDefault ? 'Update Default' : 'Set as Default'}
+            </button>
+            {hasUserDefault && onFactoryReset && (
+              <button
+                type="button"
+                onClick={onFactoryReset}
+                className="px-2 h-7 rounded text-[10px] text-[#64748B] hover:text-[#D93025] hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                title="Clear custom default and restore FolioForge factory defaults"
+              >
+                Factory
+              </button>
+            )}
+          </div>
+        )}
+        <div className="flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="px-2.5 h-8 rounded border border-[#CBD5E1] dark:border-[#334155] text-[11.5px] font-medium text-[#475569] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>Cancel</span>
+          </button>
+          <button
+            type="button"
+            onClick={onSave}
+            className="px-3 h-8 rounded bg-[#D93025] hover:bg-[#B9261C] text-white text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>Save</span>
+          </button>
+        </div>
       </div>
     </div>
   );

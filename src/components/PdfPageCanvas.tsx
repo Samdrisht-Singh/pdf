@@ -105,12 +105,21 @@ import {
   type TemplateDefinition,
   type TemplatePageInstance,
 } from '../engines/templatesEngine';
-import type {NotebookCustomTheme, StudioDecorationItem} from '../types/document';
+import type {
+  NotebookCustomTheme,
+  NotebookStudioConfig,
+  StudioDecorationItem,
+} from '../types/document';
 import {DEFAULT_NOTEBOOK_THEME} from '../utils/notebookTheme';
 import {DEFAULT_STYLUS_SETTINGS} from '../utils/stylusStorage';
 import {TemplatePage} from './TemplatePage';
 import {NotebookBindingOverlay} from './NotebookBindingOverlay';
-import {NotebookPaperDecorLayer} from './NotebookPaperDecorLayer';
+import {
+  DraggablePageBookmarkTab,
+  NotebookPaperDecorBackdrop,
+  NotebookPaperDecorLayer,
+  StudioLayoutLinesOverlay,
+} from './NotebookPaperDecorLayer';
 import {buildPaperEdgeClipPath, getPaperFilterCss} from '../engines/notebookStudioEngine';
 import {
   WATCHDOG_INITIAL_DELAY_MS,
@@ -307,6 +316,7 @@ interface PdfPageCanvasProps {
   studioDecorations?: StudioDecorationItem[];
   onUpdateStudioDecoration?: (id: string, patch: Partial<StudioDecorationItem>) => void;
   onDeleteStudioDecoration?: (id: string) => void;
+  onPatchStudioRibbon?: (patch: Partial<NotebookStudioConfig['ribbon']>) => void;
 }
 
 interface TextItemLike {
@@ -441,6 +451,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
   studioDecorations,
   onUpdateStudioDecoration,
   onDeleteStudioDecoration,
+  onPatchStudioRibbon,
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const stylusStrokesRef = useRef(stylusStrokes);
@@ -2398,11 +2409,12 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           className={`block ${performanceMode ? '' : 'transition-[filter] duration-150 '} ${filterClass}`}
         />
 
-        {/* 1a. Live Notebook Studio Paper Tint, Binding, Borders, Ribbons & Movable Decorations (Page View) */}
+        {/* 1a. Live Notebook Studio Paper Tint, Lines & Layout, Binding & Backdrop (Page View) */}
         {notebookTheme?.studio && (
           <>
             {notebookTheme.paperColor &&
-              notebookTheme.paperColor.toLowerCase() !== '#ffffff' && (
+              notebookTheme.paperColor.toLowerCase() !== '#ffffff' &&
+              readingFilter !== 'dark' && (
                 <div
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0 z-[1]"
@@ -2413,6 +2425,10 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
                   }}
                 />
               )}
+            <StudioLayoutLinesOverlay
+              theme={notebookTheme}
+              studio={notebookTheme.studio}
+            />
             <NotebookBindingOverlay
               bindingStyle={notebookTheme.bindingStyle}
               legacySpineStyle={notebookTheme.spineStyle}
@@ -2420,14 +2436,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               paperGrainOpacity={notebookTheme.paperGrainOpacity}
               studio={notebookTheme.studio}
             />
-            <NotebookPaperDecorLayer
-              studio={notebookTheme.studio}
-              pageNumber={pageNumber}
-              decorations={studioDecorations ?? []}
-              drawMode={stylusActive}
-              onUpdateDecoration={(id, patch) => onUpdateStudioDecoration?.(id, patch)}
-              onDeleteDecoration={(id) => onDeleteStudioDecoration?.(id)}
-            />
+            <NotebookPaperDecorBackdrop studio={notebookTheme.studio} />
           </>
         )}
 
@@ -3293,25 +3302,29 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         </div>
       )}
 
-      {/* Notebook-style Coloured Page-Edge Bookmark Ribbon Tab */}
+      {/* 4c. Interactive Studio Ribbon & Movable Decorations (above writing & ink when not drawing) */}
+      {(notebookTheme?.studio || (studioDecorations && studioDecorations.length > 0)) && (
+        <NotebookPaperDecorLayer
+          studio={notebookTheme?.studio}
+          pageNumber={pageNumber}
+          decorations={studioDecorations ?? []}
+          drawMode={stylusActive}
+          onUpdateDecoration={(id, patch) => onUpdateStudioDecoration?.(id, patch)}
+          onDeleteDecoration={(id) => onDeleteStudioDecoration?.(id)}
+          onPatchRibbon={onPatchStudioRibbon}
+        />
+      )}
+
+      {/* Notebook-style Draggable Coloured Page-Edge Bookmark Ribbon Tab */}
       {pageBookmark && (
-        <button
-          type="button"
-          data-bookmark-ribbon="true"
-          onClick={(e) => {
-            e.stopPropagation();
-            onClickBookmarkRibbon?.();
-          }}
-          style={{
-            backgroundColor: pageBookmark.color,
-            clipPath: 'polygon(0 0, 100% 0, 100% 100%, 50% 82%, 0 100%)',
-          }}
-          className="absolute -top-1 right-4 z-20 min-w-[26px] max-w-[140px] h-9 px-2 pb-2 flex items-center justify-center text-[10px] font-semibold text-white shadow-md hover:brightness-110 transition-all cursor-pointer select-none"
-          title={`${pageBookmark.title} (${pageBookmark.category})${pageBookmark.note ? ` — ${pageBookmark.note}` : ''}`}
-          aria-label={`Bookmark ribbon: ${pageBookmark.title}`}
-        >
-          <span className="truncate">{pageBookmark.title}</span>
-        </button>
+        <DraggablePageBookmarkTab
+          bookmarkId={pageBookmark.id}
+          title={pageBookmark.title}
+          color={pageBookmark.color}
+          tooltip={`${pageBookmark.title} (${pageBookmark.category})${pageBookmark.note ? ` — ${pageBookmark.note}` : ''}`}
+          topOffsetClass="-top-1"
+          onClick={() => onClickBookmarkRibbon?.()}
+        />
       )}
 
       {error && (

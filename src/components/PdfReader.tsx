@@ -178,10 +178,13 @@ import {
 import {NotebookStudioSidebar} from './NotebookStudioSidebar';
 import {
   DEFAULT_STUDIO_CONFIG,
+  clearUserDefaultStudio,
   cloneStudioConfig,
   loadDocDecorations,
+  loadUserDefaultStudio,
   resolveStudioConfig,
   saveDocDecorations,
+  saveUserDefaultStudio,
 } from '../engines/notebookStudioEngine';
 import {PdfPageCanvas} from './PdfPageCanvas';
 import {StylusToolbar} from './StylusToolbar';
@@ -969,13 +972,61 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     onPatchNotebookTheme?.({studio: next});
   }, [activeNbTheme, onPatchNotebookTheme]);
 
-  const handleStudioResetAll = useCallback(() => {
+  const [hasStudioUserDefault, setHasStudioUserDefault] = useState<boolean>(() =>
+    Boolean(loadUserDefaultStudio())
+  );
+
+  const handlePatchStudioRibbon = useCallback(
+    (patch: Partial<NotebookStudioConfig['ribbon']>) => {
+      const current = resolveStudioConfig(activeNbTheme);
+      const next: NotebookStudioConfig = {
+        ...current,
+        ribbon: {...current.ribbon, ...patch},
+      };
+      setStudioComparing(false);
+      onPatchNotebookTheme?.({studio: next});
+    },
+    [activeNbTheme, onPatchNotebookTheme]
+  );
+
+  const handleSetStudioAsDefault = useCallback(() => {
+    const current = resolveStudioConfig(activeNbTheme);
+    saveUserDefaultStudio(activeNbTheme, current);
+    setHasStudioUserDefault(true);
+    onNotify?.(
+      'success',
+      'Saved as default',
+      'New resets will restore your preferred Notebook Studio style.'
+    );
+  }, [activeNbTheme, onNotify]);
+
+  const handleFactoryResetStudio = useCallback(() => {
+    clearUserDefaultStudio();
+    setHasStudioUserDefault(false);
     studioUndoRef.current.push(resolveStudioConfig(activeNbTheme));
     studioRedoRef.current = [];
     setStudioHistTick((t) => t + 1);
     setStudioComparing(false);
     onPatchNotebookTheme?.({studio: cloneStudioConfig(DEFAULT_STUDIO_CONFIG)});
-    onNotify?.('info', 'Studio reset', 'Restored default Notebook Studio settings.');
+    onNotify?.('info', 'Factory default restored', 'Cleared custom default and restored built-in settings.');
+  }, [activeNbTheme, onPatchNotebookTheme, onNotify]);
+
+  const handleStudioResetAll = useCallback(() => {
+    studioUndoRef.current.push(resolveStudioConfig(activeNbTheme));
+    studioRedoRef.current = [];
+    setStudioHistTick((t) => t + 1);
+    setStudioComparing(false);
+    const saved = loadUserDefaultStudio();
+    if (saved) {
+      onPatchNotebookTheme?.({
+        ...saved.themePatch,
+        studio: cloneStudioConfig(saved.studio),
+      });
+      onNotify?.('info', 'Restored your default', 'Applied your saved Notebook Studio default.');
+    } else {
+      onPatchNotebookTheme?.({studio: cloneStudioConfig(DEFAULT_STUDIO_CONFIG)});
+      onNotify?.('info', 'Studio reset', 'Restored built-in Notebook Studio defaults.');
+    }
   }, [activeNbTheme, onPatchNotebookTheme, onNotify]);
 
   const handleStudioCancel = useCallback(() => {
@@ -1003,6 +1054,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     studioComparing && studioSessionOriginRef.current
       ? studioSessionOriginRef.current
       : activeNbTheme;
+  const effectiveHighlightOpacity = displayNbTheme.studio
+    ? displayNbTheme.studio.highlighter.opacity
+    : highlightOpacity;
   const [laserPanelOpen, setLaserPanelOpen] = useState(true);
   useEffect(() => { if (laserActive) setLaserPanelOpen(true); }, [laserActive]);
   const [tocOpen, setTocOpen] = useState(false);
@@ -3703,6 +3757,9 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 onAddDecoration={handleAddStudioDecoration}
                 onJumpToPage={goToPage}
                 onResetAll={handleStudioResetAll}
+                onSetAsDefault={handleSetStudioAsDefault}
+                onFactoryReset={handleFactoryResetStudio}
+                hasUserDefault={hasStudioUserDefault}
                 onCancel={handleStudioCancel}
                 onSave={handleStudioSave}
                 onNotify={onNotify}
@@ -4383,6 +4440,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       studioDecorations={studioDecorations}
                       onUpdateStudioDecoration={handleUpdateStudioDecoration}
                       onDeleteStudioDecoration={handleDeleteStudioDecoration}
+                      onPatchStudioRibbon={handlePatchStudioRibbon}
                     />
                   ) : (
                     <PdfPageCanvas
@@ -4462,7 +4520,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       stickyShowConnectors={stickyShowConnectors}
                       stickyAllowShadowTilt={stickyAllowShadowTilt}
                       highlightedChangeId={highlightedChangeId}
-                      highlightOpacity={highlightOpacity}
+                      highlightOpacity={effectiveHighlightOpacity}
                       pageBookmark={bookmarkByPage.get(pNum) ?? null}
                       onClickBookmarkRibbon={handleClickBookmarkRibbon}
                       onReadAloudText={handleReadAloudSelection}
@@ -4506,6 +4564,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       studioDecorations={studioDecorations}
                       onUpdateStudioDecoration={handleUpdateStudioDecoration}
                       onDeleteStudioDecoration={handleDeleteStudioDecoration}
+                      onPatchStudioRibbon={handlePatchStudioRibbon}
                     />
                   );
                 })}
