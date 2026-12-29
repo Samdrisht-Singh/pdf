@@ -259,6 +259,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
     licenseInfo,
     openUpgradeModal,
     openPrivacyModal,
+    devSetTier,
   } = useLicense();
   const [diagnosticEntries, setDiagnosticEntries] = useState<RenderDiagnosticEntry[]>(
     () => renderDiagnostics.getEntries()
@@ -1428,24 +1429,30 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                           <span>FolioForge Pro</span>
                           <span
                             className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${
-                              isPro
-                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                                : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                              licenseInfo?.status === 'refunded'
+                                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                : isPro
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
                             }`}
                           >
-                            {isDevBypass
-                              ? 'Dev Bypass'
-                              : isPro
-                                ? 'Active'
-                                : 'Free Tier'}
+                            {licenseInfo?.status === 'refunded'
+                              ? 'Expired'
+                              : isDevBypass && isPro
+                                ? 'Dev Bypass'
+                                : isPro
+                                  ? 'Active'
+                                  : 'Free Tier'}
                           </span>
                         </div>
                         <p className="text-[11px] text-[#5A6578] dark:text-slate-400 truncate">
-                          {isDevBypass
-                            ? 'VITE_DEV_PRO bypass enabled locally'
-                            : isPro && licenseInfo
-                              ? `${licenseInfo.provider === 'gift' ? 'VIP Gift Key' : 'Gumroad'} · ${licenseInfo.keyDisplay}`
-                              : 'Reader, annotations, Safety Vault & 6 starter templates stay free forever.'}
+                          {licenseInfo?.status === 'refunded'
+                            ? `License ended (${licenseInfo.keyDisplay}) — your files & notes stay safe.`
+                            : isDevBypass && isPro
+                              ? 'VITE_DEV_PRO bypass enabled locally'
+                              : isPro && licenseInfo
+                                ? `${licenseInfo.provider === 'gift' ? 'VIP Gift Key' : 'Gumroad'} · ${licenseInfo.keyDisplay}`
+                                : 'Reader, annotations, Safety Vault & 6 starter templates stay free forever.'}
                         </p>
                       </div>
                     </div>
@@ -1475,6 +1482,38 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                     >
                       Privacy &amp; Terms
                     </button>
+                    {import.meta.env.DEV && devSetTier && (
+                      <div
+                        className="ml-auto inline-flex items-center gap-0.5 rounded-lg border border-dashed border-[#2997FF]/50 bg-[#2997FF]/[0.06] p-0.5"
+                        title="Dev only: excluded from production builds"
+                      >
+                        <span className="px-1.5 text-[9.5px] font-semibold uppercase tracking-wide text-[#2997FF]">
+                          Dev
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void devSetTier('free')}
+                          className={`h-6 px-2 rounded-md text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                            !isPro
+                              ? 'bg-[#0F172A] text-white'
+                              : 'text-[#475569] dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          Free
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void devSetTier('pro')}
+                          className={`h-6 px-2 rounded-md text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                            isPro
+                              ? 'bg-[#2997FF] text-white'
+                              : 'text-[#475569] dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          Pro
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
 

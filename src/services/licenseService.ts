@@ -152,7 +152,7 @@ export function loadCachedLicenseSync(): LicenseRecord | null {
   return readLocalStorageMirror();
 }
 
-async function saveCachedLicense(record: LicenseRecord): Promise<void> {
+export async function saveCachedLicense(record: LicenseRecord): Promise<void> {
   writeLocalStorageMirror(record);
   const db = getLicenseDb();
   if (db) {

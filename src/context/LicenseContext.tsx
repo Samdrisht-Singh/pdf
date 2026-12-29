@@ -4,6 +4,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import {
@@ -17,6 +18,7 @@ import {
   clearCachedLicense,
   loadCachedLicense,
   loadCachedLicenseSync,
+  saveCachedLicense,
   validateCachedLicense,
   type LicenseActionResult,
   type LicenseRecord,
@@ -42,6 +44,8 @@ interface LicenseContextValue {
   isFeatureUnlocked: (featureKey: ProFeatureKey) => boolean;
   /** Returns true when unlocked; otherwise opens UpgradeModal and returns false. */
   requirePro: (featureKey: ProFeatureKey, customLabel?: string) => boolean;
+  /** Dev-only quick tier switcher (undefined in production builds). */
+  devSetTier?: (tier: 'free' | 'pro' | 'vip') => Promise<void>;
 }
 
 const LicenseContext = createContext<LicenseContextValue | null>(null);
@@ -59,6 +63,7 @@ export const LicenseProvider: React.FC<{children: React.ReactNode}> = ({
   const [upgradeFeatureKey, setUpgradeFeatureKey] =
     useState<ProFeatureKey | null>(null);
   const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
+  const [devForceFree, setDevForceFree] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -81,7 +86,9 @@ export const LicenseProvider: React.FC<{children: React.ReactNode}> = ({
     };
   }, []);
 
-  const isPro = Boolean(DEV_BYPASS_PRO || licenseInfo?.status === 'active');
+  const isPro = import.meta.env.DEV
+    ? !devForceFree && Boolean(DEV_BYPASS_PRO || licenseInfo?.status === 'active')
+    : Boolean(DEV_BYPASS_PRO || licenseInfo?.status === 'active');
 
   const openUpgradeModal = useCallback(
     (featureOrKey?: ProFeatureKey | string) => {
@@ -122,25 +129,114 @@ export const LicenseProvider: React.FC<{children: React.ReactNode}> = ({
   }, []);
 
   const isFeatureUnlocked = useCallback(
-    (featureKey: ProFeatureKey) => checkFeatureUnlocked(featureKey, isPro),
-    [isPro]
+    (featureKey: ProFeatureKey) =>
+      import.meta.env.DEV && devForceFree
+        ? false
+        : checkFeatureUnlocked(featureKey, isPro),
+    [devForceFree, isPro]
   );
 
   const isFeatureLocked = useCallback(
-    (featureKey: ProFeatureKey) => !checkFeatureUnlocked(featureKey, isPro),
-    [isPro]
+    (featureKey: ProFeatureKey) => !isFeatureUnlocked(featureKey),
+    [isFeatureUnlocked]
   );
 
   const requirePro = useCallback(
     (featureKey: ProFeatureKey, customLabel?: string): boolean => {
-      if (checkFeatureUnlocked(featureKey, isPro)) return true;
+      if (isFeatureUnlocked(featureKey)) return true;
       setUpgradeFeatureKey(featureKey);
       setUpgradeFeatureName(customLabel ?? PRO_FEATURES[featureKey].label);
       setUpgradeModalOpen(true);
       return false;
     },
-    [isPro]
+    [isFeatureUnlocked]
   );
+
+  const devSetTier = useCallback(async (tier: 'free' | 'pro' | 'vip') => {
+    if (!import.meta.env.DEV) return;
+    if (tier === 'free') {
+      await clearCachedLicense();
+      setLicenseInfo(null);
+      setDevForceFree(true);
+      return;
+    }
+    const now = Date.now();
+    const mockRecord: LicenseRecord =
+      tier === 'vip'
+        ? {
+            token: 'dev-vip-sha256-placeholder',
+            keyDisplay: 'FF-VIP-••••TEST',
+            provider: 'gift',
+            status: 'active',
+            activatedAt: now,
+            lastValidatedAt: now,
+            productName: 'FolioForge Pro VIP (Dev)',
+          }
+        : {
+            token: 'DEV-GUMROAD-MOCK-KEY',
+            keyDisplay: 'DEV-GU••••TEST',
+            provider: 'gumroad',
+            status: 'active',
+            activatedAt: now,
+            lastValidatedAt: now,
+            email: 'dev@folioforge.local',
+            productName: 'FolioForge Pro (Dev)',
+          };
+    setDevForceFree(false);
+    await saveCachedLicense(mockRecord);
+    setLicenseInfo(mockRecord);
+  }, []);
+
+  const debugSnapRef = useRef({
+    isPro,
+    isDevBypass: DEV_BYPASS_PRO,
+    licenseInfo,
+    isFeatureUnlocked,
+  });
+  debugSnapRef.current = {
+    isPro,
+    isDevBypass: DEV_BYPASS_PRO,
+    licenseInfo,
+    isFeatureUnlocked,
+  };
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    let detach: (() => void) | undefined;
+    let cancelled = false;
+    void import('../utils/devDebug').then(({attachFolioDebug}) => {
+      if (cancelled) return;
+      detach = attachFolioDebug({
+        setTier: devSetTier,
+        clearLicense: async () => {
+          await clearCachedLicense();
+          setLicenseInfo(null);
+          setDevForceFree(false);
+        },
+        simulateExpired: async () => {
+          const now = Date.now();
+          const expiredMock: LicenseRecord = {
+            token: 'DEV-MOCK-EXPIRED-KEY',
+            keyDisplay: 'MOCK-••••EXPD',
+            provider: 'gumroad',
+            status: 'refunded',
+            activatedAt: now - 10 * 24 * 60 * 60 * 1000,
+            lastValidatedAt: now,
+            email: 'dev-test@folioforge.local',
+            productName: 'FolioForge Pro (Simulated Refund)',
+          };
+          setDevForceFree(true);
+          await saveCachedLicense(expiredMock);
+          setLicenseInfo(expiredMock);
+        },
+        getSnapshot: () => debugSnapRef.current,
+      });
+    });
+    return () => {
+      cancelled = true;
+      detach?.();
+    };
+  }, [devSetTier]);
 
   const value = useMemo<LicenseContextValue>(
     () => ({
@@ -160,6 +256,7 @@ export const LicenseProvider: React.FC<{children: React.ReactNode}> = ({
       isFeatureLocked,
       isFeatureUnlocked,
       requirePro,
+      ...(import.meta.env.DEV ? {devSetTier} : {}),
     }),
     [
       isPro,
@@ -177,6 +274,7 @@ export const LicenseProvider: React.FC<{children: React.ReactNode}> = ({
       isFeatureLocked,
       isFeatureUnlocked,
       requirePro,
+      devSetTier,
     ]
   );
 

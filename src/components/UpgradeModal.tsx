@@ -333,6 +333,21 @@ export const UpgradeModal: React.FC = () => {
                 </div>
               )}
 
+              {licenseInfo?.status === 'refunded' && (
+                <div
+                  data-testid="upgrade-refunded-banner"
+                  className="rounded-xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/35 p-4 space-y-1.5"
+                >
+                  <div className="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <span>License Expired or Refunded</span>
+                  </div>
+                  <p className="text-[11.5px] leading-snug text-amber-900/85 dark:text-amber-100/80 pl-6">
+                    Cached key <span className="font-mono">{licenseInfo.keyDisplay}</span> is no longer active. All of your PDFs, notes, and backups remain completely safe and editable—enter an active key below to re-enable Pro tools.
+                  </p>
+                </div>
+              )}
+
               <form onSubmit={(e) => void handleActivate(e)} className="space-y-3">
                 <label className="block space-y-1.5">
                   <span className="text-xs font-medium text-[#0F172A] dark:text-slate-200">
