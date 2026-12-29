@@ -22,7 +22,7 @@ export const DEV_BYPASS_PRO: boolean =
  */
 export const GIFT_KEY_HASHES: string[] = [
   // Example hash format (64 lowercase hex chars):
-  // '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+  // ' 75d3161e950f0f51fa0a1ed71291c00de8203c06575ac2f193e1c76f5332bdbb',
 ];
 
 /** Starter templates that remain 100% Free forever (remaining 35+ templates require Pro). */
