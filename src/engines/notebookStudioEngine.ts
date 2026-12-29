@@ -717,3 +717,127 @@ export function getPaperFilterCss(cfg: NotebookStudioConfig['paper']): string | 
   }
   return filters.length > 0 ? filters.join(' ') : undefined;
 }
+
+export interface StudioFrameMetrics {
+  bindingClearance: {left: number; right: number; top: number; bottom: number};
+  hasBinding: boolean;
+  hasDecorBorder: boolean;
+  hasCornerOrnament: boolean;
+  hasDecorFrame: boolean;
+  decorBorderStrokePx: number;
+  /** Distance from binding edge to inner edge of border (or corner clearance when only corners are shown) */
+  decorBorderPadPx: number;
+  /** Inner breathing gap between decorative border and page text/content */
+  innerGapPx: number;
+  /** Total outer frame margin needed around a full-bleed PDF page so binding/borders never overlap text or footers */
+  frameTop: number;
+  frameRight: number;
+  frameBottom: number;
+  frameLeft: number;
+  hasOuterFrame: boolean;
+}
+
+/**
+ * Single source of truth for physical binding clearance (spiral coils, ring binder,
+ * stitched/leather/hardcover/composition spine) and decorative border insets.
+ * Accounts for `edgeOffset` so shifted coils never touch borders or text.
+ */
+export function computeStudioFrameMetrics(
+  theme?: Pick<NotebookCustomTheme, 'bindingStyle' | 'spineStyle'>,
+  studio?: NotebookStudioConfig
+): StudioFrameMetrics {
+  const bindingClearance = {left: 0, right: 0, top: 0, bottom: 0};
+  const b = studio?.binding;
+  const legacy =
+    theme?.bindingStyle ??
+    (theme?.spineStyle === 'spiral'
+      ? 'spiral-left'
+      : theme?.spineStyle === 'stitched'
+        ? 'stitched'
+        : 'none');
+  const pos = b?.bindingPosition ?? (legacy === 'spiral-top' ? 'top' : 'left');
+  const hasSpiral = studio
+    ? b!.spiralType !== 'none'
+    : legacy === 'spiral-left' || legacy === 'spiral-top';
+  const hasRings = Boolean(b && b.coverStyle === 'ring-binder');
+  const hasSpine = studio
+    ? b!.coverStyle !== 'none' && b!.coverStyle !== 'ring-binder'
+    : legacy === 'stitched';
+  const coilDiameter = Math.max(10, Math.min(30, b?.coilDiameter ?? 18));
+  const edgeOffset = Math.max(0, b?.edgeOffset ?? 0);
+  const clearPx =
+    hasSpiral || hasRings
+      ? Math.max(
+          hasRings ? 36 : 30,
+          Math.round(coilDiameter * 1.25 + 12 + edgeOffset)
+        )
+      : hasSpine
+        ? b?.coverStyle === 'composition' || b?.coverStyle === 'leather'
+          ? 24
+          : 18
+        : 0;
+
+  if (clearPx > 0) {
+    if (pos === 'left') bindingClearance.left = clearPx;
+    else if (pos === 'right') bindingClearance.right = clearPx;
+    else if (pos === 'top') bindingClearance.top = clearPx;
+    else if (pos === 'bottom') bindingClearance.bottom = clearPx;
+  }
+
+  const border = studio?.border;
+  const hasDecorBorder = Boolean(border && border.style !== 'none');
+  const hasCornerOrnament = Boolean(border && border.cornerOrnament !== 'none');
+  const hasDecorFrame = hasDecorBorder || hasCornerOrnament;
+
+  const decorBorderStrokePx =
+    hasDecorBorder && border
+      ? border.style === 'double' || border.style === 'vintage'
+        ? Math.max(3, border.thickness * 2)
+        : border.thickness
+      : 0;
+  const borderSpacing = border?.spacing ?? 14;
+  const decorBorderPadPx = hasDecorBorder
+    ? Math.ceil(borderSpacing + decorBorderStrokePx)
+    : hasCornerOrnament
+      ? Math.max(18, Math.ceil(borderSpacing + 8))
+      : 0;
+  const innerGapPx = hasDecorFrame ? 10 : 0;
+  const borderOuterMargin = hasDecorFrame ? decorBorderPadPx + innerGapPx : 0;
+
+  const frameTop = bindingClearance.top + borderOuterMargin;
+  const frameRight = bindingClearance.right + borderOuterMargin;
+  const frameBottom = bindingClearance.bottom + borderOuterMargin;
+  const frameLeft = bindingClearance.left + borderOuterMargin;
+  const hasBinding = clearPx > 0;
+  const hasOuterFrame = frameTop > 0 || frameRight > 0 || frameBottom > 0 || frameLeft > 0;
+
+  return {
+    bindingClearance,
+    hasBinding,
+    hasDecorBorder,
+    hasCornerOrnament,
+    hasDecorFrame,
+    decorBorderStrokePx,
+    decorBorderPadPx,
+    innerGapPx,
+    frameTop,
+    frameRight,
+    frameBottom,
+    frameLeft,
+    hasOuterFrame,
+  };
+}
+
+/**
+ * Matches the visual color produced by a multiply-blended paper tint over white
+ * so outer binding/border frames seamlessly match the tinted PDF canvas.
+ */
+export function blendPaperWithWhite(hex: string | undefined, opacity = 0.42): string {
+  if (!hex || !/^#[0-9a-f]{6}$/i.test(hex)) return '#FFFFFF';
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.round(255 * (1 - opacity) + ((n >> 16) & 255) * opacity);
+  const g = Math.round(255 * (1 - opacity) + ((n >> 8) & 255) * opacity);
+  const b = Math.round(255 * (1 - opacity) + (n & 255) * opacity);
+  return `rgb(${r}, ${g}, ${b})`;
+}
+

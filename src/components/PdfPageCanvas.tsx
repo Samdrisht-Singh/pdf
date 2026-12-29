@@ -120,7 +120,12 @@ import {
   NotebookPaperDecorLayer,
   StudioLayoutLinesOverlay,
 } from './NotebookPaperDecorLayer';
-import {buildPaperEdgeClipPath, getPaperFilterCss} from '../engines/notebookStudioEngine';
+import {
+  blendPaperWithWhite,
+  buildPaperEdgeClipPath,
+  computeStudioFrameMetrics,
+  getPaperFilterCss,
+} from '../engines/notebookStudioEngine';
 import {
   WATCHDOG_INITIAL_DELAY_MS,
   WATCHDOG_MAX_RETRIES,
@@ -2167,7 +2172,36 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
       }`
     : 'bg-white';
 
-  return (
+  const studioCfg = notebookTheme?.studio;
+  const studioFrameMetrics = studioCfg
+    ? computeStudioFrameMetrics(notebookTheme, studioCfg)
+    : null;
+  const hasStudioFrame = Boolean(studioCfg && studioFrameMetrics?.hasOuterFrame);
+  const frameBgColor =
+    readingFilter === 'dark'
+      ? '#151C28'
+      : blendPaperWithWhite(notebookTheme?.paperColor, 0.42);
+  const studioOuterEdgeStyle: React.CSSProperties | undefined = studioCfg
+    ? {
+        clipPath: buildPaperEdgeClipPath(
+          studioCfg.paper.edgeStyle,
+          studioCfg.paper.tearIntensity,
+          studioCfg.paper.edgeIrregularity,
+          studioCfg.paper.tearDepth
+        ),
+        filter: getPaperFilterCss(studioCfg.paper),
+        opacity: studioCfg.paper.opacity,
+      }
+    : undefined;
+  const sheetRingClass = notebookMode
+    ? performanceMode
+      ? 'ff-notebook-paper ring-1 ring-amber-900/20 dark:ring-amber-200/15'
+      : 'ff-notebook-paper shadow-sm ring-1 ring-amber-900/15 dark:ring-amber-200/10'
+    : performanceMode
+      ? 'bg-white ring-1 ring-black/10 dark:ring-white/15'
+      : 'bg-white shadow-sm ring-1 ring-black/[0.08] dark:ring-white/[0.1]';
+
+  const pageContentNode = (
     <div
       ref={wrapperRef}
       onPointerDownCapture={(e) => {
@@ -2262,15 +2296,11 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
           setTimeout(() => handleInteractionEnd(touch.clientX, touch.clientY), 40);
         }
       }}
-      className={`relative rounded-[2px] shrink-0 overflow-visible ${
-        notebookMode
-          ? performanceMode
-            ? 'ff-notebook-paper ring-1 ring-amber-900/20 dark:ring-amber-200/15'
-            : 'ff-notebook-paper shadow-sm ring-1 ring-amber-900/15 dark:ring-amber-200/10'
-          : performanceMode
-            ? 'bg-white ring-1 ring-black/10 dark:ring-white/15'
-            : 'bg-white shadow-sm ring-1 ring-black/[0.08] dark:ring-white/[0.1]'
-      }`}
+      className={
+        hasStudioFrame
+          ? 'relative shrink-0 overflow-visible'
+          : `relative rounded-[2px] shrink-0 overflow-visible ${sheetRingClass}`
+      }
       style={{width: size.w, height: displayPageHeight, contain: 'layout style'}}
       data-page-number={pageNumber}
       data-notebook-mode={notebookMode ? notebookPaper : undefined}
@@ -2370,18 +2400,7 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         className={`relative w-full h-full overflow-hidden rounded-[2px] ${notebookPaperClass}`}
         style={{
           isolation: 'isolate',
-          ...(notebookTheme?.studio
-            ? {
-                clipPath: buildPaperEdgeClipPath(
-                  notebookTheme.studio.paper.edgeStyle,
-                  notebookTheme.studio.paper.tearIntensity,
-                  notebookTheme.studio.paper.edgeIrregularity,
-                  notebookTheme.studio.paper.tearDepth
-                ),
-                filter: getPaperFilterCss(notebookTheme.studio.paper),
-                opacity: notebookTheme.studio.paper.opacity,
-              }
-            : {}),
+          ...(!hasStudioFrame && studioOuterEdgeStyle ? studioOuterEdgeStyle : {}),
         }}
       >
         {/* 0. View-only Indian School Copy / Register Margin, Header Rule & Spine */}
@@ -2429,14 +2448,22 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
               theme={notebookTheme}
               studio={notebookTheme.studio}
             />
-            <NotebookBindingOverlay
-              bindingStyle={notebookTheme.bindingStyle}
-              legacySpineStyle={notebookTheme.spineStyle}
-              paperGrain={notebookTheme.paperGrain}
-              paperGrainOpacity={notebookTheme.paperGrainOpacity}
-              studio={notebookTheme.studio}
-            />
-            <NotebookPaperDecorBackdrop studio={notebookTheme.studio} />
+            {!hasStudioFrame && (
+              <>
+                <NotebookBindingOverlay
+                  bindingStyle={notebookTheme.bindingStyle}
+                  legacySpineStyle={notebookTheme.spineStyle}
+                  paperGrain={notebookTheme.paperGrain}
+                  paperGrainOpacity={notebookTheme.paperGrainOpacity}
+                  isDark={readingFilter === 'dark'}
+                  studio={notebookTheme.studio}
+                />
+                <NotebookPaperDecorBackdrop
+                  studio={notebookTheme.studio}
+                  bindingClearance={studioFrameMetrics?.bindingClearance}
+                />
+              </>
+            )}
           </>
         )}
 
@@ -3302,21 +3329,22 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         </div>
       )}
 
-      {/* 4c. Interactive Studio Ribbon & Movable Decorations (above writing & ink when not drawing) */}
-      {(notebookTheme?.studio || (studioDecorations && studioDecorations.length > 0)) && (
-        <NotebookPaperDecorLayer
-          studio={notebookTheme?.studio}
-          pageNumber={pageNumber}
-          decorations={studioDecorations ?? []}
-          drawMode={stylusActive}
-          onUpdateDecoration={(id, patch) => onUpdateStudioDecoration?.(id, patch)}
-          onDeleteDecoration={(id) => onDeleteStudioDecoration?.(id)}
-          onPatchRibbon={onPatchStudioRibbon}
-        />
-      )}
+      {/* 4c. Interactive Studio Ribbon & Movable Decorations (kept on outer frame when framed) */}
+      {!hasStudioFrame &&
+        (notebookTheme?.studio || (studioDecorations && studioDecorations.length > 0)) && (
+          <NotebookPaperDecorLayer
+            studio={notebookTheme?.studio}
+            pageNumber={pageNumber}
+            decorations={studioDecorations ?? []}
+            drawMode={stylusActive}
+            onUpdateDecoration={(id, patch) => onUpdateStudioDecoration?.(id, patch)}
+            onDeleteDecoration={(id) => onDeleteStudioDecoration?.(id)}
+            onPatchRibbon={onPatchStudioRibbon}
+          />
+        )}
 
       {/* Notebook-style Draggable Coloured Page-Edge Bookmark Ribbon Tab */}
-      {pageBookmark && (
+      {!hasStudioFrame && pageBookmark && (
         <DraggablePageBookmarkTab
           bookmarkId={pageBookmark.id}
           title={pageBookmark.title}
@@ -3331,6 +3359,71 @@ const PdfPageCanvasInner: React.FC<PdfPageCanvasProps> = ({
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-white/95 p-6 text-center text-sm text-[#DC2626]">
           {error}
         </div>
+      )}
+    </div>
+  );
+
+  if (!hasStudioFrame || !studioFrameMetrics || !studioCfg || !notebookTheme) {
+    return pageContentNode;
+  }
+
+  return (
+    <div
+      data-pdf-studio-frame={pageNumber}
+      className={`relative rounded-[2px] shrink-0 overflow-visible ${sheetRingClass}`}
+      style={{
+        width: size.w + studioFrameMetrics.frameLeft + studioFrameMetrics.frameRight,
+        height:
+          displayPageHeight +
+          studioFrameMetrics.frameTop +
+          studioFrameMetrics.frameBottom,
+        paddingTop: studioFrameMetrics.frameTop,
+        paddingRight: studioFrameMetrics.frameRight,
+        paddingBottom: studioFrameMetrics.frameBottom,
+        paddingLeft: studioFrameMetrics.frameLeft,
+        backgroundColor: frameBgColor,
+        contain: 'layout style',
+        ...(studioOuterEdgeStyle ?? {}),
+      }}
+    >
+      {/* Binding coils, spine cover, grain & decorative frame sit cleanly OUTSIDE the PDF page bitmap */}
+      <NotebookBindingOverlay
+        bindingStyle={notebookTheme.bindingStyle}
+        legacySpineStyle={notebookTheme.spineStyle}
+        paperGrain={notebookTheme.paperGrain}
+        paperGrainOpacity={notebookTheme.paperGrainOpacity}
+        isDark={readingFilter === 'dark'}
+        studio={studioCfg}
+      />
+      <NotebookPaperDecorBackdrop
+        studio={studioCfg}
+        bindingClearance={studioFrameMetrics.bindingClearance}
+      />
+
+      {pageContentNode}
+
+      {/* Interactive ribbon & movable stationery decorations span the full physical sheet edge */}
+      {(studioCfg || (studioDecorations && studioDecorations.length > 0)) && (
+        <NotebookPaperDecorLayer
+          studio={studioCfg}
+          pageNumber={pageNumber}
+          decorations={studioDecorations ?? []}
+          drawMode={stylusActive}
+          onUpdateDecoration={(id, patch) => onUpdateStudioDecoration?.(id, patch)}
+          onDeleteDecoration={(id) => onDeleteStudioDecoration?.(id)}
+          onPatchRibbon={onPatchStudioRibbon}
+        />
+      )}
+
+      {pageBookmark && (
+        <DraggablePageBookmarkTab
+          bookmarkId={pageBookmark.id}
+          title={pageBookmark.title}
+          color={pageBookmark.color}
+          tooltip={`${pageBookmark.title} (${pageBookmark.category})${pageBookmark.note ? ` — ${pageBookmark.note}` : ''}`}
+          topOffsetClass="top-0"
+          onClick={() => onClickBookmarkRibbon?.()}
+        />
       )}
     </div>
   );

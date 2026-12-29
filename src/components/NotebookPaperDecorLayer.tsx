@@ -122,7 +122,7 @@ export const StudioLayoutLinesOverlay: React.FC<{
       className="pointer-events-none absolute inset-0 z-[2] overflow-hidden"
       style={{mixBlendMode: 'multiply'}}
     >
-      {patternStyle && <div className="absolute inset-x-0 top-10 bottom-0" style={patternStyle} />}
+      {patternStyle && <div className="absolute inset-0" style={patternStyle} />}
       {preset === 'cornell' && (
         <>
           <div

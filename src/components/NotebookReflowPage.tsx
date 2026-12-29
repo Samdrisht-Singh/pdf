@@ -8,6 +8,7 @@ import {
 import {
   PAGE_SIZE_PRESETS,
   buildPaperEdgeClipPath,
+  computeStudioFrameMetrics,
   getPaperFilterCss,
 } from '../engines/notebookStudioEngine';
 import {
@@ -3328,43 +3329,14 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     return undefined;
   })();
 
-  // Compute physical binding clearance (spiral coils, ring binder, spine cover)
-  // so decorative borders, header rules, margin lines, and text never overlap binding chrome.
-  const bindingClearance = (() => {
-    const empty = {left: 0, right: 0, top: 0, bottom: 0};
-    const b = studio?.binding;
-    const legacy = effectiveTheme.bindingStyle ?? (effectiveTheme.spineStyle === 'spiral' ? 'spiral-left' : effectiveTheme.spineStyle === 'stitched' ? 'stitched' : 'none');
-    const pos = b?.bindingPosition ?? (legacy === 'spiral-top' ? 'top' : 'left');
-    const hasSpiral = studio
-      ? b!.spiralType !== 'none'
-      : legacy === 'spiral-left' || legacy === 'spiral-top';
-    const hasRings = Boolean(b && b.coverStyle === 'ring-binder');
-    const hasSpine = studio
-      ? b!.coverStyle !== 'none' && b!.coverStyle !== 'ring-binder'
-      : legacy === 'stitched';
-    const clearPx = hasSpiral || hasRings
-      ? Math.max(38, Math.round((b?.coilDiameter ?? 18) * 1.45 + 12))
-      : hasSpine
-        ? 22
-        : 0;
-    if (clearPx <= 0) return empty;
-    return {
-      left: pos === 'left' ? clearPx : 0,
-      right: pos === 'right' ? clearPx : 0,
-      top: pos === 'top' ? clearPx : 0,
-      bottom: pos === 'bottom' ? clearPx : 0,
-    };
-  })();
-
-  const hasDecorBorder = Boolean(studio?.border && studio.border.style !== 'none');
-  const decorBorderStrokePx = hasDecorBorder && studio?.border
-    ? studio.border.style === 'double' || studio.border.style === 'vintage'
-      ? Math.max(3, studio.border.thickness * 2)
-      : studio.border.thickness
-    : 0;
-  const decorBorderPadPx = hasDecorBorder && studio?.border
-    ? studio.border.spacing + decorBorderStrokePx
-    : 0;
+  // Compute physical binding clearance (spiral coils, ring binder, spine cover, edgeOffset)
+  // and decorative frame insets so borders, corners, header rules, margin lines, and text never overlap.
+  const studioFrameMetrics = computeStudioFrameMetrics(effectiveTheme, studio);
+  const {
+    bindingClearance,
+    hasDecorFrame: hasDecorBorder,
+    decorBorderPadPx,
+  } = studioFrameMetrics;
   const headerRuleLeftPx = bindingClearance.left + decorBorderPadPx;
   const headerRuleRightPx = bindingClearance.right + decorBorderPadPx;
   const headerHeightPx = Math.max(
@@ -3679,10 +3651,16 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           className={`relative flex-1 w-full ${surfaceClass}`}
           style={{
             minHeight: `${unit * 20}px`,
-            paddingTop: hasDecorBorder ? 6 : 0,
-            paddingBottom: pageTemplateInstance ? 16 : `${safeContentBottomPx}px`,
-            paddingLeft: pageTemplateInstance ? 0 : `${safeContentLeftPx}px`,
-            paddingRight: pageTemplateInstance ? 0 : `${safeContentRightPx}px`,
+            paddingTop: hasDecorBorder ? 10 : 0,
+            paddingBottom: pageTemplateInstance
+              ? Math.max(16, bindingClearance.bottom + decorBorderPadPx + 8)
+              : `${safeContentBottomPx}px`,
+            paddingLeft: pageTemplateInstance
+              ? bindingClearance.left + decorBorderPadPx
+              : `${safeContentLeftPx}px`,
+            paddingRight: pageTemplateInstance
+              ? bindingClearance.right + decorBorderPadPx
+              : `${safeContentRightPx}px`,
             ...(studioSurfaceOverride ?? {}),
           }}
         >
