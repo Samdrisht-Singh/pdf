@@ -5284,12 +5284,31 @@ export default function App() {
               : p.notebookLineHeight,
         }));
       }
+      if (patch.fontFamily) {
+        setTextEditFormat((prev) =>
+          prev.fontFamily === patch.fontFamily
+            ? prev
+            : {...prev, fontFamily: patch.fontFamily!}
+        );
+      }
+      const nextHlColor =
+        patch.studio?.highlighter?.color ?? patch.highlighterColor;
+      if (nextHlColor && /^#[0-9a-f]{6}$/i.test(nextHlColor)) {
+        lastHighlightColorRef.current = nextHlColor;
+        setHighlighterSettings((prev) =>
+          selectHighlighterColorIntoToolbar(prev, nextHlColor)
+        );
+        if (activeTool === 'highlight') {
+          setActiveColor(nextHlColor);
+        }
+      }
     },
     [
       notebookApplyScope,
       activeDocKey,
       globalNotebookTheme,
       fileNotebookOverrides,
+      activeTool,
     ]
   );
 
@@ -9890,6 +9909,20 @@ export default function App() {
                           lastHighlightColorRef.current = hex;
                           setActiveColor(hex);
                           setHighlighterSettings(next);
+                          handlePatchNotebookTheme({
+                            highlighterColor: hex,
+                            ...(activeNotebookTheme.studio
+                              ? {
+                                  studio: {
+                                    ...activeNotebookTheme.studio,
+                                    highlighter: {
+                                      ...activeNotebookTheme.studio.highlighter,
+                                      color: hex,
+                                    },
+                                  },
+                                }
+                              : {}),
+                          });
                         }}
                         onUpdateSettings={setHighlighterSettings}
                       />
@@ -9931,6 +9964,20 @@ export default function App() {
                             setHighlighterSettings((prev) =>
                               selectHighlighterColorIntoToolbar(prev, hex)
                             );
+                            handlePatchNotebookTheme({
+                              highlighterColor: hex,
+                              ...(activeNotebookTheme.studio
+                                ? {
+                                    studio: {
+                                      ...activeNotebookTheme.studio,
+                                      highlighter: {
+                                        ...activeNotebookTheme.studio.highlighter,
+                                        color: hex,
+                                      },
+                                    },
+                                  }
+                                : {}),
+                            });
                           }}
                           onUpdateSettings={setHighlighterSettings}
                           onClose={() => setHighlighterPaletteOpen(false)}

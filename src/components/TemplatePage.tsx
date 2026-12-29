@@ -946,6 +946,11 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
           readOnly={readOnly}
           drawMode={drawMode}
           darkPaper={darkPaper}
+          defaultFontId={theme.fontFamily ?? defaultWritingFont}
+          highlighterColor={
+            theme.studio?.highlighter.color ?? theme.highlighterColor ?? '#FEF08A'
+          }
+          highlighterOpacity={theme.studio?.highlighter.opacity ?? 0.45}
           onChange={(nextHtml, nextPlainText) => {
             patchInstance((prev) => ({
               ...prev,

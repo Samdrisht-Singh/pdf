@@ -16,7 +16,12 @@ import {
   Underline,
   Undo2,
 } from 'lucide-react';
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {
+  getAllAvailableFonts,
+  resolveFontSpec,
+  type BundledFontCatalogEntry,
+} from '../engines/handwritingFontsEngine';
 
 const ALLOWED_TAGS = new Set([
   'P',
@@ -145,15 +150,23 @@ export interface WordPageEditorProps {
   readOnly?: boolean;
   drawMode?: boolean;
   darkPaper?: boolean;
+  defaultFontId?: string;
+  highlighterColor?: string;
+  highlighterOpacity?: number;
   onChange: (nextHtml: string, nextPlainText: string) => void;
 }
 
-const FONT_OPTIONS = [
-  {label: 'Sans', value: 'Plus Jakarta Sans, Public Sans, Arial, sans-serif'},
-  {label: 'Serif', value: 'Georgia, Cambria, Times New Roman, serif'},
-  {label: 'Calibri-style', value: 'Segoe UI, Inter, Arial, sans-serif'},
-  {label: 'Mono', value: 'JetBrains Mono, ui-monospace, monospace'},
-  {label: 'Hand', value: 'Kalam, cursive'},
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = /^#[0-9a-f]{6}$/i.test(hex) ? hex : '#FEF08A';
+  const n = parseInt(clean.slice(1), 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${Math.max(0.15, Math.min(0.95, alpha))})`;
+}
+
+const FONT_GROUP_ORDER: Array<{key: BundledFontCatalogEntry['category']; label: string}> = [
+  {key: 'core', label: 'Core Fonts (Sans / Serif / Mono)'},
+  {key: 'handwriting', label: 'Handwriting'},
+  {key: 'custom', label: 'Custom Uploaded'},
+  {key: 'system', label: 'System Fonts'},
 ];
 
 const SIZE_OPTIONS = [
@@ -179,14 +192,42 @@ export const WordPageEditor: React.FC<WordPageEditorProps> = ({
   readOnly = false,
   drawMode = false,
   darkPaper = false,
+  defaultFontId = 'sans',
+  highlighterColor = '#FEF08A',
+  highlighterOpacity = 0.45,
   onChange,
 }) => {
   const editorRef = useRef<HTMLDivElement>(null);
   const imgInputRef = useRef<HTMLInputElement>(null);
   const [focused, setFocused] = useState(false);
   const [textColor, setTextColor] = useState(darkPaper ? '#E2E8F0' : '#141B29');
+  const [activeFontId, setActiveFontId] = useState<string>(() => resolveFontSpec(defaultFontId).id);
+  const [activeHlColor, setActiveHlColor] = useState<string>(highlighterColor);
   const lastEmittedRef = useRef<string>('');
   const scale = Math.max(0.7, Math.min(1.4, pageWidth / 640));
+
+  useEffect(() => {
+    setActiveFontId(resolveFontSpec(defaultFontId).id);
+  }, [defaultFontId]);
+
+  useEffect(() => {
+    setActiveHlColor(highlighterColor);
+  }, [highlighterColor]);
+
+  const allFonts = useMemo(() => getAllAvailableFonts(), []);
+  const groupedFonts = useMemo(() => {
+    const groups = new Map<BundledFontCatalogEntry['category'], BundledFontCatalogEntry[]>();
+    for (const f of allFonts) {
+      const cat: BundledFontCatalogEntry['category'] = f.category || 'core';
+      if (!groups.has(cat)) groups.set(cat, []);
+      groups.get(cat)!.push(f);
+    }
+    return FONT_GROUP_ORDER.filter((g) => (groups.get(g.key)?.length ?? 0) > 0).map((g) => ({
+      ...g,
+      items: groups.get(g.key)!,
+    }));
+  }, [allFonts]);
+  const activeFontSpec = useMemo(() => resolveFontSpec(activeFontId), [activeFontId]);
 
   useEffect(() => {
     const el = editorRef.current;
@@ -294,14 +335,23 @@ export const WordPageEditor: React.FC<WordPageEditorProps> = ({
 
           <select
             aria-label="Font family"
-            defaultValue={FONT_OPTIONS[0].value}
-            onChange={(e) => runCmd('fontName', e.target.value)}
-            className="h-6 px-1 rounded border border-[#E2E8F0] dark:border-[#334155] bg-transparent text-[10.5px] text-[#141B29] dark:text-slate-100 cursor-pointer shrink-0"
+            value={activeFontSpec.id}
+            onChange={(e) => {
+              const nextId = e.target.value;
+              const spec = resolveFontSpec(nextId);
+              setActiveFontId(spec.id);
+              runCmd('fontName', spec.cssFamily);
+            }}
+            className="h-6 max-w-[138px] px-1 rounded border border-[#E2E8F0] dark:border-[#334155] bg-transparent text-[10.5px] text-[#141B29] dark:text-slate-100 cursor-pointer shrink-0"
           >
-            {FONT_OPTIONS.map((f) => (
-              <option key={f.label} value={f.value}>
-                {f.label}
-              </option>
+            {groupedFonts.map((grp) => (
+              <optgroup key={grp.key} label={grp.label}>
+                {grp.items.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </select>
 
@@ -345,9 +395,35 @@ export const WordPageEditor: React.FC<WordPageEditorProps> = ({
               className="sr-only"
             />
           </label>
-          <button type="button" onClick={() => runCmd('hiliteColor', '#FEF08A')} title="Highlight" className="w-6 h-6 rounded inline-flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 text-[#141B29] dark:text-slate-100 cursor-pointer shrink-0">
-            <Highlighter className="w-3.5 h-3.5" />
-          </button>
+          <div className="inline-flex items-center shrink-0">
+            <button
+              type="button"
+              onClick={() => runCmd('hiliteColor', hexToRgba(activeHlColor, highlighterOpacity))}
+              title={`Highlight (${activeHlColor})`}
+              className="w-6 h-6 rounded-l inline-flex flex-col items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 text-[#141B29] dark:text-slate-100 cursor-pointer"
+            >
+              <Highlighter className="w-3 h-3" />
+              <span
+                className="w-3.5 h-[3px] rounded-xs mt-[1px]"
+                style={{backgroundColor: activeHlColor, opacity: Math.max(0.35, highlighterOpacity)}}
+              />
+            </button>
+            <label
+              title="Pick highlight color"
+              className="w-3.5 h-6 rounded-r inline-flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer border-l border-[#E2E8F0] dark:border-[#334155]"
+            >
+              <span className="w-2 h-2 rounded-full border border-black/15" style={{backgroundColor: activeHlColor}} />
+              <input
+                type="color"
+                value={/^#[0-9a-f]{6}$/i.test(activeHlColor) ? activeHlColor : '#FEF08A'}
+                onChange={(e) => {
+                  setActiveHlColor(e.target.value);
+                  runCmd('hiliteColor', hexToRgba(e.target.value, highlighterOpacity));
+                }}
+                className="sr-only"
+              />
+            </label>
+          </div>
 
           <div className="w-px h-4 bg-[#E2E8F0] dark:bg-[#334155] mx-0.5 shrink-0" />
 
@@ -431,7 +507,7 @@ export const WordPageEditor: React.FC<WordPageEditorProps> = ({
           fontSize: `${Math.round(13.5 * scale * 10) / 10}px`,
           lineHeight: 1.55,
           color: darkPaper ? '#E2E8F0' : '#141B29',
-          fontFamily: 'Plus Jakarta Sans, Public Sans, Arial, sans-serif',
+          fontFamily: activeFontSpec.cssFamily,
         }}
         className="w-full h-full overflow-y-auto focus:outline-none [&_h1]:text-[1.65em] [&_h1]:font-bold [&_h1]:mb-2 [&_h1]:mt-0 [&_h2]:text-[1.32em] [&_h2]:font-semibold [&_h2]:mb-1.5 [&_h2]:mt-3 [&_h3]:text-[1.12em] [&_h3]:font-semibold [&_h3]:mb-1 [&_h3]:mt-2.5 [&_p]:mb-1.5 [&_ul]:list-disc [&_ul]:pl-6 [&_ul]:mb-1.5 [&_ol]:list-decimal [&_ol]:pl-6 [&_ol]:mb-1.5 [&_hr]:my-3 [&_hr]:border-slate-300 [&_table]:w-full [&_table]:border-collapse [&_table]:my-2 [&_th]:font-semibold"
       />

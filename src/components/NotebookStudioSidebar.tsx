@@ -162,6 +162,84 @@ const ToggleRow: React.FC<{
   </label>
 );
 
+const HeadingShapeIcon: React.FC<{styleId: string; color: string}> = ({styleId, color}) => (
+  <svg width="24" height="16" viewBox="0 0 24 16" className="shrink-0">
+    {styleId === 'cloud' && (
+      <path d="M5 12 H19 A3.2 3.2 0 0 0 18.8 5.8 A4.2 4.2 0 0 0 11 4.2 A3.6 3.6 0 0 0 5.5 6.4 A2.9 2.9 0 0 0 5 12 Z" fill="none" stroke={color} strokeWidth="1.4" strokeDasharray="2 1.2" />
+    )}
+    {styleId === 'rounded' && (
+      <rect x="2" y="2.5" width="20" height="11" rx="4.5" fill="none" stroke={color} strokeWidth="1.5" />
+    )}
+    {styleId === 'double-line' && (
+      <>
+        <rect x="2" y="2.5" width="20" height="11" rx="1.5" fill="none" stroke={color} strokeWidth="1.1" />
+        <rect x="4" y="4.5" width="16" height="7" rx="1" fill="none" stroke={color} strokeWidth="0.9" />
+      </>
+    )}
+    {styleId === 'wavy' && (
+      <path d="M2 8 Q5 3, 8 8 T14 8 T20 8 L22 6" fill="none" stroke={color} strokeWidth="1.4" strokeLinecap="round" />
+    )}
+    {styleId === 'ribbon' && (
+      <path d="M1.5 3.5 H22.5 L20 8 L22.5 12.5 H1.5 L4 8 Z" fill={`${color}22`} stroke={color} strokeWidth="1.2" />
+    )}
+    {styleId === 'floral' && (
+      <>
+        <rect x="2.5" y="2.5" width="19" height="11" rx="4" fill="none" stroke={color} strokeWidth="1.2" strokeDasharray="1.5 2" />
+        <circle cx="3" cy="3" r="1.4" fill={color} />
+        <circle cx="21" cy="13" r="1.4" fill={color} />
+      </>
+    )}
+    {styleId === 'dashed' && (
+      <rect x="2" y="2.5" width="20" height="11" rx="2" fill="none" stroke={color} strokeWidth="1.4" strokeDasharray="3 2" />
+    )}
+    {styleId === 'dotted' && (
+      <rect x="2" y="2.5" width="20" height="11" rx="2" fill="none" stroke={color} strokeWidth="1.5" strokeDasharray="1 2.2" />
+    )}
+    {styleId === 'label' && (
+      <rect x="2" y="2.5" width="20" height="11" rx="1" fill={`${color}16`} stroke={color} strokeWidth="1.3" />
+    )}
+    {styleId === 'vintage' && (
+      <>
+        <rect x="2" y="2.5" width="20" height="11" fill="none" stroke={color} strokeWidth="1.2" />
+        <path d="M2 5.5 H5 V2.5 M19 2.5 V5.5 H22 M2 10.5 H5 V13.5 M19 13.5 V10.5 H22" fill="none" stroke={color} strokeWidth="1.1" />
+      </>
+    )}
+    {styleId === 'speech' && (
+      <path d="M3 2.5 H21 A1.5 1.5 0 0 1 22.5 4 V10 A1.5 1.5 0 0 1 21 11.5 H8 L4 14.5 V11.5 H3 A1.5 1.5 0 0 1 1.5 10 V4 A1.5 1.5 0 0 1 3 2.5 Z" fill="none" stroke={color} strokeWidth="1.3" />
+    )}
+    {styleId === 'hand-drawn' && (
+      <path d="M2.5 4 Q12 1.8, 21.5 3.4 Q22.4 8, 21 12.6 Q12 14.2, 2.8 12.2 Q1.6 8, 2.5 4 Z" fill="none" stroke={color} strokeWidth="1.35" strokeLinecap="round" />
+    )}
+  </svg>
+);
+
+const AccessoryPreviewIcon: React.FC<{kind: string; variant: string; color: string}> = ({kind, variant, color}) => (
+  <svg width="20" height="16" viewBox="0 0 20 16" className="shrink-0">
+    {kind === 'accessory' && variant === 'paper-clip' && (
+      <path d="M12 4 V11 A3 3 0 0 1 6 11 V3.5 A4 4 0 0 1 14 3.5 V12" fill="none" stroke={color} strokeWidth="1.6" strokeLinecap="round" />
+    )}
+    {kind === 'accessory' && variant === 'push-pin' && (
+      <>
+        <circle cx="10" cy="5.5" r="3.4" fill={color} />
+        <line x1="10" y1="9" x2="10" y2="14.5" stroke="#64748B" strokeWidth="1.6" strokeLinecap="round" />
+      </>
+    )}
+    {kind === 'accessory' && variant === 'page-tab' && (
+      <path d="M2 3 H15 L18 8 L15 13 H2 Z" fill={color} />
+    )}
+    {kind === 'washi' && (
+      <rect x="1.5" y="4.5" width="17" height="7" rx="1" fill={color} opacity="0.88" stroke="#00000022" strokeWidth="0.7" transform="rotate(-5 10 8)" />
+    )}
+    {kind === 'memo' && (
+      <>
+        <rect x="3" y="2" width="14" height="12" rx="1.2" fill={color} stroke="#00000025" strokeWidth="0.8" />
+        <line x1="5.5" y1="5.5" x2="14.5" y2="5.5" stroke="#475569" strokeWidth="0.9" opacity="0.5" />
+        <line x1="5.5" y1="8.5" x2="12.5" y2="8.5" stroke="#475569" strokeWidth="0.9" opacity="0.5" />
+      </>
+    )}
+  </svg>
+);
+
 export const NotebookStudioSidebar: React.FC<NotebookStudioSidebarProps> = ({
   theme,
   currentPage,
@@ -1335,9 +1413,10 @@ export const NotebookStudioSidebar: React.FC<NotebookStudioSidebarProps> = ({
                         opacity: 0.95,
                       })
                     }
-                    className="rounded border border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#18202F] px-2 py-1 text-left text-[10.5px] text-[#334155] dark:text-slate-200 hover:border-[#D93025] cursor-pointer truncate"
+                    className="rounded border border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#18202F] px-2 py-1.5 flex items-center gap-1.5 text-left text-[10.5px] text-[#334155] dark:text-slate-200 hover:border-[#D93025] cursor-pointer"
                   >
-                    + {hs.label}
+                    <HeadingShapeIcon styleId={hs.id} color={theme.marginColor || '#D93025'} />
+                    <span className="truncate">{hs.label}</span>
                   </button>
                 ))}
               </div>
@@ -1531,9 +1610,10 @@ export const NotebookStudioSidebar: React.FC<NotebookStudioSidebarProps> = ({
                         opacity: acc.kind === 'washi' ? 0.78 : 0.96,
                       })
                     }
-                    className="rounded border border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#18202F] px-2 py-1 text-left text-[10.5px] text-[#334155] dark:text-slate-200 hover:border-[#D93025] cursor-pointer truncate"
+                    className="rounded border border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#18202F] px-2 py-1.5 flex items-center gap-1.5 text-left text-[10.5px] text-[#334155] dark:text-slate-200 hover:border-[#D93025] cursor-pointer"
                   >
-                    + {acc.label}
+                    <AccessoryPreviewIcon kind={acc.kind} variant={acc.variant} color={acc.color} />
+                    <span className="truncate">{acc.label}</span>
                   </button>
                 ))}
               </div>
