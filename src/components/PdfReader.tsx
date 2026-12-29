@@ -4679,6 +4679,30 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               </div>
             )}
           </div>
+
+          {/* Step 8 & 11: Non-blocking Reading Ruler, Spotlight, Sprint Dimming, Warm Tint & Quiet Daily Goal Ink Bar */}
+          {(focusToolsSettings || activeWarmTintOpacity > 0) && (
+            <FocusReadingOverlay
+              mode={focusToolsSettings?.overlayMode ?? 'off'}
+              rulerTint={focusToolsSettings?.rulerTint ?? 'amber'}
+              bandHeightPx={focusToolsSettings?.bandHeightPx ?? 64}
+              dimOpacity={focusToolsSettings?.dimOpacity ?? 0.55}
+              followLaserAndTouch={focusToolsSettings?.followLaserAndTouch ?? true}
+              sprintDimActive={Boolean(
+                sprintActive && focusToolsSettings?.sprintDimming
+              )}
+              warmTintOpacity={activeWarmTintOpacity}
+              dailyPagesRead={
+                focusToolsSettings
+                  ? getTodayPagesReadCount(focusToolsSettings)
+                  : 0
+              }
+              dailyPageGoal={focusToolsSettings?.dailyPageGoal ?? 10}
+              showGoalBar={Boolean(
+                focusToolsSettings && focusToolsSettings.dailyPageGoal > 0
+              )}
+            />
+          )}
           </div>
 
           {/* Non-blocking live zoom % indicator controlled via DOM ref during GPU pinch */}
@@ -4816,28 +4840,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             </div>
           )}
 
-          {/* Step 8 & 11: Non-blocking Reading Ruler, Spotlight, Sprint Dimming, Warm Tint & Quiet Daily Goal Ink Bar */}
-          {(focusToolsSettings || activeWarmTintOpacity > 0) && (
-            <FocusReadingOverlay
-              mode={focusToolsSettings?.overlayMode ?? 'off'}
-              bandHeightPx={focusToolsSettings?.bandHeightPx ?? 64}
-              dimOpacity={focusToolsSettings?.dimOpacity ?? 0.55}
-              followLaserAndTouch={focusToolsSettings?.followLaserAndTouch ?? true}
-              sprintDimActive={Boolean(
-                sprintActive && focusToolsSettings?.sprintDimming
-              )}
-              warmTintOpacity={activeWarmTintOpacity}
-              dailyPagesRead={
-                focusToolsSettings
-                  ? getTodayPagesReadCount(focusToolsSettings)
-                  : 0
-              }
-              dailyPageGoal={focusToolsSettings?.dailyPageGoal ?? 10}
-              showGoalBar={Boolean(
-                focusToolsSettings && focusToolsSettings.dailyPageGoal > 0
-              )}
-            />
-          )}
 
           {/* Ephemeral Standalone Neon Laser Pointer Canvas Overlay (topmost z-[38], outside any filter: invert() ancestor) */}
           {(laserActive || (stylusActive && stylusSettings?.tool === 'laser')) &&

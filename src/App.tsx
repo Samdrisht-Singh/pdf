@@ -33,6 +33,7 @@ import {
   Eraser,
   Eye,
   EyeOff,
+  Feather,
   FileCheck2,
   FileDiff,
   FileImage,
@@ -55,6 +56,7 @@ import {
   Lasso,
   Layers,
   LayoutTemplate,
+  Library,
   Link2,
   Lock,
   Maximize2,
@@ -67,10 +69,12 @@ import {
   Moon,
   MoreHorizontal,
   MousePointer2,
+  NotebookPen,
   Package,
   PanelLeft,
   PanelTop,
   PenLine,
+  PenOff,
   PenTool,
   Plus,
   Presentation,
@@ -10604,7 +10608,7 @@ export default function App() {
                   {/* Group: Study & Assets */}
                   {isToolbarItemVisible('notes') && (
                     <ToolbarPillBtn
-                      icon={BookOpen}
+                      icon={NotebookPen}
                       label="Notes"
                       title="Study Notes Panel (Alt+N)"
                       active={notesOpen}
@@ -10613,7 +10617,7 @@ export default function App() {
                   )}
                   {isToolbarItemVisible('assets') && (
                     <ToolbarPillBtn
-                      icon={Layers}
+                      icon={Package}
                       label="Assets"
                       title="Assets Hub — Stickers, Study Vault & Diagrams"
                       active={isAssetsHubOpen}
@@ -11164,7 +11168,7 @@ export default function App() {
                             )}
                             {toolbarLayout.overflowIds.includes('notes') && (
                               <DropdownItem
-                                icon={BookOpen}
+                                icon={NotebookPen}
                                 label="Study Notes"
                                 active={notesOpen}
                                 onClick={() => {
@@ -11333,7 +11337,7 @@ export default function App() {
                                   }}
                                 />
                                 <DropdownItem
-                                  icon={SlidersHorizontal}
+                                  icon={Feather}
                                   label="Note Feel"
                                   active={notePowerOpen}
                                   onClick={() => {
@@ -11370,7 +11374,7 @@ export default function App() {
                                 />
                                 {toolbarLayout.overflowIds.includes('assets') && (
                                   <DropdownItem
-                                    icon={Layers}
+                                    icon={Package}
                                     label="Assets"
                                     active={isAssetsHubOpen}
                                     onClick={() => {
@@ -11380,7 +11384,7 @@ export default function App() {
                                   />
                                 )}
                                 <DropdownItem
-                                  icon={Ruler}
+                                  icon={Stamp}
                                   label="Register & Stamps"
                                   active={registerDesignerOpen}
                                   onClick={() => {
@@ -11476,7 +11480,7 @@ export default function App() {
                               }}
                             />
                             <DropdownItem
-                              icon={activeTab.hideInk ? Eye : EyeOff}
+                              icon={activeTab.hideInk ? PenLine : PenOff}
                               label={activeTab.hideInk ? 'Show Ink' : 'Hide Ink'}
                               active={Boolean(activeTab.hideInk)}
                               onClick={() => {
@@ -11509,7 +11513,7 @@ export default function App() {
                               }}
                             />
                             <DropdownItem
-                              icon={ArrowRightLeft}
+                              icon={Columns2}
                               label="Split View"
                               active={splitScreenOpen}
                               onClick={() => {
@@ -11570,7 +11574,7 @@ export default function App() {
                             </>
                           )}
                           <DropdownItem
-                            icon={BookOpen}
+                            icon={Library}
                             label="Notebooks & Bundles"
                             onClick={() => {
                               handleOpenNotebooksDrawer();
