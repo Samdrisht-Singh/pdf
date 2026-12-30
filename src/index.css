@@ -39,6 +39,22 @@
   --font-handwriting: "Kalam", "Noto Sans Devanagari", "Baloo Paaji 2", "Noto Sans Gurmukhi", cursive, sans-serif;
 }
 
+/* ============================================================================
+   FOLIOFORGE MOTION TOKENS (Color-agnostic; safe for dark/light/accent themes)
+   ============================================================================ */
+:root {
+  --ff-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ff-ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --ff-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  --ff-dur-instant: 80ms;
+  --ff-dur-fast: 130ms;
+  --ff-dur-base: 180ms;
+  --ff-dur-panel: 220ms;
+  --ff-dur-modal: 200ms;
+  --ff-dur-page: 210ms;
+}
+
 @layer base {
   html,
   body,
@@ -195,7 +211,11 @@
   scrollbar-width: none;
 }
 
-/* Fast compositor-only fade-in for floating selection & markup popovers */
+/* ============================================================================
+   COMPOSITOR-ONLY MOTION PRIMITIVES (opacity & transform only)
+   ============================================================================ */
+
+/* Legacy & shared popover entrance (backwards-compatible with existing callers) */
 @keyframes ff-popup-enter {
   from {
     opacity: 0;
@@ -207,8 +227,236 @@
   }
 }
 
-.ff-popup-enter {
-  animation: ff-popup-enter 130ms cubic-bezier(0.16, 1, 0.3, 1) both;
+@keyframes ff-popover-exit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(3px) scale(0.975);
+  }
+}
+
+.ff-popup-enter,
+.ff-popover-enter {
+  animation: ff-popup-enter var(--ff-dur-fast) var(--ff-ease-out) both;
+}
+
+.ff-popover-exit {
+  animation: ff-popover-exit calc(var(--ff-dur-fast) * 0.75) var(--ff-ease-in) both;
+  pointer-events: none;
+}
+
+/* Modal backdrop */
+@keyframes ff-modal-backdrop-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ff-modal-backdrop-exit {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.ff-modal-backdrop-enter {
+  animation: ff-modal-backdrop-enter var(--ff-dur-modal) var(--ff-ease-out) both;
+}
+
+.ff-modal-backdrop-exit {
+  animation: ff-modal-backdrop-exit calc(var(--ff-dur-modal) * 0.75) var(--ff-ease-in) both;
+  pointer-events: none;
+}
+
+/* Modal surface */
+@keyframes ff-modal-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ff-modal-exit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+}
+
+.ff-modal-enter {
+  animation: ff-modal-enter var(--ff-dur-modal) var(--ff-ease-out) both;
+}
+
+.ff-modal-exit {
+  animation: ff-modal-exit calc(var(--ff-dur-modal) * 0.75) var(--ff-ease-in) both;
+  pointer-events: none;
+}
+
+/* Left drawer */
+@keyframes ff-drawer-left-enter {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ff-drawer-left-exit {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+}
+
+.ff-drawer-left-enter {
+  animation: ff-drawer-left-enter var(--ff-dur-panel) var(--ff-ease-out) both;
+}
+
+.ff-drawer-left-exit {
+  animation: ff-drawer-left-exit calc(var(--ff-dur-panel) * 0.75) var(--ff-ease-in) both;
+  pointer-events: none;
+}
+
+/* Right drawer */
+@keyframes ff-drawer-right-enter {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ff-drawer-right-exit {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
+.ff-drawer-right-enter {
+  animation: ff-drawer-right-enter var(--ff-dur-panel) var(--ff-ease-out) both;
+}
+
+.ff-drawer-right-exit {
+  animation: ff-drawer-right-exit calc(var(--ff-dur-panel) * 0.75) var(--ff-ease-in) both;
+  pointer-events: none;
+}
+
+/* Mobile bottom sheet */
+@keyframes ff-sheet-enter {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ff-sheet-exit {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+}
+
+.ff-sheet-enter {
+  animation: ff-sheet-enter var(--ff-dur-panel) var(--ff-ease-out) both;
+}
+
+.ff-sheet-exit {
+  animation: ff-sheet-exit calc(var(--ff-dur-panel) * 0.75) var(--ff-ease-in) both;
+  pointer-events: none;
+}
+
+/* Toast & status banner */
+@keyframes ff-toast-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ff-toast-exit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+.ff-toast-enter {
+  animation: ff-toast-enter var(--ff-dur-base) var(--ff-ease-out) both;
+}
+
+.ff-toast-exit {
+  animation: ff-toast-exit calc(var(--ff-dur-base) * 0.75) var(--ff-ease-in) both;
+  pointer-events: none;
+}
+
+/* Lightweight view / tab-content transition */
+@keyframes ff-view-fade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ff-view-fade {
+  animation: ff-view-fade var(--ff-dur-base) var(--ff-ease-out) both;
+}
+
+/* Compositor-friendly determinate progress indicator (set --ff-progress: 0..1) */
+.ff-progress-scale {
+  transform-origin: left center;
+  transform: scaleX(var(--ff-progress, 0));
+  transition: transform var(--ff-dur-base) var(--ff-ease-standard);
 }
 
 @keyframes ff-change-flash {
@@ -229,10 +477,57 @@
   outline-offset: 2px;
 }
 
+/* OS-level reduced motion — preserves static focus outlines, color states & feedback */
 @media (prefers-reduced-motion: reduce) {
+  :root {
+    --ff-dur-instant: 0.001ms;
+    --ff-dur-fast: 0.001ms;
+    --ff-dur-base: 0.001ms;
+    --ff-dur-panel: 0.001ms;
+    --ff-dur-modal: 0.001ms;
+    --ff-dur-page: 0.001ms;
+  }
+
+  html,
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .animate-spin,
+  .animate-pulse,
+  .animate-bounce {
+    animation: none !important;
+  }
+
   .ff-popup-enter,
+  .ff-popover-enter,
+  .ff-modal-backdrop-enter,
+  .ff-modal-enter,
+  .ff-drawer-left-enter,
+  .ff-drawer-right-enter,
+  .ff-sheet-enter,
+  .ff-toast-enter,
+  .ff-view-fade,
   .ff-change-flash {
-    animation: none;
+    animation: none !important;
+  }
+
+  .ff-popover-exit,
+  .ff-modal-backdrop-exit,
+  .ff-modal-exit,
+  .ff-drawer-left-exit,
+  .ff-drawer-right-exit,
+  .ff-sheet-exit,
+  .ff-toast-exit {
+    animation: none !important;
+    opacity: 0 !important;
   }
 }
 
@@ -514,14 +809,57 @@
    Flattens shadows, removes backdrop filters, disables transitions & blend ops
    for sustained 60 FPS on mid-range laptops, older tablets, and large PDFs.
    ============================================================================ */
+.ff-perf-mode {
+  --ff-dur-instant: 0.001ms;
+  --ff-dur-fast: 0.001ms;
+  --ff-dur-base: 0.001ms;
+  --ff-dur-panel: 0.001ms;
+  --ff-dur-modal: 0.001ms;
+  --ff-dur-page: 0.001ms;
+}
+
+.ff-perf-mode,
 .ff-perf-mode *,
 .ff-perf-mode *::before,
 .ff-perf-mode *::after {
   animation-duration: 0.001ms !important;
+  animation-delay: 0ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
+  transition-delay: 0ms !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+  scroll-behavior: auto !important;
+}
+
+.ff-perf-mode .animate-spin,
+.ff-perf-mode .animate-pulse,
+.ff-perf-mode .animate-bounce {
+  animation: none !important;
+}
+
+.ff-perf-mode .ff-popup-enter,
+.ff-perf-mode .ff-popover-enter,
+.ff-perf-mode .ff-modal-backdrop-enter,
+.ff-perf-mode .ff-modal-enter,
+.ff-perf-mode .ff-drawer-left-enter,
+.ff-perf-mode .ff-drawer-right-enter,
+.ff-perf-mode .ff-sheet-enter,
+.ff-perf-mode .ff-toast-enter,
+.ff-perf-mode .ff-view-fade,
+.ff-perf-mode .ff-change-flash {
+  animation: none !important;
+}
+
+.ff-perf-mode .ff-popover-exit,
+.ff-perf-mode .ff-modal-backdrop-exit,
+.ff-perf-mode .ff-modal-exit,
+.ff-perf-mode .ff-drawer-left-exit,
+.ff-perf-mode .ff-drawer-right-exit,
+.ff-perf-mode .ff-sheet-exit,
+.ff-perf-mode .ff-toast-exit {
+  animation: none !important;
+  opacity: 0 !important;
 }
 
 .ff-perf-mode .ff-notebook-canvas,
@@ -535,14 +873,56 @@
   display: none !important;
 }
 
-/* Accessibility: Reduced motion preference */
+/* Accessibility: User-controlled reduced motion preference (Settings -> Reduced motion) */
+.ff-reduced-motion {
+  --ff-dur-instant: 0.001ms;
+  --ff-dur-fast: 0.001ms;
+  --ff-dur-base: 0.001ms;
+  --ff-dur-panel: 0.001ms;
+  --ff-dur-modal: 0.001ms;
+  --ff-dur-page: 0.001ms;
+}
+
+.ff-reduced-motion,
 .ff-reduced-motion *,
 .ff-reduced-motion *::before,
 .ff-reduced-motion *::after {
   animation-duration: 0.001ms !important;
+  animation-delay: 0ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.001ms !important;
+  transition-delay: 0ms !important;
   scroll-behavior: auto !important;
+}
+
+.ff-reduced-motion .animate-spin,
+.ff-reduced-motion .animate-pulse,
+.ff-reduced-motion .animate-bounce {
+  animation: none !important;
+}
+
+.ff-reduced-motion .ff-popup-enter,
+.ff-reduced-motion .ff-popover-enter,
+.ff-reduced-motion .ff-modal-backdrop-enter,
+.ff-reduced-motion .ff-modal-enter,
+.ff-reduced-motion .ff-drawer-left-enter,
+.ff-reduced-motion .ff-drawer-right-enter,
+.ff-reduced-motion .ff-sheet-enter,
+.ff-reduced-motion .ff-toast-enter,
+.ff-reduced-motion .ff-view-fade,
+.ff-reduced-motion .ff-change-flash {
+  animation: none !important;
+}
+
+.ff-reduced-motion .ff-popover-exit,
+.ff-reduced-motion .ff-modal-backdrop-exit,
+.ff-reduced-motion .ff-modal-exit,
+.ff-reduced-motion .ff-drawer-left-exit,
+.ff-reduced-motion .ff-drawer-right-exit,
+.ff-reduced-motion .ff-sheet-exit,
+.ff-reduced-motion .ff-toast-exit {
+  animation: none !important;
+  opacity: 0 !important;
 }
 
 /* Personalization: UI text & controls scaling */
