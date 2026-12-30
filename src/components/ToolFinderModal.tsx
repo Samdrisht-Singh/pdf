@@ -23,6 +23,7 @@ interface ToolFinderModalProps {
   hasActivePdf: boolean;
   onRunTool: (toolId: string) => void;
   onOpenShortcuts?: () => void;
+  onOpenUserGuide?: () => void;
 }
 
 export const ToolFinderModal: React.FC<ToolFinderModalProps> = ({
@@ -31,6 +32,7 @@ export const ToolFinderModal: React.FC<ToolFinderModalProps> = ({
   hasActivePdf,
   onRunTool,
   onOpenShortcuts,
+  onOpenUserGuide,
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -342,6 +344,18 @@ export const ToolFinderModal: React.FC<ToolFinderModalProps> = ({
             <span>Esc Close</span>
           </div>
           <div className="flex items-center gap-2">
+            {onOpenUserGuide && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenUserGuide();
+                }}
+                className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-medium text-[#141B29] dark:text-slate-200 hover:border-[#D93025]/50 cursor-pointer"
+              >
+                User Guide
+              </button>
+            )}
             {onOpenShortcuts && (
               <button
                 type="button"

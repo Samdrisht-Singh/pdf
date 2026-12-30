@@ -23,6 +23,7 @@ import {
 import type {
   NotebookCustomTheme,
   NotebookFontFamily,
+  NotebookPaperStyle,
   StylusSettings,
   StylusStroke,
 } from '../types/document';
@@ -73,6 +74,10 @@ export interface TemplatePageProps {
   defaultWritingFont?: NotebookFontFamily;
   /** Disable pointer interaction on text fields while markup/draw/shape tools are active */
   disableTextInteraction?: boolean;
+  /** Live Notebook view paper style override (ruled/dotted/grid/plain/cornell/twocolumn) without deleting saved notes */
+  paperStyleOverride?: NotebookPaperStyle;
+  /** Render seamlessly inside NotebookReflowPage's single framed sheet (avoids nested borders/shadows) */
+  embeddedInNotebook?: boolean;
   onChange: (updated: TemplatePageInstance) => void;
 }
 
@@ -94,21 +99,48 @@ type DragAction =
       origH: number;
     };
 
+const OVERRIDABLE_PAPER_TEMPLATE_IDS = new Set([
+  'ruled',
+  'school-copy',
+  'grid',
+  'dotted',
+  'blank',
+  'visual-cornell',
+  'visual-sketch',
+  'grid-light-pastel',
+  'grid-pastel-pink',
+  'grid-neutral',
+  'grid-dark-charcoal',
+  'grid-dark-black',
+  'lined-pastel-pink',
+  'lined-dark-charcoal',
+  'dotted-pastel-sage',
+  'dotted-dark-charcoal',
+]);
+
 function buildWritingLinesBackground(
   paperId: string,
   theme: NotebookCustomTheme,
   grid: TemplateGridMetrics,
   darkPaper = false
 ): React.CSSProperties {
-  const lc = hexToRgba(theme.lineColor, darkPaper ? 0.52 : 0.34);
+  const studio = theme.studio;
+  const lineAlpha = studio
+    ? Math.max(0.08, Math.min(0.92, studio.layout.lineOpacity))
+    : darkPaper
+      ? 0.52
+      : 0.34;
+  const lineThick = studio ? Math.max(0.5, studio.layout.lineThickness) : 1;
+  const lc = hexToRgba(theme.lineColor, lineAlpha);
   const s = grid.lineUnitPx;
   const r = grid.ruleOffsetInLinePx;
-  if (paperId === 'blank' || paperId === 'mindmap') return {};
+  if (paperId === 'blank' || paperId === 'plain' || paperId === 'mindmap') return {};
   if (paperId === 'grid') {
-    const g = s;
+    const gx = studio ? Math.max(12, studio.layout.gridSizeX * grid.scaleRatio) : s;
+    const gy = studio ? Math.max(12, studio.layout.gridSizeY * grid.scaleRatio) : s;
     return {
-      backgroundImage: `linear-gradient(to right, ${lc} 1px, transparent 1px), linear-gradient(to bottom, ${lc} 1px, transparent 1px)`,
-      backgroundSize: `${g}px ${g}px`,
+      backgroundImage: `linear-gradient(to right, ${lc} ${lineThick}px, transparent ${lineThick}px), linear-gradient(to bottom, ${lc} ${lineThick}px, transparent ${lineThick}px)`,
+      backgroundSize: `${gx}px ${gy}px`,
     };
   }
   if (paperId === 'graph') {
@@ -122,17 +154,23 @@ function buildWritingLinesBackground(
     };
   }
   if (paperId === 'dotted') {
-    const g = s;
+    const ds = studio ? Math.max(10, studio.layout.dotSpacing * grid.scaleRatio) : s;
+    const dr = studio
+      ? Math.max(0.75, Math.min(3.5, studio.layout.dotSize * 0.55 * Math.max(0.75, grid.scaleRatio)))
+      : Math.max(0.95, 1.25 * Math.max(0.8, Math.min(1.4, grid.scaleRatio)));
+    const dotAlpha = Math.max(0.28, Math.min(0.88, lineAlpha * 1.25));
+    const dc = hexToRgba(theme.lineColor, dotAlpha);
+    const dotYPct = Number(((r / s) * 100).toFixed(2));
     return {
-      backgroundImage: `radial-gradient(${lc} 1.15px, transparent 1.15px)`,
-      backgroundSize: `${g}px ${g}px`,
+      backgroundImage: `radial-gradient(circle at 50% ${dotYPct}%, ${dc} ${dr}px, transparent ${dr + 0.4}px)`,
+      backgroundSize: `${ds}px ${ds}px`,
     };
   }
   if (paperId === 'double-line') {
     const step = s;
     const topGuide = Math.max(2, Math.round(grid.baselineInLinePx - grid.ascentPx * 0.72));
     return {
-      backgroundImage: `repeating-linear-gradient(to bottom, transparent 0px, transparent ${topGuide - 1}px, ${lc} ${topGuide - 1}px, ${lc} ${topGuide}px, transparent ${topGuide}px, transparent ${r - 1}px, ${lc} ${r - 1}px, ${lc} ${r}px, transparent ${r}px, transparent ${step}px)`,
+      backgroundImage: `repeating-linear-gradient(to bottom, transparent 0px, transparent ${topGuide - lineThick}px, ${lc} ${topGuide - lineThick}px, ${lc} ${topGuide}px, transparent ${topGuide}px, transparent ${r - lineThick}px, ${lc} ${r - lineThick}px, ${lc} ${r}px, transparent ${r}px, transparent ${step}px)`,
       backgroundSize: `100% ${step}px`,
     };
   }
@@ -151,7 +189,7 @@ function buildWritingLinesBackground(
   }
   // Default ruled grid strictly aligned so text baseline sits 2-3px ABOVE ruleOffsetInLinePx
   return {
-    backgroundImage: `repeating-linear-gradient(to bottom, transparent 0px, transparent ${r - 1}px, ${lc} ${r - 1}px, ${lc} ${r}px, transparent ${r}px, transparent ${s}px)`,
+    backgroundImage: `repeating-linear-gradient(to bottom, transparent 0px, transparent ${r - lineThick}px, ${lc} ${r - lineThick}px, ${lc} ${r}px, transparent ${r}px, transparent ${s}px)`,
     backgroundSize: `100% ${s}px`,
   };
 }
@@ -204,6 +242,8 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
   onRemoveTemplate,
   defaultWritingFont,
   disableTextInteraction = false,
+  paperStyleOverride,
+  embeddedInNotebook = false,
   onChange,
 }) => {
   const [localDrawMode, setLocalDrawMode] = useState(false);
@@ -501,45 +541,178 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
     }
   }, [disableTextInteraction]);
 
-  const isBlankSheet = def.id === 'blank';
+  const isBlankSheet = def.id === 'blank' && !paperStyleOverride;
+  const canOverridePaperStyle =
+    Boolean(paperStyleOverride) &&
+    !isMindMap &&
+    OVERRIDABLE_PAPER_TEMPLATE_IDS.has(def.id);
+  const effectivePaperMode:
+    | 'ruled'
+    | 'dotted'
+    | 'grid'
+    | 'plain'
+    | 'cornell'
+    | 'twocolumn'
+    | 'double-line'
+    | 'four-line'
+    | 'graph'
+    | 'mindmap' = isMindMap
+    ? 'mindmap'
+    : canOverridePaperStyle
+      ? paperStyleOverride!
+      : def.id === 'double-line'
+        ? 'double-line'
+        : def.id === 'four-line'
+          ? 'four-line'
+          : def.id === 'graph'
+            ? 'graph'
+            : def.id === 'cornell' || def.id === 'visual-cornell'
+              ? 'cornell'
+              : def.id === 'dotted' ||
+                  def.id === 'dotted-pastel-sage' ||
+                  def.id === 'dotted-dark-charcoal'
+                ? 'dotted'
+                : def.id === 'grid' ||
+                    def.id === 'grid-light-pastel' ||
+                    def.id === 'grid-pastel-pink' ||
+                    def.id === 'grid-neutral' ||
+                    def.id === 'grid-dark-charcoal' ||
+                    def.id === 'grid-dark-black'
+                  ? 'grid'
+                  : def.id === 'blank'
+                    ? 'plain'
+                    : 'ruled';
+  const isCornellOverride = canOverridePaperStyle && paperStyleOverride === 'cornell';
+  const isTwoColOverride = canOverridePaperStyle && paperStyleOverride === 'twocolumn';
+  const effectiveBgPaperId =
+    effectivePaperMode === 'plain'
+      ? 'blank'
+      : effectivePaperMode === 'cornell' || effectivePaperMode === 'twocolumn'
+        ? 'ruled'
+        : effectivePaperMode;
 
   const zones: TemplateZoneDef[] = useMemo(() => {
     if (liveZones) return liveZones;
-    if (instance.customZones && instance.customZones.length > 0) {
-      return instance.customZones;
-    }
-    // Preserve any legacy saved blank-sheet Title text without showing an empty header strip on new sheets
-    if (
-      def.id === 'blank' &&
-      Boolean(instance.zoneValues.topic?.trim()) &&
-      !def.zones.some((z) => z.id === 'topic')
-    ) {
+    const baseZones: TemplateZoneDef[] =
+      instance.customZones && instance.customZones.length > 0
+        ? instance.customZones
+        : // Preserve any legacy saved blank-sheet Title text without showing an empty header strip on new sheets
+          def.id === 'blank' &&
+            Boolean(instance.zoneValues.topic?.trim()) &&
+            !def.zones.some((z) => z.id === 'topic')
+          ? [
+              {
+                id: 'topic',
+                label: 'Title',
+                placeholder: 'Untitled page...',
+                x: 0.06,
+                y: 0.03,
+                w: 0.88,
+                h: 0.055,
+                accent: true,
+                shape: 'underline',
+              },
+              {
+                id: 'body',
+                label: 'Blank Sheet',
+                placeholder: 'Click anywhere to start typing…',
+                x: 0.06,
+                y: 0.095,
+                w: 0.88,
+                h: 0.855,
+                shape: 'box',
+              },
+            ]
+          : def.zones;
+
+    // Non-destructively adapt header Date width & Cornell cue/notes/summary layout for paper templates
+    if (isCornellOverride) {
+      const headerZones = baseZones
+        .filter((z) => z.h <= 0.085 && z.id !== 'cues' && z.id !== 'summary' && z.id !== 'body')
+        .map((z) =>
+          z.id === 'topic'
+            ? {...z, x: 0.04, w: 0.56}
+            : z.id === 'date'
+              ? {...z, x: 0.615, w: 0.24}
+              : z.id === 'pageNo'
+                ? {...z, x: 0.87, w: 0.09}
+                : z
+        );
       return [
+        ...headerZones,
         {
-          id: 'topic',
-          label: 'Title',
-          placeholder: 'Untitled page...',
-          x: 0.06,
-          y: 0.03,
-          w: 0.88,
-          h: 0.055,
+          id: 'cues',
+          label: 'Cues & Questions',
+          placeholder: 'Key terms, prompts, recall questions...',
+          x: 0.04,
+          y: 0.088,
+          w: 0.26,
+          h: 0.70,
           accent: true,
-          shape: 'underline',
+          shape: 'box',
         },
         {
           id: 'body',
-          label: 'Blank Sheet',
-          placeholder: 'Click anywhere to start typing…',
-          x: 0.06,
-          y: 0.095,
-          w: 0.88,
-          h: 0.855,
+          label: 'Notes',
+          placeholder: 'Main notes, explanations, examples...',
+          x: 0.325,
+          y: 0.088,
+          w: 0.635,
+          h: 0.70,
+          shape: 'box',
+        },
+        {
+          id: 'summary',
+          label: 'Summary',
+          placeholder: '2–3 sentence synthesis in your own words...',
+          x: 0.04,
+          y: 0.808,
+          w: 0.92,
+          h: 0.162,
+          accent: true,
           shape: 'box',
         },
       ];
     }
-    return def.zones;
-  }, [liveZones, instance.customZones, instance.zoneValues.topic, def.id, def.zones]);
+
+    // Ensure non-Cornell overridden sheets give clean left/right room & widen legacy narrow date boxes
+    if (canOverridePaperStyle) {
+      const noLeftMargin =
+        effectivePaperMode === 'dotted' ||
+        effectivePaperMode === 'grid' ||
+        effectivePaperMode === 'plain' ||
+        effectivePaperMode === 'twocolumn';
+      return baseZones.map((z) => {
+        if (z.id === 'date' && z.w < 0.22) {
+          return {...z, x: 0.615, w: 0.24};
+        }
+        if (z.id === 'topic' && z.w > 0.48 && baseZones.some((b) => b.id === 'date' && b.w < 0.22)) {
+          return {...z, x: noLeftMargin ? 0.05 : z.x, w: noLeftMargin ? 0.55 : 0.48};
+        }
+        if (z.id === 'pageNo' && z.x < 0.86) {
+          return {...z, x: 0.87, w: 0.09};
+        }
+        if (noLeftMargin && z.id === 'body' && z.x > 0.08 && def.id === 'ruled') {
+          return {...z, x: 0.05, w: 0.90};
+        }
+        if (noLeftMargin && z.id === 'topic' && z.x > 0.08 && def.id === 'ruled') {
+          return {...z, x: 0.05, w: Math.min(0.55, z.w + (z.x - 0.05))};
+        }
+        return z;
+      });
+    }
+
+    return baseZones;
+  }, [
+    liveZones,
+    instance.customZones,
+    instance.zoneValues.topic,
+    def.id,
+    def.zones,
+    isCornellOverride,
+    canOverridePaperStyle,
+    effectivePaperMode,
+  ]);
 
   const connectors = useMemo(() => {
     if (isMindMap) return computeMindMapConnectors(zones);
@@ -736,17 +909,41 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const paperBgColor = overlayOnPdf ? 'transparent' : effectivePaperSurfaceColor;
+  const paperBgColor =
+    overlayOnPdf || (embeddedInNotebook && !instancePaperTheme)
+      ? 'transparent'
+      : effectivePaperSurfaceColor;
   const isRuledPaperSheet =
-    def.id === 'school-copy' ||
-    def.id === 'ruled' ||
-    def.id === 'double-line' ||
-    def.id === 'four-line';
+    effectivePaperMode === 'ruled' ||
+    effectivePaperMode === 'double-line' ||
+    effectivePaperMode === 'four-line';
+  const hasHeaderZones = zones.some((z) => z.h <= 0.085);
+  const showHeaderDivider =
+    !overlayOnPdf &&
+    hasHeaderZones &&
+    (isRuledPaperSheet ||
+      effectivePaperMode === 'dotted' ||
+      effectivePaperMode === 'grid' ||
+      effectivePaperMode === 'cornell' ||
+      effectivePaperMode === 'twocolumn');
+  const showLeftMarginLine =
+    !overlayOnPdf &&
+    isRuledPaperSheet &&
+    theme.showMarginLine;
+  const headerSepY = Math.round(height * 0.081);
+  const bodyTopAnchorPx = Math.max(headerSepY + 2, Number((height * 0.088).toFixed(2)));
+  const cornellSummaryY = Math.round(height * 0.798);
+  const cornellCueX = Math.round(width * 0.312);
+  const marginLineX =
+    def.id === 'school-copy'
+      ? Math.max(62, Math.round(width * 0.125))
+      : Math.max(54, Math.round(width * 0.125));
 
   return (
     <div
       data-template-page="true"
       data-template-id={def.id}
+      data-template-paper-mode={effectivePaperMode}
       data-template-instance-id={instance.id}
       data-writing-font={writingStyle.fontFamily}
       data-ink-style={writingStyle.inkStyleId}
@@ -759,64 +956,106 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
         backgroundColor: paperBgColor,
         color: resolvedInkColor,
       }}
-      className={`relative select-none overflow-hidden ${
-        overlayOnPdf ? 'pointer-events-none' : 'rounded-sm shadow-xl ring-1 ring-black/15'
+      className={`relative shrink-0 select-none overflow-hidden ${
+        overlayOnPdf
+          ? 'pointer-events-none'
+          : embeddedInNotebook
+            ? ''
+            : 'rounded-sm shadow-xl ring-1 ring-black/15'
       }`}
     >
       {/* Subtle graphite grain overlay on paper when Pencil grey / grain feel is enabled */}
-      {!overlayOnPdf && writingStyle.pencilGrain && (
+      {!overlayOnPdf && !embeddedInNotebook && writingStyle.pencilGrain && (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 ff-paper-pencil-grain"
           style={{zIndex: 0}}
         />
       )}
-      {/* Paper margin & header divider guides when rendered standalone (non-PDF-overlay) */}
-      {!overlayOnPdf && isRuledPaperSheet && (
+      {/* Paper header divider, vertical margin & Cornell/two-column structural guides */}
+      {!overlayOnPdf && (showHeaderDivider || showLeftMarginLine || isCornellOverride || isTwoColOverride) && (
         <svg
           aria-hidden="true"
           viewBox={`0 0 ${width} ${height}`}
+          preserveAspectRatio="none"
           className="pointer-events-none absolute inset-0 w-full h-full"
           style={{zIndex: 1}}
         >
-          <line
-            x1={0}
-            y1={height * 0.081}
-            x2={width}
-            y2={height * 0.081}
-            stroke={theme.marginColor}
-            strokeOpacity={0.62}
-            strokeWidth={1}
-          />
-          {def.id === 'school-copy' && (
+          {showHeaderDivider && (
             <line
               x1={0}
-              y1={height * 0.081 + 3}
+              y1={headerSepY}
               x2={width}
-              y2={height * 0.081 + 3}
+              y2={headerSepY}
+              stroke={theme.marginColor}
+              strokeOpacity={isCornellOverride ? 0.72 : 0.62}
+              strokeWidth={isCornellOverride ? 1.5 : 1}
+            />
+          )}
+          {showHeaderDivider && def.id === 'school-copy' && isRuledPaperSheet && (
+            <line
+              x1={0}
+              y1={headerSepY + 3}
+              x2={width}
+              y2={headerSepY + 3}
               stroke={theme.marginColor}
               strokeOpacity={0.45}
               strokeWidth={0.8}
             />
           )}
-          <line
-            x1={Math.max(62, width * 0.125)}
-            y1={0}
-            x2={Math.max(62, width * 0.125)}
-            y2={height}
-            stroke={theme.marginColor}
-            strokeOpacity={0.62}
-            strokeWidth={1}
-          />
-          {def.id === 'school-copy' && (
+          {showLeftMarginLine && (
             <line
-              x1={Math.max(62, width * 0.125) + 3.5}
-              y1={0}
-              x2={Math.max(62, width * 0.125) + 3.5}
+              x1={marginLineX}
+              y1={showHeaderDivider ? (def.id === 'school-copy' ? headerSepY + 3 : headerSepY) : 0}
+              x2={marginLineX}
+              y2={height}
+              stroke={theme.marginColor}
+              strokeOpacity={0.62}
+              strokeWidth={1}
+            />
+          )}
+          {showLeftMarginLine && def.id === 'school-copy' && (
+            <line
+              x1={marginLineX + 3.5}
+              y1={showHeaderDivider ? headerSepY + 3 : 0}
+              x2={marginLineX + 3.5}
               y2={height}
               stroke={theme.marginColor}
               strokeOpacity={0.45}
               strokeWidth={0.8}
+            />
+          )}
+          {isCornellOverride && (
+            <>
+              <line
+                x1={cornellCueX}
+                y1={headerSepY}
+                x2={cornellCueX}
+                y2={cornellSummaryY}
+                stroke={theme.marginColor}
+                strokeOpacity={0.75}
+                strokeWidth={1.5}
+              />
+              <line
+                x1={0}
+                y1={cornellSummaryY}
+                x2={width}
+                y2={cornellSummaryY}
+                stroke={theme.marginColor}
+                strokeOpacity={0.75}
+                strokeWidth={1.5}
+              />
+            </>
+          )}
+          {isTwoColOverride && (
+            <line
+              x1={Math.round(width * 0.5)}
+              y1={headerSepY}
+              x2={Math.round(width * 0.5)}
+              y2={Math.round(height * 0.97)}
+              stroke={theme.marginColor}
+              strokeOpacity={0.55}
+              strokeWidth={1}
             />
           )}
         </svg>
@@ -967,13 +1206,28 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
         zones.map((z) => {
         const borderCol = z.accent ? theme.marginColor : theme.lineColor;
         const isCompactHeader = z.h <= 0.085;
-        const hideHeaderBand = !isMindMap && shouldHideZoneLabelBand(def.id, z.id);
+        const hideHeaderBand =
+          !isMindMap &&
+          !(isCornellOverride && (z.id === 'cues' || z.id === 'body' || z.id === 'summary')) &&
+          shouldHideZoneLabelBand(def.id, z.id);
         const isSelected = selectedZoneId === z.id;
         const zoneImage = instance.zoneImages?.[z.id];
+        const isPaperBodyStart =
+          !isMindMap && !isCompactHeader && Math.abs(z.y - 0.088) < 0.008;
+        const isCornellSummaryZone = isCornellOverride && z.id === 'summary';
         const snappedTopPx = isMindMap
           ? Math.round(z.y * height)
-          : Number((z.y * height).toFixed(2));
-        const zonePxHeight = Math.round(z.h * height);
+          : isCornellSummaryZone
+            ? cornellSummaryY + 2
+            : isPaperBodyStart && showHeaderDivider
+              ? bodyTopAnchorPx
+              : Number((z.y * height).toFixed(2));
+        const zonePxHeight =
+          isCornellOverride && (z.id === 'cues' || z.id === 'body')
+            ? Math.max(40, cornellSummaryY - 2 - snappedTopPx)
+            : isCornellSummaryZone
+              ? Math.max(36, Math.round(height * 0.975) - snappedTopPx)
+              : Math.round(z.h * height);
         const rawText = draftValues[z.id] ?? instance.zoneValues[z.id] ?? '';
         const textLinesCount = Math.max(1, rawText.split('\n').length);
 
@@ -985,6 +1239,51 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
           sampleText: rawText || z.placeholder,
           lineAlignmentPx: lineAlignNudgePx,
         });
+        const isDateHeaderZone = isCompactHeader && z.id === 'date';
+        const dateBoxInnerPx = Math.max(24, Math.floor(z.w * width) - 10);
+        const effectiveZoneFontSizePx = isDateHeaderZone
+          ? Number(
+              Math.max(
+                7.5,
+                Math.min(zoneGrid.fontSizePx, dateBoxInnerPx / 6.75)
+              ).toFixed(2)
+            )
+          : zoneGrid.fontSizePx;
+        const compactLabelBandPx = isCompactHeader
+          ? Math.max(
+              10,
+              Math.min(zoneGrid.labelBandPx, Math.floor(zonePxHeight * 0.42))
+            )
+          : zoneGrid.labelBandPx;
+        const compactInputHeightPx = isCompactHeader
+          ? Math.max(12, zonePxHeight - compactLabelBandPx)
+          : zoneGrid.lineUnitPx;
+        const effectiveTextareaLineHeightPx = isCompactHeader
+          ? compactInputHeightPx
+          : zoneGrid.lineUnitPx;
+        const topClearAboveZone = isPaperBodyStart && showHeaderDivider
+          ? Math.max(0, snappedTopPx - headerSepY - 1)
+          : 0;
+        const needsLineSafetyShift =
+          !isCompactHeader &&
+          isPaperBodyStart &&
+          showHeaderDivider &&
+          zoneGrid.textShiftPx < -topClearAboveZone;
+        const extraSafeShiftPx = needsLineSafetyShift
+          ? Math.ceil((-zoneGrid.textShiftPx - topClearAboveZone) / zoneGrid.lineUnitPx) *
+            zoneGrid.lineUnitPx
+          : 0;
+        const effectiveTextareaPadTop = isCompactHeader
+          ? undefined
+          : extraSafeShiftPx + zoneGrid.textShiftPx > 0
+            ? extraSafeShiftPx + zoneGrid.textShiftPx
+            : undefined;
+        const effectiveTextareaTranslateY = isCompactHeader
+          ? undefined
+          : extraSafeShiftPx + zoneGrid.textShiftPx < 0
+            ? extraSafeShiftPx + zoneGrid.textShiftPx
+            : undefined;
+
         const zoneLinesStyle =
           overlayOnPdf || (isCompactHeader && !z.bgMode)
             ? undefined
@@ -996,7 +1295,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                   darkPaper
                 )
               : buildWritingLinesBackground(
-                  isMindMap ? 'mindmap' : def.id,
+                  isMindMap ? 'mindmap' : effectiveBgPaperId,
                   effectiveThemeForRender,
                   zoneGrid,
                   darkPaper
@@ -1057,7 +1356,9 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                   ? 'border border-transparent rounded-none'
                   : isVisualCard && z.shape !== 'underline'
                     ? 'border rounded-md focus-within:border-[#D93025]/60'
-                    : 'border border-transparent rounded-[2px] group-hover:border group-hover:border-slate-400/40 focus-within:border-[#D93025]/55'
+                    : embeddedInNotebook
+                      ? 'border border-transparent rounded-[2px] group-hover:border-slate-400/30 focus-within:border-[#D93025]/35'
+                      : 'border border-transparent rounded-[2px] group-hover:border group-hover:border-slate-400/40 focus-within:border-[#D93025]/55'
             }`}
           >
             {/* Paper writing zones hide the header strip completely so row 1 is 100% usable. */}
@@ -1070,9 +1371,9 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                   isMindMap ? (e) => handleStartZoneDrag(e, z, 'move') : undefined
                 }
                 style={{
-                  height: `${zoneGrid.labelBandPx}px`,
-                  minHeight: `${zoneGrid.labelBandPx}px`,
-                  lineHeight: `${zoneGrid.labelBandPx}px`,
+                  height: `${compactLabelBandPx}px`,
+                  minHeight: `${compactLabelBandPx}px`,
+                  lineHeight: `${compactLabelBandPx}px`,
                   backgroundColor:
                     z.pillColor && z.shape !== 'underline'
                       ? darkPaper
@@ -1279,20 +1580,22 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                   style={{
                     color: resolvedInkColor,
                     fontFamily: notebookFontFamilyCss(writingStyle.fontFamily),
-                    fontSize: `${zoneGrid.fontSizePx}px`,
-                    lineHeight: `${zoneGrid.lineUnitPx}px`,
+                    fontSize: `${effectiveZoneFontSizePx}px`,
+                    lineHeight: `${effectiveTextareaLineHeightPx}px`,
                     paddingTop:
-                      zoneGrid.textShiftPx > 0
-                        ? `${zoneGrid.textShiftPx}px`
+                      effectiveTextareaPadTop !== undefined
+                        ? `${effectiveTextareaPadTop}px`
                         : undefined,
                     transform:
-                      zoneGrid.textShiftPx < 0
-                        ? `translateY(${zoneGrid.textShiftPx}px)`
+                      effectiveTextareaTranslateY !== undefined
+                        ? `translateY(${effectiveTextareaTranslateY}px)`
                         : undefined,
-                    whiteSpace: 'pre-wrap',
-                    wordBreak: 'break-word',
+                    whiteSpace: isCompactHeader ? 'nowrap' : 'pre-wrap',
+                    wordBreak: isCompactHeader ? 'normal' : 'break-word',
                   }}
-                  className={`pointer-events-none absolute inset-0 z-10 w-full h-full min-h-0 px-1.5 overflow-clip select-none ${
+                  className={`pointer-events-none absolute inset-0 z-10 w-full h-full min-h-0 ${
+                    isCompactHeader ? 'px-1 tabular-nums overflow-hidden' : 'px-1.5 overflow-clip'
+                  } select-none ${
                     writingStyle.pencilGrain ? 'ff-pencil-stroke-text' : ''
                   }`}
                 >
@@ -1448,6 +1751,8 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                   applyZoneValue(z.id, nextVal);
                   emitTemplateHistory(z.id);
                 }}
+                rows={isCompactHeader ? 1 : undefined}
+                wrap={isCompactHeader ? 'off' : undefined}
                 placeholder={
                   readOnly || drawMode || disableTextInteraction
                     ? ''
@@ -1462,18 +1767,23 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                     ? 'transparent'
                     : resolvedInkColor,
                   fontFamily: notebookFontFamilyCss(writingStyle.fontFamily),
-                  fontSize: `${zoneGrid.fontSizePx}px`,
-                  lineHeight: `${zoneGrid.lineUnitPx}px`,
+                  fontSize: `${effectiveZoneFontSizePx}px`,
+                  lineHeight: `${effectiveTextareaLineHeightPx}px`,
                   paddingTop:
-                    zoneGrid.textShiftPx > 0
-                      ? `${zoneGrid.textShiftPx}px`
+                    effectiveTextareaPadTop !== undefined
+                      ? `${effectiveTextareaPadTop}px`
                       : undefined,
                   transform:
-                    zoneGrid.textShiftPx < 0
-                      ? `translateY(${zoneGrid.textShiftPx}px)`
+                    effectiveTextareaTranslateY !== undefined
+                      ? `translateY(${effectiveTextareaTranslateY}px)`
                       : undefined,
+                  fontVariantNumeric: isDateHeaderZone || z.id === 'pageNo' ? 'tabular-nums' : undefined,
                 }}
-                className={`relative z-20 block w-full h-full min-h-0 px-1.5 bg-transparent resize-none overflow-y-auto focus:outline-none ${
+                className={`relative z-20 block w-full h-full min-h-0 bg-transparent resize-none focus:outline-none ${
+                  isCompactHeader
+                    ? 'px-1 overflow-hidden whitespace-nowrap'
+                    : 'px-1.5 overflow-y-auto'
+                } ${
                   darkPaper ? 'placeholder:text-[#CBD5E1]/75' : 'placeholder:opacity-55'
                 } ${
                   disableTextInteraction ? 'pointer-events-none select-none caret-transparent' : 'select-text'

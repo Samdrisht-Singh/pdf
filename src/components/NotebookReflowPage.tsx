@@ -3365,6 +3365,15 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
     metrics.paddingBottomPx,
     bindingClearance.bottom + decorBorderPadPx + 12
   );
+  const templatePadTop = bindingClearance.top + (hasDecorBorder ? decorBorderPadPx + 6 : 0);
+  const templatePadRight = bindingClearance.right + (hasDecorBorder ? decorBorderPadPx + 6 : 0);
+  const templatePadBottom = bindingClearance.bottom + (hasDecorBorder ? decorBorderPadPx + 6 : 0);
+  const templatePadLeft = bindingClearance.left + (hasDecorBorder ? decorBorderPadPx + 6 : 0);
+  const templateInnerWidth = Math.max(
+    180,
+    Math.floor(studioPageWidthPx - templatePadLeft - templatePadRight)
+  );
+  const templateInnerHeight = Math.round(templateInnerWidth * 1.36);
   const effectiveShowShadow = studio ? studio.advanced.showPageShadow && !performanceMode : !performanceMode;
 
   return (
@@ -3594,7 +3603,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
             aria-hidden="true"
             style={{
               left: `${marginLineLeftPx}px`,
-              top: `${bindingClearance.top + decorBorderPadPx}px`,
+              top: `${headerHeightPx - 1}px`,
               bottom: `${bindingClearance.bottom + decorBorderPadPx}px`,
               width: '4px',
               borderLeft: `1px solid ${resolvedMarginRgba}`,
@@ -3604,62 +3613,64 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           />
         )}
 
-        {/* Clean Unruled Register Header Band — calm top margin with zero debug/status clutter */}
-        <header
-          data-notebook-header="unruled"
-          style={{
-            height: `${headerHeightPx}px`,
-            paddingLeft: `${safeContentLeftPx}px`,
-            paddingRight: `${safeContentRightPx}px`,
-            color: mutedTextColor,
-          }}
-          className="relative shrink-0 flex items-center justify-end gap-2 text-[11px] font-mono tabular-nums select-none"
-        >
-          {forceReflow && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setForceReflow(false);
-              }}
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-sans font-medium text-[#D93025] hover:bg-[#D93025]/10 cursor-pointer"
-              title="Switch back to original PDF page"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>Original</span>
-            </button>
-          )}
-
-          {/* Top double header rule inset inside binding & page border so it never overlaps coils or frame */}
-          <div
-            aria-hidden="true"
-            data-notebook-header-rule="true"
+        {/* Clean Unruled Register Header Band — skipped for embedded template pages which render their own integrated header */}
+        {!pageTemplateInstance && (
+          <header
+            data-notebook-header="unruled"
             style={{
-              left: `${headerRuleLeftPx}px`,
-              right: `${headerRuleRightPx}px`,
-              height: '4px',
-              borderTop: `${effectiveTheme.indianDoubleMargin ? 1.5 : 1}px solid ${resolvedMarginRgba}`,
-              borderBottom: `${effectiveTheme.indianDoubleMargin ? 1.5 : 1}px solid ${resolvedMarginRgba}`,
+              height: `${headerHeightPx}px`,
+              paddingLeft: `${safeContentLeftPx}px`,
+              paddingRight: `${safeContentRightPx}px`,
+              color: mutedTextColor,
             }}
-            className="pointer-events-none select-none absolute bottom-0"
-          />
-        </header>
+            className="relative shrink-0 flex items-center justify-end gap-2 text-[11px] font-mono tabular-nums select-none"
+          >
+            {forceReflow && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setForceReflow(false);
+                }}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-sans font-medium text-[#D93025] hover:bg-[#D93025]/10 cursor-pointer"
+                title="Switch back to original PDF page"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Original</span>
+              </button>
+            )}
+
+            {/* Top double header rule inset inside binding & page border so it never overlaps coils or frame */}
+            <div
+              aria-hidden="true"
+              data-notebook-header-rule="true"
+              style={{
+                left: `${headerRuleLeftPx}px`,
+                right: `${headerRuleRightPx}px`,
+                height: '4px',
+                borderTop: `${effectiveTheme.indianDoubleMargin ? 1.5 : 1}px solid ${resolvedMarginRgba}`,
+                borderBottom: `${effectiveTheme.indianDoubleMargin ? 1.5 : 1}px solid ${resolvedMarginRgba}`,
+              }}
+              className="pointer-events-none select-none absolute bottom-0"
+            />
+          </header>
+        )}
 
         {/* Ruled / Grid / Dotted / Plain Writing Area — begins cleanly BELOW the header rule at y=0 */}
         <div
           data-notebook-writing-area="true"
           className={`relative flex-1 w-full ${surfaceClass}`}
           style={{
-            minHeight: `${unit * 20}px`,
-            paddingTop: hasDecorBorder ? 10 : 0,
+            minHeight: pageTemplateInstance ? `${templateInnerHeight}px` : `${unit * 20}px`,
+            paddingTop: pageTemplateInstance ? templatePadTop : hasDecorBorder ? 10 : 0,
             paddingBottom: pageTemplateInstance
-              ? Math.max(16, bindingClearance.bottom + decorBorderPadPx + 8)
+              ? templatePadBottom
               : `${safeContentBottomPx}px`,
             paddingLeft: pageTemplateInstance
-              ? bindingClearance.left + decorBorderPadPx
+              ? templatePadLeft
               : `${safeContentLeftPx}px`,
             paddingRight: pageTemplateInstance
-              ? bindingClearance.right + decorBorderPadPx
+              ? templatePadRight
               : `${safeContentRightPx}px`,
             ...(studioSurfaceOverride ?? {}),
           }}
@@ -3696,7 +3707,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           {pageTemplateInstance ? (
             <div
               data-notebook-template-page="true"
-              className="relative z-10 w-full flex justify-center py-2"
+              className="relative z-10 w-full flex justify-center"
             >
               <TemplatePage
                 instance={pageTemplateInstance}
@@ -3705,11 +3716,11 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
                   customTemplates
                 )}
                 theme={effectiveTheme}
+                paperStyleOverride={effectiveTheme.paperStyle}
+                embeddedInNotebook={true}
                 stylusSettings={stylusSettings ?? DEFAULT_STYLUS_SETTINGS}
-                width={Math.max(240, Math.round(metrics.pageWidthPx - 24))}
-                height={Math.round(
-                  Math.max(240, Math.round(metrics.pageWidthPx - 24)) * 1.36
-                )}
+                width={templateInnerWidth}
+                height={templateInnerHeight}
                 readOnly={readOnlyOriginal}
                 spellCheck={templateSpellcheck}
                 defaultWritingFont={defaultWritingFont}

@@ -178,6 +178,7 @@ interface FilesDrawerProps {
   onOpenDictionarySources?: () => void;
   onOpenWriteBox?: () => void;
   onOpenShortcuts?: () => void;
+  onOpenUserGuide?: () => void;
   notebooks?: StudyNotebook[];
   activeNotebookId?: string | null;
   onSelectNotebook?: (id: string) => void;
@@ -244,6 +245,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   onOpenDictionarySources,
   onOpenWriteBox,
   onOpenShortcuts,
+  onOpenUserGuide,
   notebooks = [],
   activeNotebookId = null,
   onSelectNotebook,
@@ -1482,6 +1484,16 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                     >
                       Privacy &amp; Terms
                     </button>
+                    {onOpenUserGuide && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenUserGuide()}
+                        className="h-8 px-2.5 rounded-lg text-[11px] font-medium text-[#475569] dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <BookOpen className="w-3.5 h-3.5 text-[#D93025]" />
+                        <span>User Guide</span>
+                      </button>
+                    )}
                     {import.meta.env.DEV && devSetTier && (
                       <div
                         className="ml-auto inline-flex items-center gap-0.5 rounded-lg border border-dashed border-[#2997FF]/50 bg-[#2997FF]/[0.06] p-0.5"
@@ -1697,15 +1709,28 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                       })()}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    data-testid="open-shortcuts-from-settings"
-                    onClick={() => onOpenShortcuts?.()}
-                    className="px-3 py-1.5 rounded-md bg-[#D93025] hover:bg-[#B9261C] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-                  >
-                    <Keyboard className="w-3.5 h-3.5" />
-                    <span>Customize Shortcuts</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {onOpenUserGuide && (
+                      <button
+                        type="button"
+                        data-testid="open-user-guide-from-settings"
+                        onClick={() => onOpenUserGuide()}
+                        className="px-3 py-1.5 rounded-md border border-[#CBD5E1] dark:border-[#334155] bg-white dark:bg-[#18202F] hover:border-[#D93025] text-[#141B29] dark:text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <BookOpen className="w-3.5 h-3.5 text-[#D93025]" />
+                        <span>User Guide</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="open-shortcuts-from-settings"
+                      onClick={() => onOpenShortcuts?.()}
+                      className="px-3 py-1.5 rounded-md bg-[#D93025] hover:bg-[#B9261C] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Keyboard className="w-3.5 h-3.5" />
+                      <span>Customize Shortcuts</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Workflow Defaults (View, Zoom, Tool & Startup) */}

@@ -879,7 +879,7 @@ function drawPaperTemplate(
     });
     page.drawLine({
       start: {x: marginX, y: 0},
-      end: {x: marginX, y: height},
+      end: {x: marginX, y: headerSepY},
       thickness: 0.85,
       color: marginRgb,
       opacity: marginOp * 0.85,
@@ -914,14 +914,14 @@ function drawPaperTemplate(
     });
     page.drawLine({
       start: {x: marginX, y: 0},
-      end: {x: marginX, y: height},
+      end: {x: marginX, y: headerSepY - 2.6},
       thickness: 0.85,
       color: marginRgb,
       opacity: marginOp,
     });
     page.drawLine({
       start: {x: marginX + 3, y: 0},
-      end: {x: marginX + 3, y: height},
+      end: {x: marginX + 3, y: headerSepY - 2.6},
       thickness: 0.65,
       color: marginRgb,
       opacity: marginOp * 0.8,
@@ -947,7 +947,7 @@ function drawPaperTemplate(
     });
     page.drawLine({
       start: {x: marginX, y: 0},
-      end: {x: marginX, y: height},
+      end: {x: marginX, y: headerSepY},
       thickness: 0.85,
       color: marginRgb,
       opacity: marginOp * 0.9,
@@ -981,7 +981,7 @@ function drawPaperTemplate(
     });
     page.drawLine({
       start: {x: marginX, y: 0},
-      end: {x: marginX, y: height},
+      end: {x: marginX, y: headerSepY},
       thickness: 0.85,
       color: marginRgb,
       opacity: marginOp * 0.92,

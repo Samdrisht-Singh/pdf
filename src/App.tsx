@@ -235,6 +235,7 @@ import {DueTodayPanel} from './components/DueTodayPanel';
 import {RegisterDesignerModal} from './components/RegisterDesignerModal';
 import {OrganisePagesModal} from './components/OrganisePagesModal';
 import {KeyboardShortcutsModal} from './components/KeyboardShortcutsModal';
+import {UserGuideModal} from './components/UserGuideModal';
 import {matchesShortcutAction} from './engines/shortcutsEngine';
 import {DictionaryPopup} from './components/DictionaryPopup';
 import {resetAllFloatingPanelPositions} from './components/FloatingPanel';
@@ -774,6 +775,7 @@ export default function App() {
   // Run 7: Organise Pages Modal, Keyboard Shortcuts (?) Sheet, Delete Pages Confirmation
   const [organiseModalOpen, setOrganiseModalOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [userGuideOpen, setUserGuideOpen] = useState(false);
   const [pendingDeletePages, setPendingDeletePages] = useState<number[] | null>(
     null
   );
@@ -4077,6 +4079,7 @@ export default function App() {
         setRevisionSlidesNotebook(null);
         setOrganiseModalOpen(false);
         setShortcutsOpen(false);
+        setUserGuideOpen(false);
         setPendingDeletePages(null);
         setActiveTool('select');
         setStylusActive(false);
@@ -11645,6 +11648,15 @@ export default function App() {
                             }}
                           />
                           <DropdownItem
+                            icon={BookOpen}
+                            label="User Guide"
+                            active={userGuideOpen}
+                            onClick={() => {
+                              setUserGuideOpen(true);
+                              setMoreMenuOpen(false);
+                            }}
+                          />
+                          <DropdownItem
                             icon={Keyboard}
                             label="Shortcuts"
                             active={shortcutsOpen}
@@ -11883,6 +11895,7 @@ export default function App() {
             onOpenSample={() => void handleOpenSamplePdf()}
             onOpenSampleForm={() => void handleOpenSampleFormPdf()}
             onOpenLibrary={() => setFilesDrawerOpen(true)}
+            onOpenUserGuide={() => setUserGuideOpen(true)}
             onGoStudio={(studio) => selectStudio(studio)}
             notebooks={studyNotebooks}
             activeNotebookId={activeNotebookId}
@@ -13304,6 +13317,17 @@ export default function App() {
           }));
         }}
         onNotify={notify}
+        onOpenUserGuide={() => setUserGuideOpen(true)}
+      />
+
+      {/* Offline In-App User Guide */}
+      <UserGuideModal
+        open={userGuideOpen}
+        onClose={() => setUserGuideOpen(false)}
+        customShortcuts={preferences.customShortcuts}
+        disabledShortcuts={preferences.disabledShortcuts}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+        onOpenToolFinder={() => setToolFinderOpen(true)}
       />
 
       {/* Working Copies, Version History & Safety Vault Modal */}
@@ -13592,6 +13616,9 @@ export default function App() {
         }}
         onOpenShortcuts={() => {
           setShortcutsOpen(true);
+        }}
+        onOpenUserGuide={() => {
+          setUserGuideOpen(true);
         }}
         notebooks={studyNotebooks}
         activeNotebookId={activeNotebookId}
@@ -14157,6 +14184,7 @@ export default function App() {
         hasActivePdf={Boolean(activeTab)}
         onClose={() => setToolFinderOpen(false)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        onOpenUserGuide={() => setUserGuideOpen(true)}
         onRunTool={(toolId) => {
           const ensureReader = () => {
             setShowStartScreen(false);
@@ -14785,6 +14813,7 @@ const StartScreen: React.FC<{
   onOpenSample: () => void;
   onOpenSampleForm: () => void;
   onOpenLibrary: () => void;
+  onOpenUserGuide?: () => void;
   onGoStudio: (studio: RibbonTab) => void;
   notebooks?: StudyNotebook[];
   activeNotebookId?: string | null;
@@ -14822,6 +14851,7 @@ const StartScreen: React.FC<{
   onOpenSample,
   onOpenSampleForm,
   onOpenLibrary,
+  onOpenUserGuide,
   onGoStudio,
   notebooks = [],
   activeNotebookId,
@@ -14914,12 +14944,25 @@ const StartScreen: React.FC<{
                 FolioForge
               </span>
             </div>
-            <span
-              data-testid="start-screen-version-badge"
-              className="px-2 py-0.5 rounded-md border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] font-mono text-[11px] font-semibold text-[#475569] dark:text-slate-300"
-            >
-              FolioForge v1.0
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              {onOpenUserGuide && (
+                <button
+                  type="button"
+                  data-testid="start-screen-user-guide-btn"
+                  onClick={onOpenUserGuide}
+                  className="px-2.5 py-1 rounded-md border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] hover:border-[#D93025] text-[11px] font-semibold text-[#334155] dark:text-slate-200 hover:text-[#D93025] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-[#D93025]" />
+                  <span>User Guide</span>
+                </button>
+              )}
+              <span
+                data-testid="start-screen-version-badge"
+                className="px-2 py-0.5 rounded-md border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] font-mono text-[11px] font-semibold text-[#475569] dark:text-slate-300"
+              >
+                FolioForge v1.0
+              </span>
+            </div>
           </div>
           <h1
             className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#141B29] dark:text-white leading-snug"

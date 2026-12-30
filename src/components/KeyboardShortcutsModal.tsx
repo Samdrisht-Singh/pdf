@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  BookOpen,
   Check,
   Download,
   Keyboard,
@@ -37,6 +38,7 @@ interface KeyboardShortcutsModalProps {
     shortcutPreset?: ShortcutPresetId;
   }) => void;
   onNotify?: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void;
+  onOpenUserGuide?: () => void;
 }
 
 export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
@@ -47,6 +49,7 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
   shortcutPreset = 'default',
   onChangeShortcuts,
   onNotify,
+  onOpenUserGuide,
 }) => {
   const [query, setQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | ShortcutCategory>('all');
@@ -358,6 +361,20 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
                 e.target.value = '';
               }}
             />
+            {onOpenUserGuide && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenUserGuide();
+                }}
+                className="px-2 py-1 rounded-lg border border-[#DDE2EA] dark:border-[#283347] text-[11px] font-medium inline-flex items-center gap-1 text-[#475569] dark:text-slate-200 hover:border-[#D93025] hover:text-[#D93025] cursor-pointer"
+                title="Open User Guide"
+              >
+                <BookOpen className="w-3 h-3" />
+                <span className="hidden sm:inline">Guide</span>
+              </button>
+            )}
             {onChangeShortcuts && (
               <>
                 <button
