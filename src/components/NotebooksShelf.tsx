@@ -497,14 +497,14 @@ export const NotebooksShelf: React.FC<NotebooksShelfProps> = ({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter notebooks by title, subject, or template…"
-            className="w-full h-8 pl-8 pr-8 rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] text-xs text-[#141B29] dark:text-slate-100 placeholder:text-[#94A3B8] dark:placeholder:text-slate-500 focus:outline-none focus:border-[#D93025]"
+            className="w-full h-8 pl-8 pr-8 rounded-lg border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] text-xs text-[#141B29] dark:text-slate-100 placeholder:text-[#94A3B8] dark:placeholder:text-slate-500 focus:outline-none ff-input-focus"
           />
           {query && (
             <button
               type="button"
               onClick={() => setQuery('')}
               aria-label="Clear notebook filter"
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#141B29] dark:hover:text-white cursor-pointer"
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#141B29] dark:hover:text-white ff-clear-btn ff-focus-ring rounded cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -543,7 +543,7 @@ export const NotebooksShelf: React.FC<NotebooksShelfProps> = ({
                   }
                 }}
                 data-notebook-card={nb.id}
-                className={`group flex flex-col rounded-xl border bg-white dark:bg-[#161E2E] overflow-hidden text-left transition-colors cursor-pointer ${
+                className={`group flex flex-col rounded-xl border bg-white dark:bg-[#161E2E] overflow-hidden text-left ff-card-lift ff-focus-ring cursor-pointer ${
                   isActive
                     ? 'border-[#D93025] ring-1 ring-[#D93025]/25'
                     : 'border-[#E2E8F0] dark:border-[#243044] hover:border-[#94A3B8] dark:hover:border-slate-500'

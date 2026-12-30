@@ -1030,7 +1030,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
         <button
           type="button"
           onClick={onOpenFilesDrawer}
-          className="h-full min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium text-[#5A6578] dark:text-slate-400 active:text-[#D93025] cursor-pointer"
+          className="h-full min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium text-[#5A6578] dark:text-slate-400 active:text-[#D93025] ff-nav-item ff-focus-ring cursor-pointer"
         >
           <FolderOpen className="w-5 h-5" />
           <span>Files</span>
@@ -1040,7 +1040,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
           type="button"
           disabled={!activeTab}
           onClick={() => setSheet(sheet === 'pages' ? 'none' : 'pages')}
-          className={`h-full min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium disabled:opacity-35 cursor-pointer ${
+          className={`h-full min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium ff-nav-item ff-focus-ring disabled:opacity-35 cursor-pointer ${
             sheet === 'pages'
               ? 'text-[#D93025]'
               : 'text-[#5A6578] dark:text-slate-400'
@@ -1060,7 +1060,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
           type="button"
           disabled={!activeTab}
           onClick={() => setSheet(sheet === 'annotate' ? 'none' : 'annotate')}
-          className={`h-full min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium disabled:opacity-35 cursor-pointer ${
+          className={`h-full min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium ff-nav-item ff-focus-ring disabled:opacity-35 cursor-pointer ${
             sheet === 'annotate' || stylusActive
               ? 'text-[#D93025]'
               : 'text-[#5A6578] dark:text-slate-400'
@@ -1073,7 +1073,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
         <button
           type="button"
           onClick={() => setSheet(sheet === 'study' ? 'none' : 'study')}
-          className={`h-full min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium cursor-pointer ${
+          className={`h-full min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium ff-nav-item ff-focus-ring cursor-pointer ${
             sheet === 'study' || notesOpen || studyModeActive
               ? 'text-[#D93025]'
               : 'text-[#5A6578] dark:text-slate-400'
@@ -1086,7 +1086,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
         <button
           type="button"
           onClick={() => setSheet(sheet === 'all' ? 'none' : 'all')}
-          className={`h-full min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium cursor-pointer ${
+          className={`h-full min-h-[52px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium ff-nav-item ff-focus-ring cursor-pointer ${
             sheet === 'all' || !isReader
               ? 'text-[#D93025]'
               : 'text-[#5A6578] dark:text-slate-400'

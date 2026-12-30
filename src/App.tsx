@@ -9357,7 +9357,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowStartScreen((v) => !v)}
-              className="flex items-center gap-2 pr-1 shrink-0 rounded hover:opacity-90 transition-opacity cursor-pointer"
+              className="flex items-center gap-2 pr-1 shrink-0 rounded hover:opacity-90 ff-btn-press ff-focus-ring cursor-pointer"
               title={showStartScreen ? 'Return to document' : 'Start Screen'}
             >
               <img src="./icon.svg" alt="FolioForge" className="w-4 h-4 rounded-xs shrink-0" />
@@ -9376,7 +9376,7 @@ export default function App() {
                 onClick={() => {
                   tabStripRef.current?.scrollBy({left: -160, behavior: 'smooth'});
                 }}
-                className="h-6 w-5 flex items-center justify-center rounded text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-30 shrink-0 cursor-pointer"
+                className="h-6 w-5 flex items-center justify-center rounded text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-30 shrink-0 ff-btn-press ff-focus-ring cursor-pointer"
                 title="Scroll tabs left"
                 aria-label="Scroll tabs left"
               >
@@ -9392,7 +9392,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowStartScreen(true)}
-                className={`h-full px-2 rounded-t-md flex items-center gap-1 text-[11px] transition-colors shrink-0 cursor-pointer ${
+                className={`h-full px-2 rounded-t-md flex items-center gap-1 text-[11px] ff-nav-item ff-focus-ring shrink-0 cursor-pointer ${
                   showStartScreen || !activeTab
                     ? 'bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 font-medium'
                     : 'text-slate-400 hover:bg-white/10 hover:text-white'
@@ -9427,9 +9427,9 @@ export default function App() {
                       }
                     }}
                     title={`${tab.name} · Middle-click or Alt+W to close tab`}
-                    className={`group h-full max-w-44 px-2.5 rounded-t-md flex items-center gap-1.5 text-[11px] cursor-pointer transition-colors shrink-0 ${
+                    className={`group h-full max-w-44 px-2.5 rounded-t-md flex items-center gap-1.5 text-[11px] cursor-pointer transition-colors duration-[var(--ff-dur-fast)] shrink-0 ${
                       isActive
-                        ? 'bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 font-medium'
+                        ? 'bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 font-medium shadow-[inset_0_2px_0_var(--ff-accent,#2997FF)]'
                         : 'bg-white/[0.08] text-slate-300 hover:bg-white/[0.14]'
                     }`}
                   >
@@ -9446,7 +9446,7 @@ export default function App() {
                         e.stopPropagation();
                         closeTab(tab.id);
                       }}
-                      className={`p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer ${
+                      className={`p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 ff-btn-press ff-focus-ring cursor-pointer ${
                         isActive ? 'text-[#5A6578] dark:text-slate-400' : 'text-slate-400'
                       }`}
                       title={`Close ${tab.name} (Alt+W)`}
@@ -9463,7 +9463,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setRecentlyClosedMenuOpen((v) => !v)}
-                    className="h-6 px-1.5 flex items-center gap-1 rounded text-[10px] text-slate-300 hover:bg-white/15 hover:text-white transition-colors shrink-0 cursor-pointer"
+                    className="h-6 px-1.5 flex items-center gap-1 rounded text-[10px] text-slate-300 hover:bg-white/15 hover:text-white ff-btn-press ff-focus-ring shrink-0 cursor-pointer"
                     title="Recently closed tabs (Alt+Shift+T to reopen last)"
                     aria-label="Recently closed tabs"
                   >
@@ -10141,7 +10141,7 @@ export default function App() {
                           setSignFormsMenuOpen(false);
                           setInsertMenuOpen((v) => !v);
                         }}
-                        className={`h-8 px-2 rounded-lg inline-flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        className={`h-8 px-2 rounded-lg inline-flex items-center gap-1 text-xs font-medium ff-btn-press ff-focus-ring cursor-pointer whitespace-nowrap ${
                           insertMenuOpen ||
                           [
                             'area',
@@ -10165,7 +10165,7 @@ export default function App() {
                         aria-expanded={insertMenuOpen}
                       >
                         <span>Insert</span>
-                        <ChevronDown className="w-3.5 h-3.5" />
+                        <ChevronDown className="w-3.5 h-3.5 ff-chevron-rotate" />
                       </button>
 
                       {insertMenuOpen && (
@@ -11034,7 +11034,7 @@ export default function App() {
                       setInsertMenuOpen(false);
                       setMoreMenuOpen((v) => !v);
                     }}
-                    className={`h-8 px-2 rounded-lg inline-flex items-center gap-1 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap border ${
+                    className={`h-8 px-2 rounded-lg inline-flex items-center gap-1 text-xs font-semibold ff-btn-press ff-focus-ring cursor-pointer whitespace-nowrap border ${
                       moreMenuOpen || hasActiveOverflowItem
                         ? 'bg-[#D93025]/10 text-[#D93025] border-[#D93025]/25'
                         : 'text-[#475569] dark:text-slate-300 border-[#E2E8F0] dark:border-[#243044] hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
@@ -11045,7 +11045,7 @@ export default function App() {
                   >
                     <MoreHorizontal className="w-3.5 h-3.5" />
                     <span>More</span>
-                    <ChevronDown className="w-3 h-3 opacity-75" />
+                    <ChevronDown className="w-3 h-3 opacity-75 ff-chevron-rotate" />
                   </button>
 
                   {moreMenuOpen && (
@@ -14715,7 +14715,7 @@ const ToolbarIconBtn: React.FC<{
     onClick={onClick}
     title={title}
     aria-label={title}
-    className={`h-8 w-8 rounded-lg inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
+    className={`h-8 w-8 rounded-lg inline-flex items-center justify-center ff-btn-press ff-focus-ring shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
       active
         ? 'bg-[#D93025]/10 text-[#D93025]'
         : 'text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] hover:text-[#141B29] dark:hover:text-white'
@@ -14749,7 +14749,7 @@ const ToolbarPillBtn: React.FC<{
     onClick={onClick}
     title={title || label}
     aria-label={title || label}
-    className={`h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
+    className={`h-8 px-2.5 rounded-lg inline-flex items-center gap-1.5 text-xs font-medium ff-btn-press ff-focus-ring whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed ${
       active
         ? 'bg-[#D93025]/10 text-[#D93025]'
         : 'text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] hover:text-[#141B29] dark:hover:text-white'
@@ -14772,7 +14772,7 @@ const DropdownItem: React.FC<{
     type="button"
     disabled={disabled}
     onClick={onClick}
-    className={`w-full px-2 py-1.5 rounded-lg flex items-center gap-2 text-left text-xs font-medium transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+    className={`w-full px-2 py-1.5 rounded-lg flex items-center gap-2 text-left text-xs font-medium ff-nav-item ff-focus-ring cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
       active
         ? 'bg-[#D93025]/10 text-[#D93025]'
         : 'text-[#141B29] dark:text-slate-200 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B]'
@@ -14950,7 +14950,7 @@ const StartScreen: React.FC<{
                   type="button"
                   data-testid="start-screen-user-guide-btn"
                   onClick={onOpenUserGuide}
-                  className="px-2.5 py-1 rounded-md border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] hover:border-[#D93025] text-[11px] font-semibold text-[#334155] dark:text-slate-200 hover:text-[#D93025] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  className="px-2.5 py-1 rounded-md border border-[#E2E8F0] dark:border-[#243044] bg-[#F8FAFC] dark:bg-[#0F141E] hover:border-[#D93025] text-[11px] font-semibold text-[#334155] dark:text-slate-200 hover:text-[#D93025] inline-flex items-center gap-1.5 ff-btn-press ff-focus-ring cursor-pointer"
                 >
                   <BookOpen className="w-3.5 h-3.5 text-[#D93025]" />
                   <span>User Guide</span>
@@ -14980,7 +14980,7 @@ const StartScreen: React.FC<{
           <button
             type="button"
             onClick={onOpenFiles}
-            className="h-10 px-4.5 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white text-sm font-semibold inline-flex items-center gap-2 shadow-xs transition-colors cursor-pointer"
+            className="h-10 px-4.5 rounded-lg bg-[#D93025] hover:bg-[#B9261C] text-white text-sm font-semibold inline-flex items-center gap-2 shadow-xs hover:shadow-sm ff-btn-press ff-focus-ring cursor-pointer"
           >
             <FolderOpen className="w-4 h-4" />
             <span>Open Local PDF</span>
@@ -14989,7 +14989,7 @@ const StartScreen: React.FC<{
           <button
             type="button"
             onClick={onOpenNewNotebook}
-            className="h-10 px-4 rounded-lg border border-[#D93025]/50 bg-[#D93025]/[0.06] hover:bg-[#D93025]/[0.12] text-sm font-semibold text-[#D93025] inline-flex items-center gap-2 transition-colors cursor-pointer"
+            className="h-10 px-4 rounded-lg border border-[#D93025]/50 bg-[#D93025]/[0.06] hover:bg-[#D93025]/[0.12] text-sm font-semibold text-[#D93025] inline-flex items-center gap-2 ff-btn-press ff-focus-ring cursor-pointer"
           >
             <BookPlus className="w-4 h-4" />
             <span>New Notebook PDF</span>
@@ -14998,7 +14998,7 @@ const StartScreen: React.FC<{
           <button
             type="button"
             onClick={() => setNewFolderOpen((v) => !v)}
-            className="h-10 px-3.5 rounded-lg border border-[#E2E8F0] dark:border-[#243044] hover:border-[#D93025] text-sm font-medium text-[#141B29] dark:text-slate-200 inline-flex items-center gap-2 transition-colors cursor-pointer"
+            className="h-10 px-3.5 rounded-lg border border-[#E2E8F0] dark:border-[#243044] hover:border-[#D93025] text-sm font-medium text-[#141B29] dark:text-slate-200 inline-flex items-center gap-2 ff-btn-press ff-focus-ring cursor-pointer"
           >
             <FolderPlus className="w-4 h-4 text-[#D93025]" />
             <span>+ New Folder</span>
@@ -15007,7 +15007,7 @@ const StartScreen: React.FC<{
           <button
             type="button"
             onClick={onOpenLibrary}
-            className="h-10 px-3.5 rounded-lg border border-[#E2E8F0] dark:border-[#243044] hover:border-[#94A3B8] dark:hover:border-slate-500 text-sm font-medium text-[#141B29] dark:text-slate-200 inline-flex items-center gap-2 transition-colors cursor-pointer"
+            className="h-10 px-3.5 rounded-lg border border-[#E2E8F0] dark:border-[#243044] hover:border-[#94A3B8] dark:hover:border-slate-500 text-sm font-medium text-[#141B29] dark:text-slate-200 inline-flex items-center gap-2 ff-btn-press ff-focus-ring cursor-pointer"
           >
             <Save className="w-4 h-4 text-[#64748B] dark:text-slate-400" />
             <span>File Library</span>
@@ -15021,7 +15021,7 @@ const StartScreen: React.FC<{
                 el.scrollIntoView({behavior: 'smooth', block: 'start'});
               }
             }}
-            className="h-10 px-3.5 rounded-lg border border-[#0F766E]/35 dark:border-teal-500/35 bg-[#F0FDFA] dark:bg-[#0D1E1D] hover:border-[#0F766E] text-sm font-semibold text-[#0F766E] dark:text-teal-300 inline-flex items-center gap-2 transition-colors cursor-pointer"
+            className="h-10 px-3.5 rounded-lg border border-[#0F766E]/35 dark:border-teal-500/35 bg-[#F0FDFA] dark:bg-[#0D1E1D] hover:border-[#0F766E] text-sm font-semibold text-[#0F766E] dark:text-teal-300 inline-flex items-center gap-2 ff-btn-press ff-focus-ring cursor-pointer"
           >
             <Package className="w-4 h-4" />
             <span>Notebooks &amp; Bundles ({notebooks.length})</span>
@@ -15031,7 +15031,7 @@ const StartScreen: React.FC<{
             <button
               type="button"
               onClick={onResumeDocument}
-              className="h-10 px-3.5 rounded-lg text-sm font-medium text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] inline-flex items-center gap-1.5 transition-colors cursor-pointer max-w-full"
+              className="h-10 px-3.5 rounded-lg text-sm font-medium text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#1E293B] inline-flex items-center gap-1.5 ff-btn-press ff-focus-ring cursor-pointer max-w-full"
             >
               <BookOpen className="w-4 h-4 shrink-0" />
               <span className="truncate max-w-[180px]">Resume {activeDocumentName}</span>

@@ -225,7 +225,7 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
                 type="button"
                 onClick={() => onChangeViewMode('original')}
                 aria-pressed={viewMode === 'original'}
-                className={`h-5 px-2 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`h-5 px-2 rounded text-[11px] font-medium ff-btn-press ff-focus-ring whitespace-nowrap shrink-0 cursor-pointer ${
                   viewMode === 'original'
                     ? isInline
                       ? 'bg-white text-[#141B29] shadow-xs'
@@ -244,7 +244,7 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
                 type="button"
                 onClick={() => onChangeViewMode('copy')}
                 aria-pressed={viewMode === 'copy'}
-                className={`h-5 px-2 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`h-5 px-2 rounded text-[11px] font-medium ff-btn-press ff-focus-ring whitespace-nowrap shrink-0 cursor-pointer ${
                   viewMode === 'copy'
                     ? 'bg-[#D93025] text-white shadow-xs'
                     : isInline
@@ -284,7 +284,7 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
               setCopyMenuOpen((v) => !v);
             }}
             aria-expanded={copyMenuOpen}
-            className={`h-6 px-2 rounded inline-flex items-center gap-1 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+            className={`h-6 px-2 rounded inline-flex items-center gap-1 text-[11px] font-medium ff-btn-press ff-focus-ring whitespace-nowrap cursor-pointer ${
               isInline
                 ? 'text-slate-200 hover:bg-white/10 hover:text-white'
                 : 'text-[#141B29] dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
@@ -296,7 +296,7 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
             {(storageStatus?.isNearLimit || syncConflictCount > 0) && (
               <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
             )}
-            <ChevronDown className="w-3 h-3 opacity-75 shrink-0" />
+            <ChevronDown className="w-3 h-3 opacity-75 shrink-0 ff-chevron-rotate" />
           </button>
 
         {copyMenuOpen &&

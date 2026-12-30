@@ -661,7 +661,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => setSection(item.id)}
-                  className={`text-left px-3 py-2 rounded text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`text-left px-3 py-2 rounded text-xs font-medium ff-nav-item ff-focus-ring cursor-pointer whitespace-nowrap ${
                     section === item.id
                       ? 'bg-[#D93025] text-white'
                       : 'text-slate-300 hover:bg-white/10'

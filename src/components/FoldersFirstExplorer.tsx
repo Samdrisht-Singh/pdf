@@ -589,12 +589,12 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
             await onMoveItems(ids, fld.id);
           }
         }}
-        className={`group rounded-xl border transition-all flex flex-col justify-between ${
+        className={`group rounded-xl border flex flex-col justify-between ${
           compact ? 'p-2.5' : 'p-3.5'
         } ${
           isDropTarget
-            ? 'border-[#D93025] ring-2 ring-[#D93025]/40 bg-[#D93025]/10'
-            : 'border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#111723] hover:border-[#D93025]/70'
+            ? 'border-[#D93025] ring-2 ring-[#D93025]/40 bg-[#D93025]/10 transition-colors'
+            : 'border-[#DDE2EA] dark:border-[#283347] bg-[#F8FAFC] dark:bg-[#111723] hover:border-[#D93025]/70 ff-card-lift'
         }`}
       >
         <div className="flex items-start justify-between gap-2">
@@ -1170,13 +1170,13 @@ export function FoldersFirstExplorer<T extends ExplorerItem>({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={searchPlaceholder}
-            className="w-full rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-[#F7F8FA] dark:bg-[#0F141E] pl-8 pr-7 py-1.5 text-xs focus:outline-none focus:border-[#D93025]"
+            className="w-full rounded-md border border-[#DDE2EA] dark:border-[#283347] bg-[#F7F8FA] dark:bg-[#0F141E] pl-8 pr-7 py-1.5 text-xs focus:outline-none ff-input-focus"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#141B29] cursor-pointer"
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#141B29] dark:hover:text-white ff-clear-btn ff-focus-ring rounded cursor-pointer"
               aria-label="Clear search"
             >
               <X className="w-3 h-3" />
