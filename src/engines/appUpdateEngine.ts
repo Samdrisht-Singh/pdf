@@ -1,5 +1,3 @@
-import {registerSW} from 'virtual:pwa-register';
-
 export type AppUpdateStatus =
   | 'idle'
   | 'checking'
@@ -16,6 +14,7 @@ export interface AppUpdateState {
   updateDetectedAt: number | null;
   errorMessage: string | null;
   swActive: boolean;
+  remoteVersion?: string | null;
 }
 
 export interface CheckForUpdateOptions {
@@ -23,26 +22,44 @@ export interface CheckForUpdateOptions {
   force?: boolean;
 }
 
+interface VersionManifest {
+  version: string;
+  buildDate: string;
+  buildId?: string;
+}
+
 const UPDATE_POLL_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes while app stays open
-const AUTO_CHECK_COOLDOWN_MS = 20 * 1000; // Avoid hammering reg.update() on rapid tab switches
+const AUTO_CHECK_COOLDOWN_MS = 20 * 1000; // Avoid hammering network on rapid tab switches
 const GET_REG_TIMEOUT_MS = 4000;
 const UPDATE_FETCH_TIMEOUT_MS = 10000;
+const VERSION_FETCH_TIMEOUT_MS = 8000;
 const SW_UPDATE_TIMEOUT_MS = 12000;
 const RETRY_BACKOFF_MS = 600;
 const MAX_SILENT_RETRIES = 2;
 const SILENT_RETRY_DELAYS_MS = [4000, 12000];
 const INSTALL_SETTLE_FAST_MS = 250;
-const APPLY_UPDATE_TIMEOUT_MS = 1200;
+const APPLY_UPDATE_TIMEOUT_MS = 1500;
 const FORCE_REFRESH_CLEAR_TIMEOUT_MS = 2500;
 const HTML_PRIME_TIMEOUT_MS = 4000;
 
 declare const __APP_VERSION__: string | undefined;
+declare const __APP_BUILD_DATE__: string | undefined;
+declare const __APP_BUILD_ID__: string | undefined;
 
 function getAppVersion(): string {
   return typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0';
 }
 
+function getAppBuildDate(): string {
+  return typeof __APP_BUILD_DATE__ !== 'undefined' ? __APP_BUILD_DATE__ : '';
+}
+
+function getAppBuildId(): string {
+  return typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : '';
+}
+
 const UNREACHABLE_UPDATE_MESSAGE = "Couldn't reach update server — try again later";
+const DEV_MODE_MESSAGE = 'Automatic updates run in production and installed builds.';
 
 async function fetchWithTimeout(
   url: string,
@@ -75,6 +92,7 @@ let currentState: AppUpdateState = {
   updateDetectedAt: null,
   errorMessage: null,
   swActive: false,
+  remoteVersion: null,
 };
 
 const listeners = new Set<(state: AppUpdateState) => void>();
@@ -82,13 +100,13 @@ const watchedRegistrations = new WeakSet<ServiceWorkerRegistration>();
 const watchedWorkers = new WeakSet<ServiceWorker>();
 let initialized = false;
 let registrationRef: ServiceWorkerRegistration | null = null;
-let updateSwFn: ((reloadPage?: boolean) => Promise<void>) | null = null;
 let pollTimer: number | null = null;
 let silentRetryTimer: number | null = null;
 let silentRetryCount = 0;
 let checkingPromise: Promise<AppUpdateState> | null = null;
 let hadControllerOnInit = false;
 let pendingReloadOnNextController = false;
+let remoteUpdateDetected = false;
 
 function clearSilentRetryTimer(): void {
   if (silentRetryTimer !== null) {
@@ -119,19 +137,109 @@ function withCacheBust(url: string): string {
   return `${url}${sep}_cb=${Date.now()}`;
 }
 
+function getAppBaseUrl(): URL {
+  const fallback = typeof window !== 'undefined' ? window.location.href : 'http://localhost/';
+  const baseEnv = import.meta.env?.BASE_URL || './';
+  if (baseEnv === './' || baseEnv === '.' || baseEnv === '') {
+    const clean = fallback.split('#')[0].split('?')[0];
+    return new URL('./', clean);
+  }
+  const normalized = baseEnv.endsWith('/') ? baseEnv : `${baseEnv}/`;
+  return new URL(normalized, fallback);
+}
+
 function resolveAppProbeUrls(reg: ServiceWorkerRegistration | null): string[] {
   const urls: string[] = [];
-  const baseHref =
-    typeof window !== 'undefined' ? window.location.href.split('#')[0].split('?')[0] : '/';
-  if (reg?.scope) {
-    urls.push(new URL('sw.js', reg.scope).href);
-    urls.push(new URL('index.html', reg.scope).href);
-    urls.push(reg.scope);
-  }
-  if (!urls.includes(baseHref)) {
-    urls.push(baseHref);
+  const baseUrl = getAppBaseUrl();
+  const scopeHref = reg?.scope || baseUrl.href;
+  urls.push(new URL('version.json', scopeHref).href);
+  urls.push(new URL('sw.js', scopeHref).href);
+  urls.push(new URL('index.html', scopeHref).href);
+  if (!urls.includes(scopeHref)) {
+    urls.push(scopeHref);
   }
   return urls;
+}
+
+function isInvalidStateError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as {name?: unknown}).name;
+  const msg = String((err as {message?: unknown}).message ?? '');
+  return name === 'InvalidStateError' || /invalid state|unregistered/i.test(msg);
+}
+
+function describeUpdateError(err: unknown): string {
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  return String(err ?? 'Unknown error');
+}
+
+function isRemoteBuildNewer(remote: VersionManifest): boolean {
+  const localBuildId = getAppBuildId();
+  const localBuildDate = getAppBuildDate();
+  const localVersion = getAppVersion();
+  if (remote.buildId && localBuildId) {
+    return remote.buildId !== localBuildId;
+  }
+  if (remote.buildDate && localBuildDate) {
+    return remote.buildDate !== localBuildDate;
+  }
+  return remote.version !== localVersion;
+}
+
+/**
+ * Fetches `version.json` bypassing HTTP cache and Service Worker cache.
+ * Returns:
+ * - `{ reachable: true, manifest }` when a valid manifest was fetched
+ * - `{ reachable: true, manifest: null }` when server answered (<500) without a valid manifest
+ * - `{ reachable: false, manifest: null }` when network request failed or returned 5xx
+ */
+async function fetchVersionManifest(
+  reg: ServiceWorkerRegistration | null
+): Promise<{reachable: boolean; manifest: VersionManifest | null}> {
+  const baseUrl = reg?.scope || getAppBaseUrl().href;
+  const versionUrl = new URL('version.json', baseUrl).href;
+  try {
+    const res = await fetchWithTimeout(
+      withCacheBust(versionUrl),
+      {
+        method: 'GET',
+        cache: 'no-store',
+        credentials: 'same-origin',
+        headers: {Accept: 'application/json'},
+      },
+      VERSION_FETCH_TIMEOUT_MS
+    );
+    if (res.status >= 500) {
+      return {reachable: false, manifest: null};
+    }
+    if (!res.ok) {
+      // Server responded (e.g. 404 on an older deploy without version.json)
+      return {reachable: true, manifest: null};
+    }
+    const contentType = res.headers.get('content-type') || '';
+    const text = await res.text();
+    if (!contentType.includes('json') && text.trimStart().startsWith('<')) {
+      // SPA HTML fallback returned instead of version.json
+      return {reachable: true, manifest: null};
+    }
+    const parsed = JSON.parse(text) as Partial<VersionManifest>;
+    if (typeof parsed.version === 'string' && typeof parsed.buildDate === 'string') {
+      return {
+        reachable: true,
+        manifest: {
+          version: parsed.version,
+          buildDate: parsed.buildDate,
+          buildId: typeof parsed.buildId === 'string' ? parsed.buildId : undefined,
+        },
+      };
+    }
+    return {reachable: true, manifest: null};
+  } catch (err) {
+    console.warn('[AppUpdate] version.json check failed:', describeUpdateError(err));
+    return {reachable: false, manifest: null};
+  }
 }
 
 /**
@@ -157,8 +265,8 @@ async function probeServerReachable(
         if (res.status < 500 || res.type === 'opaque') {
           return true;
         }
-      } catch {
-        // Try next candidate URL
+      } catch (err) {
+        console.warn('[AppUpdate] reachability probe failed for', rawUrl, describeUpdateError(err));
       }
     }
     if (attempt === 0 && navigator.onLine) {
@@ -233,7 +341,7 @@ function attachWorkerWatcher(worker: ServiceWorker): void {
       }
     } else if (worker.state === 'redundant' && currentState.status === 'downloading') {
       emit({
-        status: 'up-to-date',
+        status: remoteUpdateDetected ? 'update-ready' : 'up-to-date',
         lastCheckedAt: Date.now(),
         errorMessage: null,
         swActive: Boolean(registrationRef?.active || navigator.serviceWorker.controller),
@@ -247,10 +355,10 @@ function attachRegistrationWatcher(reg: ServiceWorkerRegistration): void {
   if (reg.active) {
     emit({swActive: true});
   }
-  if (reg.waiting && hadControllerOnInit) {
+  if (reg.waiting && (hadControllerOnInit || navigator.serviceWorker.controller)) {
     emit({
       status: 'update-ready',
-      updateDetectedAt: Date.now(),
+      updateDetectedAt: currentState.updateDetectedAt ?? Date.now(),
       lastCheckedAt: Date.now(),
       errorMessage: null,
       swActive: true,
@@ -269,9 +377,79 @@ function attachRegistrationWatcher(reg: ServiceWorkerRegistration): void {
   });
 }
 
+async function getCurrentRegistration(): Promise<ServiceWorkerRegistration | null> {
+  if (!('serviceWorker' in navigator)) return null;
+  const baseUrl = getAppBaseUrl();
+  const scoped = await withTimeout(
+    navigator.serviceWorker.getRegistration(baseUrl.href),
+    GET_REG_TIMEOUT_MS,
+    'Service worker lookup timed out.'
+  ).catch(() => undefined);
+  if (scoped) return scoped;
+  const fallback = await withTimeout(
+    navigator.serviceWorker.getRegistration(),
+    GET_REG_TIMEOUT_MS,
+    'Service worker lookup timed out.'
+  ).catch(() => undefined);
+  return fallback ?? null;
+}
+
+async function registerServiceWorkerFresh(): Promise<ServiceWorkerRegistration | null> {
+  if (!('serviceWorker' in navigator) || !import.meta.env.PROD) return null;
+  const baseUrl = getAppBaseUrl();
+  const swUrl = new URL('sw.js', baseUrl).href;
+  try {
+    const reg = await navigator.serviceWorker.register(swUrl, {
+      scope: baseUrl.href,
+      updateViaCache: 'none',
+    });
+    attachRegistrationWatcher(reg);
+    return reg;
+  } catch (err) {
+    console.warn('[AppUpdate] Service worker registration failed:', describeUpdateError(err));
+    return null;
+  }
+}
+
+async function clearAppShellCachesAndUnregister(): Promise<void> {
+  const tasks: Promise<unknown>[] = [];
+  if ('serviceWorker' in navigator) {
+    tasks.push(
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister().catch(() => false))))
+        .catch(() => undefined)
+    );
+  }
+  if ('caches' in window) {
+    tasks.push(
+      caches
+        .keys()
+        .then((cacheNames) =>
+          Promise.all(
+            cacheNames
+              .filter(
+                (name) =>
+                  !PRESERVED_CACHE_NAMES.has(name) && !name.startsWith('folioforge-dict-')
+              )
+              .map((name) => caches.delete(name).catch(() => false))
+          )
+        )
+        .catch(() => undefined)
+    );
+  }
+  await withTimeout(
+    Promise.all(tasks),
+    FORCE_REFRESH_CLEAR_TIMEOUT_MS,
+    'Cache cleanup timed out.'
+  ).catch(() => undefined);
+}
+
 /**
- * Checks for a new Service Worker version using `registration.update()` without
- * blocking the UI while a new bundle downloads in the background.
+ * Checks for a new app version using BOTH:
+ * 1. Cache-busted `version.json` comparison against the running build's `__APP_BUILD_ID__`
+ *    (works reliably even on GitHub Pages / CDNs that ignore `_headers`).
+ * 2. Service Worker `registration.update()` (with `updateViaCache: 'none'`).
  * Safe when offline (sets status to 'offline' without throwing).
  */
 export async function checkForAppUpdate(
@@ -284,22 +462,20 @@ export async function checkForAppUpdate(
     return currentState;
   }
 
-  if (!navigator.onLine) {
+  if (!import.meta.env.PROD) {
     emit({
-      status: currentState.status === 'update-ready' ? 'update-ready' : 'offline',
+      status: 'idle',
       lastCheckedAt: Date.now(),
-      errorMessage: null,
+      swActive: false,
+      errorMessage: DEV_MODE_MESSAGE,
     });
     return currentState;
   }
 
-  // Fast path: if an update is already staged and ready, report immediately.
-  if (registrationRef?.waiting && navigator.serviceWorker.controller) {
+  if (!navigator.onLine) {
     emit({
-      status: 'update-ready',
-      updateDetectedAt: currentState.updateDetectedAt ?? Date.now(),
+      status: currentState.status === 'update-ready' ? 'update-ready' : 'offline',
       lastCheckedAt: Date.now(),
-      swActive: true,
       errorMessage: null,
     });
     return currentState;
@@ -325,57 +501,91 @@ export async function checkForAppUpdate(
 
   checkingPromise = (async () => {
     try {
-      const reg =
-        registrationRef ??
-        (await withTimeout(
-          navigator.serviceWorker.getRegistration(),
-          GET_REG_TIMEOUT_MS,
-          'Service worker lookup timed out.'
-        ).catch(() => null)) ??
-        null;
-
+      let reg = await getCurrentRegistration();
       if (!reg) {
-        silentRetryCount = 0;
-        clearSilentRetryTimer();
+        registrationRef = null;
+        reg = await registerServiceWorkerFresh();
+      } else {
+        attachRegistrationWatcher(reg);
+      }
+
+      // Fast path: if a new SW is already waiting to activate, surface immediately.
+      if (reg?.waiting && navigator.serviceWorker.controller) {
         emit({
-          status: import.meta.env.PROD ? 'up-to-date' : 'idle',
+          status: 'update-ready',
+          updateDetectedAt: currentState.updateDetectedAt ?? Date.now(),
           lastCheckedAt: Date.now(),
-          swActive: Boolean(navigator.serviceWorker.controller),
-          errorMessage: import.meta.env.PROD
-            ? null
-            : 'Service worker runs in installed/production builds.',
+          swActive: true,
+          errorMessage: null,
         });
         return currentState;
       }
 
-      attachRegistrationWatcher(reg);
-
-      // Call reg.update() directly (canonical browser SW check for sw.js) with
-      // 1 automatic retry instead of blocking on a brittle HEAD window.location.href probe.
-      let updateSucceeded = false;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        if (!navigator.onLine) {
-          emit({
-            status: currentState.status === 'update-ready' ? 'update-ready' : 'offline',
-            lastCheckedAt: Date.now(),
-            errorMessage: null,
+      // 1. Authoritative cache-busted version.json check (fast, bypasses GitHub Pages max-age=600).
+      const versionCheck = await fetchVersionManifest(reg);
+      if (versionCheck.manifest && isRemoteBuildNewer(versionCheck.manifest)) {
+        remoteUpdateDetected = true;
+        silentRetryCount = 0;
+        clearSilentRetryTimer();
+        // Kick off SW update in the background so it downloads cleanly if available.
+        if (reg) {
+          void reg.update().catch((err) => {
+            console.warn('[AppUpdate] Background reg.update() failed:', describeUpdateError(err));
           });
-          return currentState;
         }
-        try {
-          await withTimeout(
-            reg.update(),
-            SW_UPDATE_TIMEOUT_MS,
-            UNREACHABLE_UPDATE_MESSAGE
-          );
-          updateSucceeded = true;
-          break;
-        } catch {
-          if (attempt === 0 && navigator.onLine) {
-            await delayMs(RETRY_BACKOFF_MS);
+        emit({
+          status: 'update-ready',
+          updateDetectedAt: currentState.updateDetectedAt ?? Date.now(),
+          lastCheckedAt: Date.now(),
+          swActive: Boolean(reg?.active || navigator.serviceWorker.controller),
+          errorMessage: null,
+          remoteVersion: versionCheck.manifest.version,
+        });
+        return currentState;
+      }
+
+      // 2. Canonical browser Service Worker update check (with recovery from stale registration).
+      let updateSucceeded = false;
+      let lastUpdateErr: unknown = null;
+      if (reg) {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          if (!navigator.onLine) {
+            emit({
+              status: currentState.status === 'update-ready' ? 'update-ready' : 'offline',
+              lastCheckedAt: Date.now(),
+              errorMessage: null,
+            });
+            return currentState;
+          }
+          try {
+            await withTimeout(
+              reg.update(),
+              SW_UPDATE_TIMEOUT_MS,
+              UNREACHABLE_UPDATE_MESSAGE
+            );
+            updateSucceeded = true;
+            break;
+          } catch (err) {
+            lastUpdateErr = err;
+            console.warn(
+              `[AppUpdate] reg.update() attempt ${attempt + 1} failed:`,
+              describeUpdateError(err)
+            );
+            if (isInvalidStateError(err)) {
+              // Stale/unregistered SW reference — re-register fresh once.
+              registrationRef = null;
+              reg = await registerServiceWorkerFresh();
+              if (!reg) break;
+              continue;
+            }
+            if (attempt === 0 && navigator.onLine) {
+              await delayMs(RETRY_BACKOFF_MS);
+            }
           }
         }
       }
+
+      const hasActiveSw = Boolean(reg?.active || navigator.serviceWorker.controller);
 
       if (!updateSucceeded) {
         if (!navigator.onLine) {
@@ -387,12 +597,8 @@ export async function checkForAppUpdate(
           return currentState;
         }
 
-        // Verify true reachability with a GET probe against sw.js / index.html before
-        // claiming the update server is unreachable (handles SW/CDN quirks gracefully).
-        const reachable = await probeServerReachable(resolveAppProbeUrls(reg));
-        const hasActiveSw = Boolean(reg.active || navigator.serviceWorker.controller);
-
-        if (reachable) {
+        // If version.json answered cleanly and matched the current build, we ARE up to date.
+        if (versionCheck.reachable && versionCheck.manifest) {
           silentRetryCount = 0;
           clearSilentRetryTimer();
           emit({
@@ -400,7 +606,36 @@ export async function checkForAppUpdate(
             lastCheckedAt: Date.now(),
             swActive: hasActiveSw,
             errorMessage: null,
+            remoteVersion: versionCheck.manifest.version,
           });
+          return currentState;
+        }
+
+        // Verify true reachability with a GET probe before reporting unreachable.
+        const reachable =
+          versionCheck.reachable || (await probeServerReachable(resolveAppProbeUrls(reg)));
+
+        if (reachable) {
+          silentRetryCount = 0;
+          clearSilentRetryTimer();
+          if (hasActiveSw) {
+            emit({
+              status: currentState.status === 'update-ready' ? 'update-ready' : 'up-to-date',
+              lastCheckedAt: Date.now(),
+              swActive: true,
+              errorMessage: null,
+            });
+          } else {
+            const detail = lastUpdateErr
+              ? `Update check failed (${describeUpdateError(lastUpdateErr)})`
+              : 'Service worker is not active — try Force refresh.';
+            emit({
+              status: 'error',
+              lastCheckedAt: Date.now(),
+              swActive: false,
+              errorMessage: detail,
+            });
+          }
           return currentState;
         }
 
@@ -429,7 +664,7 @@ export async function checkForAppUpdate(
       silentRetryCount = 0;
       clearSilentRetryTimer();
 
-      if (reg.waiting && navigator.serviceWorker.controller) {
+      if (reg?.waiting && navigator.serviceWorker.controller) {
         emit({
           status: 'update-ready',
           updateDetectedAt: currentState.updateDetectedAt ?? Date.now(),
@@ -437,7 +672,7 @@ export async function checkForAppUpdate(
           swActive: true,
           errorMessage: null,
         });
-      } else if (reg.installing) {
+      } else if (reg?.installing) {
         const sw = reg.installing;
         attachWorkerWatcher(sw);
         // Wait only briefly for already-cached/tiny updates to settle.
@@ -491,12 +726,14 @@ export async function checkForAppUpdate(
         emit({
           status: currentState.status === 'update-ready' ? 'update-ready' : 'up-to-date',
           lastCheckedAt: Date.now(),
-          swActive: Boolean(reg.active || navigator.serviceWorker.controller),
+          swActive: Boolean(reg?.active || navigator.serviceWorker.controller),
           errorMessage: null,
+          remoteVersion: versionCheck.manifest?.version ?? currentState.remoteVersion ?? null,
         });
       }
       return currentState;
-    } catch {
+    } catch (err) {
+      console.warn('[AppUpdate] checkForAppUpdate error:', describeUpdateError(err));
       const hasActiveSw = Boolean(
         registrationRef?.active || navigator.serviceWorker.controller
       );
@@ -533,13 +770,17 @@ export async function checkForAppUpdate(
 
 /**
  * Activates any waiting SW (if present) and reloads the page cleanly.
- * Bounds the controller swap wait so the reload never stalls indefinitely.
+ * If `version.json` detected a newer release before the waiting SW finished installing,
+ * safely clears ONLY app-shell caches and unregisters the old SW (never touching IndexedDB,
+ * localStorage, or preserved offline vendor/dictionary/handwriting packs), primes `index.html`,
+ * and reloads so the user reliably gets the new version.
  * Callers MUST flush autosave and record a Safety Vault checkpoint first.
  */
 export async function applyPendingUpdateAndReload(): Promise<void> {
   pendingReloadOnNextController = true;
   try {
-    const waiting = registrationRef?.waiting;
+    const reg = registrationRef ?? (await getCurrentRegistration());
+    const waiting = reg?.waiting;
     if (waiting && 'serviceWorker' in navigator) {
       const controllerSwapped = new Promise<void>((resolve) => {
         const timer = window.setTimeout(resolve, APPLY_UPDATE_TIMEOUT_MS);
@@ -552,13 +793,18 @@ export async function applyPendingUpdateAndReload(): Promise<void> {
       });
       waiting.postMessage({type: 'SKIP_WAITING'});
       await controllerSwapped;
-    } else if (updateSwFn) {
-      await withTimeout(updateSwFn(true), APPLY_UPDATE_TIMEOUT_MS, 'Update apply timed out.').catch(
-        () => undefined
-      );
+    } else if (remoteUpdateDetected && navigator.onLine) {
+      // Server definitely has a newer build but no waiting SW is staged yet.
+      await clearAppShellCachesAndUnregister();
+      const cleanHref = window.location.href.split('#')[0];
+      await fetchWithTimeout(
+        cleanHref,
+        {cache: 'no-store', credentials: 'same-origin'},
+        HTML_PRIME_TIMEOUT_MS
+      ).catch(() => undefined);
     }
-  } catch {
-    // Fall back to direct reload below
+  } catch (err) {
+    console.warn('[AppUpdate] applyPendingUpdateAndReload warning:', describeUpdateError(err));
   }
   window.location.reload();
 }
@@ -585,54 +831,17 @@ export async function forceRefreshKeepData(): Promise<ForceRefreshResult> {
   }
 
   const cleanHref = window.location.href.split('#')[0];
-  const reg =
-    registrationRef ??
-    ('serviceWorker' in navigator
-      ? await withTimeout(
-          navigator.serviceWorker.getRegistration(),
-          GET_REG_TIMEOUT_MS,
-          'Service worker lookup timed out.'
-        ).catch(() => null)
-      : null);
-
-  const reachable = await probeServerReachable(resolveAppProbeUrls(reg ?? null));
+  const reg = await getCurrentRegistration();
+  const versionCheck = await fetchVersionManifest(reg);
+  const reachable =
+    versionCheck.reachable || (await probeServerReachable(resolveAppProbeUrls(reg)));
   if (!reachable) {
     return {refreshed: false, reason: navigator.onLine ? 'unreachable' : 'offline'};
   }
 
   try {
-    const tasks: Promise<unknown>[] = [];
-    if ('serviceWorker' in navigator) {
-      tasks.push(
-        navigator.serviceWorker
-          .getRegistrations()
-          .then((regs) => Promise.all(regs.map((r) => r.unregister().catch(() => false))))
-          .catch(() => undefined)
-      );
-    }
-    if ('caches' in window) {
-      tasks.push(
-        caches
-          .keys()
-          .then((cacheNames) =>
-            Promise.all(
-              cacheNames
-                .filter(
-                  (name) =>
-                    !PRESERVED_CACHE_NAMES.has(name) && !name.startsWith('folioforge-dict-')
-                )
-                .map((name) => caches.delete(name).catch(() => false))
-            )
-          )
-          .catch(() => undefined)
-      );
-    }
-
-    await withTimeout(
-      Promise.all(tasks),
-      FORCE_REFRESH_CLEAR_TIMEOUT_MS,
-      'Cache cleanup timed out.'
-    ).catch(() => undefined);
+    await clearAppShellCachesAndUnregister();
+    registrationRef = null;
 
     // Prime the HTTP cache for the current HTML after SW unregister so stale disk cache isn't reused.
     if (navigator.onLine) {
@@ -650,8 +859,9 @@ export async function forceRefreshKeepData(): Promise<ForceRefreshResult> {
 
 /**
  * Initializes automatic Service Worker updates:
- * - autoUpdate with skipWaiting + clientsClaim
- * - checks on app open, on return to foreground (visibilitychange), and every 30 minutes
+ * - Registers `sw.js` with `updateViaCache: 'none'` (bypasses GitHub Pages max-age=600)
+ * - Uses prompt/waiting lifecycle so active writing/ink is NEVER interrupted by a forced reload
+ * - Checks `version.json` + `reg.update()` on open, on `visibilitychange`, on `online`, and every 30 min
  */
 export function initAppUpdateManager(): void {
   if (initialized || typeof window === 'undefined') return;
@@ -680,8 +890,7 @@ export function initAppUpdateManager(): void {
 
   hadControllerOnInit = Boolean(navigator.serviceWorker.controller);
 
-  // When a new SW takes control (skipWaiting + clientsClaim), notify the app with the unobtrusive banner
-  // instead of force-reloading mid-writing or mid-ink.
+  // When a new SW takes control, notify via banner instead of force-reloading mid-session.
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (pendingReloadOnNextController) return;
     if (hadControllerOnInit) {
@@ -698,37 +907,11 @@ export function initAppUpdateManager(): void {
     }
   });
 
-  updateSwFn = registerSW({
-    immediate: true,
-    onRegisteredSW(_swUrl, reg) {
-      if (reg) {
-        attachRegistrationWatcher(reg);
-        // 1. Check right when the app opens
-        void checkForAppUpdate();
-      }
-    },
-    onNeedRefresh() {
-      emit({
-        status: 'update-ready',
-        updateDetectedAt: Date.now(),
-        lastCheckedAt: Date.now(),
-        swActive: true,
-        errorMessage: null,
-      });
-    },
-    onOfflineReady() {
-      emit({
-        swActive: true,
-        status: currentState.status === 'update-ready' ? 'update-ready' : 'up-to-date',
-        lastCheckedAt: currentState.lastCheckedAt ?? Date.now(),
-      });
-    },
-    onRegisterError(err) {
-      emit({
-        status: 'error',
-        errorMessage: err instanceof Error ? err.message : 'Service worker registration failed.',
-      });
-    },
+  // Register directly with updateViaCache: 'none' so static hosts (e.g. GitHub Pages)
+  // never trap users behind HTTP-cached sw.js, and without workbox-window's auto reload.
+  void registerServiceWorkerFresh().then(() => {
+    // 1. Check right when the app opens
+    void checkForAppUpdate();
   });
 
   // 2. Check when app returns to the foreground
@@ -763,6 +946,8 @@ export function disposeAppUpdateManagerForTests(): void {
   clearSilentRetryTimer();
   silentRetryCount = 0;
   initialized = false;
+  remoteUpdateDetected = false;
+  registrationRef = null;
 }
 
 export function formatUpdateStatusLine(state: AppUpdateState): string {
@@ -778,9 +963,13 @@ export function formatUpdateStatusLine(state: AppUpdateState): string {
     case 'downloading':
       return 'Update found — downloading in background…';
     case 'update-ready':
-      return 'Update ready — reload to apply latest version';
+      return state.remoteVersion && state.remoteVersion !== getAppVersion()
+        ? `Update ready — v${state.remoteVersion} available, reload to apply`
+        : 'Update ready — reload to apply latest version';
     case 'up-to-date':
-      return timeStr ? `Up to date (checked ${timeStr})` : 'Up to date';
+      return timeStr
+        ? `Up to date (v${getAppVersion()} · checked ${timeStr})`
+        : `Up to date (v${getAppVersion()})`;
     case 'offline':
       return `You're offline — using cached v${getAppVersion()}`;
     case 'unsupported':
@@ -788,6 +977,7 @@ export function formatUpdateStatusLine(state: AppUpdateState): string {
     case 'error':
       return state.errorMessage || UNREACHABLE_UPDATE_MESSAGE;
     default:
+      if (state.errorMessage) return state.errorMessage;
       return state.swActive
         ? 'Installed & ready for offline use'
         : 'Ready (auto-checks when installed)';

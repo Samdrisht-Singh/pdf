@@ -1,5 +1,6 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
@@ -49,16 +50,51 @@ export default defineConfig(() => {
     // keep default version
   }
   const buildDateIso = new Date().toISOString();
+  const buildId = `${appVersion}-${buildDateIso.replace(/[^0-9]/g, '').slice(0, 14)}-${crypto
+    .randomBytes(4)
+    .toString('hex')}`;
+  const versionManifestJson = JSON.stringify(
+    {
+      version: appVersion,
+      buildDate: buildDateIso,
+      buildId,
+    },
+    null,
+    2
+  );
 
   return {
     base,
     define: {
       __APP_BUILD_DATE__: JSON.stringify(buildDateIso),
+      __APP_BUILD_ID__: JSON.stringify(buildId),
       __APP_VERSION__: JSON.stringify(appVersion),
     },
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'emit-version-manifest',
+        generateBundle() {
+          this.emitFile({
+            type: 'asset',
+            fileName: 'version.json',
+            source: versionManifestJson,
+          });
+        },
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const url = (req.url || '').split('?')[0];
+            if (url === '/version.json' || url.endsWith('/version.json')) {
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+              res.end(versionManifestJson);
+              return;
+            }
+            next();
+          });
+        },
+      },
       {
         name: 'inject-offline-csp-meta',
         apply: 'build',
@@ -83,7 +119,7 @@ export default defineConfig(() => {
         },
       },
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         // Icons are matched by globPatterns below; keep empty to avoid duplicate precache entries.
         includeAssets: [],
         // PERMANENT APP IDENTITY — DO NOT CHANGE without a migration note in PROGRESS.md.
@@ -133,8 +169,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          skipWaiting: true,
-          clientsClaim: true,
+          skipWaiting: false,
+          clientsClaim: false,
           // Precache full offline runtime: app shell, self-hosted Latin/Devanagari/Gurmukhi fonts,
           // PDF.js worker + 168 cMaps + 14 standard fonts, Tesseract worker + 3 WASM cores +
           // eng/hin OCR models, and offline dictionary packs + manifest.
@@ -144,13 +180,17 @@ export default defineConfig(() => {
           globIgnores: [
             'assets/aistudio/**',
             '404.html',
+            'version.json',
+            'pwa-192x192.png',
+            'pwa-512x512.png',
+            'pwa-maskable-512x512.png',
             'handwriting/**',
             'assets/*.woff',
             'assets/KaTeX_*.ttf',
             'assets/nanum-pen-script-[0-9]*.woff2',
           ],
           navigateFallback: 'index.html',
-          navigateFallbackDenylist: [/\/sw\.js$/, /\/registerSW\.js$/, /\/workbox-/],
+          navigateFallbackDenylist: [/\/sw\.js$/, /\/registerSW\.js$/, /\/workbox-/, /\/version\.json$/],
           // Raise cache ceiling to 12 MiB so large worker/WASM/dictionary files are never skipped.
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           cleanupOutdatedCaches: true,
@@ -187,7 +227,7 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /\/(sw\.js|registerSW\.js|workbox-[^/]+\.js)$/i,
+              urlPattern: /\/(sw\.js|registerSW\.js|workbox-[^/]+\.js|version\.json)$/i,
               handler: 'NetworkOnly',
             },
           ],
@@ -207,7 +247,8 @@ export default defineConfig(() => {
               url === '/index.html' ||
               url === '/sw.js' ||
               url === '/registerSW.js' ||
-              url === '/manifest.webmanifest'
+              url === '/manifest.webmanifest' ||
+              url === '/version.json'
             ) {
               res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
             } else if (/^\/assets\/.+-[a-zA-Z0-9_-]{6,}\.(js|css|woff2?|png|svg)$/i.test(url)) {
@@ -224,7 +265,8 @@ export default defineConfig(() => {
               url === '/index.html' ||
               url === '/sw.js' ||
               url === '/registerSW.js' ||
-              url === '/manifest.webmanifest'
+              url === '/manifest.webmanifest' ||
+              url === '/version.json'
             ) {
               res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
             } else if (/^\/assets\/.+-[a-zA-Z0-9_-]{6,}\.(js|css|woff2?|png|svg)$/i.test(url)) {

@@ -3054,8 +3054,10 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                             } else if (st.status === 'error') {
                               onNotify(
                                 'info',
-                                "Couldn't reach update server — try again later."
+                                st.errorMessage || "Couldn't reach update server — try again later."
                               );
+                            } else if (st.status === 'idle' && st.errorMessage) {
+                              onNotify('info', st.errorMessage);
                             }
                           });
                         }}
