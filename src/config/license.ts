@@ -21,9 +21,9 @@ export const DEV_BYPASS_PRO: boolean =
  * Never paste plaintext gift keys into this file.
  */
 export const GIFT_KEY_HASHES: string[] = [
-  // Example hash format (64 lowercase hex chars):
-  // ' c6a7426175f75479f0400880588baca80eb6018e55716b163be80914592d4410',
+  'c6a7426175f75479f0400880588baca80eb6018e55716b163be80914592d4410',
 ];
+
 
 /** Starter templates that remain 100% Free forever (remaining 35+ templates require Pro). */
 export const FREE_TEMPLATE_IDS: ReadonlySet<string> = new Set([
