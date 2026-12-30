@@ -26,8 +26,11 @@ export interface CheckForUpdateOptions {
 const UPDATE_POLL_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes while app stays open
 const AUTO_CHECK_COOLDOWN_MS = 20 * 1000; // Avoid hammering reg.update() on rapid tab switches
 const GET_REG_TIMEOUT_MS = 4000;
-const UPDATE_FETCH_TIMEOUT_MS = 12000;
+const UPDATE_FETCH_TIMEOUT_MS = 10000;
 const SW_UPDATE_TIMEOUT_MS = 12000;
+const RETRY_BACKOFF_MS = 600;
+const MAX_SILENT_RETRIES = 2;
+const SILENT_RETRY_DELAYS_MS = [4000, 12000];
 const INSTALL_SETTLE_FAST_MS = 250;
 const APPLY_UPDATE_TIMEOUT_MS = 1200;
 const FORCE_REFRESH_CLEAR_TIMEOUT_MS = 2500;
@@ -81,9 +84,89 @@ let initialized = false;
 let registrationRef: ServiceWorkerRegistration | null = null;
 let updateSwFn: ((reloadPage?: boolean) => Promise<void>) | null = null;
 let pollTimer: number | null = null;
+let silentRetryTimer: number | null = null;
+let silentRetryCount = 0;
 let checkingPromise: Promise<AppUpdateState> | null = null;
 let hadControllerOnInit = false;
 let pendingReloadOnNextController = false;
+
+function clearSilentRetryTimer(): void {
+  if (silentRetryTimer !== null) {
+    window.clearTimeout(silentRetryTimer);
+    silentRetryTimer = null;
+  }
+}
+
+function scheduleSilentRetry(): void {
+  if (silentRetryCount >= MAX_SILENT_RETRIES || !navigator.onLine) return;
+  clearSilentRetryTimer();
+  const delay = SILENT_RETRY_DELAYS_MS[silentRetryCount] ?? 12000;
+  silentRetryCount += 1;
+  silentRetryTimer = window.setTimeout(() => {
+    silentRetryTimer = null;
+    if (navigator.onLine) {
+      void checkForAppUpdate();
+    }
+  }, delay);
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+function withCacheBust(url: string): string {
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}_cb=${Date.now()}`;
+}
+
+function resolveAppProbeUrls(reg: ServiceWorkerRegistration | null): string[] {
+  const urls: string[] = [];
+  const baseHref =
+    typeof window !== 'undefined' ? window.location.href.split('#')[0].split('?')[0] : '/';
+  if (reg?.scope) {
+    urls.push(new URL('sw.js', reg.scope).href);
+    urls.push(new URL('index.html', reg.scope).href);
+    urls.push(reg.scope);
+  }
+  if (!urls.includes(baseHref)) {
+    urls.push(baseHref);
+  }
+  return urls;
+}
+
+/**
+ * Reliable GET reachability probe (avoids HEAD failures on static CDNs, proxies,
+ * and Edge/Windows installed PWAs) with a single retry on transient errors.
+ */
+async function probeServerReachable(
+  urls: string[],
+  timeoutMs = UPDATE_FETCH_TIMEOUT_MS
+): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (const rawUrl of urls) {
+      try {
+        const res = await fetchWithTimeout(
+          withCacheBust(rawUrl),
+          {
+            method: 'GET',
+            cache: 'no-store',
+            credentials: 'same-origin',
+          },
+          timeoutMs
+        );
+        if (res.status < 500 || res.type === 'opaque') {
+          return true;
+        }
+      } catch {
+        // Try next candidate URL
+      }
+    }
+    if (attempt === 0 && navigator.onLine) {
+      await delayMs(RETRY_BACKOFF_MS);
+    }
+  }
+  return false;
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, errorMessage: string): Promise<T> {
   let timer: number | undefined;
@@ -232,6 +315,12 @@ export async function checkForAppUpdate(
     return currentState;
   }
 
+  const isManual = Boolean(options?.force);
+  if (isManual) {
+    clearSilentRetryTimer();
+    silentRetryCount = 0;
+  }
+
   emit({status: 'checking', errorMessage: null});
 
   checkingPromise = (async () => {
@@ -246,6 +335,8 @@ export async function checkForAppUpdate(
         null;
 
       if (!reg) {
+        silentRetryCount = 0;
+        clearSilentRetryTimer();
         emit({
           status: import.meta.env.PROD ? 'up-to-date' : 'idle',
           lastCheckedAt: Date.now(),
@@ -259,53 +350,84 @@ export async function checkForAppUpdate(
 
       attachRegistrationWatcher(reg);
 
-      // Non-blocking reachability probe with cache: 'no-store' and 12s AbortController timeout
-      // so slow mobile connections or captive portals never throw a premature timeout error.
-      const cleanHref =
-        typeof window !== 'undefined' ? window.location.href.split('#')[0] : '/';
-      try {
-        let probe = await fetchWithTimeout(
-          cleanHref,
-          {
-            method: 'HEAD',
-            cache: 'no-store',
-            credentials: 'same-origin',
-          },
-          UPDATE_FETCH_TIMEOUT_MS
-        );
-        if (probe.status === 405 || probe.status === 501) {
-          probe = await fetchWithTimeout(
-            cleanHref,
-            {
-              method: 'GET',
-              cache: 'no-store',
-              credentials: 'same-origin',
-            },
-            UPDATE_FETCH_TIMEOUT_MS
-          );
-        }
-        if (probe.status >= 500) {
+      // Call reg.update() directly (canonical browser SW check for sw.js) with
+      // 1 automatic retry instead of blocking on a brittle HEAD window.location.href probe.
+      let updateSucceeded = false;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (!navigator.onLine) {
           emit({
-            status: 'error',
+            status: currentState.status === 'update-ready' ? 'update-ready' : 'offline',
             lastCheckedAt: Date.now(),
-            errorMessage: UNREACHABLE_UPDATE_MESSAGE,
+            errorMessage: null,
           });
           return currentState;
         }
-      } catch {
+        try {
+          await withTimeout(
+            reg.update(),
+            SW_UPDATE_TIMEOUT_MS,
+            UNREACHABLE_UPDATE_MESSAGE
+          );
+          updateSucceeded = true;
+          break;
+        } catch {
+          if (attempt === 0 && navigator.onLine) {
+            await delayMs(RETRY_BACKOFF_MS);
+          }
+        }
+      }
+
+      if (!updateSucceeded) {
+        if (!navigator.onLine) {
+          emit({
+            status: currentState.status === 'update-ready' ? 'update-ready' : 'offline',
+            lastCheckedAt: Date.now(),
+            errorMessage: null,
+          });
+          return currentState;
+        }
+
+        // Verify true reachability with a GET probe against sw.js / index.html before
+        // claiming the update server is unreachable (handles SW/CDN quirks gracefully).
+        const reachable = await probeServerReachable(resolveAppProbeUrls(reg));
+        const hasActiveSw = Boolean(reg.active || navigator.serviceWorker.controller);
+
+        if (reachable) {
+          silentRetryCount = 0;
+          clearSilentRetryTimer();
+          emit({
+            status: currentState.status === 'update-ready' ? 'update-ready' : 'up-to-date',
+            lastCheckedAt: Date.now(),
+            swActive: hasActiveSw,
+            errorMessage: null,
+          });
+          return currentState;
+        }
+
+        if (!isManual && hasActiveSw) {
+          // Transient wake-up blip while already running a valid offline PWA:
+          // retry silently instead of alarming the user.
+          scheduleSilentRetry();
+          emit({
+            status: currentState.status === 'update-ready' ? 'update-ready' : 'idle',
+            lastCheckedAt: currentState.lastCheckedAt,
+            swActive: true,
+            errorMessage: null,
+          });
+          return currentState;
+        }
+
         emit({
-          status: navigator.onLine ? 'error' : 'offline',
+          status: 'error',
           lastCheckedAt: Date.now(),
-          errorMessage: navigator.onLine ? UNREACHABLE_UPDATE_MESSAGE : null,
+          swActive: hasActiveSw,
+          errorMessage: UNREACHABLE_UPDATE_MESSAGE,
         });
         return currentState;
       }
 
-      await withTimeout(
-        reg.update(),
-        SW_UPDATE_TIMEOUT_MS,
-        UNREACHABLE_UPDATE_MESSAGE
-      );
+      silentRetryCount = 0;
+      clearSilentRetryTimer();
 
       if (reg.waiting && navigator.serviceWorker.controller) {
         emit({
@@ -375,11 +497,31 @@ export async function checkForAppUpdate(
       }
       return currentState;
     } catch {
-      emit({
-        status: navigator.onLine ? 'error' : 'offline',
-        lastCheckedAt: Date.now(),
-        errorMessage: navigator.onLine ? UNREACHABLE_UPDATE_MESSAGE : null,
-      });
+      const hasActiveSw = Boolean(
+        registrationRef?.active || navigator.serviceWorker.controller
+      );
+      if (!navigator.onLine) {
+        emit({
+          status: 'offline',
+          lastCheckedAt: Date.now(),
+          swActive: hasActiveSw,
+          errorMessage: null,
+        });
+      } else if (!isManual && hasActiveSw) {
+        scheduleSilentRetry();
+        emit({
+          status: currentState.status === 'update-ready' ? 'update-ready' : 'idle',
+          swActive: true,
+          errorMessage: null,
+        });
+      } else {
+        emit({
+          status: 'error',
+          lastCheckedAt: Date.now(),
+          swActive: hasActiveSw,
+          errorMessage: UNREACHABLE_UPDATE_MESSAGE,
+        });
+      }
       return currentState;
     } finally {
       checkingPromise = null;
@@ -443,32 +585,19 @@ export async function forceRefreshKeepData(): Promise<ForceRefreshResult> {
   }
 
   const cleanHref = window.location.href.split('#')[0];
-  try {
-    let probe = await fetchWithTimeout(
-      cleanHref,
-      {
-        method: 'HEAD',
-        cache: 'no-store',
-        credentials: 'same-origin',
-      },
-      UPDATE_FETCH_TIMEOUT_MS
-    );
-    if (probe.status === 405 || probe.status === 501) {
-      probe = await fetchWithTimeout(
-        cleanHref,
-        {
-          method: 'GET',
-          cache: 'no-store',
-          credentials: 'same-origin',
-        },
-        UPDATE_FETCH_TIMEOUT_MS
-      );
-    }
-    if (probe.status >= 500) {
-      return {refreshed: false, reason: 'unreachable'};
-    }
-  } catch {
-    return {refreshed: false, reason: 'unreachable'};
+  const reg =
+    registrationRef ??
+    ('serviceWorker' in navigator
+      ? await withTimeout(
+          navigator.serviceWorker.getRegistration(),
+          GET_REG_TIMEOUT_MS,
+          'Service worker lookup timed out.'
+        ).catch(() => null)
+      : null);
+
+  const reachable = await probeServerReachable(resolveAppProbeUrls(reg ?? null));
+  if (!reachable) {
+    return {refreshed: false, reason: navigator.onLine ? 'unreachable' : 'offline'};
   }
 
   try {
@@ -631,6 +760,8 @@ export function disposeAppUpdateManagerForTests(): void {
     window.clearInterval(pollTimer);
     pollTimer = null;
   }
+  clearSilentRetryTimer();
+  silentRetryCount = 0;
   initialized = false;
 }
 
