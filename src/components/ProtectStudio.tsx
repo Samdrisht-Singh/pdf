@@ -91,6 +91,18 @@ export const ProtectStudio: React.FC<ProtectStudioProps> = ({
     setRedactions([]);
   }, [activeTab?.id, activeTab?.version]);
 
+  useEffect(() => {
+    if (!confirmRedactOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setConfirmRedactOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [confirmRedactOpen]);
+
   // Render preview canvas for redaction page
   useEffect(() => {
     if (subMode !== 'redact' || !activeTab) {
@@ -713,8 +725,14 @@ export const ProtectStudio: React.FC<ProtectStudioProps> = ({
 
       {/* Pre-Run Permanent Redaction Confirmation Modal */}
       {confirmRedactOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="max-w-md w-full rounded-lg bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] p-5 space-y-4 shadow-xl">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Permanent Redaction"
+          onClick={() => setConfirmRedactOpen(false)}
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 ff-modal-backdrop-enter"
+        >
+          <div onClick={(e) => e.stopPropagation()} className="max-w-md w-full rounded-lg bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] p-5 space-y-4 shadow-xl ff-modal-enter">
             <div className="flex items-start gap-3">
               <AlertTriangle className="w-5 h-5 text-[#D93025] shrink-0 mt-0.5" />
               <div className="space-y-1">

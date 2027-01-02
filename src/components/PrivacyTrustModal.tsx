@@ -1,9 +1,14 @@
 import {Database, HardDrive, KeyRound, ShieldCheck, X} from 'lucide-react';
 import React, {useEffect} from 'react';
 import {useLicense} from '../context/LicenseContext';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 
 export const PrivacyTrustModal: React.FC = () => {
   const {privacyModalOpen, closePrivacyModal} = useLicense();
+  const modalPresence = useAnimatedPresence(privacyModalOpen, {
+    exitDurationMs: 145,
+    enterDurationMs: 190,
+  });
 
   useEffect(() => {
     if (!privacyModalOpen) return;
@@ -14,18 +19,25 @@ export const PrivacyTrustModal: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [privacyModalOpen, closePrivacyModal]);
 
-  if (!privacyModalOpen) return null;
+  if (!modalPresence.isMounted) return null;
 
   return (
     <div
-      className="fixed inset-0 z-[130] bg-[#0F172A]/65 backdrop-blur-xs flex items-center justify-center p-4"
+      className={`fixed inset-0 z-[130] bg-[#0F172A]/65 backdrop-blur-xs flex items-center justify-center p-4 ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
       onClick={closePrivacyModal}
       role="dialog"
       aria-modal="true"
       aria-label="Privacy and Local Data Policy"
     >
       <div
-        className="w-full max-w-lg rounded-2xl border border-[#CBD5E1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0F172A] text-[#0F172A] dark:text-[#F8FAFC] shadow-2xl overflow-hidden"
+        onAnimationEnd={modalPresence.handleAnimationEnd}
+        className={`w-full max-w-lg rounded-2xl border border-[#CBD5E1] dark:border-slate-700 bg-[#F8FAFC] dark:bg-[#0F172A] text-[#0F172A] dark:text-[#F8FAFC] shadow-2xl overflow-hidden ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="bg-[#0F172A] text-[#F8FAFC] px-5 py-4 flex items-center justify-between border-b border-slate-800">

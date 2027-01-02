@@ -1,4 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {
   Atom,
   Check,
@@ -519,7 +520,12 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   }, [stemConfig, darkMode, diagram.style]);
 
-  if (!open) return null;
+  const modalPresence = useAnimatedPresence(open, {
+    enterDurationMs: 200,
+    exitDurationMs: 145,
+  });
+
+  if (!modalPresence.isMounted) return null;
 
   const currentKindMeta =
     DIAGRAM_KINDS.find((k) => k.id === diagram.kind) ?? DIAGRAM_KINDS[0];
@@ -560,13 +566,22 @@ export const DiagramStudioModal: React.FC<DiagramStudioModalProps> = ({
   return (
     <div
       ref={modalRootRef}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-3 backdrop-blur-xs overscroll-contain"
+      onAnimationEnd={modalPresence.handleAnimationEnd}
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-3 backdrop-blur-xs overscroll-contain ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label="Diagram Studio"
       data-diagram-studio-modal="true"
     >
-      <div className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-[#DCE1EA] bg-white text-[#141B29] shadow-2xl dark:border-[#2C3548] dark:bg-[#161B26] dark:text-[#EDF1F7]">
+      <div
+        className={`flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-xl border border-[#DCE1EA] bg-white text-[#141B29] shadow-2xl dark:border-[#2C3548] dark:bg-[#161B26] dark:text-[#EDF1F7] ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
+      >
         {hubTabBar && (
           <div className="flex items-center justify-between gap-2 border-b border-[#E5E9F0] bg-[#F8FAFC] px-4 py-2 dark:border-[#252D3D] dark:bg-[#101622]">
             {hubTabBar}

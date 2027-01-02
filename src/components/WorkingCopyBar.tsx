@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {clampPopoverPosition, useViewportChange} from '../utils/viewportPopover';
 import type {
   StorageQuotaStatus,
@@ -81,6 +82,10 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
   hiddenIds,
 }) => {
   const [copyMenuOpen, setCopyMenuOpen] = useState(false);
+  const {isMounted: renderCopyMenu, isExiting: copyMenuExiting} = useAnimatedPresence(
+    copyMenuOpen,
+    {exitDurationMs: 110, enterDurationMs: 140}
+  );
   const [menuPos, setMenuPos] = useState<{
     top: number;
     left: number;
@@ -299,7 +304,7 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
             <ChevronDown className="w-3 h-3 opacity-75 shrink-0 ff-chevron-rotate" />
           </button>
 
-        {copyMenuOpen &&
+        {renderCopyMenu &&
           typeof document !== 'undefined' &&
           createPortal(
             <div
@@ -309,7 +314,9 @@ export const WorkingCopyBar: React.FC<WorkingCopyBarProps> = ({
                 left: menuPos.left,
                 maxHeight: menuPos.maxHeight,
               }}
-              className="fixed w-60 max-w-[calc(100vw-16px)] overflow-y-auto rounded-xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 z-[90] space-y-0.5 text-[#141B29] dark:text-slate-100"
+              className={`fixed w-60 max-w-[calc(100vw-16px)] overflow-y-auto rounded-xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 z-[90] space-y-0.5 text-[#141B29] dark:text-slate-100 ${
+                copyMenuExiting ? 'ff-popover-exit pointer-events-none' : 'ff-popover-enter'
+              }`}
             >
               <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10.5px] text-[#64748B] dark:text-slate-400">
                 <span className="truncate font-semibold text-[#141B29] dark:text-slate-200">

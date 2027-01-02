@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import React, {useRef, useState} from 'react';
+import React, {useEffect, useRef, useState} from 'react';
 import {
   AlertTriangle,
   Contrast,
@@ -99,6 +99,18 @@ export const ToolsStudio: React.FC<ToolsStudioProps> = ({
   const [extractedImgs, setExtractedImgs] = useState<
     Array<ExtractedPdfImage & {previewUrl: string}>
   >([]);
+
+  useEffect(() => {
+    if (rasterWarnModal === 'none') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setRasterWarnModal('none');
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [rasterWarnModal]);
 
   const runCompressLossless = async () => {
     if (!activeTab) return;
@@ -907,8 +919,14 @@ export const ToolsStudio: React.FC<ToolsStudioProps> = ({
 
       {/* Explicit Selectable-Text Warning Modal for Raster Compress & Raster Grayscale */}
       {rasterWarnModal !== 'none' && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="max-w-md w-full rounded-lg bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] p-5 space-y-4 shadow-xl">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Selectable Text Warning"
+          onClick={() => setRasterWarnModal('none')}
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 ff-modal-backdrop-enter"
+        >
+          <div onClick={(e) => e.stopPropagation()} className="max-w-md w-full rounded-lg bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] p-5 space-y-4 shadow-xl ff-modal-enter">
             <div className="flex items-start gap-3">
               <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
               <div className="space-y-1">

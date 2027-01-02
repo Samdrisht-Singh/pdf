@@ -46,6 +46,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import React, {useEffect, useMemo, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {
   loadHighlighterSettings,
   type HighlighterPaletteSettings,
@@ -161,10 +162,22 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
   onToggleTheme,
 }) => {
   const [sheet, setSheet] = useState<SheetMode>('none');
+  const [lastSheet, setLastSheet] = useState<Exclude<SheetMode, 'none'>>('annotate');
+  const {isMounted: renderSheet, isExiting: sheetExiting} = useAnimatedPresence(
+    sheet !== 'none',
+    {exitDurationMs: 170, enterDurationMs: 220}
+  );
+  const activeSheet: Exclude<SheetMode, 'none'> = sheet === 'none' ? lastSheet : sheet;
   const [allQuery, setAllQuery] = useState('');
   const [hlSettings, setHlSettings] = useState<HighlighterPaletteSettings>(() =>
     loadHighlighterSettings()
   );
+
+  useEffect(() => {
+    if (sheet !== 'none') {
+      setLastSheet(sheet);
+    }
+  }, [sheet]);
 
   useEffect(() => {
     const sync = () => setHlSettings(loadHighlighterSettings());
@@ -311,19 +324,23 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
   return (
     <>
       {/* Slide-up Mobile Sheet */}
-      {sheet !== 'none' && (
-        <div className="md:hidden fixed inset-0 z-40 flex flex-col justify-end">
+      {renderSheet && (
+        <div className={`ff-mobile-flex fixed inset-0 z-40 flex-col justify-end ${sheetExiting ? 'pointer-events-none' : ''}`}>
           <div
             onClick={() => setSheet('none')}
-            className="flex-1 bg-black/45 backdrop-blur-[1px]"
+            className={`flex-1 bg-black/45 backdrop-blur-[1px] ${
+              sheetExiting ? 'ff-modal-backdrop-exit' : 'ff-modal-backdrop-enter'
+            }`}
           />
           <div
-            data-mobile-sheet={sheet}
-            className="bg-white dark:bg-[#151C28] rounded-t-2xl border-t border-[#E2E8F0] dark:border-[#243044] shadow-2xl px-4 pt-2 pb-[calc(16px+env(safe-area-inset-bottom))] max-h-[78vh] overflow-y-auto ff-popup-enter"
+            data-mobile-sheet={activeSheet}
+            className={`bg-white dark:bg-[#151C28] rounded-t-2xl border-t border-[#E2E8F0] dark:border-[#243044] shadow-2xl px-4 pt-2 pb-[calc(16px+env(safe-area-inset-bottom))] max-h-[78vh] overflow-y-auto ${
+              sheetExiting ? 'ff-sheet-exit' : 'ff-sheet-enter'
+            }`}
           >
             <div className="w-10 h-1 bg-slate-300 dark:bg-slate-600 rounded-full mx-auto mb-2" />
 
-            {sheet === 'annotate' && (
+            {activeSheet === 'annotate' && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-[13px] font-semibold text-[#141B29] dark:text-slate-100">
@@ -520,7 +537,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
               </div>
             )}
 
-            {sheet === 'pages' && activeTab && (
+            {activeSheet === 'pages' && activeTab && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-[13px] font-semibold text-[#141B29] dark:text-slate-100">
@@ -790,7 +807,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
               </div>
             )}
 
-            {sheet === 'study' && (
+            {activeSheet === 'study' && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-[13px] font-semibold text-[#141B29] dark:text-slate-100">
@@ -908,7 +925,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
               </div>
             )}
 
-            {sheet === 'all' && (
+            {activeSheet === 'all' && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-[13px] font-semibold text-[#141B29] dark:text-slate-100">
@@ -1025,7 +1042,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
       <nav
         data-mobile-bottom-bar="true"
         aria-label="Mobile toolbar"
-        className="md:hidden w-full max-w-full min-w-0 overflow-x-auto no-scrollbar min-h-[60px] pb-[env(safe-area-inset-bottom)] bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border-t border-[#E2E8F0] dark:border-[#243044] grid grid-cols-5 items-center shrink-0 select-none z-30"
+        className="ff-mobile-grid w-full max-w-full min-w-0 overflow-x-auto no-scrollbar min-h-[60px] pb-[env(safe-area-inset-bottom)] bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border-t border-[#E2E8F0] dark:border-[#243044] grid-cols-5 items-center shrink-0 select-none z-30"
       >
         <button
           type="button"

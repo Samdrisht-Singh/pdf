@@ -1,4 +1,5 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {
   Download,
   Eye,
@@ -298,7 +299,12 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
     [filtered, allAssets, selectedId]
   );
 
-  if (!open) return null;
+  const modalPresence = useAnimatedPresence(open, {
+    enterDurationMs: 200,
+    exitDurationMs: 145,
+  });
+
+  if (!modalPresence.isMounted) return null;
 
   const flash = (msg: string) => {
     setStatusMsg(msg);
@@ -463,12 +469,24 @@ export const StudyAssetVaultModal: React.FC<StudyAssetVaultModalProps> = ({
   return (
     <div
       ref={modalRootRef}
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-[2px] overscroll-contain"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Study Asset Vault"
+      onAnimationEnd={modalPresence.handleAnimationEnd}
+      className={`fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-[2px] overscroll-contain ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex h-[88vh] max-h-[820px] w-full max-w-[1160px] flex-col overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white shadow-2xl dark:border-[#2C3548] dark:bg-[#111622]">
+      <div
+        className={`flex h-[88vh] max-h-[820px] w-full max-w-[1160px] flex-col overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white shadow-2xl dark:border-[#2C3548] dark:bg-[#111622] ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
+      >
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] px-4 py-3 dark:border-[#242D3F]">
           <div className="flex items-center gap-2.5">

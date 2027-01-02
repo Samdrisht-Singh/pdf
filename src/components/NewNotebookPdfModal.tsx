@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import React, {useEffect, useMemo, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {
   getPaperThemeById,
   LINE_SPACING_PX,
@@ -807,7 +808,24 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
     }
   }, [includeCoverPage, previewTarget]);
 
-  if (!open) return null;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, onClose]);
+
+  const modalPresence = useAnimatedPresence(open, {
+    enterDurationMs: 200,
+    exitDurationMs: 145,
+  });
+
+  if (!modalPresence.isMounted) return null;
 
   const isAppend = mode === 'append';
   const maxPages = isAppend ? 20 : 50;
@@ -874,12 +892,22 @@ export const NewNotebookPdfModal: React.FC<NewNotebookPdfModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[120] bg-black/55 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
+      onAnimationEnd={modalPresence.handleAnimationEnd}
+      className={`fixed inset-0 z-[120] bg-black/55 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
       onClick={onClose}
       data-notebook-pdf-modal="true"
+      role="dialog"
+      aria-modal="true"
+      aria-label="New Notebook PDF"
     >
       <div
-        className="w-full max-w-5xl max-h-[92dvh] flex flex-col rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl overflow-hidden"
+        className={`w-full max-w-5xl max-h-[92dvh] flex flex-col rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl overflow-hidden ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

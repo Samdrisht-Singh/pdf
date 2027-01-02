@@ -4678,7 +4678,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               onMouseDown={(e) => e.stopPropagation()}
               onMouseUp={(e) => e.stopPropagation()}
               onClick={(e) => e.stopPropagation()}
-              className={`absolute z-30 pointer-events-auto rounded-xl border backdrop-blur-md transition-colors duration-150 select-none ff-popup-enter ${
+              className={`absolute z-30 pointer-events-auto rounded-xl border backdrop-blur-md transition-colors duration-150 select-none ff-popover-enter ${
                 darkGlass
                   ? 'bg-[#161E2E]/[0.85] hover:bg-[#161E2E] text-slate-100 border-slate-600/80 shadow-[0_8px_24px_rgba(0,0,0,0.42)]'
                   : 'bg-white/[0.84] hover:bg-white dark:bg-[#161E2E]/[0.85] dark:hover:bg-[#161E2E] text-[#141B29] dark:text-slate-100 border-slate-300/80 dark:border-slate-600/80 shadow-[0_8px_24px_rgba(15,23,42,0.14)]'
@@ -5008,10 +5008,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           return createPortal(
             <div
               role="menu"
+              aria-label="Annotation actions"
               data-annotation-context-menu="true"
               onPointerDown={(e) => e.stopPropagation()}
               style={{left: contextMenu.x, top: contextMenu.y}}
-              className="fixed z-[1000] min-w-[172px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] shadow-xl py-1 text-xs font-sans text-slate-800 dark:text-slate-100 select-none"
+              className="fixed z-[1000] min-w-[172px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] shadow-xl py-1 text-xs font-sans text-slate-800 dark:text-slate-100 select-none ff-popover-enter"
             >
               <button
                 type="button"

@@ -22,6 +22,7 @@ import {
   PRO_FEATURE_LIST,
 } from '../config/license';
 import {useLicense} from '../context/LicenseContext';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {
   formatShortcutTokens,
   getEffectiveShortcutCombo,
@@ -579,6 +580,11 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
     return () => window.clearTimeout(t);
   }, [open, initialSection]);
 
+  const modalPresence = useAnimatedPresence(open, {
+    exitDurationMs: 150,
+    enterDurationMs: 200,
+  });
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -651,7 +657,7 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
     }));
   }, []);
 
-  if (!open) return null;
+  if (!modalPresence.isMounted) return null;
 
   const selectSection = (id: UserGuideSectionId) => {
     setActiveSection(id);
@@ -881,7 +887,9 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
   return (
     <div
       data-user-guide-modal="true"
-      className="fixed inset-0 z-[95] bg-black/55 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4"
+      className={`fixed inset-0 z-[95] bg-black/55 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 ${
+        modalPresence.isExiting ? 'ff-modal-backdrop-exit' : 'ff-modal-backdrop-enter'
+      }`}
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -889,7 +897,10 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-5xl h-[90vh] max-h-[820px] rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl flex flex-col overflow-hidden ff-popup-enter"
+        onAnimationEnd={modalPresence.handleAnimationEnd}
+        className={`w-full max-w-5xl h-[90vh] max-h-[820px] rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl flex flex-col overflow-hidden ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
       >
         {/* Header */}
         <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#243044] flex flex-wrap items-center justify-between gap-3 shrink-0">
@@ -1035,7 +1046,8 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
           </aside>
 
           {/* Main scrollable article area */}
-          <div ref={contentRef} className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-5 space-y-4">
+          <div ref={contentRef} className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-5">
+            <div key={searchResults ? 'search' : activeSection} className="space-y-4 ff-view-fade">
             {searchResults ? (
               searchResults.total === 0 ? (
                 <div className="py-14 text-center space-y-1.5">
@@ -1159,6 +1171,7 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
                 )}
               </>
             )}
+            </div>
           </div>
         </div>
 

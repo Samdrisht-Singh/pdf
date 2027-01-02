@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import type {PDFDocumentProxy} from 'pdfjs-dist';
 import React, {useEffect, useRef, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {bundleFilesAsZip} from '../engines/imageEngine';
 import {
   appendTemplatePageToPdf,
@@ -92,6 +93,10 @@ export const OrganisePagesModal: React.FC<OrganisePagesModalProps> = ({
   onNotify,
   onClose,
 }) => {
+  const modalPresence = useAnimatedPresence(open, {
+    exitDurationMs: 150,
+    enterDurationMs: 200,
+  });
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [selectedPages, setSelectedPages] = useState<number[]>([]);
   const [thumbWidth, setThumbWidth] = useState(146);
@@ -182,7 +187,7 @@ export const OrganisePagesModal: React.FC<OrganisePagesModalProps> = ({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [open, confirmDeletePages, subPanel, onClose]);
 
-  if (!open) return null;
+  if (!modalPresence.isMounted) return null;
 
   const targetPages =
     selectedPages.length > 0 ? selectedPages : [tab.currentPage];
@@ -469,7 +474,11 @@ export const OrganisePagesModal: React.FC<OrganisePagesModalProps> = ({
   return (
     <div
       data-organise-pages-modal="true"
-      className="fixed inset-0 z-[75] bg-black/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+      className={`fixed inset-0 z-[75] bg-black/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -477,7 +486,10 @@ export const OrganisePagesModal: React.FC<OrganisePagesModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-5xl h-[86vh] rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl flex flex-col overflow-hidden ff-popup-enter"
+        onAnimationEnd={modalPresence.handleAnimationEnd}
+        className={`w-full max-w-5xl h-[86vh] rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl flex flex-col overflow-hidden ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
       >
         {/* Modal Header */}
         <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between gap-3 shrink-0">

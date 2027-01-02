@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {getVisibleViewport} from '../utils/viewportPopover';
 
 export interface FloatingPanelRect {
@@ -313,7 +314,12 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
     });
   }, [open, avoidRect, defaultHeight, isMobile]);
 
-  if (!open) return null;
+  const panelPresence = useAnimatedPresence(open, {
+    enterDurationMs: 180,
+    exitDurationMs: 130,
+  });
+
+  if (!panelPresence.isMounted) return null;
 
   const startDragMove = (e: React.PointerEvent) => {
     if ((e.target as HTMLElement)?.closest('button, input, select')) return;
@@ -439,10 +445,15 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
           bottom: `${Math.max(60, window.innerHeight - bounds.maxY)}px`,
           height: `${sheetH}px`,
         }}
+        onAnimationEnd={panelPresence.handleAnimationEnd}
         className={`fixed left-1.5 right-1.5 z-[42] rounded-t-2xl border border-[#DDE2EA] dark:border-[#283347] shadow-2xl flex flex-col overflow-hidden ${
           rect.translucent
             ? 'bg-white/90 dark:bg-[#151C28]/90 backdrop-blur-md'
             : 'bg-white dark:bg-[#151C28]'
+        } ${
+          panelPresence.isExiting
+            ? 'ff-sheet-exit pointer-events-none'
+            : 'ff-sheet-enter'
         } ${className}`}
         role="dialog"
         aria-label={title}
@@ -522,12 +533,17 @@ export const FloatingPanel: React.FC<FloatingPanelProps> = ({
         maxWidth: 'calc(100vw - 16px)',
         maxHeight: `${Math.max(140, getReservedViewportBounds().maxY - rect.y)}px`,
       }}
+      onAnimationEnd={panelPresence.handleAnimationEnd}
       className={`fixed ${
         rect.pinned ? 'z-[45]' : 'z-[38]'
       } rounded-xl border border-[#DDE2EA] dark:border-[#283347] shadow-2xl flex flex-col overflow-hidden focus:outline-none focus:ring-2 focus:ring-[#D93025]/50 ${
         rect.translucent
           ? 'bg-white/82 dark:bg-[#151C28]/82 backdrop-blur-md'
           : 'bg-white dark:bg-[#151C28]'
+      } ${
+        panelPresence.isExiting
+          ? 'ff-modal-exit pointer-events-none'
+          : 'ff-modal-enter'
       } ${className}`}
       role="dialog"
       aria-label={title}

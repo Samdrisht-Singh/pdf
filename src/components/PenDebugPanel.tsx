@@ -774,7 +774,7 @@ const BarePenTestOverlay: React.FC<{onClose: () => void}> = ({onClose}) => {
   return (
     <div
       data-pen-debug-panel="true"
-      className="fixed inset-0 z-[120] bg-white flex flex-col select-none"
+      className="fixed inset-0 z-[120] bg-white flex flex-col select-none ff-view-fade"
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-900 text-slate-100 text-[11px] font-sans">

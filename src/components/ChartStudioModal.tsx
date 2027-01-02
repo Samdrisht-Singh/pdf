@@ -1,5 +1,6 @@
 import {BarChart3, Plus, Trash2, X} from 'lucide-react';
 import React, {useMemo, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {
   CHART_PALETTES,
   createDefaultChart,
@@ -69,7 +70,12 @@ export const ChartStudioModal: React.FC<ChartStudioModalProps> = ({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [open, onClose]);
 
-  if (!open) return null;
+  const modalPresence = useAnimatedPresence(open, {
+    enterDurationMs: 190,
+    exitDurationMs: 140,
+  });
+
+  if (!modalPresence.isMounted) return null;
 
   const updateCategory = (idx: number, val: string) => {
     const next = [...draft.categories];
@@ -142,13 +148,20 @@ export const ChartStudioModal: React.FC<ChartStudioModalProps> = ({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5"
+      onAnimationEnd={modalPresence.handleAnimationEnd}
+      className={`fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5 ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
     >
       <div
         role="dialog"
         aria-label="Chart Studio"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden text-xs text-[#141B29] dark:text-slate-100"
+        className={`w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden text-xs text-[#141B29] dark:text-slate-100 ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
       >
         <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-sm">
@@ -158,6 +171,7 @@ export const ChartStudioModal: React.FC<ChartStudioModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close Chart Studio"
             className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
             <X className="w-4 h-4" />

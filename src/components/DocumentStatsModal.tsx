@@ -1,5 +1,6 @@
 import {BarChart2, FileText, X} from 'lucide-react';
 import React, {useEffect, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {
   computeDocumentStats,
   type DocumentStatistics,
@@ -35,6 +36,10 @@ export const DocumentStatsModal: React.FC<DocumentStatsModalProps> = ({
   getPagePlainText,
   onClose,
 }) => {
+  const modalPresence = useAnimatedPresence(open, {
+    exitDurationMs: 145,
+    enterDurationMs: 190,
+  });
   const [computedStats, setComputedStats] = useState<DocumentStatistics | null>(null);
   const [computing, setComputing] = useState(false);
 
@@ -72,17 +77,40 @@ export const DocumentStatsModal: React.FC<DocumentStatsModalProps> = ({
     };
   }, [open, externalStats, numPages, annotations, stylusStrokes, notebookDocState, getPagePlainText]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, onClose]);
+
   const stats = externalStats ?? computedStats;
   const loading = externalLoading || computing;
 
-  if (!open) return null;
+  if (!modalPresence.isMounted) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-4">
+    <div
+      className={`fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-4 ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
+      onClick={onClose}
+    >
       <div
         role="dialog"
         aria-label="Word Count and Document Statistics"
-        className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden text-xs text-[#141B29] dark:text-slate-100"
+        onClick={(e) => e.stopPropagation()}
+        onAnimationEnd={modalPresence.handleAnimationEnd}
+        className={`w-full max-w-md rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden text-xs text-[#141B29] dark:text-slate-100 ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
       >
         <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-sm">
@@ -92,6 +120,7 @@ export const DocumentStatsModal: React.FC<DocumentStatsModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close Word Count & Statistics"
             className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
             <X className="w-4 h-4" />

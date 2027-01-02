@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import React, {useMemo, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {
   COPY_BAR_ITEMS,
   FILE_BAR_ITEMS,
@@ -215,6 +216,10 @@ export const ToolbarCustomizerModal: React.FC<ToolbarCustomizerModalProps> = ({
   onChange,
   onClose,
 }) => {
+  const modalPresence = useAnimatedPresence(open, {
+    exitDurationMs: 150,
+    enterDurationMs: 200,
+  });
   const copyMetaMap = useMemo(
     () => new Map<CopyBarItemId, TopBarItemMeta<CopyBarItemId>>(COPY_BAR_ITEMS.map((m) => [m.id, m])),
     []
@@ -224,11 +229,15 @@ export const ToolbarCustomizerModal: React.FC<ToolbarCustomizerModalProps> = ({
     []
   );
 
-  if (!open) return null;
+  if (!modalPresence.isMounted) return null;
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/45 p-3 sm:p-6 backdrop-blur-[2px]"
+      className={`fixed inset-0 z-[120] flex items-center justify-center bg-black/45 p-3 sm:p-6 backdrop-blur-[2px] ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
       onPointerDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -236,7 +245,12 @@ export const ToolbarCustomizerModal: React.FC<ToolbarCustomizerModalProps> = ({
       aria-modal="true"
       aria-labelledby="toolbar-customizer-title"
     >
-      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#E2E8F0] dark:border-[#243044] bg-[#FDFCF8] dark:bg-[#111722] shadow-2xl text-[#141B29] dark:text-slate-100">
+      <div
+        onAnimationEnd={modalPresence.handleAnimationEnd}
+        className={`flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#E2E8F0] dark:border-[#243044] bg-[#FDFCF8] dark:bg-[#111722] shadow-2xl text-[#141B29] dark:text-slate-100 ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
+      >
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-[#E2E8F0] dark:border-[#243044] px-5 py-3.5 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">

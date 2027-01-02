@@ -1,5 +1,6 @@
 import {BookPlus, CornerDownLeft, Sparkles, X} from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import type {CalloutKind} from '../types/document';
 
 export type QuickCaptureKind =
@@ -47,6 +48,10 @@ export const QuickCaptureModal: React.FC<QuickCaptureModalProps> = ({
   onCapture,
   onClose,
 }) => {
+  const modalPresence = useAnimatedPresence(open, {
+    exitDurationMs: 140,
+    enterDurationMs: 190,
+  });
   const [text, setText] = useState(initialText);
   const [kind, setKind] = useState<QuickCaptureKind>('paragraph');
   const [includePageCitation, setIncludePageCitation] = useState(true);
@@ -71,7 +76,7 @@ export const QuickCaptureModal: React.FC<QuickCaptureModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!modalPresence.isMounted) return null;
 
   const submit = () => {
     const clean = text.trim();
@@ -89,7 +94,11 @@ export const QuickCaptureModal: React.FC<QuickCaptureModalProps> = ({
   return (
     <div
       data-quick-capture-modal="true"
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] px-4 bg-slate-950/35 backdrop-blur-[2px]"
+      className={`fixed inset-0 z-50 flex items-start justify-center pt-[14vh] px-4 bg-slate-950/35 backdrop-blur-[2px] ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -97,7 +106,12 @@ export const QuickCaptureModal: React.FC<QuickCaptureModalProps> = ({
       aria-modal="true"
       aria-label="Quick capture to study note"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-[#DCE1EA] dark:border-[#2A364B] bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 shadow-2xl overflow-hidden">
+      <div
+        onAnimationEnd={modalPresence.handleAnimationEnd}
+        className={`w-full max-w-lg rounded-2xl border border-[#DCE1EA] dark:border-[#2A364B] bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 shadow-2xl overflow-hidden ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
+      >
         <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <BookPlus className="w-4 h-4 text-[#D93025] shrink-0" />

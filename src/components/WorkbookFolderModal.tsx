@@ -6,6 +6,7 @@ import {
   X,
 } from 'lucide-react';
 import React, {useRef, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {FOLDER_COLOR_PRESETS} from '../engines/vaultDb';
 import {
   STARTER_SEMESTER_SUBJECTS,
@@ -45,7 +46,12 @@ export const WorkbookFolderModal: React.FC<WorkbookFolderModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const zipInputRef = useRef<HTMLInputElement>(null);
 
-  if (!open) return null;
+  const modalPresence = useAnimatedPresence(open, {
+    enterDurationMs: 195,
+    exitDurationMs: 145,
+  });
+
+  if (!modalPresence.isMounted) return null;
 
   const parsedSubjects = subjectsText
     .split('\n')
@@ -102,14 +108,21 @@ export const WorkbookFolderModal: React.FC<WorkbookFolderModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[130] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+      onAnimationEnd={modalPresence.handleAnimationEnd}
+      className={`fixed inset-0 z-[130] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4 ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Workbook PDF Folder"
-        className="w-full max-w-lg rounded-2xl border border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#111827] shadow-2xl overflow-hidden"
+        className={`w-full max-w-lg rounded-2xl border border-[#E2E8F0] dark:border-[#243044] bg-white dark:bg-[#111827] shadow-2xl overflow-hidden ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

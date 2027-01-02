@@ -19,6 +19,7 @@ import {
   isSafeCheckoutUrl,
 } from '../config/license';
 import {useLicense} from '../context/LicenseContext';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 
 export const UpgradeModal: React.FC = () => {
   const {
@@ -59,7 +60,12 @@ export const UpgradeModal: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [upgradeModalOpen, closeUpgradeModal]);
 
-  if (!upgradeModalOpen) return null;
+  const modalPresence = useAnimatedPresence(upgradeModalOpen, {
+    exitDurationMs: 150,
+    enterDurationMs: 200,
+  });
+
+  if (!modalPresence.isMounted) return null;
 
   const focusedFeature = upgradeFeatureKey ? PRO_FEATURES[upgradeFeatureKey] : null;
   const checkoutReady = isSafeCheckoutUrl(CHECKOUT_URL) && !CHECKOUT_URL.includes('YOUR_PRODUCT_SLUG');
@@ -102,14 +108,19 @@ export const UpgradeModal: React.FC = () => {
 
   return (
     <div
-      className="fixed inset-0 z-[120] bg-[#0F172A]/65 backdrop-blur-xs flex items-center justify-center p-4"
+      className={`fixed inset-0 z-[120] bg-[#0F172A]/65 backdrop-blur-xs flex items-center justify-center p-4 ${
+        modalPresence.isExiting ? 'ff-modal-backdrop-exit' : 'ff-modal-backdrop-enter'
+      }`}
       onClick={closeUpgradeModal}
       role="dialog"
       aria-modal="true"
       aria-label="FolioForge Pro"
     >
       <div
-        className="w-full max-w-xl rounded-2xl border border-[#CBD5E1] dark:border-slate-700/80 bg-[#F8FAFC] dark:bg-[#0F172A] text-[#0F172A] dark:text-[#F8FAFC] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+        onAnimationEnd={modalPresence.handleAnimationEnd}
+        className={`w-full max-w-xl rounded-2xl border border-[#CBD5E1] dark:border-slate-700/80 bg-[#F8FAFC] dark:bg-[#0F172A] text-[#0F172A] dark:text-[#F8FAFC] shadow-2xl overflow-hidden flex flex-col max-h-[90vh] ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

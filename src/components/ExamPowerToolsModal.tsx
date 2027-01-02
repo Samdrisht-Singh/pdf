@@ -17,6 +17,7 @@ import {
 } from '../context/LicenseContext';
 import {ProFeatureGateCard} from './ProBadge';
 import React, {useEffect, useMemo, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {
   addLabelPinToSnip,
   buildExamCheatSheetData,
@@ -201,7 +202,24 @@ export const ExamPowerToolsModal: React.FC<ExamPowerToolsModalProps> = ({
     ]
   );
 
-  if (!open) return null;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, onClose]);
+
+  const modalPresence = useAnimatedPresence(open, {
+    enterDurationMs: 200,
+    exitDurationMs: 145,
+  });
+
+  if (!modalPresence.isMounted) return null;
 
   const activeSnip =
     snips.find((s) => s.id === selectedSnipId) ?? snips[0] ?? null;
@@ -257,8 +275,22 @@ export const ExamPowerToolsModal: React.FC<ExamPowerToolsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#0F141E]/55 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-4">
-      <div className="w-full max-w-5xl h-[88vh] rounded-2xl bg-white dark:bg-[#141B29] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl flex flex-col overflow-hidden">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Exam Power Tools"
+      onAnimationEnd={modalPresence.handleAnimationEnd}
+      className={`fixed inset-0 z-50 bg-[#0F141E]/55 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-4 ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
+    >
+      <div
+        className={`w-full max-w-5xl h-[88vh] rounded-2xl bg-white dark:bg-[#141B29] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl flex flex-col overflow-hidden ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
+      >
         {/* Header */}
         <div className="h-12 px-4 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">

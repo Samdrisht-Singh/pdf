@@ -1,5 +1,6 @@
 import {Loader2, RefreshCw, X} from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 
 interface UpdateReadyBannerProps {
   visible: boolean;
@@ -29,6 +30,10 @@ export const UpdateReadyBanner: React.FC<UpdateReadyBannerProps> = ({
   onDismiss,
 }) => {
   const [reloading, setReloading] = useState(false);
+  const {isMounted, isExiting} = useAnimatedPresence(visible, {
+    exitDurationMs: 145,
+    enterDurationMs: 190,
+  });
   const lastActivityRef = useRef<number>(Date.now());
   const autoTriggeredRef = useRef(false);
 
@@ -75,7 +80,7 @@ export const UpdateReadyBanner: React.FC<UpdateReadyBannerProps> = ({
     };
   }, [visible, allSaved, isBusyWritingOrInking, onReloadWithSafety, reloading]);
 
-  if (!visible) return null;
+  if (!isMounted) return null;
 
   const handleClickReload = async () => {
     if (reloading) return;
@@ -89,7 +94,9 @@ export const UpdateReadyBanner: React.FC<UpdateReadyBannerProps> = ({
       data-testid="update-ready-banner"
       role="status"
       aria-live="polite"
-      className="fixed bottom-16 right-4 z-[98] max-w-[calc(100vw-2rem)] flex items-center gap-2 rounded-full bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29] border border-white/15 dark:border-black/15 px-3.5 py-2 shadow-xl text-xs font-medium ff-popup-enter"
+      className={`fixed bottom-16 right-4 z-[98] max-w-[calc(100vw-2rem)] flex items-center gap-2 rounded-full bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29] border border-white/15 dark:border-black/15 px-3.5 py-2 shadow-xl text-xs font-medium ${
+        isExiting ? 'ff-toast-exit pointer-events-none' : 'ff-toast-enter'
+      }`}
     >
       <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
       <span className="whitespace-nowrap">

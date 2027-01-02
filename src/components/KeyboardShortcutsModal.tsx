@@ -25,6 +25,7 @@ import {
   type ShortcutDefinition,
   type ShortcutPresetId,
 } from '../engines/shortcutsEngine';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 
 interface KeyboardShortcutsModalProps {
   open: boolean;
@@ -60,6 +61,10 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
     conflicts: ShortcutDefinition[];
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const modalPresence = useAnimatedPresence(open, {
+    exitDurationMs: 150,
+    enterDurationMs: 200,
+  });
 
   const customizedCount = useMemo(
     () => countShortcutCustomizations(customShortcuts, disabledShortcuts),
@@ -317,12 +322,14 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
     }
   };
 
-  if (!open) return null;
+  if (!modalPresence.isMounted) return null;
 
   return (
     <div
       data-shortcuts-modal="true"
-      className="fixed inset-0 z-[85] bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      className={`fixed inset-0 z-[85] bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 ${
+        modalPresence.isExiting ? 'ff-modal-backdrop-exit' : 'ff-modal-backdrop-enter'
+      }`}
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -330,7 +337,10 @@ export const KeyboardShortcutsModal: React.FC<KeyboardShortcutsModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-3xl max-h-[88vh] rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl flex flex-col overflow-hidden ff-popup-enter"
+        onAnimationEnd={modalPresence.handleAnimationEnd}
+        className={`w-full max-w-3xl max-h-[88vh] rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl flex flex-col overflow-hidden ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
       >
         {/* Header */}
         <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between gap-3">

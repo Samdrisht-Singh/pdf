@@ -1,4 +1,4 @@
-import React, {useMemo, useRef, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   BookOpen,
   BookPlus,
@@ -115,6 +115,19 @@ export const NotebooksShelf: React.FC<NotebooksShelfProps> = ({
   const [busyPdfFolder, setBusyPdfFolder] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!exportModalOpen && !importModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (importModalOpen) setImportModalOpen(false);
+        else if (exportModalOpen) setExportModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [exportModalOpen, importModalOpen]);
 
   const folderNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -706,11 +719,14 @@ export const NotebooksShelf: React.FC<NotebooksShelfProps> = ({
       {/* Export Workbook Modal */}
       {exportModalOpen && (
         <div
-          className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-3"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Export Workbook Bundle"
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-3 ff-modal-backdrop-enter"
           onClick={() => setExportModalOpen(false)}
         >
           <div
-            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden"
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden ff-modal-enter"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between">
@@ -847,11 +863,14 @@ export const NotebooksShelf: React.FC<NotebooksShelfProps> = ({
       {/* Import Notebook / Workbook Modal */}
       {importModalOpen && (
         <div
-          className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-3"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Import Notebook or Workbook"
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-3 ff-modal-backdrop-enter"
           onClick={() => setImportModalOpen(false)}
         >
           <div
-            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden"
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden ff-modal-enter"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between">
@@ -1046,15 +1065,13 @@ export const NotebooksShelf: React.FC<NotebooksShelfProps> = ({
         </div>
       )}
 
-      {folderModalState.open && (
-        <WorkbookFolderModal
-          open={folderModalState.open}
-          initialMode={folderModalState.mode}
-          onClose={() => setFolderModalState((s) => ({...s, open: false}))}
-          onCreateFolder={handleCreateWorkbookPdfFolder}
-          onImportZip={handleImportWorkbookZip}
-        />
-      )}
+      <WorkbookFolderModal
+        open={folderModalState.open}
+        initialMode={folderModalState.mode}
+        onClose={() => setFolderModalState((s) => ({...s, open: false}))}
+        onCreateFolder={handleCreateWorkbookPdfFolder}
+        onImportZip={handleImportWorkbookZip}
+      />
     </div>
   );
 };

@@ -4938,7 +4938,7 @@ const NotebookReflowPageInner: React.FC<NotebookReflowPageProps> = ({
           style={{left: activeMarkup.x, top: activeMarkup.y}}
           onClick={(e) => e.stopPropagation()}
           onMouseUp={(e) => e.stopPropagation()}
-          className="absolute z-40 rounded-xl border border-slate-300/80 dark:border-slate-600/80 bg-white dark:bg-[#161E2E] shadow-md px-2 py-1.5 flex flex-wrap items-center gap-1.5 max-w-[260px] ff-popup-enter"
+          className="absolute z-40 rounded-xl border border-slate-300/80 dark:border-slate-600/80 bg-white dark:bg-[#161E2E] shadow-md px-2 py-1.5 flex flex-wrap items-center gap-1.5 max-w-[260px] ff-popover-enter"
         >
           {MARKER_PRESETS.map((preset) => (
             <button

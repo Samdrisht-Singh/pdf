@@ -1,5 +1,6 @@
 import {Grid3X3, X} from 'lucide-react';
 import React, {useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 
 interface TableGridPickerModalProps {
   open: boolean;
@@ -28,18 +29,30 @@ export const TableGridPickerModal: React.FC<TableGridPickerModalProps> = ({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [open, onClose]);
 
-  if (!open) return null;
+  const modalPresence = useAnimatedPresence(open, {
+    enterDurationMs: 170,
+    exitDurationMs: 125,
+  });
+
+  if (!modalPresence.isMounted) return null;
 
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px] flex items-center justify-center p-4"
+      onAnimationEnd={modalPresence.handleAnimationEnd}
+      className={`fixed inset-0 z-50 bg-black/35 backdrop-blur-[1px] flex items-center justify-center p-4 ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
     >
       <div
         role="dialog"
         aria-label="Insert Table"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xs rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl p-4 space-y-3 text-xs text-[#141B29] dark:text-slate-100"
+        className={`w-full max-w-xs rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl p-4 space-y-3 text-xs text-[#141B29] dark:text-slate-100 ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5 font-semibold">

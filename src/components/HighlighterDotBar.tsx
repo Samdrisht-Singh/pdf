@@ -198,6 +198,8 @@ export const HighlighterDotBar: React.FC<HighlighterDotBarProps> = ({
         createPortal(
           <div
             ref={menuRef}
+            role="menu"
+            aria-label="Highlighter dot options"
             data-highlighter-dot-menu="true"
             style={{
               left: menuState.x,
@@ -206,7 +208,7 @@ export const HighlighterDotBar: React.FC<HighlighterDotBarProps> = ({
             }}
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
-            className="fixed z-[110] w-44 overflow-y-auto rounded-xl border border-[#DDE2EA] dark:border-[#2A374E] bg-white dark:bg-[#151C28] shadow-2xl p-1.5 text-xs text-[#141B29] dark:text-slate-100 space-y-0.5 select-none"
+            className="fixed z-[110] w-44 overflow-y-auto rounded-xl border border-[#DDE2EA] dark:border-[#2A374E] bg-white dark:bg-[#151C28] shadow-2xl p-1.5 text-xs text-[#141B29] dark:text-slate-100 space-y-0.5 select-none ff-popover-enter"
           >
             <button
               type="button"

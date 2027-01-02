@@ -1181,15 +1181,44 @@ header[data-locked-top-bar="true"],
   touch-action: pan-x pan-y;
 }
 
-.ff-pinch-surface,
+.ff-pinch-surface {
+  touch-action: none;
+  overscroll-behavior: contain;
+  -webkit-touch-callout: none;
+}
+
+/* Keep native pan/scroll (pan-x pan-y) working INSIDE PDF and notebook page boundaries
+   while still blocking browser pinch-zoom (note: `pan-x pan-y` excludes `pinch-zoom`). */
 [data-page-pinch-only="true"],
 [data-page-pinch-only="true"] .ff-text-layer,
 [data-page-pinch-only="true"] .ff-text-layer span,
 [data-page-pinch-only="true"] .ff-nb-text-surface,
 [data-page-pinch-only="true"] .ff-notebook-paper {
-  touch-action: none;
+  touch-action: pan-x pan-y;
   overscroll-behavior: contain;
   -webkit-touch-callout: none;
+}
+
+/* Keep full desktop top bar, ribbon toolbar, inspector rail & footer visible in
+   half-screen desktop split-screen windows (mouse/trackpad devices >= 420px wide).
+   Genuine touch phones / narrow coarse-pointer screens (< 768px) stay on mobile UI. */
+.ff-desktop-flex {
+  display: none;
+}
+.ff-mobile-flex {
+  display: flex;
+}
+.ff-mobile-grid {
+  display: grid;
+}
+@media (min-width: 768px), ((min-width: 420px) and (hover: hover) and (pointer: fine)) {
+  .ff-desktop-flex {
+    display: flex;
+  }
+  .ff-mobile-flex,
+  .ff-mobile-grid {
+    display: none;
+  }
 }
 
 /* While standalone Laser Pointer is active, force ink/annotation layers below it to never intercept pointers */
@@ -1198,3 +1227,73 @@ header[data-locked-top-bar="true"],
 [data-laser-active="true"] [data-annotation-layer="true"] {
   pointer-events: none !important;
 }
+
+/* Native control theme alignment (scrollbars, <select>, form controls) */
+html {
+  color-scheme: light;
+}
+html.dark {
+  color-scheme: dark;
+}
+
+/* Crisp keyboard-only focus rings respecting the active accent theme */
+:where(button, a, select, summary, [role="button"], [tabindex="0"]):focus-visible {
+  outline: 2px solid var(--ff-accent, #2997FF);
+  outline-offset: 2px;
+}
+
+/* Refined thin scrollbars for drawers, ribbons & dialogs */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.35) transparent;
+}
+html.dark * {
+  scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
+}
+
+/* Text selection respects the active accent theme */
+::selection {
+  background-color: var(--ff-accent-soft, rgba(217, 48, 37, 0.2));
+}
+
+/* Windows High Contrast / forced-colors crisp boundaries */
+@media (forced-colors: active) {
+  [role="dialog"],
+  [data-floating-panel],
+  [data-sign-forms-menu="true"],
+  [data-more-menu="true"],
+  [data-insert-menu="true"] {
+    border: 1px solid CanvasText !important;
+  }
+  :where(button, a, select, summary, [role="button"], [tabindex="0"]):focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+}
+
+/* Clean browser printing: hide app chrome, toolbars, drawers & floating panels */
+@media print {
+  html,
+  body,
+  #root,
+  .ff-app-shell {
+    position: static !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  header[data-locked-top-bar="true"],
+  [data-mobile-header="true"],
+  [data-desktop-toolbar="true"],
+  [data-desktop-format-ribbon="true"],
+  footer[data-locked-bottom-bar="true"],
+  [data-mobile-bottom-bar="true"],
+  [data-floating-panel],
+  [data-stickers-drawer="true"],
+  [data-hw-undo-chip="true"],
+  [data-update-ready-banner="true"],
+  [role="status"] {
+    display: none !important;
+  }
+}
+
+

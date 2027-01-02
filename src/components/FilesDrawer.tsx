@@ -149,6 +149,7 @@ import {
   type AppUpdateState,
 } from '../engines/appUpdateEngine';
 import {requestPersistentStorage} from '../engines/workingCopyDb';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 
 interface FilesDrawerProps {
   open: boolean;
@@ -335,6 +336,10 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   const [forceRefreshing, setForceRefreshing] = useState(false);
   const [customFontsTick, setCustomFontsTick] = useState(0);
   const vaultRefreshSeqRef = useRef(0);
+  const drawerPresence = useAnimatedPresence(open, {
+    exitDurationMs: 165,
+    enterDurationMs: 220,
+  });
 
   useEffect(() => {
     const unsubUpdate = subscribeAppUpdateState(setUpdateState);
@@ -501,7 +506,7 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
     return counts;
   }, [reconciledRecents]);
 
-  if (!open) return null;
+  if (!drawerPresence.isMounted) return null;
 
   const handleImportToVault = async (fileList: FileList | File[] | null) => {
     const picked = fileList ? Array.from(fileList) : [];
@@ -623,8 +628,17 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex bg-black/45">
-      <div className="w-full max-w-4xl bg-white dark:bg-[#18202F] border-r border-[#DDE2EA] dark:border-[#283347] shadow-2xl flex flex-col sm:flex-row h-full overflow-hidden">
+    <div
+      className={`fixed inset-0 z-50 flex bg-black/45 ${
+        drawerPresence.isExiting ? 'ff-modal-backdrop-exit' : 'ff-modal-backdrop-enter'
+      }`}
+    >
+      <div
+        onAnimationEnd={drawerPresence.handleAnimationEnd}
+        className={`w-full max-w-4xl bg-white dark:bg-[#18202F] border-r border-[#DDE2EA] dark:border-[#283347] shadow-2xl flex flex-col sm:flex-row h-full overflow-hidden ${
+          drawerPresence.isExiting ? 'ff-drawer-left-exit' : 'ff-drawer-left-enter'
+        }`}
+      >
         {/* Left Navigation Strip */}
         <nav className="w-full sm:w-52 bg-[#162032] dark:bg-[#0B0F17] text-slate-200 p-4 flex flex-col justify-between shrink-0">
           <div className="space-y-4">
@@ -692,7 +706,10 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
         </nav>
 
         {/* Right Backstage Workspace */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-5 text-[#141B29] dark:text-slate-100">
+        <div
+          key={section}
+          className="flex-1 overflow-y-auto p-6 space-y-5 text-[#141B29] dark:text-slate-100 ff-view-fade"
+        >
           {section === 'notebooks' && (
             <div className="space-y-4">
               <div>
@@ -1039,8 +1056,8 @@ export const FilesDrawer: React.FC<FilesDrawerProps> = ({
                           </div>
                           <div className="h-1 w-full rounded-full bg-[#E2E8F0] dark:bg-[#243044] overflow-hidden">
                             <div
-                              className="h-full bg-[#D93025]"
-                              style={{width: `${pct}%`}}
+                              className="h-full w-full bg-[#D93025] ff-progress-scale"
+                              style={{'--ff-progress': Math.max(0, Math.min(1, pct / 100))} as React.CSSProperties}
                             />
                           </div>
                         </button>

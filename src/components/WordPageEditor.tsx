@@ -319,7 +319,7 @@ export const WordPageEditor: React.FC<WordPageEditorProps> = ({
               e.preventDefault();
             }
           }}
-          className="absolute top-1.5 left-1/2 -translate-x-1/2 z-30 max-w-[96%] flex items-center gap-0.5 px-2 py-1 rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white/95 dark:bg-[#0F172A]/95 backdrop-blur-sm shadow-lg overflow-x-auto no-scrollbar"
+          className="absolute top-1.5 left-1/2 -translate-x-1/2 z-30 max-w-[96%] flex items-center gap-0.5 px-2 py-1 rounded-lg border border-[#CBD5E1] dark:border-[#334155] bg-white/95 dark:bg-[#0F172A]/95 backdrop-blur-sm shadow-lg overflow-x-auto no-scrollbar ff-popover-enter"
         >
           <select
             aria-label="Heading style"

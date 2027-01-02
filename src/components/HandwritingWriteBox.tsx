@@ -373,7 +373,7 @@ export const HandwritingWriteBox: React.FC<HandwritingWriteBoxProps> = ({
             </div>
           )}
           {recognizing && (
-            <div className="pointer-events-none absolute top-1.5 right-2 inline-flex items-center gap-1 rounded bg-white/90 px-1.5 py-0.5 text-[10px] font-medium text-[#D93025] shadow-sm">
+            <div className="pointer-events-none absolute top-1.5 right-2 inline-flex items-center gap-1 rounded bg-white/90 dark:bg-[#1E293B]/90 px-1.5 py-0.5 text-[10px] font-medium text-[#D93025] shadow-sm">
               <Loader2 className="w-3 h-3 animate-spin" />
               <span>Recognising…</span>
             </div>

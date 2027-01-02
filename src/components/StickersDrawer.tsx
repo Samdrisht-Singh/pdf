@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {
   deleteCustomSticker,
   importCustomStickerFile,
@@ -84,7 +85,12 @@ export const StickersDrawer: React.FC<StickersDrawerProps> = ({
     };
   }, [open]);
 
-  if (!open) return null;
+  const drawerPresence = useAnimatedPresence(open, {
+    enterDurationMs: 200,
+    exitDurationMs: 150,
+  });
+
+  if (!drawerPresence.isMounted) return null;
 
   const handleDragStart = (
     e: React.DragEvent,
@@ -174,7 +180,12 @@ export const StickersDrawer: React.FC<StickersDrawerProps> = ({
     <aside
       data-stickers-drawer="true"
       aria-label="Stickers and Sticky Notes Drawer"
-      className="fixed top-[86px] md:top-[84px] right-2 bottom-16 md:bottom-11 w-[min(92vw,310px)] z-[65] flex flex-col rounded-2xl border border-[#DDE2EA] dark:border-[#243044] bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md shadow-2xl overflow-hidden text-[#141B29] dark:text-slate-100 select-none"
+      onAnimationEnd={drawerPresence.handleAnimationEnd}
+      className={`fixed top-[86px] md:top-[84px] right-2 bottom-16 md:bottom-11 w-[min(92vw,310px)] z-[65] flex flex-col rounded-2xl border border-[#DDE2EA] dark:border-[#243044] bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md shadow-2xl overflow-hidden text-[#141B29] dark:text-slate-100 select-none ${
+        drawerPresence.isExiting
+          ? 'ff-drawer-right-exit pointer-events-none'
+          : 'ff-drawer-right-enter'
+      }`}
     >
       {/* Header */}
       <div className="px-3 py-2.5 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between gap-2 shrink-0 bg-white/90 dark:bg-[#18202F]/90">

@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import React, {useEffect, useRef, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {
   DEFAULT_ATTRIBUTION_TEXT,
   inspectStudyPackFolio,
@@ -156,7 +157,12 @@ export const StudyPackModal: React.FC<StudyPackModalProps> = ({
     }
   }, [open, pendingImportFile, onConsumePendingImportFile]);
 
-  if (!open) return null;
+  const modalPresence = useAnimatedPresence(open, {
+    enterDurationMs: 200,
+    exitDurationMs: 145,
+  });
+
+  if (!modalPresence.isMounted) return null;
 
   const handleExportSubmit = async () => {
     if (!hasActiveDoc || exporting) return;
@@ -207,7 +213,12 @@ export const StudyPackModal: React.FC<StudyPackModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-3 sm:p-4"
+      onAnimationEnd={modalPresence.handleAnimationEnd}
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-3 sm:p-4 ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -216,7 +227,9 @@ export const StudyPackModal: React.FC<StudyPackModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label="Study Packs and Offline PWA"
-        className="w-full max-w-2xl max-h-[90vh] rounded-2xl bg-white dark:bg-[#141B29] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl flex flex-col overflow-hidden text-[#141B29] dark:text-slate-100"
+        className={`w-full max-w-2xl max-h-[90vh] rounded-2xl bg-white dark:bg-[#141B29] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl flex flex-col overflow-hidden text-[#141B29] dark:text-slate-100 ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
       >
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between gap-3">

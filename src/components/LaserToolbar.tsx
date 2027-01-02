@@ -65,8 +65,18 @@ export const LaserToolbar: React.FC<LaserToolbarProps> = ({
         setCustomiseOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setCustomiseOpen(false);
+      }
+    };
     window.addEventListener('pointerdown', onPointerDown);
-    return () => window.removeEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
   }, [customiseOpen]);
 
   return (
@@ -79,7 +89,7 @@ export const LaserToolbar: React.FC<LaserToolbarProps> = ({
       aria-label="Laser Pointer Controls"
     >
       {/* NoteIn-style sleek horizontal laser strip */}
-      <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#1E2025]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-white/12 shadow-[0_8px_28px_rgba(0,0,0,0.22)] overflow-x-auto no-scrollbar max-w-full">
+      <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/95 dark:bg-[#1E2025]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-white/12 shadow-[0_8px_28px_rgba(0,0,0,0.22)] overflow-x-auto no-scrollbar max-w-full ff-popover-enter">
         {/* Mode toggles */}
         <div
           className="flex items-center gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-black/35 shrink-0"
@@ -215,7 +225,7 @@ export const LaserToolbar: React.FC<LaserToolbarProps> = ({
 
       {/* Expandable fine-tune popover */}
       {customiseOpen && (
-        <div className="w-[300px] max-w-[calc(100vw-24px)] rounded-xl bg-white/98 dark:bg-[#1A1C22]/98 backdrop-blur-md border border-[#E2E8F0] dark:border-white/12 shadow-2xl p-3.5 space-y-3 text-xs text-[#141B29] dark:text-slate-100">
+        <div className="w-[300px] max-w-[calc(100vw-24px)] rounded-xl bg-white/98 dark:bg-[#1A1C22]/98 backdrop-blur-md border border-[#E2E8F0] dark:border-white/12 shadow-2xl p-3.5 space-y-3 text-xs text-[#141B29] dark:text-slate-100 ff-popover-enter">
           <div className="flex items-center justify-between">
             <span className="font-semibold text-[12.5px]">Laser Adjustments</span>
             <button

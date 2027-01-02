@@ -1150,10 +1150,10 @@ export const EditableTableBlock: React.FC<EditableTableBlockProps> = ({
               {fontPickerOpen &&
                 createPortal(
                   <div
-                    className="fixed inset-0 z-[120] flex items-center justify-center p-3 bg-black/20"
+                    className="fixed inset-0 z-[120] flex items-center justify-center p-3 bg-black/20 ff-modal-backdrop-enter"
                     onClick={() => setFontPickerOpen(false)}
                   >
-                    <div onClick={(e) => e.stopPropagation()}>
+                    <div className="ff-modal-enter" onClick={(e) => e.stopPropagation()}>
                       <FontPicker
                         mode="popover"
                         title="Table Cell Font"

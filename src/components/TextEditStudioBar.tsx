@@ -163,6 +163,18 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
   }, []);
   void customFontsTick;
 
+  useEffect(() => {
+    if (popover === 'none') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setPopover('none');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [popover]);
+
   const stepFontSize = (delta: number) => {
     const next = Math.max(8, Math.min(72, Math.round(format.fontSize) + delta));
     onPatchFormat({fontSize: next});
@@ -180,10 +192,10 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
         createPortal(
           <div
             data-text-edit-font-popover="true"
-            className="fixed inset-0 z-[120] flex items-center justify-center p-2 sm:p-3 bg-black/20 max-h-[100dvh]"
+            className="fixed inset-0 z-[120] flex items-center justify-center p-2 sm:p-3 bg-black/20 max-h-[100dvh] ff-modal-backdrop-enter"
             onClick={() => setPopover('none')}
           >
-          <div className="flex flex-col max-h-full max-w-full min-h-0" onClick={(e) => e.stopPropagation()}>
+          <div className="flex flex-col max-h-full max-w-full min-h-0 ff-modal-enter" onClick={(e) => e.stopPropagation()}>
             <FontPicker
               mode="popover"
               className="min-h-0 max-h-full"
@@ -248,7 +260,7 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
       {popover === 'writing-style' && (
         <div
           data-writing-style-popover="true"
-          className="w-80 sm:w-96 max-w-[calc(100vw-16px)] rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-3.5 space-y-2.5 text-xs text-[#141B29] dark:text-slate-100 max-h-[65dvh] overflow-y-auto"
+          className="w-80 sm:w-96 max-w-[calc(100vw-16px)] rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-3.5 space-y-2.5 text-xs text-[#141B29] dark:text-slate-100 max-h-[65dvh] overflow-y-auto ff-popover-enter"
         >
           <div className="flex items-center justify-between">
             <span className="font-semibold">Writing Style &amp; Paper Feel</span>
@@ -320,13 +332,14 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
 
       {/* Contextual Popover: More Home Formatting (Case, Lists, Indent, Clear) */}
       {popover === 'more-format' && (
-        <div className="w-80 max-w-[calc(100vw-16px)] max-h-[65dvh] overflow-y-auto rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-3.5 space-y-3 text-xs text-[#141B29] dark:text-slate-100">
+        <div className="w-80 max-w-[calc(100vw-16px)] max-h-[65dvh] overflow-y-auto rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-3.5 space-y-3 text-xs text-[#141B29] dark:text-slate-100 ff-popover-enter">
           <div className="flex items-center justify-between">
             <span className="font-semibold">Paragraph, Lists &amp; Case</span>
             <button
               type="button"
               onClick={() => setPopover('none')}
               className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              aria-label="Close Paragraph, Lists and Case popover"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -450,13 +463,14 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
 
       {/* Contextual Popovers: Spacing / Find & Replace / Edit History */}
       {popover === 'spacing' && (
-        <div className="w-72 max-w-[calc(100vw-16px)] max-h-[65dvh] overflow-y-auto rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-3.5 space-y-3 text-xs text-[#141B29] dark:text-slate-100">
+        <div className="w-72 max-w-[calc(100vw-16px)] max-h-[65dvh] overflow-y-auto rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-3.5 space-y-3 text-xs text-[#141B29] dark:text-slate-100 ff-popover-enter">
           <div className="flex items-center justify-between">
             <span className="font-semibold">Line &amp; Letter Spacing</span>
             <button
               type="button"
               onClick={() => setPopover('none')}
               className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              aria-label="Close Line and Letter Spacing popover"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -503,7 +517,7 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
             if (!findQuery) return;
             onFindAndReplace(findQuery, replaceValue, matchCase);
           }}
-          className="w-80 max-w-[calc(100vw-16px)] max-h-[65dvh] overflow-y-auto rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-3.5 space-y-2.5 text-xs text-[#141B29] dark:text-slate-100"
+          className="w-80 max-w-[calc(100vw-16px)] max-h-[65dvh] overflow-y-auto rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-3.5 space-y-2.5 text-xs text-[#141B29] dark:text-slate-100 ff-popover-enter"
         >
           <div className="flex items-center justify-between">
             <span className="font-semibold">Find &amp; Replace (This Page)</span>
@@ -511,6 +525,7 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
               type="button"
               onClick={() => setPopover('none')}
               className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              aria-label="Close Find and Replace popover"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -551,7 +566,7 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
       )}
 
       {popover === 'history' && (
-        <div className="w-80 max-w-[calc(100vw-16px)] max-h-[min(15rem,65dvh)] flex flex-col rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl overflow-hidden text-xs text-[#141B29] dark:text-slate-100">
+        <div className="w-80 max-w-[calc(100vw-16px)] max-h-[min(15rem,65dvh)] flex flex-col rounded-2xl bg-white/95 dark:bg-[#151C28]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl overflow-hidden text-xs text-[#141B29] dark:text-slate-100 ff-popover-enter">
           <div className="px-3.5 py-2.5 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between">
             <span className="font-semibold">
               Text Edit History ({editHistory.length})
@@ -560,6 +575,7 @@ export const TextEditStudioBar: React.FC<TextEditStudioBarProps> = ({
               type="button"
               onClick={() => setPopover('none')}
               className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              aria-label="Close Text Edit History popover"
             >
               <X className="w-3.5 h-3.5" />
             </button>

@@ -2087,7 +2087,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
     : settings.tool === 'lasso'
       ? 'cursor-crosshair'
       : settings.tool === 'eraser-stroke' || settings.tool === 'eraser-area'
-        ? 'cursor-none'
+        ? 'cursor-cell'
         : 'cursor-crosshair';
 
   return (
@@ -2163,7 +2163,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
                       )
                 ),
               }}
-              className="absolute z-40 pointer-events-auto h-9 px-2 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-md flex items-center gap-1.5 ff-popup-enter text-[11px]"
+              className="absolute z-40 pointer-events-auto h-9 px-2 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-md flex items-center gap-1.5 ff-popover-enter text-[11px]"
             >
               <button
                 type="button"
@@ -2272,7 +2272,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
                     )
               ),
             }}
-            className="absolute z-40 pointer-events-auto h-9 px-1.5 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-lg flex items-center gap-1 ff-popup-enter text-[11px]"
+            className="absolute z-40 pointer-events-auto h-9 px-1.5 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-lg flex items-center gap-1 ff-popover-enter text-[11px]"
           >
             <span className="px-1.5 font-semibold tabular-nums text-[#D93025] whitespace-nowrap">
               {totalSelectedCount} selected
@@ -2508,7 +2508,7 @@ const StylusInkLayerInner: React.FC<StylusInkLayerProps> = ({
               {isOpen && (
                 <div
                   data-hw-quiet-marker-popover="true"
-                  className="absolute left-0 top-6 z-50 w-52 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-lg p-2 space-y-1.5 text-[11px] ff-popup-enter"
+                  className="absolute left-0 top-6 z-50 w-52 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#2A364B] shadow-lg p-2 space-y-1.5 text-[11px] ff-popover-enter"
                 >
                   <div className="flex items-center justify-between gap-1 text-[10px] text-[#5A6578] dark:text-slate-400">
                     <span className="font-semibold text-[#141B29] dark:text-slate-200">

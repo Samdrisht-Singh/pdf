@@ -1074,7 +1074,7 @@ export const StudyNotesPanel: React.FC<StudyNotesPanelProps> = ({
             {exportMenuOpen && (
               <div
                 data-note-export-menu="true"
-                className="absolute right-0 top-9 z-50 w-60 rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 text-xs ff-popup-enter"
+                className="absolute right-0 top-9 z-50 w-60 rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 text-xs ff-popover-enter"
               >
                 <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
                   Export Note (4 Formats)

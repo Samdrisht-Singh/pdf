@@ -7,7 +7,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import React, {useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {
   deleteUserCustomStamp,
   exportCustomRegisterPdf,
@@ -95,7 +96,24 @@ export const RegisterDesignerModal: React.FC<RegisterDesignerModalProps> = ({
     [config.footerTemplate, config.subject, config.date, config.pageCount]
   );
 
-  if (!open) return null;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, onClose]);
+
+  const modalPresence = useAnimatedPresence(open, {
+    enterDurationMs: 200,
+    exitDurationMs: 145,
+  });
+
+  if (!modalPresence.isMounted) return null;
 
   const linePx = mmToCssPx(config.lineSpacingMm);
   const linePt = mmToPdfPt(config.lineSpacingMm);
@@ -152,7 +170,12 @@ export const RegisterDesignerModal: React.FC<RegisterDesignerModalProps> = ({
   return (
     <div
       data-register-designer-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/45 backdrop-blur-[2px]"
+      onAnimationEnd={modalPresence.handleAnimationEnd}
+      className={`fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/45 backdrop-blur-[2px] ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -160,7 +183,11 @@ export const RegisterDesignerModal: React.FC<RegisterDesignerModalProps> = ({
       aria-modal="true"
       aria-label="Custom Paper and Register Designer"
     >
-      <div className="w-full max-w-4xl max-h-[88vh] rounded-2xl border border-[#DCE1EA] dark:border-[#2A364B] bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 shadow-2xl flex flex-col overflow-hidden">
+      <div
+        className={`w-full max-w-4xl max-h-[88vh] rounded-2xl border border-[#DCE1EA] dark:border-[#2A364B] bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 shadow-2xl flex flex-col overflow-hidden ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
+      >
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5">

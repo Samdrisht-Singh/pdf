@@ -267,8 +267,18 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
         setPopoverSlot(null);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setPopoverSlot(null);
+      }
+    };
     window.addEventListener('pointerdown', onDown);
-    return () => window.removeEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
   }, [popoverSlot]);
 
   const isLaserActive = laserActive || settings.tool === 'laser';
@@ -744,7 +754,7 @@ export const StylusToolbar: React.FC<StylusToolbarProps> = ({
       {popoverSlot && (
         <div
           data-studio-popover={popoverSlot}
-          className="w-[320px] max-w-[calc(100vw-20px)] max-h-[calc(100dvh-160px)] overflow-y-auto rounded-xl bg-white/98 dark:bg-[#1A1C22]/98 backdrop-blur-md border border-[#E2E8F0] dark:border-white/12 shadow-2xl p-3 space-y-2.5 text-xs text-[#141B29] dark:text-slate-100"
+          className="w-[320px] max-w-[calc(100vw-20px)] max-h-[calc(100dvh-160px)] overflow-y-auto rounded-xl bg-white/98 dark:bg-[#1A1C22]/98 backdrop-blur-md border border-[#E2E8F0] dark:border-white/12 shadow-2xl p-3 space-y-2.5 text-xs text-[#141B29] dark:text-slate-100 ff-popover-enter"
         >
           <div className="flex items-center justify-between">
             <span className="text-[11.5px] font-semibold capitalize">

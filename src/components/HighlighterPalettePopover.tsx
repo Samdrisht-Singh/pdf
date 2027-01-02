@@ -96,7 +96,7 @@ export const HighlighterPalettePopover: React.FC<
       }}
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
-      className="fixed w-[276px] max-w-[calc(100vw-20px)] overflow-y-auto rounded-xl border border-[#DDE2EA] dark:border-[#2A374E] bg-white dark:bg-[#151C28] shadow-2xl p-3 space-y-2.5 text-xs select-none z-[95]"
+      className="fixed w-[276px] max-w-[calc(100vw-20px)] overflow-y-auto rounded-xl border border-[#DDE2EA] dark:border-[#2A374E] bg-white dark:bg-[#151C28] shadow-2xl p-3 space-y-2.5 text-xs select-none z-[95] ff-popover-enter"
     >
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">

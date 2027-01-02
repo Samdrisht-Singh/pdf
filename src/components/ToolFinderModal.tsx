@@ -16,6 +16,7 @@ import {
   type ToolFinderItem,
   type ToolSearchMatch,
 } from '../engines/toolFinderEngine';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 
 interface ToolFinderModalProps {
   open: boolean;
@@ -40,6 +41,10 @@ export const ToolFinderModal: React.FC<ToolFinderModalProps> = ({
   const [explainOpenId, setExplainOpenId] = useState<string | null>(null);
   const [usage, setUsage] = useState(() => loadToolFinderUsage());
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const modalPresence = useAnimatedPresence(open, {
+    exitDurationMs: 150,
+    enterDurationMs: 200,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -108,7 +113,7 @@ export const ToolFinderModal: React.FC<ToolFinderModalProps> = ({
     setSelectedIndex(0);
   }, [query, activeCategory]);
 
-  if (!open) return null;
+  if (!modalPresence.isMounted) return null;
 
   const executeMatch = (m: ToolSearchMatch) => {
     if (m.disabled) return;
@@ -221,7 +226,9 @@ export const ToolFinderModal: React.FC<ToolFinderModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[70] bg-black/45 backdrop-blur-xs flex items-start justify-center pt-[10vh] px-3 pb-4"
+      className={`fixed inset-0 z-[70] bg-black/45 backdrop-blur-xs flex items-start justify-center pt-[10vh] px-3 pb-4 ${
+        modalPresence.isExiting ? 'ff-modal-backdrop-exit' : 'ff-modal-backdrop-enter'
+      }`}
       onClick={onClose}
       onKeyDown={handleKeyDown}
       role="dialog"
@@ -230,7 +237,10 @@ export const ToolFinderModal: React.FC<ToolFinderModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl max-h-[78vh] rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl flex flex-col overflow-hidden ff-popup-enter"
+        onAnimationEnd={modalPresence.handleAnimationEnd}
+        className={`w-full max-w-xl max-h-[78vh] rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl flex flex-col overflow-hidden ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
       >
         {/* Search Input Header */}
         <div className="flex items-center gap-2 px-3.5 py-2.5 border-b border-[#E2E8F0] dark:border-[#243044]">

@@ -1526,10 +1526,10 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
                 {showFontPicker &&
                   createPortal(
                     <div
-                      className="fixed inset-0 z-[120] flex items-center justify-center p-2 sm:p-3 bg-black/20 max-h-[100dvh]"
+                      className="fixed inset-0 z-[120] flex items-center justify-center p-2 sm:p-3 bg-black/20 max-h-[100dvh] ff-modal-backdrop-enter"
                       onClick={() => setShowFontPicker(false)}
                     >
-                    <div className="flex flex-col max-h-full max-w-full min-h-0" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex flex-col max-h-full max-w-full min-h-0 ff-modal-enter" onClick={(e) => e.stopPropagation()}>
                       <FontPicker
                         mode="popover"
                         className="min-h-0 max-h-full"
@@ -2335,10 +2335,11 @@ export const StickyNoteCard: React.FC<StickyNoteCardProps> = ({
         createPortal(
           <div
             role="menu"
+            aria-label="Sticky note actions"
             data-sticky-context-menu="true"
             onPointerDown={(e) => e.stopPropagation()}
             style={{left: contextMenu.x, top: contextMenu.y}}
-            className="fixed z-[1000] min-w-[168px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] shadow-xl py-1 text-xs font-sans text-slate-800 dark:text-slate-100 select-none"
+            className="fixed z-[1000] min-w-[168px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#18202F] shadow-xl py-1 text-xs font-sans text-slate-800 dark:text-slate-100 select-none ff-popover-enter"
           >
             <button
               type="button"

@@ -19,6 +19,7 @@ import {
   BookOpen,
   BookOpenCheck,
   BookPlus,
+  Bold,
   BrainCircuit,
   CalendarClock,
   Check,
@@ -55,6 +56,7 @@ import {
   Home,
   ImagePlus,
   Info,
+  Italic,
   Keyboard,
   Lasso,
   Layers,
@@ -145,9 +147,11 @@ import {
   subscribeCustomFonts,
 } from './engines/customFontsDb';
 import {
+  getAllAvailableFonts,
   loadStudyPresetDropInFonts,
   resolveFontSpec,
 } from './engines/handwritingFontsEngine';
+import {useAnimatedPresence} from './hooks/useAnimatedPresence';
 import {
   StickersDrawer,
   type StickerPlacementRequest,
@@ -689,9 +693,16 @@ export default function App() {
   const [focusMode, setFocusMode] = useState(false);
   const [showStartScreen, setShowStartScreen] = useState(false);
   const [insertMenuOpen, setInsertMenuOpen] = useState(false);
+  const {isMounted: renderInsertMenu, isExiting: insertMenuExiting} = useAnimatedPresence(
+    insertMenuOpen,
+    {exitDurationMs: 110, enterDurationMs: 140}
+  );
   const [fontPickerOpen, setFontPickerOpen] = useState(false);
   const [customFontsVersion, setCustomFontsVersion] = useState(0);
-  void customFontsVersion;
+  const allFormatFonts = useMemo(() => {
+    void customFontsVersion;
+    return getAllAvailableFonts();
+  }, [customFontsVersion]);
   const fontPickerAnchorRef = useRef<PopoverAnchorRect | null>(null);
   const [fontPickerPos, setFontPickerPos] = useState<ClampedPopoverPosition>(() => ({
     top: 84,
@@ -707,6 +718,11 @@ export default function App() {
     maxHeight: number;
   }>({top: 84, left: 240, maxHeight: 480});
   const [signFormsMenuOpen, setSignFormsMenuOpen] = useState(false);
+  const {isMounted: renderSignFormsMenu, isExiting: signFormsMenuExiting} =
+    useAnimatedPresence(signFormsMenuOpen, {
+      exitDurationMs: 110,
+      enterDurationMs: 140,
+    });
   const [signFormsMenuPos, setSignFormsMenuPos] = useState<{
     top: number;
     left: number;
@@ -714,6 +730,10 @@ export default function App() {
   }>({top: 84, left: 320, maxHeight: 480});
   const [flattenConfirmOpen, setFlattenConfirmOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const {isMounted: renderMoreMenu, isExiting: moreMenuExiting} = useAnimatedPresence(
+    moreMenuOpen,
+    {exitDurationMs: 110, enterDurationMs: 140}
+  );
   const [moreMenuPos, setMoreMenuPos] = useState<{
     top: number;
     right: number;
@@ -3652,6 +3672,26 @@ export default function App() {
     };
   }, [newTabMenuOpen]);
 
+  // Close Recently Closed Tabs dropdown on outside click / Escape
+  useEffect(() => {
+    if (!recentlyClosedMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (!target?.closest('[data-recently-closed-menu="true"]')) {
+        setRecentlyClosedMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRecentlyClosedMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [recentlyClosedMenuOpen]);
+
   // Close Insert & Sign/Forms dropdowns on outside pointerdown or Escape
   useEffect(() => {
     if (!insertMenuOpen) {
@@ -3706,6 +3746,30 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [flattenConfirmOpen]);
+
+  useEffect(() => {
+    if (!pendingDeletePages || pendingDeletePages.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPendingDeletePages(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [pendingDeletePages]);
+
+  useEffect(() => {
+    if (!pendingCloseFailTabId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPendingCloseFailTabId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [pendingCloseFailTabId]);
 
   // Close toolbar "More" overflow menu on outside click or Escape
   useEffect(() => {
@@ -9352,7 +9416,7 @@ export default function App() {
 
       {/* TOP DOCUMENT TAB STRIP (Desktop/Tablet, hidden in Focus Mode) */}
       {!focusMode && (
-        <header data-locked-top-bar="true" className="relative z-50 hidden md:flex w-full max-w-full min-w-0 overflow-x-auto no-scrollbar h-9 bg-[#141C2B] dark:bg-[#0A0E16] text-white items-center justify-between gap-2 px-2.5 shrink-0 select-none">
+        <header data-locked-top-bar="true" className="relative z-50 ff-desktop-flex w-full max-w-full min-w-0 overflow-x-auto no-scrollbar h-9 bg-[#141C2B] dark:bg-[#0A0E16] text-white items-center justify-between gap-2 px-2.5 shrink-0 select-none">
           <div className="flex items-center gap-1.5 min-w-0 flex-1 h-full">
             <button
               type="button"
@@ -9459,18 +9523,19 @@ export default function App() {
               })}
 
               {recentlyClosedTabs.length > 0 && (
-                <div className="relative shrink-0 mb-0.5">
+                <div data-recently-closed-menu="true" className="relative shrink-0 mb-0.5">
                   <button
                     type="button"
                     onClick={() => setRecentlyClosedMenuOpen((v) => !v)}
                     className="h-6 px-1.5 flex items-center gap-1 rounded text-[10px] text-slate-300 hover:bg-white/15 hover:text-white ff-btn-press ff-focus-ring shrink-0 cursor-pointer"
                     title="Recently closed tabs (Alt+Shift+T to reopen last)"
                     aria-label="Recently closed tabs"
+                    aria-expanded={recentlyClosedMenuOpen}
                   >
                     <span>Closed ({recentlyClosedTabs.length})</span>
                   </button>
                   {recentlyClosedMenuOpen && (
-                    <div className="fixed z-50 mt-1 w-60 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1 text-xs text-[#141B29] dark:text-slate-100">
+                    <div className="fixed z-50 mt-1 w-60 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1 text-xs text-[#141B29] dark:text-slate-100 ff-popover-enter">
                       <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#5A6578] dark:text-slate-400 flex items-center justify-between">
                         <span>Recently closed</span>
                         <span className="font-mono">Alt+Shift+T</span>
@@ -9508,7 +9573,7 @@ export default function App() {
                   <Plus className="w-3.5 h-3.5" />
                 </button>
                 {newTabMenuOpen && (
-                  <div className="fixed z-50 mt-1 w-48 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1 text-xs text-[#141B29] dark:text-slate-100">
+                  <div className="fixed z-50 mt-1 w-48 rounded-xl bg-white dark:bg-[#161E2E] border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1 text-xs text-[#141B29] dark:text-slate-100 ff-popover-enter">
                     <button
                       type="button"
                       onClick={() => {
@@ -9653,7 +9718,7 @@ export default function App() {
           {/* Mobile Compact Header (< 768px) — calm, readable title, >=40px touch targets */}
           <div
             data-mobile-header="true"
-            className="flex md:hidden w-full max-w-full min-w-0 overflow-x-auto no-scrollbar shrink-0 min-h-[48px] px-2 pt-[env(safe-area-inset-top)] items-center justify-between gap-1.5"
+            className="ff-mobile-flex w-full max-w-full min-w-0 overflow-x-auto no-scrollbar shrink-0 min-h-[48px] px-2 pt-[env(safe-area-inset-top)] items-center justify-between gap-1.5"
           >
             <div className="flex items-center gap-1.5 min-w-0 flex-1">
               <button
@@ -9751,7 +9816,7 @@ export default function App() {
             ref={desktopToolbarRef}
             data-desktop-toolbar="true"
             data-locked-top-bar="true"
-            className="hidden md:flex w-full max-w-full min-w-0 shrink-0 h-11 px-2 lg:px-2.5 items-center justify-between gap-1.5 lg:gap-2 overflow-x-auto no-scrollbar"
+            className="ff-desktop-flex w-full max-w-full min-w-0 shrink-0 h-11 px-2 lg:px-2.5 items-center justify-between gap-1.5 lg:gap-2 overflow-x-auto no-scrollbar"
           >
             {/* Group 1: User-customizable File CTA, Import, History & Customize Shortcut */}
             <div className="flex items-center gap-1 shrink-0">
@@ -9970,37 +10035,6 @@ export default function App() {
                       >
                         +
                       </button>
-                      {highlighterPaletteOpen && (
-                        <HighlighterPalettePopover
-                          activeColor={activeColor}
-                          settings={highlighterSettings}
-                          anchorRect={highlighterPaletteAnchor}
-                          onSelectColor={(hex) => {
-                            lastHighlightColorRef.current = hex;
-                            setActiveColor(hex);
-                            setActiveTool('highlight');
-                            setHighlighterSettings((prev) =>
-                              selectHighlighterColorIntoToolbar(prev, hex)
-                            );
-                            handlePatchNotebookTheme({
-                              highlighterColor: hex,
-                              ...(activeNotebookTheme.studio
-                                ? {
-                                    studio: {
-                                      ...activeNotebookTheme.studio,
-                                      highlighter: {
-                                        ...activeNotebookTheme.studio.highlighter,
-                                        color: hex,
-                                      },
-                                    },
-                                  }
-                                : {}),
-                            });
-                          }}
-                          onUpdateSettings={setHighlighterSettings}
-                          onClose={() => setHighlighterPaletteOpen(false)}
-                        />
-                      )}
                     </div>
                   )}
 
@@ -10168,7 +10202,7 @@ export default function App() {
                         <ChevronDown className="w-3.5 h-3.5 ff-chevron-rotate" />
                       </button>
 
-                      {insertMenuOpen && (
+                      {renderInsertMenu && (
                         <div
                           data-insert-menu="true"
                           style={{
@@ -10177,7 +10211,9 @@ export default function App() {
                             maxHeight: `${insertMenuPos.maxHeight}px`,
                             maxWidth: 'calc(100vw - 16px)',
                           }}
-                          className="fixed z-50 w-80 overflow-y-auto overflow-x-hidden rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-2 text-xs ff-popup-enter space-y-1.5"
+                          className={`fixed z-50 w-80 overflow-y-auto overflow-x-hidden rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-2 text-xs space-y-1.5 ${
+                            insertMenuExiting ? 'ff-popover-exit pointer-events-none' : 'ff-popover-enter'
+                          }`}
                         >
                           <div className="sticky top-0 z-10 bg-white dark:bg-[#161E2E] pb-1">
                             <input
@@ -10470,7 +10506,7 @@ export default function App() {
                         <ChevronDown className="w-3.5 h-3.5 shrink-0" />
                       </button>
 
-                      {signFormsMenuOpen && (
+                      {renderSignFormsMenu && (
                         <div
                           data-sign-forms-menu="true"
                           style={{
@@ -10479,7 +10515,11 @@ export default function App() {
                             maxHeight: `${signFormsMenuPos.maxHeight}px`,
                             maxWidth: 'calc(100vw - 16px)',
                           }}
-                          className="fixed z-50 w-60 overflow-y-auto rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 text-xs ff-popup-enter space-y-0.5"
+                          className={`fixed z-50 w-60 overflow-y-auto rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-1.5 text-xs space-y-0.5 ${
+                            signFormsMenuExiting
+                              ? 'ff-popover-exit pointer-events-none'
+                              : 'ff-popover-enter'
+                          }`}
                         >
                           <div className="px-2 pt-0.5 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-slate-400">
                             Signatures &amp; Forms
@@ -11048,7 +11088,7 @@ export default function App() {
                     <ChevronDown className="w-3 h-3 opacity-75 ff-chevron-rotate" />
                   </button>
 
-                  {moreMenuOpen && (
+                  {renderMoreMenu && (
                     <div
                       data-toolbar-more-menu="true"
                       style={{
@@ -11057,7 +11097,9 @@ export default function App() {
                         maxWidth: 'calc(100vw - 16px)',
                         maxHeight: `${moreMenuPos.maxHeight}px`,
                       }}
-                      className="fixed z-50 w-80 overflow-y-auto overflow-x-hidden rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-2 text-xs ff-popup-enter space-y-2"
+                      className={`fixed z-50 w-80 overflow-y-auto overflow-x-hidden rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-xl p-2 text-xs space-y-2 ${
+                        moreMenuExiting ? 'ff-popover-exit pointer-events-none' : 'ff-popover-enter'
+                      }`}
                     >
                       {/* Overflowed Reader & Page Tools */}
                       {toolbarLayout.overflowIds.some(
@@ -11706,6 +11748,367 @@ export default function App() {
               )}
             </div>
           </div>
+
+          {/* Microsoft Word-style Quick Format & Markup Ribbon (desktop + split-screen, always 1-click access) */}
+          {activeTab && !showStartScreen && isReaderRibbon && (
+            <div
+              data-desktop-format-ribbon="true"
+              className="ff-desktop-flex w-full max-w-full min-w-0 flex-wrap items-center gap-1.5 px-2.5 py-1 bg-[#F8FAFC] dark:bg-[#111723] border-t border-[#E2E8F0] dark:border-[#243044] text-xs"
+            >
+              {/* Cursor / Select */}
+              <button
+                type="button"
+                onClick={() => setActiveTool('select')}
+                className={`h-7 px-2 rounded-md inline-flex items-center gap-1 text-[11px] font-medium ff-btn-press ff-focus-ring cursor-pointer shrink-0 ${
+                  activeTool === 'select' && !stylusActive
+                    ? 'bg-[#D93025]/12 text-[#D93025] border border-[#D93025]/35'
+                    : 'text-[#334155] dark:text-slate-200 border border-transparent hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                }`}
+                title="Cursor / Select & Scroll (Esc)"
+              >
+                <MousePointer2 className="w-3.5 h-3.5" />
+                <span>Cursor</span>
+              </button>
+
+              <span className="h-4 w-px bg-[#CBD5E1] dark:bg-[#2A364B] shrink-0" />
+
+              {/* Font Family Selector */}
+              <select
+                aria-label="Font family"
+                value={
+                  textEditFormat.fontFamily ??
+                  preferences.defaultWritingFont ??
+                  'kalam'
+                }
+                onChange={(e) => {
+                  const nextFont = e.target.value;
+                  handlePatchTextEditFormat({
+                    fontFamily: nextFont as typeof textEditFormat.fontFamily,
+                  });
+                  handlePatchNotebookTheme({
+                    fontFamily: nextFont as typeof activeNotebookTheme.fontFamily,
+                  });
+                }}
+                style={{
+                  fontFamily: resolveFontSpec(
+                    textEditFormat.fontFamily ??
+                      preferences.defaultWritingFont ??
+                      'kalam'
+                  ).cssFamily,
+                }}
+                className="h-7 max-w-[146px] min-w-[108px] rounded-md border border-[#CBD5E1] dark:border-[#2A364B] bg-white dark:bg-[#0F141E] px-1.5 text-[11.5px] text-[#141B29] dark:text-slate-100 focus:outline-none focus:border-[#D93025] cursor-pointer shrink-0"
+              >
+                {allFormatFonts.map((f) => (
+                  <option
+                    key={f.id}
+                    value={f.id}
+                    style={{fontFamily: f.cssFamily}}
+                  >
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+
+              {/* Font Size Stepper */}
+              <div className="inline-flex items-center rounded-md border border-[#CBD5E1] dark:border-[#2A364B] bg-white dark:bg-[#0F141E] h-7 overflow-hidden shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextSize = Math.max(
+                      8,
+                      (textEditFormat.fontSize ?? preferences.defaultFontSizePx ?? 14) - 1
+                    );
+                    handlePatchTextEditFormat({fontSize: nextSize});
+                    const lh = activeNotebookTheme.lineHeight || 24;
+                    handlePatchNotebookTheme({
+                      fontSizeRatio: Math.max(0.45, Math.min(1.2, nextSize / lh)),
+                    });
+                  }}
+                  className="w-6 h-full inline-flex items-center justify-center text-[#334155] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  title="Decrease font size"
+                  aria-label="Decrease font size"
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+                <span className="px-1.5 text-[11px] font-mono tabular-nums text-[#141B29] dark:text-slate-100 border-x border-[#E2E8F0] dark:border-[#243044]">
+                  {textEditFormat.fontSize ?? preferences.defaultFontSizePx ?? 14}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextSize = Math.min(
+                      48,
+                      (textEditFormat.fontSize ?? preferences.defaultFontSizePx ?? 14) + 1
+                    );
+                    handlePatchTextEditFormat({fontSize: nextSize});
+                    const lh = activeNotebookTheme.lineHeight || 24;
+                    handlePatchNotebookTheme({
+                      fontSizeRatio: Math.max(0.45, Math.min(1.2, nextSize / lh)),
+                    });
+                  }}
+                  className="w-6 h-full inline-flex items-center justify-center text-[#334155] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  title="Increase font size"
+                  aria-label="Increase font size"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              </div>
+
+              {/* Bold / Italic / Underline / Text Color */}
+              <div className="inline-flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    handlePatchTextEditFormat({isBold: !textEditFormat.isBold})
+                  }
+                  aria-pressed={Boolean(textEditFormat.isBold)}
+                  className={`w-7 h-7 rounded-md inline-flex items-center justify-center cursor-pointer ff-btn-press ${
+                    textEditFormat.isBold
+                      ? 'bg-[#D93025]/15 text-[#D93025] border border-[#D93025]/35'
+                      : 'text-[#334155] dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                  }`}
+                  title="Bold"
+                  aria-label="Bold"
+                >
+                  <Bold className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handlePatchTextEditFormat({isItalic: !textEditFormat.isItalic})
+                  }
+                  aria-pressed={Boolean(textEditFormat.isItalic)}
+                  className={`w-7 h-7 rounded-md inline-flex items-center justify-center cursor-pointer ff-btn-press ${
+                    textEditFormat.isItalic
+                      ? 'bg-[#D93025]/15 text-[#D93025] border border-[#D93025]/35'
+                      : 'text-[#334155] dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                  }`}
+                  title="Italic"
+                  aria-label="Italic"
+                >
+                  <Italic className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    activeTool === 'underline'
+                      ? setActiveTool('select')
+                      : pickTool('underline', '#16A34A')
+                  }
+                  aria-pressed={activeTool === 'underline'}
+                  className={`w-7 h-7 rounded-md inline-flex items-center justify-center cursor-pointer ff-btn-press ${
+                    activeTool === 'underline'
+                      ? 'bg-[#D93025]/15 text-[#D93025] border border-[#D93025]/35'
+                      : 'text-[#334155] dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                  }`}
+                  title="Underline (U)"
+                  aria-label="Underline"
+                >
+                  <Underline className="w-3.5 h-3.5" />
+                </button>
+                <label
+                  className="w-7 h-7 rounded-md inline-flex flex-col items-center justify-center hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer relative shrink-0"
+                  title="Text color"
+                >
+                  <span className="text-[11px] font-bold leading-none text-[#141B29] dark:text-slate-100">
+                    A
+                  </span>
+                  <span
+                    className="w-4 h-1 rounded-xs mt-0.5 border border-black/15"
+                    style={{backgroundColor: textEditFormat.color || '#141B29'}}
+                  />
+                  <input
+                    type="color"
+                    aria-label="Text color"
+                    value={textEditFormat.color || '#141B29'}
+                    onChange={(e) => {
+                      const hex = e.target.value;
+                      handlePatchTextEditFormat({color: hex});
+                      handlePatchNotebookTheme({
+                        inkStyleId: 'custom',
+                        inkColor: hex,
+                      });
+                    }}
+                    className="opacity-0 absolute inset-0 w-full h-full cursor-pointer"
+                  />
+                </label>
+              </div>
+
+              <span className="h-4 w-px bg-[#CBD5E1] dark:bg-[#2A364B] shrink-0" />
+
+              {/* Always-visible Highlighter + Color Dots (never buried in mobile sheet) */}
+              <div className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 bg-white dark:bg-[#0F141E] border border-[#CBD5E1] dark:border-[#2A364B] shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    activeTool === 'highlight'
+                      ? setActiveTool('select')
+                      : pickTool('highlight', lastHighlightColorRef.current)
+                  }
+                  aria-pressed={activeTool === 'highlight'}
+                  className={`h-6 px-1.5 rounded inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer ff-btn-press ${
+                    activeTool === 'highlight'
+                      ? 'bg-[#D93025]/15 text-[#D93025]'
+                      : 'text-[#334155] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                  title="Highlighter (H)"
+                >
+                  <Highlighter className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Highlight</span>
+                </button>
+                <HighlighterDotBar
+                  activeColor={activeColor}
+                  settings={highlighterSettings}
+                  size="sm"
+                  onSelectColor={(hex, next) => {
+                    lastHighlightColorRef.current = hex;
+                    setActiveColor(hex);
+                    setActiveTool('highlight');
+                    setHighlighterSettings(next);
+                    handlePatchNotebookTheme({
+                      highlighterColor: hex,
+                      ...(activeNotebookTheme.studio
+                        ? {
+                            studio: {
+                              ...activeNotebookTheme.studio,
+                              highlighter: {
+                                ...activeNotebookTheme.studio.highlighter,
+                                color: hex,
+                              },
+                            },
+                          }
+                        : {}),
+                    });
+                  }}
+                  onUpdateSettings={setHighlighterSettings}
+                />
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    if (!highlighterPaletteOpen) {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      setHighlighterPaletteAnchor({
+                        left: r.left,
+                        top: r.top,
+                        right: r.right,
+                        bottom: r.bottom,
+                      });
+                    }
+                    setHighlighterPaletteOpen((v) => !v);
+                  }}
+                  className={`w-4 h-4 rounded-full border text-[10px] font-bold inline-flex items-center justify-center cursor-pointer shrink-0 ${
+                    highlighterPaletteOpen
+                      ? 'border-[#D93025] bg-[#D93025] text-white'
+                      : 'border-slate-400 dark:border-slate-500 text-slate-600 dark:text-slate-300 hover:border-[#D93025]'
+                  }`}
+                  title="More highlighter colours"
+                  aria-label="More highlighter colours"
+                >
+                  +
+                </button>
+              </div>
+
+              {/* Quick Pen / Text / Note / Full Font Studio */}
+              <div className="inline-flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => pickTool('ink', '#141B29')}
+                  aria-pressed={(stylusActive && stylusSettings.tool !== 'lasso' && stylusSettings.tool !== 'laser') || activeTool === 'ink'}
+                  className={`w-7 h-7 rounded-md inline-flex items-center justify-center cursor-pointer ff-btn-press ${
+                    (stylusActive && stylusSettings.tool !== 'lasso' && stylusSettings.tool !== 'laser') || activeTool === 'ink'
+                      ? 'bg-[#D93025]/15 text-[#D93025] border border-[#D93025]/35'
+                      : 'text-[#334155] dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                  }`}
+                  title="Pen & Stylus Doodle"
+                  aria-label="Pen and Stylus Doodle"
+                >
+                  <PenLine className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => pickTool('text', '#141B29')}
+                  aria-pressed={activeTool === 'text'}
+                  className={`w-7 h-7 rounded-md inline-flex items-center justify-center cursor-pointer ff-btn-press ${
+                    activeTool === 'text'
+                      ? 'bg-[#D93025]/15 text-[#D93025] border border-[#D93025]/35'
+                      : 'text-[#334155] dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                  }`}
+                  title="Add Text Box (T)"
+                  aria-label="Add Text Box"
+                >
+                  <Type className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => pickTool('note', '#F59E0B')}
+                  aria-pressed={activeTool === 'note'}
+                  className={`w-7 h-7 rounded-md inline-flex items-center justify-center cursor-pointer ff-btn-press ${
+                    activeTool === 'note'
+                      ? 'bg-[#D93025]/15 text-[#D93025] border border-[#D93025]/35'
+                      : 'text-[#334155] dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                  }`}
+                  title="Sticky Note (Alt+N)"
+                  aria-label="Sticky Note"
+                >
+                  <MessageSquarePlus className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    if (!fontPickerOpen) {
+                      recomputeFontPickerPos(e.currentTarget.getBoundingClientRect());
+                    }
+                    setInsertMenuOpen(false);
+                    setMoreMenuOpen(false);
+                    setSignFormsMenuOpen(false);
+                    setFontPickerOpen((v) => !v);
+                  }}
+                  className={`h-7 px-1.5 rounded-md inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer ff-btn-press ${
+                    fontPickerOpen
+                      ? 'bg-[#D93025]/15 text-[#D93025]'
+                      : 'text-[#334155] dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                  }`}
+                  title="Full Font & Text Style Studio (Alt+Shift+F)"
+                >
+                  <span className="text-[#D93025] font-bold">Aa</span>
+                  <span className="hidden xl:inline">Style</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Shared Highlighter Palette Popover (triggered from either toolbar row) */}
+          {highlighterPaletteOpen && (
+            <HighlighterPalettePopover
+              activeColor={activeColor}
+              settings={highlighterSettings}
+              anchorRect={highlighterPaletteAnchor}
+              onSelectColor={(hex) => {
+                lastHighlightColorRef.current = hex;
+                setActiveColor(hex);
+                setActiveTool('highlight');
+                setHighlighterSettings((prev) =>
+                  selectHighlighterColorIntoToolbar(prev, hex)
+                );
+                handlePatchNotebookTheme({
+                  highlighterColor: hex,
+                  ...(activeNotebookTheme.studio
+                    ? {
+                        studio: {
+                          ...activeNotebookTheme.studio,
+                          highlighter: {
+                            ...activeNotebookTheme.studio.highlighter,
+                            color: hex,
+                          },
+                        },
+                      }
+                    : {}),
+                });
+              }}
+              onUpdateSettings={setHighlighterSettings}
+              onClose={() => setHighlighterPaletteOpen(false)}
+            />
+          )}
 
           {/* Slim Contextual Options Bar (ONLY for drawing/shape/text/stamp/placement tools) */}
           {showDrawingOptionsStrip && activeTab && (
@@ -12659,9 +13062,9 @@ export default function App() {
                     return '';
                   }}
                 />
-              ) : !focusMode && stickersDrawerOpen ? (
+              ) : (
                 <StickersDrawer
-                  open={stickersDrawerOpen}
+                  open={!focusMode && stickersDrawerOpen}
                   onClose={() => setStickersDrawerOpen(false)}
                   onPlaceAsset={handlePlaceStickerAsset}
                   onNotify={notify}
@@ -12673,7 +13076,7 @@ export default function App() {
                     />
                   }
                 />
-              ) : null
+              )
             }
             includeExportAttribution={Boolean(preferences.includeExportAttribution)}
             onNotify={notify}
@@ -12945,7 +13348,7 @@ export default function App() {
       )}
 
       {/* Step 6: 17 Templates & Custom Templates Studio Modal */}
-      {activeTab && templateModalOpen && (
+      {activeTab && (
         <TemplateStudioModal
           open={templateModalOpen}
           onClose={() => setTemplateModalOpen(false)}
@@ -12988,7 +13391,7 @@ export default function App() {
         >
           <div
             data-toolbar-font-popover-panel="true"
-            className="fixed flex flex-col"
+            className="fixed flex flex-col ff-popover-enter"
             style={{
               top: `${fontPickerPos.top}px`,
               left: `${fontPickerPos.left}px`,
@@ -13084,10 +13487,10 @@ export default function App() {
       )}
 
       {/* Step 7: Exam & Multi-Doc Power Tools Modal (Cheat Sheet, Global Search, Snips & Split-Screen) */}
-      {activeTab && examModalTab !== 'none' && (
+      {activeTab && (
         <ExamPowerToolsModal
-          open={true}
-          initialTab={examModalTab}
+          open={examModalTab !== 'none'}
+          initialTab={examModalTab === 'none' ? 'cheatsheet' : examModalTab}
           onClose={() => setExamModalTab('none')}
           activeTab={activeTab}
           docKey={activeDocKey}
@@ -13121,7 +13524,7 @@ export default function App() {
       )}
 
       {/* Run 6A: Global Quick Capture (Alt+N) */}
-      {activeTab && quickCaptureOpen && (
+      {activeTab && (
         <QuickCaptureModal
           open={quickCaptureOpen}
           docName={activeTab.name}
@@ -13190,9 +13593,8 @@ export default function App() {
       )}
 
       {/* Run 6D: Custom Paper & Indian Register Designer + Custom Stamps */}
-      {registerDesignerOpen && (
-        <RegisterDesignerModal
-          open={registerDesignerOpen}
+      <RegisterDesignerModal
+        open={registerDesignerOpen}
           currentTheme={activeNotebookTheme}
           defaultSubject={
             activeTab?.name?.replace(/\.pdf$/i, '') || 'Study Register'
@@ -13220,10 +13622,9 @@ export default function App() {
           }}
           onClose={() => setRegisterDesignerOpen(false)}
         />
-      )}
 
       {/* Run 7A: Organise Pages Modal (drag-reorder, rotate, Safety Vault delete, insert, split, extract, merge) */}
-      {activeTab && organiseModalOpen && (
+      {activeTab && (
         <OrganisePagesModal
           open={organiseModalOpen}
           tab={activeTab}
@@ -13251,7 +13652,7 @@ export default function App() {
       {activeTab && pendingDeletePages && pendingDeletePages.length > 0 && (
         <div
           data-app-delete-pages-confirm="true"
-          className="fixed inset-0 z-[75] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-[75] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 ff-modal-backdrop-enter"
           onClick={() => setPendingDeletePages(null)}
           role="dialog"
           aria-modal="true"
@@ -13259,7 +13660,7 @@ export default function App() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl p-4 space-y-3"
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl p-4 space-y-3 ff-modal-enter"
           >
             <div className="flex items-start gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-red-500/10 text-[#DC2626] flex items-center justify-center shrink-0">
@@ -13386,7 +13787,7 @@ export default function App() {
       {activeTab && flattenConfirmOpen && (
         <div
           data-flatten-confirm-dialog="true"
-          className="fixed inset-0 z-[80] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-[80] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 ff-modal-backdrop-enter"
           onClick={() => setFlattenConfirmOpen(false)}
           role="dialog"
           aria-modal="true"
@@ -13394,7 +13795,7 @@ export default function App() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl p-4 space-y-3"
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl p-4 space-y-3 ff-modal-enter"
           >
             <div className="flex items-start gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
@@ -13433,10 +13834,9 @@ export default function App() {
       )}
 
       {/* Step 8: Offline .folio Study Packs & PWA Modal */}
-      {studyPackModalTab !== 'none' && (
-        <StudyPackModal
-          open={true}
-          initialTab={studyPackModalTab}
+      <StudyPackModal
+        open={studyPackModalTab !== 'none'}
+        initialTab={studyPackModalTab === 'none' ? 'export' : studyPackModalTab}
           hasActiveDoc={Boolean(activeTab)}
           activeDocName={activeTab?.name ?? 'document.pdf'}
           activeDocPages={activeTab?.numPages ?? 0}
@@ -13453,7 +13853,6 @@ export default function App() {
           onRequestPersistentStorage={handleRequestPersistentStorage}
           onClose={() => setStudyPackModalTab('none')}
         />
-      )}
 
       {/* Drag-and-Drop Top Toolbar & Copy Bar Customizer */}
       <ToolbarCustomizerModal
@@ -13468,7 +13867,7 @@ export default function App() {
         !standaloneCanvasNotebookId &&
         notesOpen &&
         activeNotebook && (
-          <div className="fixed inset-0 z-[75] flex flex-col bg-[#FDFCF8] dark:bg-[#0D111A]">
+          <div className="fixed inset-0 z-[75] flex flex-col bg-[#FDFCF8] dark:bg-[#0D111A] ff-view-fade">
             <StudyNotesPanel
               standalone
               open={true}
@@ -13737,7 +14136,7 @@ export default function App() {
         <div
           data-hw-undo-chip="true"
           role="status"
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[95] flex items-center gap-2.5 rounded-full bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29] px-3.5 py-2 shadow-xl text-xs font-medium ff-popup-enter"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[95] flex items-center gap-2.5 rounded-full bg-[#141B29] dark:bg-slate-100 text-white dark:text-[#141B29] px-3.5 py-2 shadow-xl text-xs font-medium ff-toast-enter"
         >
           <span className="truncate max-w-[200px]">Converted to text</span>
           <button
@@ -13801,12 +14200,12 @@ export default function App() {
       {/* Fallback Save / Don't Save prompt shown ONLY if autosave flush fails on tab close */}
       {pendingCloseFailTabId && (
         <div
-          className="fixed inset-0 z-[90] bg-black/50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[90] bg-black/50 flex items-center justify-center p-4 ff-modal-backdrop-enter"
           role="dialog"
           aria-modal="true"
           aria-label="Save changes before closing tab"
         >
-          <div className="w-full max-w-sm rounded-xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl p-4 space-y-3 text-xs">
+          <div className="w-full max-w-sm rounded-xl bg-white dark:bg-[#151C28] border border-[#DDE2EA] dark:border-[#283347] shadow-2xl p-4 space-y-3 text-xs ff-modal-enter">
             <div className="text-sm font-semibold text-[#141B29] dark:text-slate-100">
               Autosave could not finish
             </div>
@@ -13874,7 +14273,7 @@ export default function App() {
           : null;
         return (
           <div
-            className="fixed inset-0 z-[110] flex flex-col bg-white dark:bg-[#0F1520]"
+            className="fixed inset-0 z-[110] flex flex-col bg-white dark:bg-[#0F1520] ff-view-fade"
             data-standalone-infinite-canvas="true"
           >
             <div className="shrink-0 flex items-center justify-between gap-3 px-3 sm:px-4 py-2 border-b border-[#E2E8F0] dark:border-[#242F42] bg-[#F8FAFC] dark:bg-[#141B29]">
@@ -14650,7 +15049,7 @@ export default function App() {
           {toasts.map((t) => (
             <div
               key={t.id}
-              className="rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-lg px-3.5 py-2.5 flex items-start gap-2.5 text-xs"
+              className="rounded-xl bg-white/95 dark:bg-[#161E2E]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-[#243044] shadow-lg px-3.5 py-2.5 flex items-start gap-2.5 text-xs ff-toast-enter"
             >
               {t.kind === 'success' && (
                 <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0 mt-0.5" />

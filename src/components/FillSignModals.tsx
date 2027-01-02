@@ -84,9 +84,26 @@ export const SignatureModal: React.FC<{
     reader.readAsDataURL(file);
   };
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-lg rounded-lg bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] shadow-xl">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Create Signature"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 ff-modal-backdrop-enter"
+    >
+      <div onClick={(e) => e.stopPropagation()} className="w-full max-w-lg rounded-lg bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] shadow-xl ff-modal-enter">
         <div className="px-5 py-3.5 border-b border-[#DDE2EA] dark:border-[#283347] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <PenTool className="w-4 h-4 text-[#D93025]" />
@@ -362,9 +379,26 @@ export const FormFillerModal: React.FC<{
     onNotify('success', 'Opened Sample Fillable Form', 'Click Fill Form Fields again to test editing & flattening.');
   };
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-lg rounded-lg bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] shadow-xl flex flex-col max-h-[85vh]">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Fill Form Fields"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 ff-modal-backdrop-enter"
+    >
+      <div onClick={(e) => e.stopPropagation()} className="w-full max-w-lg rounded-lg bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] shadow-xl flex flex-col max-h-[85vh] ff-modal-enter">
         <div className="px-5 py-3.5 border-b border-[#DDE2EA] dark:border-[#283347] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <FileCheck2 className="w-4 h-4 text-[#D93025]" />

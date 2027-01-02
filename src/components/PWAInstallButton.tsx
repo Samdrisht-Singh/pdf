@@ -1,5 +1,5 @@
 import {Download, X} from 'lucide-react';
-import React, {useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import {usePWAInstall} from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
@@ -11,6 +11,18 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
 }) => {
   const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
+
+  useEffect(() => {
+    if (!showIOSGuide) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setShowIOSGuide(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [showIOSGuide]);
 
   if (isInstalled) return null;
 
@@ -49,8 +61,14 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         </button>
 
         {showIOSGuide && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-            <div className="w-full max-w-sm rounded-lg bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] p-5 shadow-xl text-[#141B29] dark:text-slate-100">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Install FolioForge on iOS"
+            onClick={() => setShowIOSGuide(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 ff-modal-backdrop-enter"
+          >
+            <div onClick={(e) => e.stopPropagation()} className="w-full max-w-sm rounded-lg bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] p-5 shadow-xl text-[#141B29] dark:text-slate-100 ff-modal-enter">
               <div className="flex items-center justify-between mb-3">
                 <h3 className="font-semibold text-base" style={{fontFamily: 'var(--font-display)'}}>
                   Install FolioForge on iOS

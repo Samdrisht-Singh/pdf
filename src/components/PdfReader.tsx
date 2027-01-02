@@ -1113,6 +1113,27 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     }
   });
   const [zoomPopoverOpen, setZoomPopoverOpen] = useState(false);
+  useEffect(() => {
+    if (!zoomPopoverOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (!target?.closest('[data-floating-zoom-pill="true"]')) {
+        setZoomPopoverOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setZoomPopoverOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [zoomPopoverOpen]);
   const zoomLockedRef = useRef<boolean>(zoomLocked);
   zoomLockedRef.current = zoomLocked;
   const toggleZoomLock = useCallback(() => {
@@ -3556,7 +3577,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       <div className="flex flex-1 min-h-0 min-w-0 w-full max-w-full relative overflow-hidden">
         {/* Far-left slim inspector icon rail (desktop, hidden in Focus mode) */}
         {!focusMode && (
-          <aside className="hidden md:flex w-11 bg-white dark:bg-[#151C28] border-r border-[#E2E8F0] dark:border-[#243044] flex-col items-center py-2.5 gap-1.5 shrink-0">
+          <aside className="ff-desktop-flex w-11 bg-white dark:bg-[#151C28] border-r border-[#E2E8F0] dark:border-[#243044] flex-col items-center py-2.5 gap-1.5 shrink-0">
             {(
               [
                 {id: 'thumbnails', icon: FileText, label: 'Pages'},
@@ -3607,7 +3628,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           <>
             <div
               onClick={() => onChangeLeftPanel('none')}
-              className="md:hidden fixed inset-0 z-[49] bg-black/45"
+              className="md:hidden fixed inset-0 z-[49] bg-black/45 ff-modal-backdrop-enter"
             />
             <aside
               className={`fixed md:static inset-y-0 left-0 z-[50] md:z-auto w-[min(85vw,320px)] ${
@@ -3618,7 +3639,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                       leftPanel === 'bookmarks'
                     ? 'md:w-72'
                     : 'md:w-56'
-              } bg-[#F8FAFC] dark:bg-[#121824] border-r border-[#E2E8F0] dark:border-[#243044] flex flex-col shrink-0 min-h-0 shadow-2xl md:shadow-none`}
+              } bg-[#F8FAFC] dark:bg-[#121824] border-r border-[#E2E8F0] dark:border-[#243044] flex flex-col shrink-0 min-h-0 shadow-2xl md:shadow-none ff-drawer-left-enter`}
             >
               <div className="h-12 md:h-10 px-3.5 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between shrink-0">
                 <span className="text-[13px] md:text-xs font-semibold text-[#141B29] dark:text-slate-200">
@@ -4723,7 +4744,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               className="absolute bottom-3 right-3 z-[29] flex flex-col items-end gap-1.5 select-none"
             >
               {zoomPopoverOpen && (
-                <div className="w-56 rounded-xl bg-white/95 dark:bg-[#1E2025]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-white/12 shadow-2xl p-3 space-y-2.5 text-xs text-[#141B29] dark:text-slate-100">
+                <div className="w-56 rounded-xl bg-white/95 dark:bg-[#1E2025]/95 backdrop-blur-md border border-[#E2E8F0] dark:border-white/12 shadow-2xl p-3 space-y-2.5 text-xs text-[#141B29] dark:text-slate-100 ff-popover-enter">
                   <div className="flex items-center justify-between gap-1">
                     <button
                       type="button"
@@ -5055,7 +5076,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
       {/* Desktop Bottom Status, View & Zoom Bar (Hidden on mobile where bottom toolbar sits, and hidden in Focus mode) */}
       {!focusMode && (
-        <footer data-locked-bottom-bar="true" className="hidden md:flex w-full max-w-full min-h-[36px] pb-[env(safe-area-inset-bottom)] bg-white dark:bg-[#151C28] border-t border-[#E2E8F0] dark:border-[#243044] px-2 lg:px-3 items-center justify-between gap-1.5 lg:gap-3 text-xs text-[#5A6578] dark:text-slate-400 shrink-0 select-none min-w-0 overflow-x-auto no-scrollbar">
+        <footer data-locked-bottom-bar="true" className="ff-desktop-flex w-full max-w-full min-h-[36px] pb-[env(safe-area-inset-bottom)] bg-white dark:bg-[#151C28] border-t border-[#E2E8F0] dark:border-[#243044] px-2 lg:px-3 items-center justify-between gap-1.5 lg:gap-3 text-xs text-[#5A6578] dark:text-slate-400 shrink-0 select-none min-w-0 overflow-x-auto no-scrollbar">
         <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
           <button
             type="button"

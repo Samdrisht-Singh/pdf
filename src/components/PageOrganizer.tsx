@@ -505,9 +505,26 @@ const MergePdfModal: React.FC<{
 
   const totalPages = items.reduce((sum, i) => sum + i.pageCount, 0);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-lg rounded-lg bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] shadow-xl flex flex-col max-h-[85vh]">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Merge PDFs"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 ff-modal-backdrop-enter"
+    >
+      <div onClick={(e) => e.stopPropagation()} className="w-full max-w-lg rounded-lg bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] shadow-xl flex flex-col max-h-[85vh] ff-modal-enter">
         <div className="px-5 py-3.5 border-b border-[#DDE2EA] dark:border-[#283347] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Layers className="w-4 h-4 text-[#D93025]" />
@@ -724,9 +741,26 @@ const SplitPdfModal: React.FC<{
     }
   };
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-md rounded-lg bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] shadow-xl">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Split PDF"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 ff-modal-backdrop-enter"
+    >
+      <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md rounded-lg bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] shadow-xl ff-modal-enter">
         <div className="px-5 py-3.5 border-b border-[#DDE2EA] dark:border-[#283347] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Scissors className="w-4 h-4 text-[#D93025]" />
@@ -828,9 +862,26 @@ const ResizeModal: React.FC<{
   const [size, setSize] = useState<Exclude<PageSizeKey, 'Fit'>>('A4');
   const [running, setRunning] = useState(false);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="w-full max-w-sm rounded-lg bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] shadow-xl">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Resize Pages"
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 ff-modal-backdrop-enter"
+    >
+      <div onClick={(e) => e.stopPropagation()} className="w-full max-w-sm rounded-lg bg-white dark:bg-[#18202F] border border-[#DDE2EA] dark:border-[#283347] shadow-xl ff-modal-enter">
         <div className="px-5 py-3.5 border-b border-[#DDE2EA] dark:border-[#283347] flex items-center justify-between">
           <h2
             className="text-sm font-semibold text-[#141B29] dark:text-slate-100"

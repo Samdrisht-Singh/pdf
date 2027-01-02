@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import React, {useEffect, useMemo, useRef, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {
   applyFramePreset,
   buildImageCssFilter,
@@ -179,7 +180,12 @@ export const InsertImageModal: React.FC<InsertImageModalProps> = ({
     return {x, y, w, h, label: spec.label};
   }, [widthPct, aspect, posKey, format.caption]);
 
-  if (!open) return null;
+  const modalPresence = useAnimatedPresence(open, {
+    enterDurationMs: 200,
+    exitDurationMs: 145,
+  });
+
+  if (!modalPresence.isMounted) return null;
 
   const frameStyle = getImageFrameStyles(format);
   const cssFilter = buildImageCssFilter(format);
@@ -210,12 +216,22 @@ export const InsertImageModal: React.FC<InsertImageModalProps> = ({
   return (
     <div
       data-insert-image-modal="true"
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-3"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Insert Picture"
+      onAnimationEnd={modalPresence.handleAnimationEnd}
+      className={`fixed inset-0 z-[120] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-3 ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-[min(96vw,840px)] max-h-[90vh] rounded-2xl border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 shadow-2xl flex flex-col overflow-hidden"
+        className={`w-[min(96vw,840px)] max-h-[90vh] rounded-2xl border border-[#DDE2EA] dark:border-[#283347] bg-white dark:bg-[#151C28] text-[#141B29] dark:text-slate-100 shadow-2xl flex flex-col overflow-hidden ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
       >
         {/* Header */}
         <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between gap-2 bg-[#F8FAFC] dark:bg-[#101622]">

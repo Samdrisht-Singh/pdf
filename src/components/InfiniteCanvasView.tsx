@@ -243,6 +243,21 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [frameMenuOpen, setFrameMenuOpen] = useState(false);
   const [penPopoverOpen, setPenPopoverOpen] = useState(false);
+
+  useEffect(() => {
+    if (!penPopoverOpen && !zoomMenuOpen && !frameMenuOpen && !customizeOpen && !realLookOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPenPopoverOpen(false);
+        setZoomMenuOpen(false);
+        setFrameMenuOpen(false);
+        setCustomizeOpen(false);
+        setRealLookOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [penPopoverOpen, zoomMenuOpen, frameMenuOpen, customizeOpen, realLookOpen]);
   const [spacePressed, setSpacePressed] = useState(false);
   const [draftStroke, setDraftStroke] = useState<CanvasInkStroke | null>(null);
   const [lassoPoly, setLassoPoly] = useState<Array<{x: number; y: number}> | null>(null);
@@ -1806,7 +1821,7 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
         {hasSelection && (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white/95 px-2.5 py-1.5 text-[11px] shadow-lg backdrop-blur dark:border-slate-700 dark:bg-[#161D2B]/95"
+            className="absolute left-1/2 top-3 z-30 flex -translate-x-1/2 flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white/95 px-2.5 py-1.5 text-[11px] shadow-lg backdrop-blur dark:border-slate-700 dark:bg-[#161D2B]/95 ff-popover-enter"
           >
             <span className="font-semibold text-slate-600 dark:text-slate-300">
               {selectedItemIds.length + selectedStrokeIds.length} selected
@@ -1869,7 +1884,7 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
           <div
             onPointerDown={(e) => e.stopPropagation()}
             data-canvas-stylus-bar="true"
-            className="absolute top-3 left-3 z-30 w-[300px] max-w-[calc(100%-24px)] space-y-2.5 rounded-xl border border-slate-200 bg-white/98 p-3 text-xs text-[#141B29] shadow-2xl backdrop-blur dark:border-slate-700 dark:bg-[#161D2B]/98 dark:text-slate-100"
+            className="absolute top-3 left-3 z-30 w-[300px] max-w-[calc(100%-24px)] space-y-2.5 rounded-xl border border-slate-200 bg-white/98 p-3 text-xs text-[#141B29] shadow-2xl backdrop-blur dark:border-slate-700 dark:bg-[#161D2B]/98 dark:text-slate-100 ff-popover-enter"
           >
             <div className="flex items-center justify-between">
               <span className="text-[11.5px] font-semibold">Pen settings</span>
@@ -2175,8 +2190,9 @@ export const InfiniteCanvasView: React.FC<InfiniteCanvasViewProps> = ({
                       type="button"
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={() => deleteItem(item.id)}
-                      className="rounded bg-white/90 p-0.5 text-slate-600 hover:text-red-600 shadow-xs cursor-pointer"
+                      className="rounded bg-white/90 dark:bg-slate-800/90 p-0.5 text-slate-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 shadow-xs cursor-pointer"
                       title="Delete frame"
+                      aria-label="Delete frame"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>

@@ -6,6 +6,7 @@ import {
   X,
 } from 'lucide-react';
 import React, {useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {
   EQUATION_TEMPLATES,
   LOCAL_ICON_CATALOG,
@@ -70,20 +71,32 @@ export const InsertExtrasModal: React.FC<InsertExtrasModalProps> = ({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [open, onClose]);
 
-  if (!open) return null;
+  const modalPresence = useAnimatedPresence(open, {
+    enterDurationMs: 190,
+    exitDurationMs: 140,
+  });
+
+  if (!modalPresence.isMounted) return null;
 
   const formattedEq = formatEquationExpression(eqInput);
 
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-4"
+      onAnimationEnd={modalPresence.handleAnimationEnd}
+      className={`fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-4 ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
     >
       <div
         role="dialog"
         aria-label="Insert Studio"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg max-h-[85vh] flex flex-col rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden text-xs text-[#141B29] dark:text-slate-100"
+        className={`w-full max-w-lg max-h-[85vh] flex flex-col rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden text-xs text-[#141B29] dark:text-slate-100 ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
       >
         <div className="px-4 py-3 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between">
           <div className="flex items-center gap-1.5">
@@ -113,6 +126,7 @@ export const InsertExtrasModal: React.FC<InsertExtrasModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close Insert Studio"
             className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
             <X className="w-4 h-4" />

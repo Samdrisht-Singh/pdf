@@ -210,7 +210,7 @@ export const RevisionSlidesModal: React.FC<RevisionSlidesModalProps> = ({
   if (isFeatureLocked('exam-os')) {
     return (
       <div
-        className="fixed inset-0 z-50 flex flex-col bg-[#F8FAFC] dark:bg-[#0F172A]"
+        className="fixed inset-0 z-50 flex flex-col bg-[#F8FAFC] dark:bg-[#0F172A] ff-view-fade"
         role="dialog"
         aria-modal="true"
         aria-label="Revision Slides (Pro)"
@@ -222,6 +222,7 @@ export const RevisionSlidesModal: React.FC<RevisionSlidesModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close Revision Slides"
             className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -239,7 +240,7 @@ export const RevisionSlidesModal: React.FC<RevisionSlidesModalProps> = ({
     <div
       ref={containerRef}
       data-revision-slides-modal="true"
-      className={`fixed inset-0 z-50 flex flex-col select-none ${
+      className={`fixed inset-0 z-50 flex flex-col select-none ff-view-fade ${
         darkTheme
           ? 'bg-[#0C111C] text-slate-100'
           : 'bg-[#F8FAFC] text-[#141B29]'

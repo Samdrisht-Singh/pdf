@@ -13,7 +13,8 @@ import {
   Type,
   X,
 } from 'lucide-react';
-import React, {useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {createPortal} from 'react-dom';
 import {
   BUILTIN_TEMPLATES,
@@ -236,7 +237,28 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
     );
   }, [activeInstance, customTemplates]);
 
-  if (!open) return null;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (fontPickerOpen) {
+          setFontPickerOpen(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open, fontPickerOpen, onClose]);
+
+  const modalPresence = useAnimatedPresence(open, {
+    enterDurationMs: 200,
+    exitDurationMs: 145,
+  });
+
+  if (!modalPresence.isMounted) return null;
 
   const visibleInstances = pageFilterOnlyCurrent
     ? instances.filter((i) => i.pageNumber === currentPage)
@@ -376,8 +398,22 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#0F141E]/55 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-4">
-      <div className="w-full max-w-6xl h-[92vh] rounded-2xl bg-white dark:bg-[#141B29] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl flex flex-col overflow-hidden">
+    <div
+      onAnimationEnd={modalPresence.handleAnimationEnd}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Template Studio"
+      className={`fixed inset-0 z-50 bg-[#0F141E]/55 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-4 ${
+        modalPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
+    >
+      <div
+        className={`w-full max-w-6xl h-[92vh] rounded-2xl bg-white dark:bg-[#141B29] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl flex flex-col overflow-hidden ${
+          modalPresence.isExiting ? 'ff-modal-exit' : 'ff-modal-enter'
+        }`}
+      >
         {/* Top Modal Header */}
         <div className="h-12 px-4 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -781,10 +817,10 @@ export const TemplateStudioModal: React.FC<TemplateStudioModalProps> = ({
                                 {fontPickerOpen &&
                                   createPortal(
                                     <div
-                                      className="fixed inset-0 z-[120] flex items-center justify-center p-3 bg-black/25"
+                                      className="fixed inset-0 z-[120] flex items-center justify-center p-3 bg-black/25 ff-modal-backdrop-enter"
                                       onClick={() => setFontPickerOpen(false)}
                                     >
-                                      <div onClick={(e) => e.stopPropagation()}>
+                                      <div className="ff-modal-enter" onClick={(e) => e.stopPropagation()}>
                                     <FontPicker
                                       mode="popover"
                                       title={`${activeDef.name} Font`}

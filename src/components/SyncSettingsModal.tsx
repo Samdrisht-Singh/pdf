@@ -15,6 +15,7 @@ import {
   Upload,
 } from 'lucide-react';
 import React, {useState} from 'react';
+import {useAnimatedPresence} from '../hooks/useAnimatedPresence';
 import {
   hasFileSystemAccessApi,
   readSyncVersionHistory,
@@ -68,11 +69,21 @@ export const SyncSettingsModal: React.FC<SyncSettingsModalProps> = ({
   const fsApiSupported = hasFileSystemAccessApi();
   const versionHistory = readSyncVersionHistory();
 
-  if (!open) return null;
+  const backdropPresence = useAnimatedPresence(open, {
+    enterDurationMs: 180,
+    exitDurationMs: 135,
+  });
+
+  if (!backdropPresence.isMounted) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs"
+      className={`fixed inset-0 z-50 bg-black/45 backdrop-blur-xs ${
+        backdropPresence.isExiting
+          ? 'ff-modal-backdrop-exit pointer-events-none'
+          : 'ff-modal-backdrop-enter'
+      }`}
+      onAnimationEnd={backdropPresence.handleAnimationEnd}
       onClick={onClose}
     >
       <div onClick={(e) => e.stopPropagation()}>

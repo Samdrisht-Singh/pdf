@@ -308,7 +308,7 @@ export const TextSelectionPopup: React.FC<TextSelectionPopupProps> = ({
       onMouseUp={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
       onClick={(e) => e.stopPropagation()}
-      className={`absolute z-40 pointer-events-auto rounded-xl border backdrop-blur-md transition-colors duration-150 select-none ff-popup-enter ${glassSurfaceClass}`}
+      className={`absolute z-40 pointer-events-auto rounded-xl border backdrop-blur-md transition-colors duration-150 select-none ff-popover-enter ${glassSurfaceClass}`}
       role="dialog"
       aria-label="Text selection actions"
     >

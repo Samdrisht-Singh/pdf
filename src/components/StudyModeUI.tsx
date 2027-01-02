@@ -210,8 +210,8 @@ export const SprintInkBar: React.FC<SprintInkBarProps> = ({
 
       {/* Break Overlay: 1 Cornell Cue + Parked Doubts */}
       {sprint.phase === 'break' && (
-        <div className="fixed inset-0 z-40 bg-[#0F141E]/45 backdrop-blur-[2px] flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden">
+        <div className="fixed inset-0 z-40 bg-[#0F141E]/45 backdrop-blur-[2px] flex items-center justify-center p-4 ff-modal-backdrop-enter">
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden ff-modal-enter">
             <div className="px-5 py-4 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between">
               <div>
                 <h2 className="text-sm font-semibold text-[#141B29] dark:text-slate-100">
@@ -506,8 +506,8 @@ export const GatekeeperModal: React.FC<GatekeeperModalProps> = ({
   const [showCompare, setShowCompare] = useState(false);
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#0F141E]/50 backdrop-blur-[2px] flex items-center justify-center p-4">
-      <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-[#0F141E]/50 backdrop-blur-[2px] flex items-center justify-center p-4 ff-modal-backdrop-enter">
+      <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#151C28] border border-[#E2E8F0] dark:border-[#243044] shadow-2xl overflow-hidden ff-modal-enter">
         <div className="px-5 py-4 border-b border-[#E2E8F0] dark:border-[#243044] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 text-[#D93025]" />

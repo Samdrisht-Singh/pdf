@@ -1714,6 +1714,24 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                     mirror.scrollTop = e.currentTarget.scrollTop;
                   }
                 }}
+                onWheel={(e) => {
+                  if (e.ctrlKey || e.metaKey) return;
+                  const el = e.currentTarget;
+                  const overflowPx = el.scrollHeight - el.clientHeight;
+                  const atTop = el.scrollTop <= 1 && e.deltaY < 0;
+                  const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2 && e.deltaY > 0;
+                  if (overflowPx <= 6 || atTop || atBottom) {
+                    const vp = el.closest('[data-pdf-viewport]') as HTMLElement | null;
+                    if (vp && vp.scrollHeight > vp.clientHeight) {
+                      const modeMult = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? vp.clientHeight : 1;
+                      vp.scrollTop += e.deltaY * modeMult;
+                      if (e.deltaX !== 0 && vp.scrollWidth > vp.clientWidth) {
+                        vp.scrollLeft += e.deltaX * modeMult;
+                      }
+                      e.preventDefault();
+                    }
+                  }
+                }}
                 onChange={(e) => {
                   const nextVal = e.target.value;
                   const prevVal =
@@ -1779,7 +1797,7 @@ export const TemplatePage: React.FC<TemplatePageProps> = ({
                       : undefined,
                   fontVariantNumeric: isDateHeaderZone || z.id === 'pageNo' ? 'tabular-nums' : undefined,
                 }}
-                className={`relative z-20 block w-full h-full min-h-0 bg-transparent resize-none focus:outline-none ${
+                className={`relative z-20 block w-full h-full min-h-0 bg-transparent resize-none focus:outline-none overscroll-auto ${
                   isCompactHeader
                     ? 'px-1 overflow-hidden whitespace-nowrap'
                     : 'px-1.5 overflow-y-auto'
